@@ -10,6 +10,7 @@
   let libraries = load("studio_libraries", []);
   let activePersonaId = localStorage.getItem("studio_active_persona") || "default";
   let activeLibIds = load("studio_active_libs", []);
+  let openLibIds = new Set();
   let telemetry = { status: "IDLE", tokPerSec: "0.0", tokens: 0, model: "local-model" };
 
   const strataCSS = `
@@ -190,21 +191,86 @@
     };
     const renderLibs = () => {
       const list = modal.querySelector("#st-lib-list");
-      list.innerHTML = libraries.length ? libraries.map(l => `
-        <div style="display:flex;justify-content:space-between;align-items:center;background:var(--s-bg);border:1px solid var(--s-border);padding:7px 10px;border-radius:5px;font-size:12px">
-          <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-            <input type="checkbox" data-id="${l.id}" ${activeLibIds.includes(l.id) ? "checked" : ""}>
-            <span>${l.name} <span style="color:var(--s-muted)">(${l.files.length} files)</span></span>
-          </label>
-          <button data-del="${l.id}" class="s-btn-inline" style="color:#f87171">DEL</button>
-        </div>`).join("") : "<span style='color:var(--s-muted);font-size:12px'>No libraries indexed.</span>";
-      list.querySelectorAll("input").forEach(cb => cb.onchange = () => {
+      list.innerHTML = libraries.length ? libraries.map(l => {
+        const isOpen = openLibIds.has(l.id);
+        return `
+        <div style="background:var(--s-bg);border:1px solid var(--s-border);padding:8px 10px;border-radius:5px;font-size:12px;display:flex;flex-direction:column;gap:8px">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+              <input type="checkbox" class="lib-active-cb" data-id="${l.id}" ${activeLibIds.includes(l.id) ? "checked" : ""}>
+              <span>${l.name} <span style="color:var(--s-muted)">(${l.files.length} files)</span></span>
+            </label>
+            <div style="display:flex;gap:6px">
+              <button data-edit="${l.id}" class="s-btn-inline">${isOpen ? "CLOSE" : "EDIT"}</button>
+              <button data-del="${l.id}" class="s-btn-inline" style="color:#f87171">DEL</button>
+            </div>
+          </div>
+          <div id="edit-box-${l.id}" style="display:${isOpen ? "flex" : "none"};flex-direction:column;gap:8px;border-top:1px solid var(--s-border);padding-top:8px">
+            <div style="display:flex;gap:6px">
+              <input data-rename="${l.id}" class="st-in" value="${l.name}" style="flex:1">
+              <input data-addf="${l.id}" type="file" multiple accept=".txt,.md,.json,.csv,.py,.js,.ts,.cs,.ps1,.html" style="font-size:11px;max-width:170px">
+              <button data-save="${l.id}" class="s-btn-inline" style="border-color:var(--s-mint);color:var(--s-mint)">SAVE</button>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <span style="color:var(--s-muted);font-size:11px">Click filename to preview · Check files to delete</span>
+              <button data-rm-sel="${l.id}" class="s-btn-inline" style="color:#f87171">DELETE SELECTED</button>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:4px">
+              ${l.files.map((f, idx) => `
+                <div style="display:flex;justify-content:space-between;align-items:center;background:#111419;padding:5px 8px;border-radius:4px">
+                  <div style="display:flex;align-items:center;gap:8px;overflow:hidden">
+                    <input type="checkbox" class="file-sel-cb-${l.id}" value="${idx}">
+                    <span data-prev="${l.id}:${idx}" style="color:var(--s-cyan);cursor:pointer;text-decoration:underline;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${f.name}</span>
+                  </div>
+                  <span style="color:var(--s-muted);font-size:11px">${f.text.length} chars</span>
+                </div>`).join("")}
+            </div>
+            <pre id="prev-box-${l.id}" style="display:none;max-height:160px;overflow:auto;padding:8px;font-size:11px;color:#cbd5e1;white-space:pre-wrap;margin:0"></pre>
+          </div>
+        </div>`;
+      }).join("") : "<span style='color:var(--s-muted);font-size:12px'>No libraries indexed.</span>";
+
+      list.querySelectorAll(".lib-active-cb").forEach(cb => cb.onchange = () => {
         activeLibIds = cb.checked ? [...new Set([...activeLibIds, cb.dataset.id])] : activeLibIds.filter(x => x !== cb.dataset.id);
         save("studio_active_libs", activeLibIds); updateHUD();
+      });
+      list.querySelectorAll("button[data-edit]").forEach(b => b.onclick = () => {
+        const id = b.dataset.edit;
+        if (openLibIds.has(id)) openLibIds.delete(id); else openLibIds.add(id);
+        renderLibs();
+      });
+      list.querySelectorAll("button[data-save]").forEach(b => b.onclick = async () => {
+        const lib = libraries.find(x => x.id === b.dataset.save);
+        if (!lib) return;
+        const newName = modal.querySelector(`input[data-rename="${lib.id}"]`).value.trim();
+        if (newName) lib.name = newName;
+        const addInp = modal.querySelector(`input[data-addf="${lib.id}"]`);
+        for (const f of addInp.files) lib.files.push({ name: f.name, text: await f.text() });
+        save("studio_libraries", libraries); renderLibs(); updateHUD();
+      });
+      list.querySelectorAll("button[data-rm-sel]").forEach(b => b.onclick = () => {
+        const lid = b.dataset.rmSel;
+        const lib = libraries.find(x => x.id === lid);
+        const checked = [...modal.querySelectorAll(`.file-sel-cb-${lid}:checked`)].map(c => Number(c.value));
+        if (!lib || !checked.length) return;
+        lib.files = lib.files.filter((_, i) => !checked.includes(i));
+        save("studio_libraries", libraries); renderLibs();
+      });
+      list.querySelectorAll("span[data-prev]").forEach(sp => sp.onclick = () => {
+        const [lid, idx] = sp.dataset.prev.split(":");
+        const lib = libraries.find(x => x.id === lid);
+        const box = modal.querySelector(`#prev-box-${lid}`);
+        if (!lib || !box) return;
+        const file = lib.files[Number(idx)];
+        if (box.style.display === "block" && box.dataset.cur === idx) { box.style.display = "none"; return; }
+        box.dataset.cur = idx;
+        box.textContent = `=== ${file.name} ===\n\n` + file.text;
+        box.style.display = "block";
       });
       list.querySelectorAll("button[data-del]").forEach(b => b.onclick = () => {
         libraries = libraries.filter(l => l.id !== b.dataset.del);
         activeLibIds = activeLibIds.filter(x => x !== b.dataset.del);
+        openLibIds.delete(b.dataset.del);
         save("studio_libraries", libraries); save("studio_active_libs", activeLibIds); renderLibs(); updateHUD();
       });
     };
@@ -237,6 +303,7 @@
       save("studio_libraries", libraries); save("studio_active_libs", activeLibIds);
       modal.querySelector("#st-lib-name").value = ""; inp.value = ""; renderLibs(); updateHUD();
     };
+
 
     modal.querySelector("#st-export").onclick = () => {
       const data = JSON.stringify({ personas, libraries }, null, 2);
@@ -283,5 +350,9 @@
       }
     }).catch(() => {});
   }
-  window.addEventListener("DOMContentLoaded", mountUI);
+  if (document.readyState === "loading") {
+    window.addEventListener("DOMContentLoaded", mountUI);
+  } else {
+    mountUI();
+  }
 })();

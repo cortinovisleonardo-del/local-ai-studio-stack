@@ -1,0 +1,421 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Local AI Studio</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --panel: rgba(20, 25, 36, 0.88);
+    --border: rgba(255, 255, 255, 0.09);
+    --accent: #6366f1;
+    --accent-glow: rgba(99, 102, 241, 0.35);
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --user-bg: linear-gradient(135deg, #4f46e5, #6366f1);
+    --ai-bg: rgba(30, 36, 51, 0.92);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background: radial-gradient(circle at top right, #161b2e, var(--bg) 60%);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    overflow: hidden;
+  }
+  #sidebar {
+    width: 250px;
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    padding: 16px;
+    gap: 12px;
+  }
+  .btn-new {
+    background: var(--user-bg);
+    color: #fff;
+    border: none;
+    padding: 10px 14px;
+    border-radius: 10px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 4px 15px var(--accent-glow);
+  }
+  #chat-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+  .chat-item {
+    padding: 9px 12px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 0.86rem;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .chat-item:hover, .chat-item.active { background: rgba(255, 255, 255, 0.07); color: var(--text); }
+  .del-chat { opacity: 0.5; font-size: 0.8rem; padding: 2px 6px; }
+  .del-chat:hover { opacity: 1; color: #f87171; }
+  #main { flex: 1; display: flex; flex-direction: column; }
+  header {
+    padding: 12px 20px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(11, 14, 20, 0.75);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .model-badge {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.84rem;
+    background: rgba(99, 102, 241, 0.14);
+    border: 1px solid rgba(99, 102, 241, 0.35);
+    padding: 5px 12px;
+    border-radius: 999px;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 8px #22c55e; }
+  .controls { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .presets { display: flex; gap: 6px; }
+  .preset-pill {
+    background: rgba(255,255,255,0.05);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    cursor: pointer;
+  }
+  .preset-pill.active, .preset-pill:hover { background: rgba(99, 102, 241, 0.22); border-color: var(--accent); color: #fff; }
+  .slider-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.78rem;
+    color: var(--muted);
+    background: rgba(255,255,255,0.04);
+    padding: 4px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+  }
+  .slider-group input[type="range"] { width: 70px; accent-color: var(--accent); }
+  #messages {
+    flex: 1;
+    overflow-y: auto;
+    padding: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    max-width: 920px;
+    width: 100%;
+    margin: 0 auto;
+  }
+  .msg {
+    padding: 14px 18px;
+    border-radius: 16px;
+    line-height: 1.6;
+    font-size: 0.94rem;
+    max-width: 85%;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+  }
+  .msg.user { align-self: flex-end; background: var(--user-bg); color: #fff; border-bottom-right-radius: 4px; }
+  .msg.assistant { align-self: flex-start; background: var(--ai-bg); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
+  .msg pre {
+    background: #0d1117;
+    padding: 12px;
+    border-radius: 10px;
+    overflow-x: auto;
+    margin: 10px 0;
+    border: 1px solid var(--border);
+    position: relative;
+    font-family: Consolas, 'Courier New', monospace;
+    font-size: 0.86rem;
+  }
+  .copy-btn {
+    position: absolute;
+    top: 8px; right: 8px;
+    background: rgba(255,255,255,0.12);
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-size: 0.72rem;
+    cursor: pointer;
+  }
+  .stats { margin-top: 8px; font-size: 0.74rem; color: var(--muted); }
+  #input-wrap { padding: 14px 24px 20px; max-width: 920px; width: 100%; margin: 0 auto; }
+  .input-box {
+    display: flex;
+    gap: 10px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 10px 14px;
+    box-shadow: 0 8px 30px rgba(0,0,0,0.35);
+  }
+  textarea {
+    flex: 1;
+    background: transparent;
+    border: none;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 0.95rem;
+    resize: none;
+    outline: none;
+    max-height: 180px;
+  }
+  .action-btn {
+    background: var(--user-bg);
+    color: #fff;
+    border: none;
+    border-radius: 10px;
+    padding: 0 18px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .action-btn.stop { background: linear-gradient(135deg, #dc2626, #ef4444); }
+</style>
+</head>
+<body>
+  <aside id="sidebar">
+    <button class="btn-new" onclick="newChat()">+ New Chat</button>
+    <div id="chat-list"></div>
+  </aside>
+  <main id="main">
+    <header>
+      <div class="model-badge"><span class="dot"></span><span id="model-name">Connecting...</span></div>
+      <div class="controls">
+        <div class="presets">
+          <button class="preset-pill active" data-prompt="You are a helpful, concise, and intelligent AI assistant.">Default</button>
+          <button class="preset-pill" data-prompt="You are a senior software architect. Write clean, production-ready code with brief explanations.">Coder Pro</button>
+          <button class="preset-pill" data-prompt="Answer directly, thoroughly, and without unnecessary disclaimers or filler.">Direct / Raw</button>
+        </div>
+        <div class="slider-group">
+          <span>Temp: <strong id="temp-val">0.7</strong></span>
+          <input type="range" id="temp-slider" min="0" max="1.5" step="0.1" value="0.7" oninput="document.getElementById('temp-val').textContent=this.value">
+        </div>
+        <div class="slider-group">
+          <span>Max: <strong id="max-val">2048</strong></span>
+          <input type="range" id="max-slider" min="256" max="8192" step="256" value="2048" oninput="document.getElementById('max-val').textContent=this.value">
+        </div>
+      </div>
+    </header>
+    <div id="messages"></div>
+    <div id="input-wrap">
+      <div class="input-box">
+        <textarea id="prompt" rows="1" placeholder="Message your local model... (Enter to send, Shift+Enter for new line)"></textarea>
+        <button id="send-btn" class="action-btn" onclick="handleAction()">Send</button>
+      </div>
+    </div>
+  </main>
+<script>
+  let chats = JSON.parse(localStorage.getItem('local_studio_chats') || '[]');
+  let activeId = (chats[0] && chats[0].id) ? chats[0].id : null;
+  let systemPrompt = document.querySelector('.preset-pill.active').dataset.prompt;
+  let abortCtrl = null;
+  let isGenerating = false;
+
+  document.querySelectorAll('.preset-pill').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('.preset-pill').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      systemPrompt = btn.dataset.prompt;
+    };
+  });
+
+  async function fetchModel() {
+    try {
+      const r = await fetch('/v1/models');
+      const d = await r.json();
+      const raw = (d.data && d.data[0] && d.data[0].id) ? d.data[0].id : 'Local Model';
+      document.getElementById('model-name').textContent = raw.split(/[\\/]/).pop();
+    } catch {
+      document.getElementById('model-name').textContent = 'Offline';
+    }
+  }
+
+  function saveChats() {
+    localStorage.setItem('local_studio_chats', JSON.stringify(chats));
+    renderSidebar();
+  }
+
+  function newChat() {
+    const id = Date.now().toString();
+    chats.unshift({ id, title: 'New Conversation', messages: [] });
+    activeId = id;
+    saveChats();
+    renderMessages();
+  }
+
+  function deleteChat(e, id) {
+    e.stopPropagation();
+    chats = chats.filter(c => c.id !== id);
+    if (activeId === id) activeId = (chats[0] && chats[0].id) ? chats[0].id : null;
+    saveChats();
+    renderMessages();
+  }
+
+  function renderSidebar() {
+    const list = document.getElementById('chat-list');
+    list.innerHTML = '';
+    chats.forEach(c => {
+      const el = document.createElement('div');
+      el.className = 'chat-item' + (c.id === activeId ? ' active' : '');
+      el.innerHTML = '<span>' + c.title.slice(0, 24) + '</span><span class="del-chat" onclick="deleteChat(event, \'' + c.id + '\')">✕</span>';
+      el.onclick = () => { activeId = c.id; renderSidebar(); renderMessages(); };
+      list.appendChild(el);
+    });
+  }
+
+  function renderContent(el, text) {
+    const parts = text.split(/```/);
+    el.innerHTML = '';
+    parts.forEach((part, idx) => {
+      if (idx % 2 === 1) {
+        const lines = part.split('\n');
+        const codeText = lines.length > 1 ? lines.slice(1).join('\n') : part;
+        const pre = document.createElement('pre');
+        const code = document.createElement('code');
+        code.textContent = codeText;
+        const btn = document.createElement('button');
+        btn.className = 'copy-btn';
+        btn.textContent = 'Copy';
+        btn.onclick = () => { navigator.clipboard.writeText(codeText); btn.textContent = 'Copied!'; setTimeout(() => btn.textContent = 'Copy', 1500); };
+        pre.appendChild(code);
+        pre.appendChild(btn);
+        el.appendChild(pre);
+      } else {
+        const span = document.createElement('span');
+        span.textContent = part;
+        el.appendChild(span);
+      }
+    });
+  }
+
+  function renderMessages() {
+    const box = document.getElementById('messages');
+    box.innerHTML = '';
+    const chat = chats.find(c => c.id === activeId);
+    if (!chat) return;
+    chat.messages.forEach(m => {
+      const div = document.createElement('div');
+      div.className = 'msg ' + m.role;
+      renderContent(div, m.content);
+      if (m.stats) {
+        const s = document.createElement('div');
+        s.className = 'stats';
+        s.textContent = m.stats;
+        div.appendChild(s);
+      }
+      box.appendChild(div);
+    });
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function handleAction() {
+    if (isGenerating && abortCtrl) {
+      abortCtrl.abort();
+      return;
+    }
+    sendMessage();
+  }
+
+  async function sendMessage() {
+    const input = document.getElementById('prompt');
+    const text = input.value.trim();
+    if (!text) return;
+
+    if (!activeId) newChat();
+    const chat = chats.find(c => c.id === activeId);
+    if (chat.messages.length === 0) chat.title = text;
+
+    chat.messages.push({ role: 'user', content: text });
+    input.value = '';
+    input.style.height = 'auto';
+    renderMessages();
+
+    const aiMsg = { role: 'assistant', content: '▌', stats: '' };
+    chat.messages.push(aiMsg);
+    renderMessages();
+
+    const btn = document.getElementById('send-btn');
+    isGenerating = true;
+    btn.textContent = 'Stop';
+    btn.classList.add('stop');
+
+    try {
+      abortCtrl = new AbortController();
+      const payload = {
+        messages: [{ role: 'system', content: systemPrompt }, ...chat.messages.slice(0, -1).map(m => ({ role: m.role, content: m.content }))],
+        stream: true,
+        temperature: parseFloat(document.getElementById('temp-slider').value),
+        max_tokens: parseInt(document.getElementById('max-slider').value)
+      };
+      const res = await fetch('/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: abortCtrl.signal
+      });
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let full = '';
+      let timings = null;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const lines = decoder.decode(value).split('\n');
+        for (const line of lines) {
+          if (!line.startsWith('data: ') || line === 'data: [DONE]') continue;
+          try {
+            const json = JSON.parse(line.slice(6));
+            const delta = (json.choices && json.choices[0] && json.choices[0].delta && json.choices[0].delta.content) ? json.choices[0].delta.content : '';
+            full += delta;
+            aiMsg.content = full;
+            if (json.timings) timings = json.timings;
+            renderMessages();
+          } catch {}
+        }
+      }
+      if (timings) {
+        aiMsg.stats = '⚡ ' + timings.predicted_per_second.toFixed(1) + ' tok/s gen · ' + timings.prompt_per_second.toFixed(1) + ' tok/s prompt';
+      }
+    } catch (err) {
+      if (err.name === 'AbortError') {
+        aiMsg.stats = '⏹ Stopped by user';
+      } else {
+        aiMsg.content = 'Error: ' + err.message;
+      }
+    } finally {
+      isGenerating = false;
+      btn.textContent = 'Send';
+      btn.classList.remove('stop');
+      saveChats();
+      renderMessages();
+    }
+  }
+
+  const ta = document.getElementById('prompt');
+  ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; });
+  ta.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleAction(); }
+  });
+
+  fetchModel();
+  if (!activeId) newChat();
+  renderSidebar();
+  renderMessages();
+</script>
+<script src="studio-extensions.js?v=1797591241"></script>
+</body>
+</html>
+
+

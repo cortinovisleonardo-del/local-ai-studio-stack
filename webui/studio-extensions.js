@@ -1,0 +1,262 @@
+(() => {
+  const DEFAULT_PERSONAS = [
+    { id: "default", name: "Default", temp: 0.7, max: 2048, prompt: "" },
+    { id: "coder", name: "Coder Pro", temp: 0.2, max: 4096, prompt: "You are a senior software architect. Write clean, production-ready code with zero fluff." },
+    { id: "analyst", name: "Document Analyst", temp: 0.3, max: 2048, prompt: "Answer strictly using the provided Knowledge Library context. Cite filenames when possible." }
+  ];
+  const load = (k, d) => JSON.parse(localStorage.getItem(k) || "null") || d;
+  const save = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+  let personas = load("studio_personas", DEFAULT_PERSONAS);
+  let libraries = load("studio_libraries", []);
+  let activePersonaId = localStorage.getItem("studio_active_persona") || "default";
+  let activeLibIds = load("studio_active_libs", []);
+  let telemetry = { status: "IDLE", tokPerSec: "0.0", tokens: 0, model: "local-model" };
+
+  const strataCSS = `
+    :root {
+      --s-bg: #0b0d10; --s-panel: #111419; --s-border: #222730;
+      --s-mint: #2ee59d; --s-cyan: #38bdf8; --s-text: #e2e8f0; --s-muted: #64748b;
+      --s-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body, html { background: var(--s-bg) !important; color: var(--s-text) !important; font-family: 'Inter', system-ui, sans-serif !important; }
+    aside, [class*="sidebar"] { background: var(--s-panel) !important; border-right: 1px solid var(--s-border) !important; }
+    header, [class*="header"], [class*="topbar"] { background: var(--s-panel) !important; border-bottom: 1px solid var(--s-border) !important; padding-top: 34px !important; }
+    button { border-radius: 5px !important; font-family: var(--s-mono) !important; font-size: 12px !important; border: 1px solid var(--s-border) !important; background: #161a22 !important; color: var(--s-text) !important; }
+    button:hover { border-color: var(--s-mint) !important; color: var(--s-mint) !important; }
+    textarea, input[type="text"] { background: var(--s-panel) !important; border: 1px solid var(--s-border) !important; border-radius: 6px !important; color: #f8fafc !important; font-family: var(--s-mono) !important; font-size: 13px !important; }
+    textarea:focus, input[type="text"]:focus { border-color: var(--s-mint) !important; outline: none !important; box-shadow: none !important; }
+    pre, code { background: #08090c !important; border: 1px solid var(--s-border) !important; border-radius: 6px !important; font-family: var(--s-mono) !important; }
+    #strata-hud { position: fixed; top: 0; left: 0; right: 0; height: 30px; z-index: 9998; background: #0d1015; border-bottom: 1px solid var(--s-border); display: flex; align-items: center; justify-content: space-between; padding: 0 14px; font-family: var(--s-mono); font-size: 11.5px; }
+    .s-pill { padding: 2px 7px; border-radius: 4px; background: rgba(46,229,157,0.12); color: var(--s-mint); border: 1px solid rgba(46,229,157,0.3); }
+    .s-btn-inline { background: #161a22; border: 1px solid var(--s-border); color: var(--s-text); padding: 2px 9px; border-radius: 4px; cursor: pointer; font-family: var(--s-mono); font-size: 11px; }
+    .s-btn-inline:hover { border-color: var(--s-mint); color: var(--s-mint); }
+    #st-modal { display: none; position: fixed; inset: 0; background: rgba(5,7,10,0.82); z-index: 10000; align-items: center; justify-content: center; }
+    .st-card { background: var(--s-panel); border: 1px solid var(--s-border); border-radius: 8px; width: 620px; max-width: 94vw; font-family: var(--s-mono); overflow: hidden; }
+    .st-head, .st-tabs { display: flex; align-items: center; border-bottom: 1px solid var(--s-border); padding: 10px 16px; gap: 10px; }
+    .st-tab { background: none !important; border: none !important; color: var(--s-muted) !important; cursor: pointer; padding: 4px 8px; }
+    .st-tab.active { color: var(--s-mint) !important; border-bottom: 2px solid var(--s-mint) !important; }
+    .st-body { padding: 16px; display: flex; flex-direction: column; gap: 10px; max-height: 75vh; overflow-y: auto; }
+    .st-in, .st-sel, .st-ta { background: var(--s-bg); border: 1px solid var(--s-border); color: var(--s-text); padding: 7px 9px; border-radius: 5px; font-family: var(--s-mono); font-size: 12px; }
+  `;
+  function retrieveContext(query, maxChars = 6000) {
+    const activeLibs = libraries.filter(l => activeLibIds.includes(l.id));
+    if (!activeLibs.length) return "";
+    const terms = query.toLowerCase().split(/\W+/).filter(w => w.length > 2);
+    const scored = [];
+    for (const lib of activeLibs) {
+      for (const f of lib.files) {
+        for (const c of f.text.split(/\n{2,}/)) {
+          const low = c.toLowerCase();
+          const score = terms.reduce((acc, t) => acc + (low.includes(t) ? 1 : 0), 0);
+          if (score > 0 || f.text.length < 1500) scored.push({ score, source: `${lib.name}/${f.name}`, text: c.trim() });
+        }
+      }
+    }
+    scored.sort((a, b) => b.score - a.score);
+    let out = "", used = 0;
+    for (const item of scored) {
+      const block = `[Source: ${item.source}]\n${item.text}\n\n`;
+      if (used + block.length > maxChars) break;
+      out += block; used += block.length;
+    }
+    return out;
+  }
+
+  const origFetch = window.fetch;
+  window.fetch = async (url, opts = {}) => {
+    if (typeof url === "string" && url.includes("/v1/chat/completions") && opts.body) {
+      const body = JSON.parse(opts.body);
+      const persona = personas.find(p => p.id === activePersonaId);
+      const lastUser = [...(body.messages || [])].reverse().find(m => m.role === "user");
+      const kbContext = retrieveContext(typeof lastUser?.content === "string" ? lastUser.content : "");
+      const sysParts = [persona?.prompt, kbContext ? "=== KNOWLEDGE LIBRARY ===\n" + kbContext : ""].filter(Boolean);
+
+      if (sysParts.length) {
+        const sysMsg = { role: "system", content: sysParts.join("\n\n") };
+        body.messages = body.messages?.[0]?.role === "system"
+          ? [{ role: "system", content: sysParts.join("\n\n") + "\n\n" + body.messages[0].content }, ...body.messages.slice(1)]
+          : [sysMsg, ...(body.messages || [])];
+      }
+      if (persona) { body.temperature = persona.temp; body.max_tokens = persona.max; }
+      opts.body = JSON.stringify(body);
+
+      telemetry.status = "GENERATING"; telemetry.tokens = 0;
+      const t0 = performance.now();
+      window.dispatchEvent(new Event("strata-tick"));
+      const res = await origFetch(url, opts);
+
+      if (res.body && body.stream) {
+        const reader = res.body.getReader();
+        const stream = new ReadableStream({
+          async start(ctrl) {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) { telemetry.status = "IDLE"; window.dispatchEvent(new Event("strata-tick")); ctrl.close(); break; }
+              const txt = new TextDecoder().decode(value);
+              const chunks = (txt.match(/"content":/g) || []).length;
+              if (chunks) {
+                telemetry.tokens += chunks;
+                telemetry.tokPerSec = (telemetry.tokens / Math.max(0.1, (performance.now() - t0) / 1000)).toFixed(1);
+                window.dispatchEvent(new Event("strata-tick"));
+              }
+              ctrl.enqueue(value);
+            }
+          }
+        });
+        return new Response(stream, { headers: res.headers, status: res.status });
+      }
+      telemetry.status = "IDLE"; window.dispatchEvent(new Event("strata-tick"));
+      return res;
+    }
+    return origFetch(url, opts);
+  };
+  function mountUI() {
+    // Sostituisce eventuali hash sha256-... con il nome modello da /v1/models o metadata
+    const cleanShaNodes = (realName) => {
+      document.querySelectorAll("span, div, p, code").forEach(el => {
+        if (el.children.length === 0 && /^sha256-[a-f0-9]{16,}/i.test(el.textContent.trim())) {
+          el.textContent = realName;
+        }
+      });
+    };
+    fetch("/v1/models").then(r => r.json()).then(d => {
+      const m = d?.data?.[0];
+      const rawId = m?.id || "";
+      const label = rawId.startsWith("sha256-") ? (m?.meta?.general?.name || rawId.slice(0, 14) + "…") : rawId.split(/[\\/]/).pop();
+      if (label) {
+        telemetry.model = label;
+        setInterval(() => cleanShaNodes(label), 800);
+        updateHUD();
+      }
+    }).catch(() => {});
+
+    const style = document.createElement("style");
+    style.textContent = strataCSS;
+    document.head.appendChild(style);
+
+    const hud = document.createElement("div");
+    hud.id = "strata-hud";
+    const modal = document.createElement("div");
+    modal.id = "st-modal";
+    modal.innerHTML = `
+      <div class="st-card">
+        <div class="st-head" style="justify-content:space-between">
+          <span style="color:var(--s-mint)">STRATA // PERSONAS & LIBRARIES</span>
+          <button id="st-close" class="s-btn-inline">[ESC]</button>
+        </div>
+        <div class="st-tabs">
+          <button class="st-tab active" data-tab="personas">1 Personas</button>
+          <button class="st-tab" data-tab="libs">2 Libraries</button>
+        </div>
+        <div id="st-pane-personas" class="st-body">
+          <div style="display:flex;gap:6px">
+            <select id="st-persona-sel" class="st-sel" style="flex:1"></select>
+            <button id="st-persona-new" class="s-btn-inline">+ NEW</button>
+            <button id="st-persona-del" class="s-btn-inline" style="color:#f87171">DEL</button>
+          </div>
+          <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:6px">
+            <input id="st-p-name" class="st-in" placeholder="Name">
+            <input id="st-p-temp" class="st-in" type="number" step="0.1" min="0" max="2" placeholder="Temp">
+            <input id="st-p-max" class="st-in" type="number" step="256" placeholder="Max">
+          </div>
+          <textarea id="st-p-prompt" class="st-ta" rows="5" placeholder="System instructions..."></textarea>
+          <button id="st-p-save" class="s-btn-inline" style="align-self:flex-end;border-color:var(--s-mint);color:var(--s-mint)">SAVE PRESET</button>
+        </div>
+        <div id="st-pane-libs" class="st-body" style="display:none">
+          <div style="display:flex;gap:6px">
+            <input id="st-lib-name" class="st-in" placeholder="Library name..." style="flex:1">
+            <input id="st-lib-files" type="file" multiple accept=".txt,.md,.json,.csv,.py,.js,.ts,.cs,.ps1,.html" style="font-size:11px;max-width:180px">
+            <button id="st-lib-add" class="s-btn-inline" style="border-color:var(--s-mint);color:var(--s-mint)">ADD</button>
+          </div>
+          <div id="st-lib-list" style="display:flex;flex-direction:column;gap:6px"></div>
+        </div>
+      </div>`;
+    document.body.append(hud, modal);
+
+    const updateHUD = () => {
+      const cur = personas.find(p => p.id === activePersonaId) || personas[0];
+      const stColor = telemetry.status === "GENERATING" ? "var(--s-mint)" : "var(--s-muted)";
+      hud.innerHTML = `
+        <div style="display:flex;align-items:center;gap:12px">
+          <span style="color:var(--s-mint);font-weight:700">≡ STRATA</span>
+          <span style="color:var(--s-muted)">127.0.0.1:8080</span>
+          <span style="color:${stColor}">● [${telemetry.status}]</span>
+          <span style="color:var(--s-cyan)">${telemetry.tokPerSec} tok/s</span>
+          <span style="color:var(--s-muted)">${telemetry.tokens} tok</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="s-pill">${cur.name} (T:${cur.temp})</span>
+          <span style="color:var(--s-muted)">LIBS: ${activeLibIds.length}</span>
+          <button id="st-open" class="s-btn-inline">[CONFIGURE]</button>
+        </div>`;
+      hud.querySelector("#st-open").onclick = () => { renderPersonas(); renderLibs(); modal.style.display = "flex"; };
+    };
+
+    const sel = modal.querySelector("#st-persona-sel"), pName = modal.querySelector("#st-p-name");
+    const pTemp = modal.querySelector("#st-p-temp"), pMax = modal.querySelector("#st-p-max"), pPrompt = modal.querySelector("#st-p-prompt");
+    const renderPersonas = () => {
+      sel.innerHTML = personas.map(p => `<option value="${p.id}" ${p.id === activePersonaId ? "selected" : ""}>${p.name} (T:${p.temp})</option>`).join("");
+      const cur = personas.find(p => p.id === activePersonaId) || personas[0];
+      activePersonaId = cur.id; localStorage.setItem("studio_active_persona", activePersonaId);
+      pName.value = cur.name; pTemp.value = cur.temp; pMax.value = cur.max; pPrompt.value = cur.prompt;
+      updateHUD();
+    };
+    const renderLibs = () => {
+      const list = modal.querySelector("#st-lib-list");
+      list.innerHTML = libraries.length ? libraries.map(l => `
+        <div style="display:flex;justify-content:space-between;align-items:center;background:var(--s-bg);border:1px solid var(--s-border);padding:7px 10px;border-radius:5px;font-size:12px">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+            <input type="checkbox" data-id="${l.id}" ${activeLibIds.includes(l.id) ? "checked" : ""}>
+            <span>${l.name} <span style="color:var(--s-muted)">(${l.files.length} files)</span></span>
+          </label>
+          <button data-del="${l.id}" class="s-btn-inline" style="color:#f87171">DEL</button>
+        </div>`).join("") : "<span style='color:var(--s-muted);font-size:12px'>No libraries indexed.</span>";
+      list.querySelectorAll("input").forEach(cb => cb.onchange = () => {
+        activeLibIds = cb.checked ? [...new Set([...activeLibIds, cb.dataset.id])] : activeLibIds.filter(x => x !== cb.dataset.id);
+        save("studio_active_libs", activeLibIds); updateHUD();
+      });
+      list.querySelectorAll("button[data-del]").forEach(b => b.onclick = () => {
+        libraries = libraries.filter(l => l.id !== b.dataset.del);
+        activeLibIds = activeLibIds.filter(x => x !== b.dataset.del);
+        save("studio_libraries", libraries); save("studio_active_libs", activeLibIds); renderLibs(); updateHUD();
+      });
+    };
+
+    modal.querySelectorAll(".st-tab").forEach(t => t.onclick = () => {
+      modal.querySelectorAll(".st-tab").forEach(x => x.classList.remove("active")); t.classList.add("active");
+      modal.querySelector("#st-pane-personas").style.display = t.dataset.tab === "personas" ? "flex" : "none";
+      modal.querySelector("#st-pane-libs").style.display = t.dataset.tab === "libs" ? "flex" : "none";
+    });
+    sel.onchange = () => { activePersonaId = sel.value; renderPersonas(); };
+    modal.querySelector("#st-persona-new").onclick = () => {
+      const id = "p_" + Date.now(); personas.push({ id, name: "Custom", temp: 0.7, max: 2048, prompt: "" });
+      activePersonaId = id; save("studio_personas", personas); renderPersonas();
+    };
+    modal.querySelector("#st-persona-del").onclick = () => {
+      if (personas.length <= 1) return;
+      personas = personas.filter(p => p.id !== activePersonaId); activePersonaId = personas[0].id;
+      save("studio_personas", personas); renderPersonas();
+    };
+    modal.querySelector("#st-p-save").onclick = () => {
+      const cur = personas.find(p => p.id === activePersonaId);
+      if (cur) { cur.name = pName.value.trim() || "Unnamed"; cur.temp = parseFloat(pTemp.value) || 0.7; cur.max = parseInt(pMax.value) || 2048; cur.prompt = pPrompt.value; }
+      save("studio_personas", personas); renderPersonas();
+    };
+    modal.querySelector("#st-lib-add").onclick = async () => {
+      const name = modal.querySelector("#st-lib-name").value.trim(), inp = modal.querySelector("#st-lib-files");
+      if (!name || !inp.files.length) return;
+      const files = []; for (const f of inp.files) files.push({ name: f.name, text: await f.text() });
+      const id = "lib_" + Date.now(); libraries.push({ id, name, files }); activeLibIds.push(id);
+      save("studio_libraries", libraries); save("studio_active_libs", activeLibIds);
+      modal.querySelector("#st-lib-name").value = ""; inp.value = ""; renderLibs(); updateHUD();
+    };
+    const close = () => { modal.style.display = "none"; };
+    modal.querySelector("#st-close").onclick = close;
+    modal.onclick = e => { if (e.target === modal) close(); };
+    window.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
+    window.addEventListener("strata-tick", updateHUD);
+    updateHUD();
+  }
+  window.addEventListener("DOMContentLoaded", mountUI);
+})();

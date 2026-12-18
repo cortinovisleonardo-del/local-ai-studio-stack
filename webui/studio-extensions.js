@@ -4,14 +4,68 @@
     { id: "coder", name: "Coder Pro", temp: 0.2, max: 4096, prompt: "You are a senior software architect. Write clean, production-ready code with zero fluff." },
     { id: "analyst", name: "Document Analyst", temp: 0.3, max: 2048, prompt: "Answer strictly using the provided Knowledge Library context. Cite filenames when possible." }
   ];
+
   const load = (k, d) => JSON.parse(localStorage.getItem(k) || "null") || d;
   const save = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+
   let personas = load("studio_personas", DEFAULT_PERSONAS);
-  let libraries = load("studio_libraries", []);
+  let libraries = [];
   let activePersonaId = localStorage.getItem("studio_active_persona") || "default";
   let activeLibIds = load("studio_active_libs", []);
   let openLibIds = new Set();
   let telemetry = { status: "IDLE", tokPerSec: "0.0", tokens: 0, model: "local-model" };
+
+  // IndexedDB wrapper for large screenshot & document libraries
+  const dbReady = new Promise((resolve) => {
+    const req = indexedDB.open("StrataStudioDB", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("kv");
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => resolve(null);
+  });
+
+  async function loadLibsDB() {
+    const db = await dbReady;
+    if (!db) { libraries = load("studio_libraries", []); return; }
+    return new Promise((res) => {
+      const tx = db.transaction("kv", "readonly").objectStore("kv").get("libraries");
+      tx.onsuccess = () => {
+        libraries = tx.result || load("studio_libraries", []);
+        res();
+      };
+      tx.onerror = () => { libraries = []; res(); };
+    });
+  }
+
+  async function saveLibsDB() {
+    const db = await dbReady;
+    if (!db) { save("studio_libraries", libraries); return; }
+    const tx = db.transaction("kv", "readwrite");
+    tx.objectStore("kv").put(libraries, "libraries");
+  }
+
+  async function readLibraryFile(file) {
+    if (file.type.startsWith("image/")) {
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          const scale = Math.min(1, 1024 / Math.max(img.width, img.height));
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.round(img.width * scale);
+          canvas.height = Math.round(img.height * scale);
+          canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+          URL.revokeObjectURL(img.src);
+          resolve({
+            name: file.name,
+            isImage: true,
+            dataUrl: canvas.toDataURL("image/jpeg", 0.85),
+            text: `[Screenshot Reference: ${file.name}]`
+          });
+        };
+        img.src = URL.createObjectURL(file);
+      });
+    }
+    return { name: file.name, isImage: false, text: await file.text() };
+  }
 
   const strataCSS = `
     :root {
@@ -33,14 +87,13 @@
     .s-btn-inline { background: #161a22; border: 1px solid var(--s-border); color: var(--s-text); padding: 2px 9px; border-radius: 4px; cursor: pointer; font-family: var(--s-mono); font-size: 11px; }
     .s-btn-inline:hover { border-color: var(--s-mint); color: var(--s-mint); }
     #st-modal { display: none; position: fixed; inset: 0; background: rgba(5,7,10,0.82); z-index: 10000; align-items: center; justify-content: center; }
-    .st-card { background: var(--s-panel); border: 1px solid var(--s-border); border-radius: 8px; width: 620px; max-width: 94vw; font-family: var(--s-mono); overflow: hidden; }
+    .st-card { background: var(--s-panel); border: 1px solid var(--s-border); border-radius: 8px; width: 640px; max-width: 94vw; font-family: var(--s-mono); overflow: hidden; }
     .st-head, .st-tabs { display: flex; align-items: center; border-bottom: 1px solid var(--s-border); padding: 10px 16px; gap: 10px; }
     .st-tab { background: none !important; border: none !important; color: var(--s-muted) !important; cursor: pointer; padding: 4px 8px; }
     .st-tab.active { color: var(--s-mint) !important; border-bottom: 2px solid var(--s-mint) !important; }
     .st-body { padding: 16px; display: flex; flex-direction: column; gap: 10px; max-height: 75vh; overflow-y: auto; }
     .st-in, .st-sel, .st-ta { background: var(--s-bg); border: 1px solid var(--s-border); color: var(--s-text); padding: 7px 9px; border-radius: 5px; font-family: var(--s-mono); font-size: 12px; }
   `;
-
   function retrieveContext(query, maxChars = 6000) {
     const activeLibs = libraries.filter(l => activeLibIds.includes(l.id));
     if (!activeLibs.length) return "";
@@ -48,6 +101,7 @@
     const scored = [];
     for (const lib of activeLibs) {
       for (const f of lib.files) {
+        if (f.isImage) continue;
         for (const c of f.text.split(/\n{2,}/)) {
           const low = c.toLowerCase();
           const score = terms.reduce((acc, t) => acc + (low.includes(t) ? 1 : 0), 0);
@@ -71,7 +125,8 @@
       const body = JSON.parse(opts.body);
       const persona = personas.find(p => p.id === activePersonaId);
       const lastUser = [...(body.messages || [])].reverse().find(m => m.role === "user");
-      const kbContext = retrieveContext(typeof lastUser?.content === "string" ? lastUser.content : "");
+      const queryStr = typeof lastUser?.content === "string" ? lastUser.content : "";
+      const kbContext = retrieveContext(queryStr);
       const sysParts = [persona?.prompt, kbContext ? "=== KNOWLEDGE LIBRARY ===\n" + kbContext : ""].filter(Boolean);
 
       if (sysParts.length) {
@@ -81,8 +136,24 @@
           : [sysMsg, ...(body.messages || [])];
       }
       if (persona) { body.temperature = persona.temp; body.max_tokens = persona.max; }
-      opts.body = JSON.stringify(body);
 
+      const activeImgs = libraries
+        .filter(l => activeLibIds.includes(l.id))
+        .flatMap(l => l.files.filter(f => f.isImage && f.dataUrl));
+
+      if (activeImgs.length && body.messages?.length) {
+        const lastIdx = body.messages.map(m => m.role).lastIndexOf("user");
+        if (lastIdx !== -1) {
+          const prev = body.messages[lastIdx].content;
+          const textPart = typeof prev === "string" ? [{ type: "text", text: prev }] : prev;
+          body.messages[lastIdx].content = [
+            ...textPart,
+            ...activeImgs.map(im => ({ type: "image_url", image_url: { url: im.dataUrl } }))
+          ];
+        }
+      }
+
+      opts.body = JSON.stringify(body);
       telemetry.status = "GENERATING"; telemetry.tokens = 0;
       const t0 = performance.now();
       window.dispatchEvent(new Event("strata-tick"));
@@ -113,7 +184,8 @@
     }
     return origFetch(url, opts);
   };
-  function mountUI() {
+  async function mountUI() {
+    await loadLibsDB();
     const style = document.createElement("style");
     style.textContent = strataCSS;
     document.head.appendChild(style);
@@ -154,15 +226,16 @@
         <div id="st-pane-libs" class="st-body" style="display:none">
           <div style="display:flex;gap:6px">
             <input id="st-lib-name" class="st-in" placeholder="Library name..." style="flex:1">
-            <input id="st-lib-files" type="file" multiple accept=".txt,.md,.json,.csv,.py,.js,.ts,.cs,.ps1,.html" style="font-size:11px;max-width:180px">
+            <input id="st-lib-files" type="file" multiple accept=".txt,.md,.json,.csv,.py,.js,.ts,.cs,.ps1,.html,.png,.jpg,.jpeg,.webp" style="font-size:11px;max-width:180px">
             <button id="st-lib-add" class="s-btn-inline" style="border-color:var(--s-mint);color:var(--s-mint)">ADD</button>
           </div>
           <div id="st-lib-list" style="display:flex;flex-direction:column;gap:6px"></div>
         </div>
       </div>`;
     document.body.append(hud, modal);
+
     const updateHUD = () => {
-      const cur = personas.find(p => p.id === activePersonaId) || personas[0];
+      const cur = personas.find(p => p.id === activePersonaId) || personas[0] || DEFAULT_PERSONAS[0];
       const stColor = telemetry.status === "GENERATING" ? "var(--s-mint)" : "var(--s-muted)";
       hud.innerHTML = `
         <div style="display:flex;align-items:center;gap:12px">
@@ -184,11 +257,12 @@
     const pTemp = modal.querySelector("#st-p-temp"), pMax = modal.querySelector("#st-p-max"), pPrompt = modal.querySelector("#st-p-prompt");
     const renderPersonas = () => {
       sel.innerHTML = personas.map(p => `<option value="${p.id}" ${p.id === activePersonaId ? "selected" : ""}>${p.name} (T:${p.temp})</option>`).join("");
-      const cur = personas.find(p => p.id === activePersonaId) || personas[0];
+      const cur = personas.find(p => p.id === activePersonaId) || personas[0] || DEFAULT_PERSONAS[0];
       activePersonaId = cur.id; localStorage.setItem("studio_active_persona", activePersonaId);
       pName.value = cur.name; pTemp.value = cur.temp; pMax.value = cur.max; pPrompt.value = cur.prompt;
       updateHUD();
     };
+
     const renderLibs = () => {
       const list = modal.querySelector("#st-lib-list");
       list.innerHTML = libraries.length ? libraries.map(l => {
@@ -208,7 +282,7 @@
           <div id="edit-box-${l.id}" style="display:${isOpen ? "flex" : "none"};flex-direction:column;gap:8px;border-top:1px solid var(--s-border);padding-top:8px">
             <div style="display:flex;gap:6px">
               <input data-rename="${l.id}" class="st-in" value="${l.name}" style="flex:1">
-              <input data-addf="${l.id}" type="file" multiple accept=".txt,.md,.json,.csv,.py,.js,.ts,.cs,.ps1,.html" style="font-size:11px;max-width:170px">
+              <input data-addf="${l.id}" type="file" multiple accept=".txt,.md,.json,.csv,.py,.js,.ts,.cs,.ps1,.html,.png,.jpg,.jpeg,.webp" style="font-size:11px;max-width:170px">
               <button data-save="${l.id}" class="s-btn-inline" style="border-color:var(--s-mint);color:var(--s-mint)">SAVE</button>
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center">
@@ -222,14 +296,13 @@
                     <input type="checkbox" class="file-sel-cb-${l.id}" value="${idx}">
                     <span data-prev="${l.id}:${idx}" style="color:var(--s-cyan);cursor:pointer;text-decoration:underline;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${f.name}</span>
                   </div>
-                  <span style="color:var(--s-muted);font-size:11px">${f.text.length} chars</span>
+                  <span style="color:var(--s-muted);font-size:11px">${f.isImage ? "IMG" : f.text.length + " chars"}</span>
                 </div>`).join("")}
             </div>
-            <pre id="prev-box-${l.id}" style="display:none;max-height:160px;overflow:auto;padding:8px;font-size:11px;color:#cbd5e1;white-space:pre-wrap;margin:0"></pre>
+            <div id="prev-box-${l.id}" style="display:none;max-height:220px;overflow:auto;padding:8px;background:#08090c;border:1px solid var(--s-border);border-radius:5px;font-size:11px;color:#cbd5e1;white-space:pre-wrap"></div>
           </div>
         </div>`;
       }).join("") : "<span style='color:var(--s-muted);font-size:12px'>No libraries indexed.</span>";
-
       list.querySelectorAll(".lib-active-cb").forEach(cb => cb.onchange = () => {
         activeLibIds = cb.checked ? [...new Set([...activeLibIds, cb.dataset.id])] : activeLibIds.filter(x => x !== cb.dataset.id);
         save("studio_active_libs", activeLibIds); updateHUD();
@@ -245,16 +318,16 @@
         const newName = modal.querySelector(`input[data-rename="${lib.id}"]`).value.trim();
         if (newName) lib.name = newName;
         const addInp = modal.querySelector(`input[data-addf="${lib.id}"]`);
-        for (const f of addInp.files) lib.files.push({ name: f.name, text: await f.text() });
-        save("studio_libraries", libraries); renderLibs(); updateHUD();
+        for (const f of addInp.files) lib.files.push(await readLibraryFile(f));
+        await saveLibsDB(); renderLibs(); updateHUD();
       });
-      list.querySelectorAll("button[data-rm-sel]").forEach(b => b.onclick = () => {
+      list.querySelectorAll("button[data-rm-sel]").forEach(b => b.onclick = async () => {
         const lid = b.dataset.rmSel;
         const lib = libraries.find(x => x.id === lid);
         const checked = [...modal.querySelectorAll(`.file-sel-cb-${lid}:checked`)].map(c => Number(c.value));
         if (!lib || !checked.length) return;
         lib.files = lib.files.filter((_, i) => !checked.includes(i));
-        save("studio_libraries", libraries); renderLibs();
+        await saveLibsDB(); renderLibs();
       });
       list.querySelectorAll("span[data-prev]").forEach(sp => sp.onclick = () => {
         const [lid, idx] = sp.dataset.prev.split(":");
@@ -264,14 +337,18 @@
         const file = lib.files[Number(idx)];
         if (box.style.display === "block" && box.dataset.cur === idx) { box.style.display = "none"; return; }
         box.dataset.cur = idx;
-        box.textContent = `=== ${file.name} ===\n\n` + file.text;
+        if (file.isImage) {
+          box.innerHTML = `<div style="margin-bottom:6px;color:var(--s-mint)">${file.name}</div><img src="${file.dataUrl}" style="max-width:100%;max-height:180px;border-radius:4px;border:1px solid var(--s-border)">`;
+        } else {
+          box.textContent = `=== ${file.name} ===\n\n` + file.text;
+        }
         box.style.display = "block";
       });
-      list.querySelectorAll("button[data-del]").forEach(b => b.onclick = () => {
+      list.querySelectorAll("button[data-del]").forEach(b => b.onclick = async () => {
         libraries = libraries.filter(l => l.id !== b.dataset.del);
         activeLibIds = activeLibIds.filter(x => x !== b.dataset.del);
         openLibIds.delete(b.dataset.del);
-        save("studio_libraries", libraries); save("studio_active_libs", activeLibIds); renderLibs(); updateHUD();
+        await saveLibsDB(); save("studio_active_libs", activeLibIds); renderLibs(); updateHUD();
       });
     };
 
@@ -298,12 +375,11 @@
     modal.querySelector("#st-lib-add").onclick = async () => {
       const name = modal.querySelector("#st-lib-name").value.trim(), inp = modal.querySelector("#st-lib-files");
       if (!name || !inp.files.length) return;
-      const files = []; for (const f of inp.files) files.push({ name: f.name, text: await f.text() });
-      const id = "lib_" + Date.now(); libraries.push({ id, name, files }); activeLibIds.push(id);
-      save("studio_libraries", libraries); save("studio_active_libs", activeLibIds);
+      const files = []; for (const f of inp.files) files.push(await readLibraryFile(f));
+      const id = "lib_" + Date.now(); libraries.push({ id, name, files }); activeLibIds.push(id); openLibIds.add(id);
+      await saveLibsDB(); save("studio_active_libs", activeLibIds);
       modal.querySelector("#st-lib-name").value = ""; inp.value = ""; renderLibs(); updateHUD();
     };
-
 
     modal.querySelector("#st-export").onclick = () => {
       const data = JSON.stringify({ personas, libraries }, null, 2);
@@ -319,7 +395,7 @@
       try {
         const parsed = JSON.parse(await impInp.files[0].text());
         if (Array.isArray(parsed.personas)) { personas = parsed.personas; save("studio_personas", personas); }
-        if (Array.isArray(parsed.libraries)) { libraries = parsed.libraries; save("studio_libraries", libraries); }
+        if (Array.isArray(parsed.libraries)) { libraries = parsed.libraries; await saveLibsDB(); }
         renderPersonas(); renderLibs(); updateHUD();
       } catch (e) { alert("Invalid JSON preset file."); }
       impInp.value = "";
@@ -350,6 +426,7 @@
       }
     }).catch(() => {});
   }
+
   if (document.readyState === "loading") {
     window.addEventListener("DOMContentLoaded", mountUI);
   } else {

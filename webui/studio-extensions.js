@@ -39,6 +39,7 @@
     .st-body { padding: 16px; display: flex; flex-direction: column; gap: 10px; max-height: 75vh; overflow-y: auto; }
     .st-in, .st-sel, .st-ta { background: var(--s-bg); border: 1px solid var(--s-border); color: var(--s-text); padding: 7px 9px; border-radius: 5px; font-family: var(--s-mono); font-size: 12px; }
   `;
+
   function retrieveContext(query, maxChars = 6000) {
     const activeLibs = libraries.filter(l => activeLibIds.includes(l.id));
     if (!activeLibs.length) return "";
@@ -112,25 +113,6 @@
     return origFetch(url, opts);
   };
   function mountUI() {
-    // Sostituisce eventuali hash sha256-... con il nome modello da /v1/models o metadata
-    const cleanShaNodes = (realName) => {
-      document.querySelectorAll("span, div, p, code").forEach(el => {
-        if (el.children.length === 0 && /^sha256-[a-f0-9]{16,}/i.test(el.textContent.trim())) {
-          el.textContent = realName;
-        }
-      });
-    };
-    fetch("/v1/models").then(r => r.json()).then(d => {
-      const m = d?.data?.[0];
-      const rawId = m?.id || "";
-      const label = rawId.startsWith("sha256-") ? (m?.meta?.general?.name || rawId.slice(0, 14) + "…") : rawId.split(/[\\/]/).pop();
-      if (label) {
-        telemetry.model = label;
-        setInterval(() => cleanShaNodes(label), 800);
-        updateHUD();
-      }
-    }).catch(() => {});
-
     const style = document.createElement("style");
     style.textContent = strataCSS;
     document.head.appendChild(style);
@@ -178,7 +160,6 @@
         </div>
       </div>`;
     document.body.append(hud, modal);
-
     const updateHUD = () => {
       const cur = personas.find(p => p.id === activePersonaId) || personas[0];
       const stColor = telemetry.status === "GENERATING" ? "var(--s-mint)" : "var(--s-muted)";
@@ -283,6 +264,24 @@
     window.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
     window.addEventListener("strata-tick", updateHUD);
     updateHUD();
+
+    const cleanShaNodes = (realName) => {
+      document.querySelectorAll("span, div, p, code").forEach(el => {
+        if (el.children.length === 0 && /^sha256-[a-f0-9]{16,}/i.test(el.textContent.trim())) {
+          el.textContent = realName;
+        }
+      });
+    };
+    fetch("/v1/models").then(r => r.json()).then(d => {
+      const m = d?.data?.[0];
+      const rawId = m?.id || "";
+      const label = rawId.startsWith("sha256-") ? (m?.meta?.general?.name || rawId.slice(0, 14) + "…") : rawId.split(/[\\/]/).pop();
+      if (label) {
+        telemetry.model = label;
+        setInterval(() => cleanShaNodes(label), 800);
+        updateHUD();
+      }
+    }).catch(() => {});
   }
   window.addEventListener("DOMContentLoaded", mountUI);
 })();

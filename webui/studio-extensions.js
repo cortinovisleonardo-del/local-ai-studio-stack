@@ -143,7 +143,12 @@
       <div class="st-card">
         <div class="st-head" style="justify-content:space-between">
           <span style="color:var(--s-mint)">STRATA // PERSONAS & LIBRARIES</span>
-          <button id="st-close" class="s-btn-inline">[ESC]</button>
+          <div style="display:flex;gap:6px">
+            <button id="st-export" class="s-btn-inline">EXPORT JSON</button>
+            <button id="st-import" class="s-btn-inline">IMPORT JSON</button>
+            <input id="st-import-file" type="file" accept=".json" style="display:none">
+            <button id="st-close" class="s-btn-inline">[ESC]</button>
+          </div>
         </div>
         <div class="st-tabs">
           <button class="st-tab active" data-tab="personas">1 Personas</button>
@@ -251,6 +256,27 @@
       save("studio_libraries", libraries); save("studio_active_libs", activeLibIds);
       modal.querySelector("#st-lib-name").value = ""; inp.value = ""; renderLibs(); updateHUD();
     };
+
+    modal.querySelector("#st-export").onclick = () => {
+      const data = JSON.stringify({ personas, libraries }, null, 2);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([data], { type: "application/json" }));
+      a.download = "strata-presets-and-libraries.json";
+      a.click();
+    };
+    const impInp = modal.querySelector("#st-import-file");
+    modal.querySelector("#st-import").onclick = () => impInp.click();
+    impInp.onchange = async () => {
+      if (!impInp.files.length) return;
+      try {
+        const parsed = JSON.parse(await impInp.files[0].text());
+        if (Array.isArray(parsed.personas)) { personas = parsed.personas; save("studio_personas", personas); }
+        if (Array.isArray(parsed.libraries)) { libraries = parsed.libraries; save("studio_libraries", libraries); }
+        renderPersonas(); renderLibs(); updateHUD();
+      } catch (e) { alert("Invalid JSON preset file."); }
+      impInp.value = "";
+    };
+
     const close = () => { modal.style.display = "none"; };
     modal.querySelector("#st-close").onclick = close;
     modal.onclick = e => { if (e.target === modal) close(); };

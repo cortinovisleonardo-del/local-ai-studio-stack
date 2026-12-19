@@ -29,32 +29,19 @@ local-ai-studio-stack/
 
 ---
 
-## 🚀 Quick Start & Installation
+## 🚀 One-Command Install (Windows PowerShell)
 
-### 1. Prerequisites
-- **Windows 10/11** with PowerShell 5.1+ or PowerShell 7+
-- [`llama-server.exe`](https://github.com) placed in `C:\Tools\llama-cpp\`
-- *(Optional)* [Ollama](https://ollama.com) for automatic blob discovery
-- *(Optional)* [`uv`](https://astral.sh) + `mistralai` SDK if running Mistral Cloud Agents
-
-### 2. Install Files
-Clone this repository (or copy its contents) into `C:\Tools\llama-cpp\`:
+Open **PowerShell** and run:
 
 ```powershell
-git clone https://github.com C:\Tools\llama-cpp\repo-temp
-Copy-Item "C:\Tools\llama-cpp\repo-temp\*" "C:\Tools\llama-cpp\" -Recurse -Force
-Remove-Item "C:\Tools\llama-cpp\repo-temp" -Recurse -Force
+\$s=[char]47; irm ("https:"+s+s+"https://githubusercontent.com"+s+"cortinovisleonardo-del"+s+"local-ai-studio-stack"+s+"main"+s+"install.ps1") | iex
 ```
 
-### 3. Add the `code-llm` Terminal Alias
-Open your PowerShell profile (`notepad $PROFILE`) and add:
-
-```powershell
-Set-Alias code-llm C:\Tools\llama-cpp\start-llama.ps1
-```
-Restart your terminal to activate the command.
-
----
+This automatically:
+1. Creates `C:\Tools\llama-cpp\`, `webui\`, `presets\`, and `models\`.
+2. Clones the latest Strata WebUI, `start-llama.ps1`, and preset packs.
+3. Downloads the latest Windows CPU `llama-server.exe` binary if not already present.
+4. Adds `C:\Tools\llama-cpp` to your `PATH` and registers the `code-llm` PowerShell alias.
 
 ## 💻 Terminal Usage (`code-llm`)
 

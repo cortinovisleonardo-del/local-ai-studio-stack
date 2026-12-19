@@ -87,9 +87,10 @@ if (Get-Command ollama -ErrorAction SilentlyContinue) {
     }
 
     try {
-        $tags = Invoke-RestMethod -Uri "http://127.0.0" -TimeoutSec 3
+        $ollamaBase = "http://127.0.0.1" + ":11434"
+        $tags = Invoke-RestMethod -Uri "$ollamaBase/api/tags" -TimeoutSec 3
         foreach ($m in $tags.models) {
-            $detail = Invoke-RestMethod -Uri "http://127.0.0" -Method Post -Body (@{ name = $m.name } | ConvertTo-Json) -ContentType "application/json" -TimeoutSec 3
+            $detail = Invoke-RestMethod -Uri "$ollamaBase/api/show" -Method Post -Body (@{ name = $m.name } | ConvertTo-Json) -ContentType "application/json" -TimeoutSec 3
             $blobLine = ($detail.modelfile -split "`n" | Where-Object { $_ -match "^FROM\s+" } | Select-Object -First 1)
             if ($blobLine) {
                 $blobPath = ($blobLine -replace "^FROM\s+", "").Trim().Trim('"')
@@ -289,17 +290,20 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
     }
     $cleanName = $selected.Name -replace '^\[GGUF\]\s*', ''
     $threads = [Math]::Max(4, [Environment]::ProcessorCount - 2)
+    $totalRamGB = [Math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+    $ctxSize = if ($totalRamGB -le 20) { "8192" } else { "32768" }
     $serverArgs = @(
         "-m", $selected.Path,
         "--alias", $cleanName,
         "--host", "127.0.0.1",
         "--port", "$port",
         "--path", $webuiDir,
-        "-c", "32768",
+        "-c", $ctxSize,
         "-ngl", "0",
         "-t", "$threads",
         "--cache-reuse", "256"
     )
+
     Write-Host "`nStarting Local Model [$cleanName] on http://localhost:$port ..." -ForegroundColor Cyan
     $winStyle = if ($verbose) { "Normal" } else { "Hidden" }
     Start-Process $serverExe -ArgumentList $serverArgs -WorkingDirectory $llamaDir -WindowStyle $winStyle

@@ -75,7 +75,9 @@ This automatically:
    ```powershell
    hf-get https://huggingface.co
    ```
-3. Launch the Strata WebUI:
+   or double click `OLLAMA-HF-IMPORTER.bat` and paste the link there.
+   
+4. Launch the Strata WebUI:
    ```powershell
    code-llm -chat
    ```

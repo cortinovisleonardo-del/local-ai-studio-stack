@@ -1,5 +1,3 @@
-<img width="1482" height="762" alt="image" src="https://github.com/user-attachments/assets/404df128-cba3-449b-aa7a-9cb0d1269d0e" />﻿# ≡ STRATA // Local AI Studio & Unified LLM Launcher
-
 A lightweight, zero-bloat local + cloud AI workstation for Windows. Run local **GGUF models** (`llama-server`) and **Mistral Cloud Agents** through a single OpenAI-compatible endpoint (`http://localhost:8080`), paired with a **Strata-inspired telemetry WebUI**, **custom Personas**, and **client-side Knowledge Libraries (RAG)**.
 
 ---

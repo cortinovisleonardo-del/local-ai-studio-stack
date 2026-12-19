@@ -305,14 +305,19 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
     Start-Process $serverExe -ArgumentList $serverArgs -WorkingDirectory $llamaDir -WindowStyle $winStyle
 }
 
-# Wait until port 8080 responds
-Write-Host "Waiting for server to come online..." -ForegroundColor DarkGray
+$online = $false
 for ($i = 0; $i -lt 40; $i++) {
     Start-Sleep -Milliseconds 400
-    if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { break }
+    if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
+        $online = $true; break
+    }
+}
+
+if (-not $online) {
+    Write-Host "[!] Server failed to start on port $port. Re-run with 'code-llm -verbose' to see the error." -ForegroundColor Red
+    exit 1
 }
 
 Write-Host "[OK] Server online at http://localhost:$port ($($mode.ToUpper()) MODE)" -ForegroundColor Green
-if ($mode -eq "chat") {
-    Start-Process "http://localhost:$port"
-}
+if ($mode -eq "chat") { Start-Process "http://localhost:$port" }
+

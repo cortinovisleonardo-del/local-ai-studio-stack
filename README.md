@@ -29,12 +29,12 @@ local-ai-studio-stack/
 
 ---
 
-## 🚀 One-Command Install (Windows PowerShell)
+## 🚀 One-Command Install (Windows CMD or PowerShell)
 
-Open **PowerShell** and run:
+Open **Command Prompt** or **PowerShell** and run:
 
 ```powershell
-\$s=[char]47; irm ("https:"+s+s+"https://githubusercontent.com"+s+"cortinovisleonardo-del"+s+"local-ai-studio-stack"+s+"main"+s+"install.ps1") | iex
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://githubusercontent.com | iex"
 ```
 
 This automatically:

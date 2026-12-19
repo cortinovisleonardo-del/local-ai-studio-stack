@@ -107,8 +107,9 @@
         $("model-label").textContent = display;
         $("conn-dot").style.color = "#2ee59d";
       } catch {
-        $("model-label").textContent = "Disconnected";
-        $("conn-dot").style.color = "#f87171";
+        $("model-label").textContent = "Loading model...";
+        $("conn-dot").style.color = "#fbbf24";
+        setTimeout(loadModelInfo, 1500);
       }
     }
     async function sendMessage() {

@@ -28,12 +28,23 @@ if (-not (Test-Path "$base\llama-server.exe")) {
     }
 }
 
-# 3. Create global code-llm.cmd launcher (works in PS 5.1, PS 7 & CMD)
-Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force
+# 3. Check if Ollama is installed (for automatic local model discovery)
+$ollamaDir = Join-Path $env:LOCALAPPDATA "Programs\Ollama"
+$ollamaCmd = Get-Command ollama -ErrorAction SilentlyContinue
+if ($ollamaCmd) {
+    Write-Host "[OK] Ollama detected at $($ollamaCmd.Source)" -ForegroundColor Green
+} elseif (Test-Path "$ollamaDir\ollama.exe") {
+    $env:Path += ";$ollamaDir"
+    Write-Host "[OK] Ollama detected at $ollamaDir\ollama.exe" -ForegroundColor Green
+} else {
+    Write-Host "[i] Ollama not found. Place .gguf files in $base\models or install Ollama from ollama.com" -ForegroundColor Yellow
+}
+
+# 4. Create global code-llm.cmd launcher (works in PS 5.1, PS 7 & CMD)
 $cmdWrapper = "@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"$base\start-llama.ps1`" %*"
 Set-Content -Path "$base\code-llm.cmd" -Value $cmdWrapper -Encoding ASCII
 
-# 4. Add C:\Tools\llama-cpp to User PATH
+# 5. Add C:\Tools\llama-cpp to User PATH
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if ($userPath -notlike "*$base*") {
     [Environment]::SetEnvironmentVariable("Path", "$userPath;$base", "User")
@@ -42,4 +53,4 @@ if ($env:Path -notlike "*$base*") {
     $env:Path += ";$base"
 }
 
-Write-Host "`n[OK] STRATA setup complete! Run 'code-llm -chat' or 'code-llm -code' in any terminal." -ForegroundColor Green
+Write-Host "`n[OK] STRATA setup complete! Open a new terminal and run 'code-llm -chat' or 'code-llm -code'." -ForegroundColor Green

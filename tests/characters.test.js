@@ -1,5 +1,5 @@
 // node tests/characters.test.js
-const assert = require("node:assert"), { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError } = require("../webui/studio-extensions.js");
+const assert = require("node:assert"), { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop } = require("../webui/studio-extensions.js");
 
 // a character card hidden in a PNG, with non-English text
 const card = { spec: "chara_card_v2", data: { name: "Åsa", description: "{{char}} è una pilota.", personality: "calm", scenario: "", first_mes: "Ciao {{user}} ☕", mes_example: "", system_prompt: "", creator_notes: "<b>A pilot</b>\nmore", alternate_greetings: ["Hey"] } };
@@ -78,4 +78,18 @@ const sum = summarizeExtractive([
   { role: "assistant", content: "Got it, Marco. We will prioritize low acoustic signature and carbon frames." }
 ], "", 240);
 assert.ok(sum.includes("Marco") && sum.includes("stealth drone") && sum.length <= 240);
+
+// repetition loop detector catches cyclic adjective/sentence/stutter loops without false positives
+const cycle = "heavy, plush, soft, massive, voluptuous, pendulous, heaving, lush, bountiful, swollen, taut, perky, drooping, ";
+const looped = "Intro reasoning text: " + cycle.repeat(5) + "heavy, plush, soft";
+const hit = detectRepetitionLoop(looped);
+assert.ok(hit && hit.repeated && hit.count >= 3 && hit.cutAt < looped.length);
+assert.ok(looped.slice(0, hit.cutAt).includes("heavy, plush") && looped.slice(0, hit.cutAt).length < looped.length / 2);
+
+const stutter = detectRepetitionLoop("She looked very very very very very very very very ");
+assert.ok(stutter && stutter.repeated && stutter.count >= 6);
+
+assert.equal(detectRepetitionLoop("This is a normal, well-written reply with varied words and structure."), null);
+assert.equal(detectRepetitionLoop("=".repeat(120) + "\n" + "-".repeat(120)), null);
+assert.equal(detectRepetitionLoop("```js\nconst a = 1;\nconst a = 1;\nconst a = 1;\n```"), null);
 console.log("character tests ok");

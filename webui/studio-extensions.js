@@ -246,8 +246,52 @@
   function retrieve(libs, query, maxChars = Infinity) {
     return retrieveDeduped(libs, query, maxChars).text;
   }
+  // Detect degenerate cyclic repetition loops in streamed reasoning or reply text.
+  function detectRepetitionLoop(text) {
+    const s = String(text || "");
+    if (s.length < 48) return null;
+    const windowSize = 2000;
+    const offset = Math.max(0, s.length - windowSize);
+    const tail = s.slice(offset);
+    const len = tail.length;
+    const inFence = (s.match(/```/g) || []).length % 2 === 1;
+    const maxPeriod = Math.min(360, Math.floor(len / 3));
+
+    const wordCount = str => (str.match(/[A-Za-zÀ-ÿ]{2,}/g) || []).length;
+    const isNoise = str => /^[\s\-=*_~|/\\.,;:!?()[\]{}<>#`'"+0-9]+$/.test(str);
+
+    // 1. Phrase / sentence / list cycles (period 16..360 repeated 3+ times back-to-back, 4+ inside code blocks).
+    const minReps = inFence ? 4 : 3;
+    const minSpan = inFence ? 120 : 60;
+    for (let p = 16; p <= maxPeriod; p++) {
+      if (len < p * minReps) break;
+      const unit = tail.slice(len - p);
+      if (isNoise(unit) || wordCount(unit) < 3) continue;
+      let reps = 1;
+      while (reps * p + p <= len && tail.slice(len - (reps + 1) * p, len - reps * p) === unit) reps++;
+      if (reps >= minReps && reps * p >= minSpan) {
+        const startInTail = len - reps * p;
+        return { repeated: true, period: p, count: reps, cutAt: offset + startInTail + p };
+      }
+    }
+
+    // 2. Short word / token stutter loops (period 4..15 repeated 6+ times consecutively).
+    if (!inFence) {
+      for (let p = 4; p <= Math.min(15, Math.floor(len / 6)); p++) {
+        const unit = tail.slice(len - p);
+        if (isNoise(unit) || wordCount(unit) < 1) continue;
+        let reps = 1;
+        while (reps * p + p <= len && tail.slice(len - (reps + 1) * p, len - reps * p) === unit) reps++;
+        if (reps >= 6 && reps * p >= 40) {
+          const startInTail = len - reps * p;
+          return { repeated: true, period: p, count: reps, cutAt: offset + startInTail + p };
+        }
+      }
+    }
+    return null;
+  }
   if (typeof document === "undefined") {
-    module.exports = { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError };
+    module.exports = { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop };
     return;
   }
 
@@ -664,7 +708,7 @@
   window.Strata = {
     get, face, art, fill, prepare, prepareRequest, measureContext, compactChatWithModel,
     rememberModelCtx, clearModelCtx, recordCalibration, resetCalibration, getCalibration,
-    parseContextError, estimateTokens, compactFiller, isExcludedTurn,
+    parseContextError, estimateTokens, compactFiller, isExcludedTurn, detectRepetitionLoop,
     sliders, toast, usedLibs, edit: id => edit(get(id)), list: () => people, me: () => me
   };
 

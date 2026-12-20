@@ -117,12 +117,26 @@
     router = local.some(m => m.status);
     const on = local.find(m => !router || m.status.value === "loaded"), loading = local.find(m => m.status?.value === "loading");
     activeModel = on?.id || "";
-    let runtimeCtx = Number(on?.context_length || on?.meta?.n_ctx || on?.n_ctx) || 0;
-    if (!runtimeCtx && activeModel) {
-      const props = await api(apiUrl("/props")).catch(() => null);
-      runtimeCtx = Number(props?.default_generation_settings?.n_ctx || props?.n_ctx) || 0;
-      if (!runtimeCtx) {
-        const slots = await api(apiUrl("/slots")).catch(() => null);
+    const parseCtxArgs = args => {
+      if (!Array.isArray(args)) return 0;
+      for (let i = 0; i < args.length; i++) {
+        const a = String(args[i] ?? "");
+        if ((a === "-c" || a === "--ctx-size") && Number(args[i + 1]) >= 256) return Math.floor(Number(args[i + 1]));
+        const m = a.match(/^--ctx-size=(\d+)$/);
+        if (m && Number(m[1]) >= 256) return Math.floor(Number(m[1]));
+      }
+      return 0;
+    };
+    let runtimeCtx = Number(on?.context_length || on?.meta?.n_ctx || on?.n_ctx) || parseCtxArgs(on?.status?.args) || 0;
+    if (activeModel) {
+      const mq = router ? `?model=${encodeURIComponent(activeModel)}` : "";
+      let props = mq ? await api(apiUrl(`/props${mq}`)).catch(() => null) : null;
+      if (!props) props = await api(apiUrl("/props")).catch(() => null);
+      const pCtx = Number(props?.default_generation_settings?.n_ctx || props?.n_ctx) || 0;
+      if (pCtx >= 256) runtimeCtx = pCtx;
+      else if (!runtimeCtx) {
+        let slots = mq ? await api(apiUrl(`/slots${mq}`)).catch(() => null) : null;
+        if (!slots) slots = await api(apiUrl("/slots")).catch(() => null);
         runtimeCtx = Number(Array.isArray(slots) ? slots[0]?.n_ctx : 0) || 0;
       }
     }
@@ -257,20 +271,20 @@
         helperWorked = true;
         saveCtxOverride(cleanTarget);
         window.Strata?.clearModelCtx?.(modelId);
-        await api(apiUrl("/models?reload=1")).catch(() => {});
         const wasLoaded = local.some(m => m.id === modelId && m.status?.value === "loaded");
-        if (wasLoaded) {
-          await change(modelId, false);
-          await change(modelId, true);
-        } else {
-          await refreshLocal();
-        }
+        if (wasLoaded) await change(modelId, false);
+        await api(apiUrl("/models?reload=1")).catch(() => {});
+        if (wasLoaded) await change(modelId, true);
         window.Strata?.clearModelCtx?.(modelId);
         await refreshLocal();
         el("ctx-apply").disabled = false;
         syncCtxUI();
         if (wasLoaded && !local.some(m => m.id === modelId && m.status?.value === "loaded")) {
           ctxStatus.textContent = `Could not reload model with ${label} context. It may need more free VRAM/RAM — try a smaller size or Reset to Auto.`;
+          return;
+        }
+        if (cleanTarget && window.strataServerCtx && window.strataServerCtx < cleanTarget) {
+          ctxStatus.textContent = `Model reloaded, but the server is still locked at ${fmtCtx(window.strataServerCtx)} (it may have been started with -c ${window.strataServerCtx}). Restart STRATA to apply ${label}.`;
           return;
         }
         ctxStatus.textContent = cleanTarget ? `Applied ${fmtCtx(window.strataModelCtx)} context.` : "Reset to server default.";

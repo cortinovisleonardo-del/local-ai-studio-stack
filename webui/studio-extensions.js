@@ -236,12 +236,29 @@
     } catch { return { ok: false, status: 0, data: null }; }
     finally { clearTimeout(t); }
   }
+  function parseCtxFromArgs(args) {
+    if (!Array.isArray(args)) return 0;
+    for (let i = 0; i < args.length; i++) {
+      const a = String(args[i] ?? "");
+      if ((a === "-c" || a === "--ctx-size") && args[i + 1]) {
+        const n = Number(args[i + 1]);
+        if (Number.isFinite(n) && n >= 256) return Math.floor(n);
+      }
+      const m = a.match(/^--ctx-size=(\d+)$/);
+      if (m) return Math.floor(Number(m[1]));
+    }
+    return 0;
+  }
   async function detectRuntimeCtx(model) {
     const cached = knownCtx.get(ctxKey());
     if (cached) return cached;
-    const fromModel = [model?.context_length, model?.meta?.n_ctx, model?.n_ctx].map(Number).filter(n => Number.isFinite(n) && n >= 256);
-    const props = await fetchJsonQuick("/props");
-    const slots = props.ok ? { ok: false, data: null } : await fetchJsonQuick("/slots");
+    const fromArgs = parseCtxFromArgs(model?.status?.args);
+    const fromModel = [model?.context_length, model?.meta?.n_ctx, model?.n_ctx, fromArgs].map(Number).filter(n => Number.isFinite(n) && n >= 256);
+    const mq = activeModel ? `?model=${encodeURIComponent(activeModel)}` : "";
+    let props = mq ? await fetchJsonQuick(`/props${mq}`) : { ok: false, data: null };
+    if (!props.ok) props = await fetchJsonQuick("/props");
+    let slots = props.ok ? { ok: false, data: null } : (mq ? await fetchJsonQuick(`/slots${mq}`) : { ok: false, data: null });
+    if (!props.ok && !slots.ok) slots = await fetchJsonQuick("/slots");
     const fromServer = [props.data?.default_generation_settings?.n_ctx, props.data?.n_ctx, Array.isArray(slots.data) ? slots.data[0]?.n_ctx : 0]
       .map(Number).filter(n => Number.isFinite(n) && n >= 256);
     const candidates = fromServer.length ? fromServer : fromModel;

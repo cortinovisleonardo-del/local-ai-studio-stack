@@ -5,6 +5,28 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
+  <meta name="strata-ui-version" content="2026-12-20.2" />
+  <script>
+    (() => {
+      const cur = document.querySelector('meta[name="strata-ui-version"]')?.content || "";
+      if (!cur) return;
+      fetch("index.html?check=" + Date.now(), { cache: "no-store" })
+        .then(r => r.ok ? r.text() : "")
+        .then(async html => {
+          const m = html.match(/<meta\s+name="strata-ui-version"\s+content="([^"]+)"/i);
+          const next = m?.[1];
+          if (!next || next === cur) return;
+          try { if (sessionStorage.getItem("strata_ui_reloaded") === next) return; sessionStorage.setItem("strata_ui_reloaded", next); } catch {}
+          if (window.caches?.keys) await Promise.all((await caches.keys()).map(k => caches.delete(k))).catch(() => {});
+          if (navigator.serviceWorker?.getRegistrations) await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.unregister())).catch(() => {});
+          const u = new URL(location.href);
+          u.searchParams.set("v", next);
+          location.replace(u.toString());
+        })
+        .catch(() => {});
+    })();
+  </script>
   <title>STRATA</title>
   <meta name="description" content="Find models that fit your PC, chat with them in the browser, and manage characters and knowledge libraries." />
   <meta property="og:title" content="STRATA" />
@@ -201,6 +223,7 @@
     #ctx-flag-row { display: flex; align-items: center; gap: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font: 12.5px var(--mono); }
     #ctx-flag-row code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; }
     #ctx-flag-row button { padding: 3px 9px; font: 12px var(--display); flex: none; }
+    .spacer { flex: 1; min-width: 0; }
     #chat-empty { padding: 10px 9px; }
     #e-box[open] { display: flex; } #e-form { display: flex; flex-direction: column; width: 100%; min-height: 0; }
     .e-cols { display: grid; grid-template-columns: 224px 1fr; gap: 24px; padding: 22px; overflow-y: auto; }
@@ -367,7 +390,7 @@
     <h1 id="srv-title">Model server</h1><span class="dim">Point STRATA to any OpenAI-compatible or llama.cpp server (for example Ollama or LM Studio). Leave blank to use the default server.</span>
     <label class="field">Server URL<input id="srv-url" type="text" placeholder="http://localhost:8080 or http://localhost:11434/v1" maxlength="300"><small>Stored only in this browser. Make sure the target server allows browser CORS requests. For authenticated servers, configure LLAMA_SERVER_URL on the backend instead.</small></label>
     <span id="srv-status" class="dim" role="status"></span>
-    <div class="row"><button type="button" id="srv-reset" class="quiet">Use default</button><span class="grow"></span><button type="button" id="srv-test">Test</button><button type="button" id="srv-cancel">Cancel</button><button class="main-btn">Save</button></div>
+    <div class="row" style="flex-wrap:nowrap"><button type="button" id="srv-reset" class="quiet">Use default</button><span class="spacer"></span><button type="button" id="srv-test">Test</button><button type="button" id="srv-cancel">Cancel</button><button class="main-btn">Save</button></div>
   </form></dialog>
   <dialog id="ctx-box" aria-labelledby="ctx-title"><form id="ctx-form">
     <h1 id="ctx-title">Context window</h1>
@@ -389,7 +412,7 @@
       <div id="ctx-flag-row"><code id="ctx-flag"></code><button type="button" id="ctx-copy">Copy</button></div>
     </div>
     <span id="ctx-status" class="dim" role="status"></span>
-    <div class="row"><button type="button" id="ctx-reset" class="quiet">Reset to Auto</button><span class="grow"></span><button type="button" id="ctx-cancel">Cancel</button><button type="submit" id="ctx-apply" class="main-btn">Apply</button></div>
+    <div class="row" style="flex-wrap:nowrap"><button type="button" id="ctx-reset" class="quiet">Reset to Auto</button><span class="spacer"></span><button type="button" id="ctx-cancel">Cancel</button><button type="submit" id="ctx-apply" class="main-btn">Apply</button></div>
   </form></dialog>
   <div id="toast" role="status"></div>
 

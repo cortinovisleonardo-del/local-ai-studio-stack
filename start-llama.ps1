@@ -317,7 +317,6 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
         "--host", "127.0.0.1",
         "--port", "$port",
         "--path", "`"$webuiDir`"",
-        "-c", $ctxSize,
         "-t", "$threads",
         "--cache-reuse", "256"
     )
@@ -329,16 +328,16 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
     } else { $serverArgs += "-ngl", "0" }
 
     if ($mode -eq "chat") {
-        # Router mode: the page can load and unload any model listed in models.ini, one at a time
+        # Router mode: put the default ctx-size in [*] so per-model ctx-size overrides take effect on reload
         $savedCtx = @{}
         if (Test-Path $iniPath) {
             $curSec = ""
             foreach ($line in Get-Content $iniPath) {
                 if ($line -match '^\[(.+)\]$') { $curSec = $Matches[1] }
-                elseif ($curSec -and $line -match '^\s*ctx-size\s*=\s*(\d+)\s*$') { $savedCtx[$curSec] = $Matches[1] }
+                elseif ($curSec -and $curSec -ne "*" -and $line -match '^\s*ctx-size\s*=\s*(\d+)\s*$') { $savedCtx[$curSec] = $Matches[1] }
             }
         }
-        $ini = "version = 1`n"
+        $ini = "version = 1`n`n[*]`nctx-size = $ctxSize`n"
         $used = @{}
         foreach ($m in @($models | Where-Object { $_.Type -eq "local" })) {
             $id = ($m.Name -replace '^\[GGUF\]\s*', '') -replace '[^A-Za-z0-9._ -]', '-'
@@ -352,7 +351,7 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
         $serverArgs += "--models-preset", "`"$iniPath`"", "--models-max", "1", "--cors-origins", "localhost"
         Write-Host "`nStarting STRATA on http://localhost:$port ..." -ForegroundColor Cyan
     } else {
-        $serverArgs += "-m", "`"$($selected.Path)`"", "--alias", "`"$cleanName`""
+        $serverArgs += "-c", $ctxSize, "-m", "`"$($selected.Path)`"", "--alias", "`"$cleanName`""
         Write-Host "`nStarting Local Model [$cleanName] on http://localhost:$port ..." -ForegroundColor Cyan
     }
     $winStyle = if ($verbose) { "Normal" } else { "Hidden" }
@@ -385,5 +384,6 @@ if ($mode -eq "chat") {
         Write-Host "Loading [$cleanName]. You can switch models in the browser." -ForegroundColor Cyan
         Invoke-RestMethod -Uri "http://127.0.0.1:$port/models/load" -Method Post -ContentType "application/json" -Body (@{ model = $cleanName } | ConvertTo-Json) -TimeoutSec 30 | Out-Null
     }
-    Start-Process "http://localhost:$port"
+    $uiBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    Start-Process "http://localhost:$port/?v=$uiBust"
 }

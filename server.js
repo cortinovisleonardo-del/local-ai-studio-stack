@@ -125,6 +125,7 @@ function validateDownloadRequest(body) {
 function setNoStore(res) {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   res.setHeader("Pragma", "no-cache");
+  res.setHeader("Expires", "0");
 }
 
 app.get("/stats", (_req, res) => {
@@ -283,7 +284,8 @@ app.post("/v1/chat/completions", (req, res) => {
 app.get("/props", (req, res) => {
   setNoStore(res);
   if (hasLlamaServer) {
-    return proxyRequest(req, res, "/props");
+    const qs = req.url.includes("?") ? req.url.slice(req.url.indexOf("?")) : "";
+    return proxyRequest(req, res, `/props${qs}`);
   }
   return res.status(404).json({ error: "No llama.cpp server connected." });
 });
@@ -291,7 +293,8 @@ app.get("/props", (req, res) => {
 app.get("/slots", (req, res) => {
   setNoStore(res);
   if (hasLlamaServer) {
-    return proxyRequest(req, res, "/slots");
+    const qs = req.url.includes("?") ? req.url.slice(req.url.indexOf("?")) : "";
+    return proxyRequest(req, res, `/slots${qs}`);
   }
   return res.status(404).json({ error: "No llama.cpp server connected." });
 });

@@ -50,7 +50,7 @@
   }
   if (typeof document === "undefined") { module.exports = { fitTag, groupFiles, bestFile }; return; }
 
-  const el = id => document.getElementById(id), HELPER = `http://${location.hostname}:8081`;
+  const el = id => document.getElementById(id), HELPER = "";
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
   const size = b => b >= GB ? (b / GB).toFixed(1) + " GB" : Math.round(b / 2 ** 20) + " MB";
   const compact = n => Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n || 0);

@@ -76,7 +76,7 @@
     while (from < messages.length - 1 && messages[from].role !== "user") from++;
     return messages.slice(from);
   }
-  function retrieve(libs, query, maxChars = 6000) {
+  function retrieve(libs, query, maxChars = Infinity) {
     const terms = [...new Set(query.toLowerCase().split(/[^\p{L}\p{N}_]+/u).filter(w => w.length > 2))], scored = [];
     for (const lib of libs) for (const f of lib.files) {
       if (f.isImage) continue;
@@ -309,7 +309,7 @@
     const l = libraries.find(x => x.id === openLib); $("l-head").hidden = !!l;
     $("l-body").innerHTML = l ? `<button class="quiet" data-back>Back to libraries</button><div class="row"><input id="l-name" type="text" class="title grow" value="${esc(l.name)}" aria-label="Library name" maxlength="100">${everywhere(l)}</div>
         <label class="drop"><input type="file" multiple class="sr" data-add><b>Drop files here, or click to choose</b><span>Text, code, Markdown, CSV, JSON or pictures</span></label>
-        <div class="files">${l.files.map((f, i) => `<div class="f-row"><button class="quiet grow" data-see="${i}" aria-expanded="${openFile === i}">${esc(f.name)}</button><span class="dim">${f.isImage ? "Picture" : chars(f.text.length)}</span><button class="quiet danger" data-remove="${i}" aria-label="Remove ${esc(f.name)}">Remove</button></div>${openFile === i ? (f.isImage ? `<img class="peek" src="${esc(f.dataUrl)}" alt="${esc(f.name)}">` : `<pre class="peek">${esc(f.text.slice(0, 20000))}</pre>`) : ""}`).join("")}</div>
+        <div class="files">${l.files.map((f, i) => `<div class="f-row"><button class="quiet grow" data-see="${i}" aria-expanded="${openFile === i}">${esc(f.name)}</button><span class="dim">${f.isImage ? "Picture" : chars(f.text.length)}</span><button class="quiet danger" data-remove="${i}" aria-label="Remove ${esc(f.name)}">Remove</button></div>${openFile === i ? (f.isImage ? `<img class="peek" src="${esc(f.dataUrl)}" alt="${esc(f.name)}">` : `<pre class="peek">${esc(f.text)}</pre>`) : ""}`).join("")}</div>
         <button class="quiet danger" data-delete>Delete this library</button>`
       : libraries.length ? `<div class="shelf">${libraries.map(x => `<article class="lib"><button class="open" data-lib="${esc(x.id)}" aria-label="Open ${esc(x.name)}"></button><b>${esc(x.name)}</b><span class="dim">${files(x)}${x.files.length ? ": " + esc(x.files.slice(0, 3).map(f => f.name).join(", ")) : ""}</span><div class="row">${everywhere(x)}<span class="faces">${people.filter(p => p.libs.includes(x.id)).slice(0, 4).map(p => face(p)).join("")}</span></div></article>`).join("")}</div>`
       : `<label class="drop tall"><input type="file" multiple class="sr" data-add><b>Give your characters something to read</b><span>Drop notes, code or documents here to make your first library. They stay on this PC.</span></label>`;

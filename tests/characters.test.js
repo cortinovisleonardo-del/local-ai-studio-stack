@@ -1,5 +1,5 @@
 // node tests/characters.test.js
-const assert = require("node:assert"), { clean, fromCard, cardFromPNG, trim, retrieve, fill, estimateTokens, truncateMiddle, fitTextToTokens, parseContextError } = require("../webui/studio-extensions.js");
+const assert = require("node:assert"), { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError } = require("../webui/studio-extensions.js");
 
 // a character card hidden in a PNG, with non-English text
 const card = { spec: "chara_card_v2", data: { name: "Åsa", description: "{{char}} è una pilota.", personality: "calm", scenario: "", first_mes: "Ciao {{user}} ☕", mes_example: "", system_prompt: "", creator_notes: "<b>A pilot</b>\nmore", alternate_greetings: ["Hey"] } };
@@ -26,6 +26,13 @@ const found = retrieve(libs, "what does the zebra eat?"); assert.ok(found.includ
 assert.equal(retrieve(libs, "unrelated question"), "");
 const capped = retrieve(libs, "zebra", 400); assert.ok(capped.length > 0 && capped.length <= 405 && capped.includes("zebra"));
 
+// deduplicated retrieval skips repeated paragraphs within and across turns
+const dupLibs = [{ name: "D", files: [{ name: "a.txt", text: "The cobalt engine runs at 900 RPM.\n\nSecond unique fact about turbines." }, { name: "b.txt", text: "The cobalt engine runs at 900 RPM." }] }];
+const dd = retrieveDeduped(dupLibs, "cobalt engine turbines");
+assert.equal(dd.dedupedCount, 1); assert.ok(dd.savedChars > 0);
+const ddSeen = retrieveDeduped(dupLibs, "cobalt engine", Infinity, new Set([hashText("The cobalt engine runs at 900 RPM.")]));
+assert.ok(!ddSeen.text.includes("900 RPM") && ddSeen.dedupedCount >= 1);
+
 // context budgeting helpers
 assert.deepEqual(parseContextError("request (9078 tokens) exceeds the available context size (8192 tokens), try increasing it"), { requestedTokens: 9078, contextSize: 8192 });
 assert.deepEqual(parseContextError("This model's maximum context length is 4096 tokens. However, your messages resulted in 5120 tokens."), { requestedTokens: 5120, contextSize: 4096 });
@@ -35,4 +42,40 @@ const mid = truncateMiddle("HEAD_" + "x".repeat(500) + "_TAIL", 180);
 assert.ok(mid.startsWith("HEAD_") && mid.endsWith("_TAIL") && mid.length <= 180);
 const fitted = fitTextToTokens("word ".repeat(2000), 300);
 assert.ok(estimateTokens(fitted) <= 300);
+
+// adaptive EMA calibration converges safely and ignores tiny/corrupt samples
+assert.ok(safetyBias(0) > safetyBias(3) && safetyBias(3) > safetyBias(6));
+let cal = updateCalibration(null, 1000, 800, 3600);
+assert.equal(cal.samples, 1); assert.equal(cal.scale, 0.8);
+cal = updateCalibration(cal, 1000, 800, 3600);
+assert.equal(cal.samples, 2); assert.equal(cal.scale, 0.8); assert.equal(cal.lastErrorPct, 0);
+assert.deepEqual(updateCalibration(cal, 5, 5, 20), cal);
+assert.ok(updateCalibration(cal, 1000, 99999, 4000).scale <= 2.2);
+
+// filler compaction collapses noise while preserving fenced code blocks
+const messy = "Intro   \n\n\n\n============\n\nLine      text\n\n```py\ndef f():\n    return 1\n```\n\n\nOutro";
+const cleanOut = compactFiller(messy);
+assert.ok(!cleanOut.includes("\n\n\n") && cleanOut.includes("---") && cleanOut.includes("    return 1") && !cleanOut.includes("Line      text"));
+
+// stopped/errored turns are excluded by default
+const mixed = [
+  { role: "assistant", greeting: true, content: "Hi!" },
+  { role: "user", content: "First question" },
+  { role: "assistant", content: "Partial reply", stopped: true, note: "Stopped." },
+  { role: "assistant", content: "Old stopped", note: "Stopped." },
+  { role: "assistant", content: "Broken", note: "Error: timeout" },
+  { role: "assistant", content: "Real answer" }
+];
+assert.equal(isExcludedTurn(mixed[2]), true);
+assert.equal(isExcludedTurn(mixed[5]), false);
+const filt = filterHistory(mixed);
+assert.equal(filt.skippedStopped, 3);
+assert.deepEqual(filt.kept.map(x => x.content), ["First question", "Real answer"]);
+
+// extractive rolling summary condenses evicted turns within maxChars
+const sum = summarizeExtractive([
+  { role: "user", content: "My name is Marco and I am building a stealth drone." },
+  { role: "assistant", content: "Got it, Marco. We will prioritize low acoustic signature and carbon frames." }
+], "", 240);
+assert.ok(sum.includes("Marco") && sum.includes("stealth drone") && sum.length <= 240);
 console.log("character tests ok");

@@ -73,9 +73,13 @@
   const updateCtxBtn = () => {
     const b = el("ctx-btn"); if (!b) return;
     const eff = window.strataModelCtx || 8192, boosted = ctxOverride > 0 && eff > 8192;
-    b.textContent = `Context ${fmtCtx(eff)}`;
+    const snap = window.strataContext;
+    const pct = snap?.ctx === eff ? snap.pct : (snap ? Math.min(100, Math.round((snap.totalUsed || 0) / Math.max(1, eff) * 100)) : 0);
+    b.textContent = snap ? `Context ${fmtCtx(eff)} · ${pct}%` : `Context ${fmtCtx(eff)}`;
+    b.style.setProperty("--ctx-pct", `${pct}%`);
+    b.style.setProperty("--ctx-bar", pct >= 90 ? "#f87171" : pct >= 70 ? "#fbbf24" : "#2ee59d");
     b.classList.toggle("boost", boosted);
-    b.title = ctxOverride ? `Target context: ${ctxOverride.toLocaleString()} tokens (active: ${eff.toLocaleString()})` : `Active context window: ${eff.toLocaleString()} tokens (click to amplify)`;
+    b.title = ctxOverride ? `Target context: ${ctxOverride.toLocaleString()} tokens (active: ${eff.toLocaleString()})` : `Active context window: ${eff.toLocaleString()} tokens (click to inspect or amplify)`;
   };
   updateCtxBtn();
   const updateServerBtn = () => { const b = el("srv-btn"); if (b) { b.textContent = serverUrl ? "Server ●" : "Server"; b.style.color = serverUrl ? "var(--mint)" : ""; b.title = serverUrl ? `Connected endpoint: ${serverUrl}` : "Connect to a custom OpenAI-compatible or llama.cpp server"; } };
@@ -234,6 +238,38 @@
         ? `Server limit: ${srv.toLocaleString()} tokens · Active budget: ${eff.toLocaleString()} tokens${ctxOverride ? ` · Target: ${ctxOverride.toLocaleString()}` : ""}`
         : `Active budget: ${eff.toLocaleString()} tokens (server limit not reported)`;
     }
+    const snap = window.strataContext;
+    const bar = el("ctx-bar"), legend = el("ctx-legend"), sav = el("ctx-savings"), calText = el("ctx-cal-text");
+    if (bar && legend && snap) {
+      const s = snap.segments || {}, total = Math.max(1, snap.ctx || eff);
+      const parts = [
+        ["Instructions", s.instructions || 0, "#818cf8"],
+        ["Memory summary", s.summary || 0, "#c084fc"],
+        ["Library", s.library || 0, "#38bdf8"],
+        ["Chat history", (s.history || 0) + (s.images || 0), "#2ee59d"],
+        ["Draft", s.draft || 0, "#f472b6"],
+        ["Reply reserve", s.reserve || 0, "#fbbf24"],
+        ["Free", s.free || 0, "#181c24"]
+      ];
+      bar.innerHTML = parts.filter(([, v]) => v > 0).map(([lbl, v, c]) => `<i style="width:${(v / total * 100).toFixed(2)}%;background:${c}" title="${lbl}: ${v.toLocaleString()} tok"></i>`).join("");
+      legend.innerHTML = parts.filter(([lbl, v]) => v > 0 || lbl === "Chat history" || lbl === "Free").map(([lbl, v, c]) => `<span><i style="background:${c}"></i>${lbl}<b>${v.toLocaleString()}</b></span>`).join("");
+      const sv = snap.savings || {}, bits = [];
+      if (sv.stoppedSkipped) bits.push(`${sv.stoppedSkipped} stopped skipped`);
+      if (sv.dedupedCount) bits.push(`${sv.dedupedCount} dup excerpt${sv.dedupedCount === 1 ? "" : "s"} (${sv.duplicatesSaved} tok)`);
+      if (sv.fillerSaved > 0) bits.push(`filler -${sv.fillerSaved} tok`);
+      if (sv.compactedTurns) bits.push(`${sv.compactedTurns} compacted`);
+      if (sav) { sav.hidden = !bits.length; sav.textContent = bits.length ? `Saved: ${bits.join(" · ")}` : ""; }
+      const cal = snap.calibration || window.Strata?.getCalibration?.() || { samples: 0, charsPerTok: 3.3, lastErrorPct: null };
+      if (calText) {
+        calText.textContent = cal.samples
+          ? `Calibrated · ${cal.samples} sample${cal.samples === 1 ? "" : "s"} · ${cal.charsPerTok} ch/tok${cal.lastErrorPct != null ? ` · ±${cal.lastErrorPct}%` : ""}`
+          : "Calibrating (safe prior until first reply)";
+      }
+      const memText = el("ctx-mem-text"), memMeta = el("ctx-mem-meta"), memClear = el("ctx-mem-clear");
+      if (memText) memText.textContent = snap.summary || "No older messages have been compacted into memory yet.";
+      if (memMeta) memMeta.textContent = snap.summaryUpTo ? `(${snap.summaryUpTo} turns · ${snap.summaryMode === "model" ? "AI" : "auto"})` : "";
+      if (memClear) memClear.disabled = !snap.summary;
+    }
     el("ctx-presets")?.querySelectorAll("[data-ctx]").forEach(btn => btn.setAttribute("aria-pressed", Number(btn.dataset.ctx) === ctxDraft));
     if (ctxCustom && document.activeElement !== ctxCustom) ctxCustom.value = ctxDraft || "";
     const showFlag = ctxDraft > 0 && srv > 0 && ctxDraft > srv;
@@ -311,9 +347,44 @@
     }
   }
   if (el("ctx-btn") && ctxBox) {
-    el("ctx-btn").onclick = () => { ctxDraft = ctxOverride; ctxStatus.textContent = ""; syncCtxUI(); ctxBox.showModal(); };
+    el("ctx-btn").onclick = () => {
+      window.Strata?.measureContext?.(typeof currentChat === "function" ? currentChat() : null, parseInt(el("max")?.value || "2048"), el("prompt")?.value || "");
+      ctxDraft = ctxOverride; ctxStatus.textContent = ""; syncCtxUI(); ctxBox.showModal();
+    };
     el("ctx-cancel").onclick = () => ctxBox.close();
     el("ctx-reset").onclick = () => { ctxDraft = 0; if (ctxCustom) ctxCustom.value = ""; syncCtxUI(); applyContext(0); };
+    el("ctx-cal-reset").onclick = () => {
+      window.Strata?.resetCalibration?.();
+      window.Strata?.measureContext?.(typeof currentChat === "function" ? currentChat() : null, parseInt(el("max")?.value || "2048"), el("prompt")?.value || "");
+      syncCtxUI();
+      window.Strata?.toast?.("Token calibration reset");
+    };
+    el("ctx-mem-clear").onclick = () => {
+      const c = typeof currentChat === "function" ? currentChat() : null;
+      if (!c) return;
+      delete c.summary; delete c.summaryUpTo; delete c.summaryMode;
+      if (typeof saveChats === "function") saveChats();
+      window.Strata?.measureContext?.(c, parseInt(el("max")?.value || "2048"), el("prompt")?.value || "");
+      syncCtxUI();
+      window.Strata?.toast?.("Rolling summary cleared");
+    };
+    el("ctx-compact").onclick = async () => {
+      const c = typeof currentChat === "function" ? currentChat() : null;
+      const btn = el("ctx-compact");
+      if (!c || !btn) return;
+      btn.disabled = true; btn.textContent = "Compacting…"; ctxStatus.textContent = "Summarizing older messages…";
+      try {
+        await window.Strata.compactChatWithModel(c);
+        if (typeof saveChats === "function") saveChats();
+        window.Strata?.measureContext?.(c, parseInt(el("max")?.value || "2048"), el("prompt")?.value || "");
+        ctxStatus.textContent = "Memory summary updated.";
+        syncCtxUI();
+      } catch (err) {
+        ctxStatus.textContent = err.message;
+      } finally {
+        btn.disabled = false; btn.textContent = "Compact with model";
+      }
+    };
     el("ctx-presets").onclick = e => {
       const btn = e.target.closest("button"); if (!btn) return;
       if (btn.id === "ctx-double") {
@@ -338,6 +409,7 @@
     };
   }
   window.addEventListener("strata-model", updateCtxBtn);
+  window.addEventListener("strata-context", () => { updateCtxBtn(); if (ctxBox?.open) syncCtxUI(); });
 
   // ---------- models tab ----------
   let repos = [], next = "", token = 0, started = false, filter = new Set();

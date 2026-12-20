@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="strata-ui-version" content="2026-12-20.3" />
+  <meta name="strata-ui-version" content="2026-12-20.4" />
   <script>
     (() => {
       const cur = document.querySelector('meta[name="strata-ui-version"]')?.content || "";
@@ -219,8 +219,23 @@
     dialog h1 { font: 650 22px var(--display); }
     #me-box, #srv-box, #ctx-box { width: min(460px, 94vw); } #me-form, #srv-form, #ctx-form { padding: 22px; display: flex; flex-direction: column; gap: 14px; }
     #srv-status, #ctx-status { min-height: 18px; }
-    #ctx-btn { padding: 4px 10px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+    #ctx-btn { position: relative; overflow: hidden; padding: 4px 10px 6px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+    #ctx-btn::after { content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: var(--ctx-pct, 0%); background: var(--ctx-bar, var(--mint)); transition: width .2s, background .2s; }
     #ctx-btn.boost { border-color: var(--mint); color: var(--mint); }
+    #ctx-meter { background: var(--raise); border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; }
+    #ctx-bar { display: flex; height: 7px; border-radius: 4px; overflow: hidden; background: var(--bg); gap: 1px; }
+    #ctx-bar i { display: block; height: 100%; transition: width .2s; }
+    #ctx-legend { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 12px; font: 11.5px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+    #ctx-legend span { display: flex; align-items: center; gap: 6px; }
+    #ctx-legend b { margin-left: auto; color: var(--text); font-weight: 500; }
+    #ctx-legend i { width: 7px; height: 7px; border-radius: 2px; flex: none; }
+    #ctx-savings { font: 11.5px var(--mono); color: var(--mint); }
+    #ctx-cal-row { display: flex; align-items: center; gap: 8px; font: 11.5px var(--mono); color: var(--muted); }
+    #ctx-cal-row button { font: 11.5px var(--display); padding: 2px 7px; margin-left: auto; }
+    #ctx-mem { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; }
+    #ctx-mem summary { cursor: pointer; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+    #ctx-mem pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 120px; overflow-y: auto; margin: 8px 0; font: 12px/1.45 var(--mono); color: var(--text); }
+    #ctx-mem .row button { font-size: 12px; padding: 3px 9px; }
     #ctx-presets { display: flex; flex-wrap: wrap; gap: 6px; }
     #ctx-presets .pick { padding: 4px 11px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
     #ctx-flag-row { display: flex; align-items: center; gap: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font: 12.5px var(--mono); }
@@ -398,6 +413,16 @@
   <dialog id="ctx-box" aria-labelledby="ctx-title"><form id="ctx-form">
     <h1 id="ctx-title">Context window</h1>
     <span id="ctx-summary" class="dim"></span>
+    <div id="ctx-meter">
+      <div id="ctx-bar" aria-label="Context usage breakdown"></div>
+      <div id="ctx-legend"></div>
+      <div id="ctx-savings" hidden></div>
+      <div id="ctx-cal-row"><span id="ctx-cal-text"></span><button type="button" id="ctx-cal-reset" class="quiet">Reset calibration</button></div>
+    </div>
+    <details id="ctx-mem"><summary>Rolling memory summary <span id="ctx-mem-meta" class="dim"></span></summary>
+      <pre id="ctx-mem-text"></pre>
+      <div class="row"><button type="button" id="ctx-compact">Compact with model</button><button type="button" id="ctx-mem-clear" class="quiet danger">Clear summary</button></div>
+    </details>
     <div class="field">Target size
       <div id="ctx-presets">
         <button type="button" class="pick" data-ctx="0">Auto</button>
@@ -494,6 +519,7 @@
           (old.length ? `<div class="old"><span class="dim">Earlier chats</span>${old.map(x => `<button class="quiet" data-id="${esc(x.id)}">${esc(x.title)}</button>`).join("")}</div>` : "");
       }
       $("send").textContent = writing ? "Stop" : "Send";
+      window.Strata?.measureContext?.(c, parseInt($("max").value), $("prompt").value);
     }
     const render = () => { renderSidebar(); renderMessages(); };
 
@@ -509,8 +535,9 @@
 
     let aborter = null, writing = null; // the request and the message being written
     const version = m => ({ content: m.content, reasoning: m.reasoning, note: m.note });
+    let streamOptsOk = true;
     async function generate(chat, m) {
-      writing = m; aborter = new AbortController(); render();
+      writing = m; delete m.stopped; aborter = new AbortController(); render();
       $("messages").scrollTop = $("messages").scrollHeight;
       const paint = () => {
         const box = currentChat() === chat && $("messages").querySelector(`[data-i="${chat.messages.indexOf(m)}"] .text`); if (!box) return;
@@ -518,13 +545,24 @@
         box.innerHTML = msgHTML(m, m.content && open ? "open" : !m.content);
         if (atEnd) pane.scrollTop = pane.scrollHeight;
       };
+      let lastReq = null, calibratedTurn = false;
       try {
-        const max = parseInt($("max").value), history = chat.messages.slice(0, chat.messages.indexOf(m)).filter(x => x.content && !x.greeting).map(({ role, content }) => ({ role, content }));
+        const max = parseInt($("max").value), rawHistory = chat.messages.slice(0, chat.messages.indexOf(m));
         const apiUrl = window.strataApiUrl ? window.strataApiUrl("/v1/chat/completions") : "/v1/chat/completions";
         const sendAttempt = async (opts = {}) => {
-          const req = await Strata.prepareRequest(chat, history, max, opts);
-          const r = await fetch(apiUrl, { method: "POST", headers: { "Content-Type": "application/json" }, signal: aborter.signal,
-            body: JSON.stringify({ model: activeModel, messages: req.messages, temperature: parseFloat($("temp").value), max_tokens: req.maxTokens, stream: true }) });
+          const req = await Strata.prepareRequest(chat, rawHistory, max, opts);
+          lastReq = req;
+          const payload = { model: activeModel, messages: req.messages, temperature: parseFloat($("temp").value), max_tokens: req.maxTokens, stream: true };
+          if (streamOptsOk) payload.stream_options = { include_usage: true };
+          const r = await fetch(apiUrl, { method: "POST", headers: { "Content-Type": "application/json" }, signal: aborter.signal, body: JSON.stringify(payload) });
+          if (!r.ok && r.status === 400 && streamOptsOk) {
+            const cloneMsg = (await r.clone().json().catch(() => null))?.error?.message || "";
+            if (/stream_options/i.test(cloneMsg)) {
+              streamOptsOk = false;
+              delete payload.stream_options;
+              return { res: await fetch(apiUrl, { method: "POST", headers: { "Content-Type": "application/json" }, signal: aborter.signal, body: JSON.stringify(payload) }), req };
+            }
+          }
           return { res: r, req };
         };
         let { res, req } = await sendAttempt();
@@ -533,9 +571,11 @@
           const ctxErr = Strata.parseContextError?.(errMsg);
           if (ctxErr?.contextSize) {
             Strata.rememberModelCtx?.(ctxErr.contextSize);
+            if (ctxErr.requestedTokens && req.basePromptTokens) Strata.recordCalibration?.(req.basePromptTokens, ctxErr.requestedTokens, req.totalChars, activeModel, 0.7);
             const target = Math.max(256, Math.floor(ctxErr.contextSize * 0.85) - Math.min(Math.floor(ctxErr.contextSize * 0.25), max));
             const ratio = ctxErr.requestedTokens && req.estPromptTokens ? Math.max(1.15, (ctxErr.requestedTokens / req.estPromptTokens) * 1.1) : 1.35;
-            ({ res } = await sendAttempt({ ctxOverride: ctxErr.contextSize, maxPromptTokens: target, tokenScale: ratio, silent: true }));
+            ({ res, req } = await sendAttempt({ ctxOverride: ctxErr.contextSize, maxPromptTokens: target, tokenScale: ratio, silent: true }));
+            lastReq = req;
             if (!res.ok) throw new Error((await res.json().catch(() => null))?.error?.message || "HTTP " + res.status);
           } else {
             throw new Error(errMsg);
@@ -550,6 +590,11 @@
             const trimmed = line.trim(); if (!trimmed.startsWith("data:") || trimmed === "data: [DONE]") continue;
             let data; try { data = JSON.parse(trimmed.slice(5)); } catch { continue; }
             if (data.error) throw new Error(data.error.message || "server error");
+            const actualPrompt = Number(data.usage?.prompt_tokens || data.timings?.prompt_n || 0);
+            if (actualPrompt >= 20 && !calibratedTurn && lastReq?.basePromptTokens) {
+              calibratedTurn = true;
+              Strata.recordCalibration?.(lastReq.basePromptTokens, actualPrompt, lastReq.totalChars);
+            }
             const choice = data.choices?.[0], delta = choice?.delta || {};
             if (delta.reasoning_content) m.reasoning = (m.reasoning || "") + delta.reasoning_content;
             if (delta.content) m.content += delta.content;
@@ -557,11 +602,15 @@
             if (delta.reasoning_content || delta.content || m.note) paint();
           }
         }
-      } catch (e) { m.note = e.name === "AbortError" ? "Stopped." : "Error: " + e.message; }
+      } catch (e) {
+        if (e.name === "AbortError") { m.stopped = true; m.note = "Stopped."; }
+        else { m.note = "Error: " + e.message; }
+      }
       if (m.alts) m.alts[m.alt] = version(m);
       aborter = writing = null; saveChats();
       const pane = $("messages"), atEnd = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80, top = pane.scrollTop;
       render(); if (!atEnd) pane.scrollTop = top;
+      Strata.measureContext?.(currentChat(), parseInt($("max").value), $("prompt").value);
     }
     function ready() {
       if (writing) return false;
@@ -588,7 +637,7 @@
       if (d.do === "copy") navigator.clipboard.writeText(m.content).then(() => Strata.toast("Copied"));
       else if (d.do === "prev") pick(m, m.alt - 1);
       else if (d.do === "next") pick(m, m.alt + 1);
-      else if (d.do === "again") { if (!ready()) return; m.alts ||= [version(m)]; m.alt = m.alts.push({}) - 1; m.content = ""; delete m.reasoning; delete m.note; generate(chat, m); }
+      else if (d.do === "again") { if (!ready()) return; m.alts ||= [version(m)]; m.alt = m.alts.push({}) - 1; m.content = ""; delete m.reasoning; delete m.note; delete m.stopped; generate(chat, m); }
       else if (d.do === "edit") { if (writing) return; box.querySelector(".body").innerHTML = `<textarea aria-label="Edit your message">${esc(m.content)}</textarea><div class="tools"><button class="quiet" data-do="cancel">Cancel</button><button class="quiet" data-do="resend">Send again</button></div>`; box.querySelector("textarea").focus(); }
       else if (d.do === "cancel") renderMessages();
       else if (d.do === "resend") {
@@ -614,7 +663,11 @@
     $("think").onchange = e => localStorage.setItem("strata_think", e.target.checked ? "on" : "off");
     $("send").onclick = send;
     $("temp").oninput = e => $("temp-val").textContent = e.target.value;
-    $("max").oninput = e => $("max-val").textContent = e.target.value;
+    $("max").oninput = e => { $("max-val").textContent = e.target.value; scheduleMeasure(); };
+    let measureTimer = 0;
+    const scheduleMeasure = () => { clearTimeout(measureTimer); measureTimer = setTimeout(() => window.Strata?.measureContext?.(currentChat(), parseInt($("max").value), $("prompt").value), 120); };
+    $("prompt").addEventListener("input", scheduleMeasure);
+    window.addEventListener("strata-model", scheduleMeasure);
     $("prompt").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!writing) send(); } };
     $("chat-q").oninput = renderSidebar;
     $("hud-reload").onclick = async () => {

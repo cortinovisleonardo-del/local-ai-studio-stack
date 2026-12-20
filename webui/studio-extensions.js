@@ -68,7 +68,7 @@
     if (!raw) throw new Error("this picture has no character inside");
     return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(raw), c => c.charCodeAt(0))));
   }
-  // Conservative token estimator: handles prose, code/JSON punctuation, digits, and non-ASCII text.
+  // Conservative 4-class character token estimator (prose, digits, code/punctuation, non-ASCII).
   function estimateTokens(text) {
     const s = String(text || "");
     if (!s) return 0;
@@ -81,6 +81,93 @@
       else tok += 0.55;
     }
     return Math.ceil(tok);
+  }
+  function safetyBias(samples) {
+    const n = Math.max(0, Number(samples) || 0);
+    return n >= 5 ? 1.03 : n >= 2 ? 1.06 : 1.12;
+  }
+  function updateCalibration(profile, predictedBaseTokens, actualTokens, totalChars, weightOverride) {
+    const prev = { scale: 1, samples: 0, lastErrorPct: null, charsPerTok: 3.3, ...(profile || {}) };
+    const base = Number(predictedBaseTokens), actual = Number(actualTokens), chars = Number(totalChars) || 0;
+    if (!Number.isFinite(base) || !Number.isFinite(actual) || base < 20 || actual < 20) return prev;
+    const obs = Math.min(2.2, Math.max(0.45, actual / base));
+    const samples = prev.samples + 1;
+    const alpha = Number.isFinite(weightOverride) ? Math.min(1, Math.max(0.05, weightOverride)) : (prev.samples < 3 ? 0.5 : 0.3);
+    const scale = prev.samples === 0 ? obs : prev.scale * (1 - alpha) + obs * alpha;
+    const predUsed = Math.max(1, base * prev.scale);
+    const lastErrorPct = Math.round(Math.min(100, Math.abs(actual - predUsed) / actual * 100));
+    const obsCpt = chars > 0 ? Math.min(8, Math.max(1, chars / actual)) : prev.charsPerTok;
+    const charsPerTok = prev.samples === 0 ? obsCpt : prev.charsPerTok * (1 - alpha) + obsCpt * alpha;
+    return { scale: Math.round(Math.min(2.2, Math.max(0.45, scale)) * 1000) / 1000, samples, lastErrorPct, charsPerTok: Math.round(charsPerTok * 100) / 100 };
+  }
+  function hashText(text) {
+    const norm = String(text || "").toLowerCase().replace(/\s+/g, " ").trim().slice(0, 600);
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < norm.length; i++) { h ^= norm.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+    return h.toString(36) + ":" + norm.length;
+  }
+  // Collapse redundant whitespace and decorative rules while leaving fenced code blocks intact.
+  function compactFiller(text) {
+    const s = String(text || "");
+    if (!s) return "";
+    const parts = s.split(/(```[\s\S]*?```)/g);
+    return parts.map((part, i) => {
+      if (i % 2 === 1) return part; // preserve code blocks verbatim
+      return part
+        .replace(/\r\n/g, "\n")
+        .replace(/[ \t]+$/gm, "")
+        .replace(/^[ \t]*([-=*_~])\1{5,}[ \t]*$/gm, "---")
+        .replace(/[ \t]{4,}/g, "  ")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+    }).join("");
+  }
+  function isExcludedTurn(m) {
+    if (!m || !m.content || m.greeting) return true;
+    if (m.stopped) return true;
+    if (m.role === "assistant" && (m.note === "Stopped." || String(m.note || "").startsWith("Error:"))) return true;
+    return false;
+  }
+  function filterHistory(messages) {
+    const kept = [];
+    let skippedStopped = 0;
+    for (const m of messages || []) {
+      if (m?.greeting || !m?.content) continue;
+      if (isExcludedTurn(m)) { skippedStopped++; continue; }
+      kept.push({ role: m.role, content: typeof m.content === "string" ? m.content : String(m.content) });
+    }
+    return { kept, skippedStopped };
+  }
+  function summarizeExtractive(messages, existingSummary = "", maxChars = 1400) {
+    const lines = [], seen = new Set();
+    const pushLine = raw => {
+      const cleanLine = String(raw || "").replace(/\s+/g, " ").trim();
+      if (cleanLine.length < 6) return;
+      const key = cleanLine.toLowerCase().slice(0, 80);
+      if (seen.has(key)) return;
+      seen.add(key);
+      lines.push(cleanLine);
+    };
+    for (const old of String(existingSummary || "").split("\n")) pushLine(old);
+    for (const m of messages || []) {
+      const text = compactFiller(m.content || "");
+      if (!text) continue;
+      const who = m.role === "user" ? "User" : "Assistant";
+      // Grab the most informative sentence(s) from each evicted message.
+      const sents = text.split(/(?<=[.!?])\s+|\n+/).map(x => x.trim()).filter(x => x.length >= 10 && !/^(ok|okay|sure|thanks|thank you|hi|hello|hey)[.!?]*$/i.test(x));
+      if (!sents.length) continue;
+      const pick = sents[0].slice(0, 150) + (sents.length > 1 && sents[0].length < 85 ? " " + sents[sents.length - 1].slice(0, 90) : "");
+      pushLine(`- ${who}: ${pick.length > 170 ? pick.slice(0, 167).trimEnd() + "…" : pick}`);
+    }
+    // Keep the most recent facts within the character budget.
+    let kept = [], used = 0;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const add = lines[i].length + (kept.length ? 1 : 0);
+      if (kept.length && used + add > maxChars) break;
+      kept.unshift(lines[i]);
+      used += add;
+    }
+    return kept.join("\n").slice(0, maxChars);
   }
   function truncateMiddle(text, maxChars, note = "\n\n[...trimmed to fit model context...]\n\n") {
     const s = String(text || "");
@@ -122,7 +209,7 @@
     while (from < messages.length - 1 && messages[from].role !== "user") from++;
     return messages.slice(from);
   }
-  function retrieve(libs, query, maxChars = Infinity) {
+  function retrieveDeduped(libs, query, maxChars = Infinity, seenHashes = null) {
     const cleanQ = String(query || "").trim().toLowerCase();
     const terms = [...new Set(cleanQ.split(/[^\p{L}\p{N}_]+/u).filter(w => w.length > 2))], scored = [];
     for (const lib of libs) for (const f of lib.files) {
@@ -139,16 +226,30 @@
         }
         if (cleanQ.length > 3 && low.includes(cleanQ)) score += 3;
         if (score > 0) score += nameBonus;
-        if (score > 0 || f.text.length < 1500) scored.push({ score, text: `[Source: ${lib.name}/${f.name}]\n${text}\n\n` });
+        if (score > 0 || f.text.length < 1500) scored.push({ score, raw: text, text: `[Source: ${lib.name}/${f.name}]\n${text}\n\n` });
       }
     }
     const ranked = scored.sort((a, b) => b.score - a.score);
-    let out = "";
-    for (const c of ranked) if (out.length + c.text.length <= maxChars) out += c.text;
-    if (!out && ranked.length && Number.isFinite(maxChars) && maxChars > 200) out = ranked[0].text.slice(0, maxChars).trimEnd() + "\n\n";
-    return out;
+    const localSeen = new Set(seenHashes || []);
+    let out = "", dedupedCount = 0, savedChars = 0;
+    for (const c of ranked) {
+      const h = hashText(c.raw);
+      if (localSeen.has(h)) { dedupedCount++; savedChars += c.text.length; continue; }
+      if (out.length + c.text.length <= maxChars) { out += c.text; localSeen.add(h); }
+    }
+    if (!out && ranked.length && Number.isFinite(maxChars) && maxChars > 200) {
+      const first = ranked.find(c => !seenHashes?.has(hashText(c.raw)));
+      if (first) out = first.text.slice(0, maxChars).trimEnd() + "\n\n";
+    }
+    return { text: out, dedupedCount, savedChars };
   }
-  if (typeof document === "undefined") { module.exports = { clean, fromCard, cardFromPNG, trim, retrieve, fill, estimateTokens, truncateMiddle, fitTextToTokens, parseContextError }; return; }
+  function retrieve(libs, query, maxChars = Infinity) {
+    return retrieveDeduped(libs, query, maxChars).text;
+  }
+  if (typeof document === "undefined") {
+    module.exports = { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError };
+    return;
+  }
 
   // ---------- storage ----------
   const $ = id => document.getElementById(id);
@@ -208,10 +309,25 @@
     } catch { throw new Error(`${file.name} is not a picture this browser can open`); } finally { URL.revokeObjectURL(url); }
   }
 
-  // ---------- what the chat page uses ----------
-  const MSG_OVERHEAD = 12, IMG_TOKENS = 512;
+  // ---------- adaptive token calibration & context engine ----------
+  const MSG_OVERHEAD = 12, IMG_TOKENS = 512, CAL_KEY = "strata_tok_cal";
   const knownCtx = new Map(), tokenizeSupport = new Map();
+  let calStore = load(CAL_KEY, {});
+  const saveCal = () => { try { localStorage.setItem(CAL_KEY, JSON.stringify(calStore)); } catch { /* ignore storage errors */ } };
   const ctxKey = (modelId = activeModel) => `${apiUrl("")}::${modelId || ""}`;
+  const getCalibration = (modelId = activeModel) => calStore[ctxKey(modelId)] || { scale: 1, samples: 0, lastErrorPct: null, charsPerTok: 3.3 };
+  function recordCalibration(predictedBaseTokens, actualTokens, totalChars, modelId = activeModel, weight) {
+    const k = ctxKey(modelId);
+    calStore[k] = updateCalibration(calStore[k], predictedBaseTokens, actualTokens, totalChars, weight);
+    saveCal();
+    if (window.strataContext) { window.strataContext.calibration = getCalibration(modelId); emitContext(); }
+  }
+  function resetCalibration(modelId = activeModel) {
+    delete calStore[ctxKey(modelId)];
+    saveCal();
+    if (window.strataContext) { window.strataContext.calibration = getCalibration(modelId); emitContext(); }
+  }
+  const emitContext = () => window.dispatchEvent(new Event("strata-context"));
   function clearModelCtx(modelId = activeModel) {
     knownCtx.delete(ctxKey(modelId));
   }
@@ -280,8 +396,171 @@
   }
   const get = id => people.find(p => p.id === id) || people.find(p => p.id === "default") || people[0];
   const usedLibs = p => libraries.filter(l => activeLibs.includes(l.id) || p.libs.includes(l.id));
+  const joinParts = (...parts) => parts.filter(Boolean).join("\n\n");
+  const NOTES_OPEN = "[Relevant library notes]\n", NOTES_CLOSE = "\n[/Relevant library notes]\n\n";
+
+  // Build a stable snapshot of context breakdown for both live typing previews and real requests.
+  function computeContextBreakdown(chat, messages, maxTokens, draftText = "", opts = {}) {
+    const p = get(chat?.persona || "default"), libs = usedLibs(p), cal = getCalibration();
+    const rawCtx = opts.ctxOverride || knownCtx.get(ctxKey()) || modelCtx() || 8192;
+    const ctx = Math.floor(rawCtx);
+    const scale = Number.isFinite(opts.tokenScale) && opts.tokenScale > 0 ? opts.tokenScale : (cal.scale * safetyBias(cal.samples));
+    const countTok = t => Math.ceil(estimateTokens(t) * scale);
+    const countBase = t => estimateTokens(t);
+
+    const { kept: cleanAll, skippedStopped } = filterHistory(messages || []);
+    let fillerSaved = 0;
+    const cleanedMsgs = cleanAll.map(m => {
+      const compact = compactFiller(m.content);
+      fillerSaved += Math.max(0, countTok(m.content) - countTok(compact));
+      return { role: m.role, content: compact };
+    });
+
+    const draftCompact = compactFiller(draftText || "");
+    const rawLastUser = draftCompact || cleanedMsgs.findLast(m => m.role === "user")?.content || "";
+
+    const replyReserve = Math.min(Math.max(64, maxTokens || 512), Math.floor(ctx * 0.5));
+    const margin = Math.max(192, Math.floor(ctx * 0.04));
+    const picTokens = (opts.picCount || 0) * IMG_TOKENS;
+    const defaultPromptBudget = Math.max(128, ctx - replyReserve - margin - picTokens);
+    const promptBudget = opts.maxPromptTokens ? Math.max(128, Math.min(defaultPromptBudget, Math.floor(opts.maxPromptTokens) - picTokens)) : defaultPromptBudget;
+
+    const charPrompt = compactFiller(fill(p.prompt, p.name, me.name));
+    const userAbout = (me.name || me.about) ? compactFiller(`About the user: ${[me.name && `their name is ${me.name}.`, me.about].filter(Boolean).join(" ")}`) : "";
+    const openingRaw = chat?.messages?.[0]?.greeting ? compactFiller(chat.messages[0].content) : "";
+    const openingBlock = openingRaw ? `You already opened this conversation with:\n"""\n${openingRaw}\n"""` : "";
+
+    let instructions = joinParts(charPrompt, userAbout, openingBlock);
+    let summaryText = compactFiller(chat?.summary || "");
+    const summaryHeader = "Earlier conversation summary:\n";
+    let trimmedNote = "";
+
+    const minMsgReserve = Math.min(Math.max(256, countTok(rawLastUser) + MSG_OVERHEAD + 64), Math.floor(promptBudget * 0.45));
+    const maxSysTokens = Math.max(128, promptBudget - minMsgReserve - MSG_OVERHEAD);
+    if (instructions && countTok(instructions) > maxSysTokens) instructions = joinParts(charPrompt, userAbout);
+    if (instructions && countTok(instructions) > maxSysTokens) {
+      instructions = fitTextToTokens(instructions, maxSysTokens, countTok, "\n\n[...instructions trimmed to fit model context...]\n\n");
+      trimmedNote = `Character instructions were trimmed to fit this model's ${compactTok(ctx)} token context.`;
+    }
+    const maxSummaryTok = Math.min(Math.floor(promptBudget * 0.18), Math.max(0, maxSysTokens - countTok(instructions) - 16));
+    if (summaryText && maxSummaryTok > 40) {
+      if (countTok(summaryHeader + summaryText) > maxSummaryTok) summaryText = fitTextToTokens(summaryText, maxSummaryTok - countTok(summaryHeader), countTok, "\n...\n");
+    } else if (maxSummaryTok <= 40) {
+      summaryText = "";
+    }
+
+    // Reserve stable prefix first so KV-cache stays intact across turns.
+    const stableSystem = joinParts(instructions, summaryText && summaryHeader + summaryText);
+    const sysTok = stableSystem ? countTok(stableSystem) + MSG_OVERHEAD : 0;
+    const availAfterSys = Math.max(0, promptBudget - sysTok);
+    const lastTok = countTok(rawLastUser) + MSG_OVERHEAD;
+    const msgKeep = Math.min(Math.max(lastTok + 64, 512), Math.floor(availAfterSys * 0.6));
+    const notesTokenBudget = Math.max(0, availAfterSys - msgKeep);
+
+    // Pack history starting from newest, tracking evicted messages for rolling memory summary.
+    const historyBudget = Math.max(64, availAfterSys - Math.min(notesTokenBudget, Math.floor(availAfterSys * 0.45)));
+    let used = 0, from = cleanedMsgs.length;
+    while (from > 0) {
+      const cost = countTok(cleanedMsgs[from - 1].content) + MSG_OVERHEAD;
+      if (from < cleanedMsgs.length && used + cost > historyBudget) break;
+      used += cost; from--;
+    }
+    while (from < cleanedMsgs.length - 1 && cleanedMsgs[from].role !== "user") from++;
+    const keptMsgs = cleanedMsgs.slice(from).map(m => ({ ...m }));
+    const evicted = cleanedMsgs.slice(0, from);
+
+    // If messages were newly evicted beyond what the chat already folded into its summary, compact them now.
+    let compactedTurns = 0, newSummary = summaryText, newSummaryUpTo = chat?.summaryUpTo || 0;
+    if (evicted.length > newSummaryUpTo && maxSummaryTok > 60) {
+      const freshEvicted = evicted.slice(newSummaryUpTo);
+      const maxSummaryChars = Math.max(240, Math.floor(((maxSummaryTok - countTok(summaryHeader)) / scale) * 3.1));
+      newSummary = summarizeExtractive(freshEvicted, summaryText, maxSummaryChars);
+      compactedTurns = freshEvicted.length;
+      newSummaryUpTo = evicted.length;
+    }
+
+    // Deduplicate library excerpts against both within-turn duplicates and excerpts already seen in retained history.
+    const seenHashes = new Set();
+    for (const m of keptMsgs) {
+      const re = /\[Relevant library notes\]([\s\S]*?)\[\/Relevant library notes\]/g;
+      let match;
+      while ((match = re.exec(m.content))) seenHashes.add(hashText(match[1]));
+      if (m.content.length > 60) seenHashes.add(hashText(m.content));
+    }
+    let notes = "", duplicatesSaved = 0, dedupedCount = 0;
+    if (libs.length && notesTokenBudget > 64) {
+      const targetNotesTok = Math.max(0, notesTokenBudget - countTok(NOTES_OPEN + NOTES_CLOSE) - 8);
+      const maxNotesChars = Math.max(200, Math.floor((targetNotesTok / scale) * (cal.charsPerTok || 3.1)));
+      const hit = retrieveDeduped(libs, rawLastUser, maxNotesChars + 1, seenHashes);
+      dedupedCount = hit.dedupedCount;
+      duplicatesSaved = Math.ceil(estimateTokens("x".repeat(hit.savedChars)) * scale);
+      if (hit.text) {
+        const wasCut = hit.text.length > maxNotesChars;
+        notes = wasCut ? retrieveDeduped(libs, rawLastUser, maxNotesChars, seenHashes).text : hit.text;
+        notes = compactFiller(notes);
+        if (notes && countTok(NOTES_OPEN + notes + NOTES_CLOSE) > notesTokenBudget) {
+          notes = fitTextToTokens(notes, targetNotesTok, countTok, "\n\n[...library excerpt trimmed...]\n\n");
+        }
+        if (wasCut) trimmedNote ||= `Attached libraries were trimmed to fit this model's ${compactTok(ctx)} token context.`;
+      }
+    } else if (libs.length && notesTokenBudget <= 64) {
+      trimmedNote ||= `Attached libraries were skipped to fit this model's ${compactTok(ctx)} token context.`;
+    }
+
+    const finalSystem = joinParts(instructions, newSummary && summaryHeader + newSummary);
+    const notesBlock = notes ? NOTES_OPEN + notes + NOTES_CLOSE : "";
+    const draftTok = draftCompact ? countTok(draftCompact) : 0;
+    const msgTokBudget = Math.max(32, promptBudget - (finalSystem ? countTok(finalSystem) + MSG_OVERHEAD : 0) - (notesBlock ? countTok(notesBlock) : 0) - picTokens);
+
+    // Ensure the newest single message still fits within remaining budget.
+    let truncatedMsg = false;
+    if (keptMsgs.length) {
+      const newest = keptMsgs[keptMsgs.length - 1];
+      const prevUsed = keptMsgs.slice(0, -1).reduce((n, m) => n + countTok(m.content) + MSG_OVERHEAD, 0);
+      const allowNewest = Math.max(32, msgTokBudget - prevUsed - MSG_OVERHEAD);
+      if (countTok(newest.content) > allowNewest) {
+        newest.content = fitTextToTokens(newest.content, allowNewest, countTok);
+        truncatedMsg = true;
+      }
+    }
+
+    const instrTok = instructions ? countTok(instructions) + MSG_OVERHEAD : 0;
+    const summaryTok = newSummary ? countTok(summaryHeader + newSummary) : 0;
+    const libraryTok = notesBlock ? countTok(notesBlock) : 0;
+    const historyTok = keptMsgs.reduce((n, m) => n + countTok(m.content) + MSG_OVERHEAD, 0);
+    const totalUsed = instrTok + summaryTok + libraryTok + historyTok + draftTok + picTokens;
+    const freeTok = Math.max(0, ctx - totalUsed - replyReserve);
+
+    const totalText = [finalSystem, notesBlock, ...keptMsgs.map(m => m.content)].filter(Boolean).join("\n\n");
+    const basePromptTokens = countBase(finalSystem) + countBase(notesBlock) + keptMsgs.reduce((n, m) => n + countBase(m.content), 0) + (finalSystem ? MSG_OVERHEAD : 0) + keptMsgs.length * MSG_OVERHEAD + picTokens;
+
+    return {
+      ctx, replyReserve, promptBudget, free: freeTok, scale, cal,
+      instructionsText: instructions, finalSystem, newSummary, newSummaryUpTo, compactedTurns,
+      notesBlock, keptMsgs, dropped: from > 0, truncatedMsg, trimmedNote,
+      totalUsed, totalText, totalChars: totalText.length, basePromptTokens,
+      segments: { instructions: instrTok, summary: summaryTok, library: libraryTok, history: historyTok, draft: draftTok, images: picTokens, reserve: replyReserve, free: freeTok },
+      savings: { stoppedSkipped: skippedStopped, fillerSaved, duplicatesSaved, dedupedCount, compactedTurns }
+    };
+  }
+
+  function measureContext(chat, maxTokens, draftText = "") {
+    if (!chat) return null;
+    const p = get(chat.persona || "default"), libs = usedLibs(p);
+    const picCount = libs.reduce((n, l) => n + l.files.filter(f => f.isImage && f.dataUrl).length, 0);
+    const history = (chat.messages || []).slice();
+    const snap = computeContextBreakdown(chat, history, maxTokens || 2048, draftText, { picCount });
+    window.strataContext = {
+      ctx: snap.ctx, totalUsed: snap.totalUsed, free: snap.free, pct: Math.min(100, Math.round(snap.totalUsed / Math.max(1, snap.ctx) * 100)),
+      segments: snap.segments, savings: snap.savings, calibration: snap.cal,
+      summary: chat.summary || "", summaryMode: chat.summaryMode || "auto", summaryUpTo: chat.summaryUpTo || 0
+    };
+    emitContext();
+    return window.strataContext;
+  }
+
   async function prepareRequest(chat, messages, maxTokens, opts = {}) {
-    const p = get(chat.persona), libs = usedLibs(p), last = messages.findLast(m => m.role === "user");
+    const p = get(chat.persona), libs = usedLibs(p);
     const modelRes = await fetchJsonQuick("/v1/models", {}, 2000);
     const model = modelRes.data?.data?.find(m => m.id === activeModel);
     const rawCtx = opts.ctxOverride || await detectRuntimeCtx(model);
@@ -291,120 +570,88 @@
     const pics = sees ? libs.flatMap(l => l.files.filter(f => f.isImage && f.dataUrl)) : [];
     if (!sees && libs.some(l => l.files.some(f => f.isImage && f.dataUrl))) toast("Pictures were left out: this model can only read text.");
 
-    const scale = Number.isFinite(opts.tokenScale) && opts.tokenScale > 0 ? opts.tokenScale : 1;
-    const countTok = text => Math.ceil(estimateTokens(text) * scale);
-    const replyReserve = Math.min(Math.max(64, maxTokens || 512), Math.floor(ctx * 0.5));
-    const margin = Math.max(256, Math.floor(ctx * 0.06));
-    const picTokens = pics.length * IMG_TOKENS;
-    const defaultPromptBudget = Math.max(128, ctx - replyReserve - margin - picTokens);
-    const promptBudget = opts.maxPromptTokens ? Math.max(128, Math.min(defaultPromptBudget, Math.floor(opts.maxPromptTokens) - picTokens)) : defaultPromptBudget;
-
-    const charPrompt = fill(p.prompt, p.name, me.name);
-    const userAbout = (me.name || me.about) ? `About the user: ${[me.name && `their name is ${me.name}.`, me.about].filter(Boolean).join(" ")}` : "";
-    const openingRaw = chat.messages[0]?.greeting ? chat.messages[0].content : "";
-    const openingBlock = openingRaw ? `You already opened this conversation with:\n"""\n${openingRaw}\n"""` : "";
-
-    const joinParts = (...parts) => parts.filter(Boolean).join("\n\n");
-    let baseSystem = joinParts(charPrompt, userAbout, openingBlock);
-    let trimmedNote = "";
-
-    const minMsgReserve = Math.min(Math.max(256, countTok(last?.content || "") + MSG_OVERHEAD + 64), Math.floor(promptBudget * 0.45));
-    const maxBaseTokens = Math.max(128, promptBudget - minMsgReserve - MSG_OVERHEAD);
-    if (baseSystem && countTok(baseSystem) > maxBaseTokens) {
-      baseSystem = joinParts(charPrompt, userAbout); // drop greeting reminder first
-    }
-    if (baseSystem && countTok(baseSystem) > maxBaseTokens) {
-      baseSystem = fitTextToTokens(baseSystem, maxBaseTokens, countTok, "\n\n[...instructions trimmed to fit model context...]\n\n");
-      trimmedNote = `Character instructions were trimmed to fit this model's ${compactTok(ctx)} token context.`;
+    let snap = computeContextBreakdown(chat, messages, maxTokens, "", { ...opts, ctxOverride: ctx, picCount: pics.length });
+    // Persist rolling summary updates on the chat only when new turns actually roll off (keeps prefix frozen for KV cache).
+    if (snap.compactedTurns > 0 && !opts.dryRun) {
+      chat.summary = snap.newSummary;
+      chat.summaryUpTo = snap.newSummaryUpTo;
+      chat.summaryMode = "auto";
     }
 
-    const baseTokens = baseSystem ? countTok(baseSystem) + MSG_OVERHEAD : 0;
-    const availAfterBase = Math.max(0, promptBudget - baseTokens);
-    const lastTokens = countTok(last?.content || "") + MSG_OVERHEAD;
-    const msgKeep = Math.min(Math.max(lastTokens + 64, 512), Math.floor(availAfterBase * 0.55));
-    const notesTokenBudget = Math.max(0, availAfterBase - msgKeep);
-    const notesHeader = "=== KNOWLEDGE LIBRARY ===\n";
-    let notes = "";
-    if (libs.length && notesTokenBudget > 64) {
-      const targetNotesTok = Math.max(0, notesTokenBudget - countTok(notesHeader) - 8);
-      const maxNotesChars = Math.max(200, Math.floor((targetNotesTok / scale) * 2.9));
-      const candidate = retrieve(libs, last?.content || "", maxNotesChars + 1);
-      if (candidate) {
-        const wasCutByChars = candidate.length > maxNotesChars;
-        notes = wasCutByChars ? retrieve(libs, last?.content || "", maxNotesChars) : candidate;
-        const beforeFit = notes.length;
-        if (notes && countTok(notesHeader + notes) > notesTokenBudget) {
-          notes = fitTextToTokens(notes, targetNotesTok, countTok, "\n\n[...library excerpt trimmed...]\n\n");
-        }
-        if (wasCutByChars || notes.length < beforeFit) trimmedNote ||= `Attached libraries were trimmed to fit this model's ${compactTok(ctx)} token context.`;
-      }
-    } else if (libs.length && notesTokenBudget <= 64) {
-      trimmedNote ||= `Attached libraries were skipped to fit this model's ${compactTok(ctx)} token context.`;
-    }
-
-    let system = joinParts(baseSystem, notes && notesHeader + notes);
-    const buildHistory = (sysStr, tokScale) => {
-      const counter = t => Math.ceil(estimateTokens(t) * tokScale);
-      const sysTok = sysStr ? counter(sysStr) + MSG_OVERHEAD : 0;
-      const msgBudget = Math.max(64, promptBudget - sysTok);
-      let used = 0, from = messages.length;
-      while (from > 0) {
-        const cost = counter(messages[from - 1].content) + MSG_OVERHEAD;
-        if (from < messages.length && used + cost > msgBudget) break;
-        used += cost; from--;
-      }
-      while (from < messages.length - 1 && messages[from].role !== "user") from++;
-      const kept = messages.slice(from).map(m => ({ ...m }));
-      let truncatedMsg = false;
-      if (kept.length) {
-        const newest = kept[kept.length - 1];
-        const prevUsed = kept.slice(0, -1).reduce((n, m) => n + counter(m.content) + MSG_OVERHEAD, 0);
-        const allowNewest = Math.max(32, msgBudget - prevUsed - MSG_OVERHEAD);
-        if (counter(newest.content) > allowNewest) {
-          newest.content = fitTextToTokens(newest.content, allowNewest, counter);
-          truncatedMsg = true;
-        }
-      }
-      return { kept, dropped: from > 0, truncatedMsg };
-    };
-
-    let { kept: out, dropped, truncatedMsg } = buildHistory(system, scale);
-    let estPromptTokens = (system ? countTok(system) + MSG_OVERHEAD : 0) + out.reduce((n, m) => n + countTok(m.content) + MSG_OVERHEAD, 0) + picTokens;
-
-    // Double-check against llama.cpp's exact tokenizer when available.
-    const serialized = (sysStr, msgs) => [sysStr, ...msgs.map(m => m.content)].filter(Boolean).join("\n\n");
-    const exactTokens = await countServerTokens(serialized(system, out));
+    let estPromptTokens = snap.totalUsed;
+    // Cross-check with llama.cpp /tokenize when available and feed exact counts into self-calibration.
+    const exactTokens = await countServerTokens(snap.totalText);
     if (exactTokens !== null) {
-      const exactTotal = exactTokens + (system ? MSG_OVERHEAD : 0) + out.length * MSG_OVERHEAD + picTokens;
-      if (exactTotal > promptBudget) {
-        const ratio = (exactTotal / Math.max(1, estPromptTokens)) * 1.08;
-        if (notes) {
-          const newNotesTok = Math.max(0, Math.floor((notesTokenBudget) / ratio) - countTok(notesHeader));
-          notes = newNotesTok > 40 ? fitTextToTokens(notes, newNotesTok, estimateTokens, "\n\n[...library excerpt trimmed...]\n\n") : "";
-          system = joinParts(baseSystem, notes && notesHeader + notes);
-        }
-        const sysAfter = system ? Math.ceil(estimateTokens(system) * ratio) + MSG_OVERHEAD : 0;
-        if (sysAfter > promptBudget - 128 && baseSystem) {
-          baseSystem = fitTextToTokens(baseSystem, Math.max(64, Math.floor((promptBudget - 128) / ratio)), estimateTokens, "\n\n[...instructions trimmed to fit model context...]\n\n");
-          system = joinParts(baseSystem, notes && notesHeader + notes);
-        }
-        ({ kept: out, dropped, truncatedMsg } = buildHistory(system, Math.max(scale, ratio)));
-        estPromptTokens = Math.ceil((system ? estimateTokens(system) + MSG_OVERHEAD : 0) * Math.max(scale, ratio)) + out.reduce((n, m) => n + Math.ceil(estimateTokens(m.content) * Math.max(scale, ratio)) + MSG_OVERHEAD, 0) + picTokens;
-        trimmedNote ||= `Request trimmed to fit this model's ${compactTok(ctx)} token context.`;
+      const exactTotal = exactTokens + (snap.finalSystem ? MSG_OVERHEAD : 0) + snap.keptMsgs.length * MSG_OVERHEAD + pics.length * IMG_TOKENS;
+      recordCalibration(snap.basePromptTokens, exactTotal, snap.totalChars, activeModel);
+      if (exactTotal > snap.promptBudget) {
+        const retryScale = (exactTotal / Math.max(1, snap.basePromptTokens)) * 1.06;
+        snap = computeContextBreakdown(chat, messages, maxTokens, "", { ...opts, ctxOverride: ctx, picCount: pics.length, tokenScale: retryScale });
+        estPromptTokens = snap.totalUsed;
+        snap.trimmedNote ||= `Request trimmed to fit this model's ${compactTok(ctx)} token context.`;
       } else {
         estPromptTokens = exactTotal;
       }
     }
 
-    if (trimmedNote) toast(trimmedNote);
-    else if (truncatedMsg) toast(`Your message was trimmed to fit this model's ${compactTok(ctx)} token context.`);
-    else if (dropped && !opts.silent) toast(`Older messages were skipped to fit this model's ${compactTok(ctx)} token context.`);
+    if (snap.trimmedNote) toast(snap.trimmedNote);
+    else if (snap.truncatedMsg) toast(`Your message was trimmed to fit this model's ${compactTok(ctx)} token context.`);
+    else if (snap.dropped && !opts.silent && !snap.compactedTurns) toast(`Older messages were skipped to fit this model's ${compactTok(ctx)} token context.`);
 
+    // KV-cache-friendly layout: stable system prefix + stable history, volatile library notes attached to newest user message.
+    const out = snap.keptMsgs.map(m => ({ ...m }));
     const user = out.findLast(m => m.role === "user");
-    if (pics.length && user) user.content = [{ type: "text", text: user.content }, ...pics.map(f => ({ type: "image_url", image_url: { url: f.dataUrl } }))];
+    if (user) {
+      const text = snap.notesBlock ? snap.notesBlock + user.content : user.content;
+      if (pics.length) user.content = [{ type: "text", text }, ...pics.map(f => ({ type: "image_url", image_url: { url: f.dataUrl } }))];
+      else user.content = text;
+    }
+
     const safeMaxTokens = Math.max(64, Math.min(maxTokens, ctx - estPromptTokens - 64));
-    const finalMessages = system ? [{ role: "system", content: system }, ...out] : out;
-    return { messages: finalMessages, maxTokens: safeMaxTokens, ctx, estPromptTokens, trimmed: Boolean(trimmedNote || truncatedMsg || dropped) };
+    const finalMessages = snap.finalSystem ? [{ role: "system", content: snap.finalSystem }, ...out] : out;
+
+    window.strataContext = {
+      ctx, totalUsed: estPromptTokens, free: Math.max(0, ctx - estPromptTokens - snap.replyReserve),
+      pct: Math.min(100, Math.round(estPromptTokens / Math.max(1, ctx) * 100)),
+      segments: snap.segments, savings: snap.savings, calibration: getCalibration(),
+      summary: chat.summary || "", summaryMode: chat.summaryMode || "auto", summaryUpTo: chat.summaryUpTo || 0
+    };
+    emitContext();
+
+    return {
+      messages: finalMessages, maxTokens: safeMaxTokens, ctx,
+      estPromptTokens, basePromptTokens: snap.basePromptTokens, totalChars: snap.totalChars,
+      trimmed: Boolean(snap.trimmedNote || snap.truncatedMsg || snap.dropped),
+      savings: snap.savings
+    };
+  }
+  async function compactChatWithModel(chat) {
+    if (!chat) throw new Error("No active chat.");
+    if (!activeModel || telemetry.status === "GENERATING") throw new Error(activeModel ? "Wait for the current reply to finish." : "Load a model first.");
+    const { kept } = filterHistory(chat.messages || []);
+    const keepTail = Math.min(4, kept.length);
+    const toFold = kept.slice(0, Math.max(0, kept.length - keepTail));
+    if (!toFold.length) throw new Error("Nothing older to compact yet.");
+    const existing = chat.summary ? `Current summary:\n${chat.summary}\n\n` : "";
+    const transcript = toFold.map(m => `${m.role === "user" ? "User" : "Assistant"}: ${compactFiller(m.content).slice(0, 600)}`).join("\n");
+    const r = await origFetch(apiUrl("/v1/chat/completions"), {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: activeModel, temperature: 0.2, max_tokens: 450,
+        messages: [
+          { role: "system", content: "Write a dense bulleted memory summary of the conversation below. Keep key facts, names, user preferences, decisions, and unresolved goals. Omit greetings and filler. Max 10 short bullets." },
+          { role: "user", content: `${existing}Messages to fold in:\n${transcript}`.slice(0, 12000) }
+        ]
+      })
+    });
+    const d = await r.json().catch(() => null);
+    if (!r.ok) throw new Error(d?.error?.message || "HTTP " + r.status);
+    const summary = compactFiller(d?.choices?.[0]?.message?.content || "").slice(0, 2000);
+    if (!summary) throw new Error("Model returned an empty summary.");
+    chat.summary = summary;
+    chat.summaryUpTo = toFold.length;
+    chat.summaryMode = "model";
+    return summary;
   }
   async function prepare(chat, messages, maxTokens, opts) {
     return (await prepareRequest(chat, messages, maxTokens, opts)).messages;
@@ -414,7 +661,12 @@
     const key = [p.id, p.temp, p.max].join(); if (key === slidersFor) return; slidersFor = key;
     for (const [id, v] of [["temp", p.temp], ["max", p.max]]) { $(id).value = v; $(id).dispatchEvent(new Event("input")); }
   }
-  window.Strata = { get, face, art, fill, prepare, prepareRequest, rememberModelCtx, clearModelCtx, parseContextError, estimateTokens, sliders, toast, usedLibs, edit: id => edit(get(id)), list: () => people, me: () => me };
+  window.Strata = {
+    get, face, art, fill, prepare, prepareRequest, measureContext, compactChatWithModel,
+    rememberModelCtx, clearModelCtx, recordCalibration, resetCalibration, getCalibration,
+    parseContextError, estimateTokens, compactFiller, isExcludedTurn,
+    sliders, toast, usedLibs, edit: id => edit(get(id)), list: () => people, me: () => me
+  };
 
   // ---------- speed counter ----------
   const telemetry = window.strataTelemetry = { status: "IDLE", tokPerSec: "0.0", tokens: 0 }, tick = () => window.dispatchEvent(new Event("strata-tick"));

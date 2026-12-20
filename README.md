@@ -9,8 +9,11 @@ Find models that fit your PC, chat with them in the browser, and use them in you
 ![Engine](https://img.shields.io/badge/engine-llama.cpp-2ee59d?style=flat-square)
 ![GPU](https://img.shields.io/badge/GPU-NVIDIA%20CUDA-2ee59d?style=flat-square)
 ![API](https://img.shields.io/badge/API-OpenAI%20compatible-a78bfa?style=flat-square)
+[![License](https://img.shields.io/badge/license-MIT-94a3b8?style=flat-square)](LICENSE)
 
 [Install](#install) · [Quick start](#quick-start) · [Fit tags](#fit-tags) · [Commands](#commands) · [Editor setup](#use-it-in-your-editor) · [Troubleshooting](#troubleshooting)
+
+<img src="docs/screenshot.jpg" alt="The Models tab: Hugging Face search results, each tagged by how well it fits this PC" width="850">
 
 </div>
 
@@ -204,9 +207,14 @@ Accept the model's terms on Hugging Face, set your token as the `HF_TOKEN` envir
 │   ├── index.html            The page and the chat
 │   ├── studio-models.js      Model search, fit tags, switching and PC usage
 │   └── studio-extensions.js  Personas, libraries and the top bar
+├── docs/screenshot.jpg       The image above
 └── tests/fit.test.js         Run with: node tests/fit.test.js
 ```
 
 ## Built with
 
 [llama.cpp](https://github.com/ggml-org/llama.cpp) · [aria2](https://aria2.github.io/) · [Hugging Face](https://huggingface.co/) · [Ollama](https://ollama.com/) (optional)
+
+## License
+
+[MIT](LICENSE). llama.cpp, aria2 and the models you download have their own licenses.

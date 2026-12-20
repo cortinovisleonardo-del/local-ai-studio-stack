@@ -77,12 +77,23 @@
     return messages.slice(from);
   }
   function retrieve(libs, query, maxChars = Infinity) {
-    const terms = [...new Set(query.toLowerCase().split(/[^\p{L}\p{N}_]+/u).filter(w => w.length > 2))], scored = [];
+    const cleanQ = String(query || "").trim().toLowerCase();
+    const terms = [...new Set(cleanQ.split(/[^\p{L}\p{N}_]+/u).filter(w => w.length > 2))], scored = [];
     for (const lib of libs) for (const f of lib.files) {
       if (f.isImage) continue;
+      const nameLow = f.name.toLowerCase(), nameBonus = terms.reduce((n, t) => n + (nameLow.includes(t) ? 2 : 0), 0);
       for (const para of f.text.split(/\n\s*\n/)) for (let i = 0; i < para.length; i += 1500) {
-        const text = para.slice(i, i + 1500).trim(), low = text.toLowerCase(), score = terms.reduce((n, t) => n + low.includes(t), 0);
-        if (text && (score || f.text.length < 1500)) scored.push({ score, text: `[Source: ${lib.name}/${f.name}]\n${text}\n\n` });
+        const text = para.slice(i, i + 1500).trim(), low = text.toLowerCase();
+        if (!text) continue;
+        let score = 0;
+        for (const t of terms) {
+          let hits = 0, pos = 0;
+          while (hits < 5 && (pos = low.indexOf(t, pos)) !== -1) { hits++; pos += t.length; }
+          if (hits) score += 1 + (hits - 1) * 0.25;
+        }
+        if (cleanQ.length > 3 && low.includes(cleanQ)) score += 3;
+        if (score > 0) score += nameBonus;
+        if (score > 0 || f.text.length < 1500) scored.push({ score, text: `[Source: ${lib.name}/${f.name}]\n${text}\n\n` });
       }
     }
     let out = "";
@@ -107,10 +118,18 @@
     return new Promise((done, fail) => { const t = db.transaction("kv", "readwrite"); t.objectStore("kv").put(value, key); t.oncomplete = done; t.onerror = t.onabort = () => fail(t.error); });
   }
   let people = BUILTIN.map(clean), libraries = [], activeLibs = load("studio_active_libs", []), me = load("strata_me", { name: "", about: "" });
+  let pinnedChars = load("strata_pinned_chars", []), pinnedLibs = load("strata_pinned_libs", []);
   const changed = () => { renderPeople(); renderLibs(); window.dispatchEvent(new Event("strata-characters")); };
   const guard = p => p.catch(e => toast("Could not save: " + (e?.message || "storage is full")));
   const savePeople = () => guard(dbPut("characters", people, "studio_personas")), saveLibs = () => guard(dbPut("libraries", libraries, "studio_libraries"));
   const saveActive = () => localStorage.setItem("studio_active_libs", JSON.stringify(activeLibs));
+  const savePinnedChars = () => localStorage.setItem("strata_pinned_chars", JSON.stringify(pinnedChars));
+  const savePinnedLibs = () => localStorage.setItem("strata_pinned_libs", JSON.stringify(pinnedLibs));
+  const estTokens = n => Math.ceil((n || 0) / 3);
+  const compactTok = n => n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(n);
+  const libChars = l => l.files.reduce((n, f) => n + (f.isImage ? 0 : f.text.length), 0);
+  const modelCtx = () => window.strataModelCtx || 8192;
+  const apiUrl = path => window.strataApiUrl ? window.strataApiUrl(path) : path;
   function toast(text) { const t = $("toast"); t.textContent = text; t.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("on"), 4000); }
 
   // ---------- portraits ----------
@@ -146,12 +165,14 @@
   const usedLibs = p => libraries.filter(l => activeLibs.includes(l.id) || p.libs.includes(l.id));
   async function prepare(chat, messages, maxTokens) {
     const p = get(chat.persona), libs = usedLibs(p), last = messages.findLast(m => m.role === "user");
-    const model = (await origFetch("/v1/models").then(r => r.json()).catch(() => null))?.data?.find(m => m.id === activeModel);
-    const ctx = model?.context_length || model?.meta?.n_ctx || 8192, sees = model?.architecture?.input_modalities?.includes("image") ?? true;
+    const model = (await origFetch(apiUrl("/v1/models")).then(r => r.json()).catch(() => null))?.data?.find(m => m.id === activeModel);
+    const ctx = model?.context_length || model?.meta?.n_ctx || modelCtx(), sees = model?.architecture?.input_modalities?.includes("image") ?? true;
     const opening = chat.messages[0]?.greeting ? chat.messages[0].content : "", notes = retrieve(libs, last?.content || "");
     const system = [fill(p.prompt, p.name, me.name), (me.name || me.about) && `About the user: ${[me.name && `their name is ${me.name}.`, me.about].filter(Boolean).join(" ")}`,
       opening && `You already opened this conversation with:\n"""\n${opening}\n"""`, notes && "=== KNOWLEDGE LIBRARY ===\n" + notes].filter(Boolean).join("\n\n");
-    const out = trim(messages, Math.max(1500, (ctx - Math.min(maxTokens, ctx / 2) - 200) * 3 - system.length)).map(m => ({ ...m }));
+    const ctxBudget = Math.max(0, ctx - Math.min(maxTokens, ctx / 2) - 200), sysTokens = estTokens(system.length);
+    if (notes && sysTokens > ctxBudget) toast(`Context warning: attached libraries (~${compactTok(sysTokens)} tokens) may exceed this model's ${compactTok(ctx)} token context.`);
+    const out = trim(messages, Math.max(1500, ctxBudget * 3 - system.length)).map(m => ({ ...m }));
     const pics = libs.flatMap(l => l.files.filter(f => f.isImage && f.dataUrl)), user = out.findLast(m => m.role === "user");
     if (pics.length && !sees) toast("Pictures were left out: this model can only read text.");
     else if (pics.length && user) user.content = [{ type: "text", text: user.content }, ...pics.map(f => ({ type: "image_url", image_url: { url: f.dataUrl } }))];
@@ -200,17 +221,28 @@
   // ---------- character gallery ----------
   let category = "All";
   function renderPeople() {
-    const cats = ["All", ...new Set([...CATEGORIES, ...people.map(p => p.category)])].filter(c => c === "All" || people.some(p => p.category === c)), q = $("c-q").value.trim().toLowerCase();
+    const hasPin = pinnedChars.some(id => people.some(p => p.id === id));
+    const cats = ["All", ...(hasPin ? ["Pinned"] : []), ...new Set([...CATEGORIES, ...people.map(p => p.category)])].filter(c => c === "All" || c === "Pinned" || people.some(p => p.category === c)), q = $("c-q").value.trim().toLowerCase();
     if (!cats.includes(category)) category = "All";
     $("c-cats").innerHTML = cats.map(c => `<button class="pick" data-cat="${esc(c)}" aria-pressed="${c === category}">${esc(c)}</button>`).join("");
-    const shown = people.filter(p => (category === "All" || p.category === category) && (!q || `${p.name} ${p.tagline}`.toLowerCase().includes(q)));
-    $("c-grid").innerHTML = (q ? "" : `<button class="person make" id="c-make"><span class="plus">+</span><b>Create a character</b><span>Write one, or let your model draft it</span></button>`) + shown.map(p =>
-      `<article class="person" style="--hue:${p.hue}">${face(p)}<div class="who"><b>${esc(p.name)}</b><span>${esc(fill(p.tagline, p.name, me.name))}</span></div><button class="open" data-chat="${esc(p.id)}" aria-label="Chat with ${esc(p.name)}"></button><button class="edit" data-edit="${esc(p.id)}" aria-label="Edit ${esc(p.name)}">Edit</button></article>`).join("") +
-      (shown.length ? "" : `<p class="dim">No character matches “${esc(q)}”.</p>`);
+    const shown = people
+      .filter(p => (category === "All" || (category === "Pinned" ? pinnedChars.includes(p.id) : p.category === category)) && (!q || `${p.name} ${p.tagline}`.toLowerCase().includes(q)))
+      .sort((a, b) => Number(pinnedChars.includes(b.id)) - Number(pinnedChars.includes(a.id)));
+    $("c-grid").innerHTML = (q ? "" : `<button class="person make" id="c-make"><span class="plus">+</span><b>Create a character</b><span>Write one, or let your model draft it</span></button>`) + shown.map(p => {
+      const pinned = pinnedChars.includes(p.id);
+      return `<article class="person" style="--hue:${p.hue}">${face(p)}<div class="who"><b>${esc(p.name)}</b><span>${esc(fill(p.tagline, p.name, me.name))}</span></div><button class="open" data-chat="${esc(p.id)}" aria-label="Chat with ${esc(p.name)}"></button><button class="pin" data-pin="${esc(p.id)}" aria-pressed="${pinned}" aria-label="${pinned ? "Unpin" : "Pin"} ${esc(p.name)}">${pinned ? "Pinned" : "Pin"}</button><button class="edit" data-edit="${esc(p.id)}" aria-label="Edit ${esc(p.name)}">Edit</button></article>`;
+    }).join("") +
+      (shown.length ? "" : `<p class="dim">${category === "Pinned" ? "No pinned characters yet." : `No character matches “${esc(q)}”.`}</p>`);
   }
   $("c-q").oninput = renderPeople;
   $("c-cats").onclick = e => { if (e.target.dataset.cat) { category = e.target.dataset.cat; renderPeople(); } };
-  $("c-grid").onclick = e => { const b = e.target.closest("button"); if (!b) return; if (b.id === "c-make") edit(null); else if (b.dataset.edit) edit(get(b.dataset.edit)); else openChatWith(b.dataset.chat); };
+  $("c-grid").onclick = e => {
+    const b = e.target.closest("button"); if (!b) return;
+    if (b.id === "c-make") edit(null);
+    else if (b.dataset.pin) { const id = b.dataset.pin; pinnedChars = pinnedChars.includes(id) ? pinnedChars.filter(x => x !== id) : [...pinnedChars, id]; savePinnedChars(); renderPeople(); }
+    else if (b.dataset.edit) edit(get(b.dataset.edit));
+    else openChatWith(b.dataset.chat);
+  };
   $("c-me").onclick = () => { $("me-name").value = me.name; $("me-about").value = me.about; $("me-box").showModal(); };
   $("me-form").onsubmit = () => { me = { name: $("me-name").value.trim().slice(0, 60), about: $("me-about").value.trim().slice(0, 1000) }; localStorage.setItem("strata_me", JSON.stringify(me)); changed(); toast("Saved"); };
 
@@ -256,7 +288,7 @@
     if (!activeModel || telemetry.status === "GENERATING") { $("e-status").textContent = activeModel ? "Wait for the current reply to finish." : "Load a model first."; return; }
     writing = new AbortController(); $("e-write").textContent = "Stop"; $("e-status").textContent = "Your local model is writing. This can take a minute.";
     try {
-      const r = await fetch("/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json" }, signal: writing.signal, body: JSON.stringify({ model: activeModel, temperature: 0.9, max_tokens: 3000,
+      const r = await fetch(apiUrl("/v1/chat/completions"), { method: "POST", headers: { "Content-Type": "application/json" }, signal: writing.signal, body: JSON.stringify({ model: activeModel, temperature: 0.9, max_tokens: 3000,
         messages: [{ role: "user", content: `Create a chat character from this idea, in the same language as the idea:\n${idea}\n\nReturn JSON with: name; tagline (one line, under 90 characters); instructions (addressed to the character as "You are ...": who they are, how they talk, what they want, and to never speak for the user); greeting (their first message, in character, with a short action between asterisks and a question); starters (3 short things the user could reply).` }],
         response_format: { type: "json_schema", json_schema: { name: "character", schema: { type: "object", properties: { name: str, tagline: str, instructions: str, greeting: str, starters: { type: "array", items: str, minItems: 3, maxItems: 3 } }, required: ["name", "tagline", "instructions", "greeting", "starters"] } } } }) });
       const d = await r.json(); if (!r.ok) throw new Error(d.error?.message || "HTTP " + r.status);
@@ -302,18 +334,68 @@
   $("c-backup").onclick = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify({ personas: people, libraries }, null, 1)], { type: "application/json" })); a.download = "strata-backup.json"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
 
   // ---------- libraries ----------
-  let openLib = null, openFile = null;
+  let openLib = null, openFile = null, libFilter = "All", libQuery = "", fileQuery = "";
   const chars = n => n >= 1000 ? Math.round(n / 1000) + "k characters" : n + " characters", files = l => `${l.files.length} ${l.files.length === 1 ? "file" : "files"}`;
   const everywhere = l => `<label class="switch"><input type="checkbox" data-use="${esc(l.id)}" ${activeLibs.includes(l.id) ? "checked" : ""}><i></i>Use in every chat</label>`;
+  function countHits(text, q) {
+    if (!q) return { count: 0, snippet: "" };
+    const low = text.toLowerCase();
+    let count = 0, pos = 0, first = -1;
+    while ((pos = low.indexOf(q, pos)) !== -1) { if (first < 0) first = pos; count++; pos += q.length; if (count >= 999) break; }
+    if (!count) return { count: 0, snippet: "" };
+    const start = Math.max(0, first - 28), end = Math.min(text.length, first + q.length + 52);
+    return { count, snippet: (start ? "…" : "") + text.slice(start, end).replace(/\s+/g, " ").trim() + (end < text.length ? "…" : "") };
+  }
+  function renderLibFiles(l) {
+    const box = $("l-files"); if (!box || !l) return;
+    const fq = fileQuery.trim().toLowerCase();
+    const list = l.files.map((f, i) => {
+      if (!fq) return { f, i, hit: true, count: 0, snippet: "" };
+      const nameHit = f.name.toLowerCase().includes(fq);
+      const textHit = f.isImage ? { count: 0, snippet: "" } : countHits(f.text, fq);
+      return { f, i, hit: nameHit || textHit.count > 0, ...textHit };
+    }).filter(x => x.hit);
+    box.innerHTML = list.length ? list.map(({ f, i, count, snippet }) =>
+      `<div class="f-row"><button class="quiet grow" data-see="${i}" aria-expanded="${openFile === i}">${esc(f.name)}${count ? ` <span class="dim">(${count >= 999 ? "999+" : count} ${count === 1 ? "match" : "matches"})</span>` : ""}</button><span class="dim">${f.isImage ? "Picture" : `${chars(f.text.length)} · ~${compactTok(estTokens(f.text.length))} tok`}</span><button class="quiet danger" data-remove="${i}" aria-label="Remove ${esc(f.name)}">Remove</button></div>` +
+      (snippet && openFile !== i ? `<div class="dim" style="padding:2px 0 6px">${esc(snippet)}</div>` : "") +
+      (openFile === i ? (f.isImage ? `<img class="peek" src="${esc(f.dataUrl)}" alt="${esc(f.name)}">` : `<pre class="peek">${esc(f.text)}</pre>`) : "")).join("")
+      : `<div class="dim" style="padding:8px 0">${fq ? `No files match “${esc(fq)}”.` : "No files yet."}</div>`;
+  }
   function renderLibs() {
-    const l = libraries.find(x => x.id === openLib); $("l-head").hidden = !!l;
-    $("l-body").innerHTML = l ? `<button class="quiet" data-back>Back to libraries</button><div class="row"><input id="l-name" type="text" class="title grow" value="${esc(l.name)}" aria-label="Library name" maxlength="100">${everywhere(l)}</div>
-        <label class="drop"><input type="file" multiple class="sr" data-add><b>Drop files here, or click to choose</b><span>Text, code, Markdown, CSV, JSON or pictures</span></label>
-        <div class="files">${l.files.map((f, i) => `<div class="f-row"><button class="quiet grow" data-see="${i}" aria-expanded="${openFile === i}">${esc(f.name)}</button><span class="dim">${f.isImage ? "Picture" : chars(f.text.length)}</span><button class="quiet danger" data-remove="${i}" aria-label="Remove ${esc(f.name)}">Remove</button></div>${openFile === i ? (f.isImage ? `<img class="peek" src="${esc(f.dataUrl)}" alt="${esc(f.name)}">` : `<pre class="peek">${esc(f.text)}</pre>`) : ""}`).join("")}</div>
-        <button class="quiet danger" data-delete>Delete this library</button>`
-      : libraries.length ? `<div class="shelf">${libraries.map(x => `<article class="lib"><button class="open" data-lib="${esc(x.id)}" aria-label="Open ${esc(x.name)}"></button><b>${esc(x.name)}</b><span class="dim">${files(x)}${x.files.length ? ": " + esc(x.files.slice(0, 3).map(f => f.name).join(", ")) : ""}</span><div class="row">${everywhere(x)}<span class="faces">${people.filter(p => p.libs.includes(x.id)).slice(0, 4).map(p => face(p)).join("")}</span></div></article>`).join("")}</div>`
-      : `<label class="drop tall"><input type="file" multiple class="sr" data-add><b>Give your characters something to read</b><span>Drop notes, code or documents here to make your first library. They stay on this PC.</span></label>`;
-    $("lib-menu").innerHTML = (libraries.length ? `<span class="dim">Used in every chat</span>` + libraries.map(x => `<label class="check"><input type="checkbox" data-use="${esc(x.id)}" ${activeLibs.includes(x.id) ? "checked" : ""}> <span class="grow">${esc(x.name)}</span><span class="dim">${files(x)}</span></label>`).join("") : `<span class="dim">No libraries yet.</span>`) + `<button class="quiet" data-manage>Manage libraries</button>`;
+    const l = libraries.find(x => x.id === openLib), ctx = modelCtx();
+    $("l-head").hidden = !!l;
+    $("l-bar").hidden = !!l || !libraries.length;
+    if (!l && libraries.length) {
+      const hasPin = pinnedLibs.some(id => libraries.some(x => x.id === id));
+      const cats = hasPin ? ["All", "Pinned"] : ["All"];
+      if (!cats.includes(libFilter)) libFilter = "All";
+      $("l-cats").innerHTML = cats.map(c => `<button class="pick" data-lcat="${c}" aria-pressed="${c === libFilter}">${c}</button>`).join("");
+    }
+    if (l) {
+      const totalTok = estTokens(libChars(l));
+      $("l-body").innerHTML = `<button class="quiet" data-back>Back to libraries</button><div class="row"><input id="l-name" type="text" class="title grow" value="${esc(l.name)}" aria-label="Library name" maxlength="100">${everywhere(l)}</div>
+        <span class="dim">${files(l)} · ~${compactTok(totalTok)} tokens total</span>` +
+        (totalTok > ctx ? `<div class="warn">This library (~${compactTok(totalTok)} tokens) is larger than the current model's ${compactTok(ctx)} token context. Relevant sections are retrieved automatically, and STRATA will warn you before sending if a reply may exceed context.</div>` : "") +
+        `<label class="drop"><input type="file" multiple class="sr" data-add><b>Drop files here, or click to choose</b><span>Text, code, Markdown, CSV, JSON or pictures</span></label>` +
+        (l.files.length ? `<input id="l-f-q" type="text" placeholder="Search files or text inside this library" aria-label="Search files or text" value="${esc(fileQuery)}">` : "") +
+        `<div id="l-files" class="files"></div>
+        <button class="quiet danger" data-delete>Delete this library</button>`;
+      renderLibFiles(l);
+    } else if (libraries.length) {
+      const lq = libQuery.trim().toLowerCase();
+      const shown = libraries
+        .filter(x => (libFilter !== "Pinned" || pinnedLibs.includes(x.id)) && (!lq || x.name.toLowerCase().includes(lq) || x.files.some(f => f.name.toLowerCase().includes(lq) || (!f.isImage && f.text.toLowerCase().includes(lq)))))
+        .sort((a, b) => Number(pinnedLibs.includes(b.id)) - Number(pinnedLibs.includes(a.id)));
+      $("l-body").innerHTML = shown.length ? `<div class="shelf">${shown.map(x => {
+        const pinned = pinnedLibs.includes(x.id), tok = estTokens(libChars(x));
+        return `<article class="lib"><button class="open" data-lib="${esc(x.id)}" aria-label="Open ${esc(x.name)}"></button><button class="quiet pin-lib" data-pin-lib="${esc(x.id)}" aria-pressed="${pinned}" aria-label="${pinned ? "Unpin" : "Pin"} ${esc(x.name)}">${pinned ? "Pinned" : "Pin"}</button><b>${esc(x.name)}</b><span class="dim">${files(x)} · ~${compactTok(tok)} tok${tok > ctx ? ` · exceeds ${compactTok(ctx)}` : ""}${x.files.length ? ": " + esc(x.files.slice(0, 3).map(f => f.name).join(", ")) : ""}</span><div class="row">${everywhere(x)}<span class="faces">${people.filter(p => p.libs.includes(x.id)).slice(0, 4).map(p => face(p)).join("")}</span></div></article>`;
+      }).join("")}</div>` : `<p class="dim">${libFilter === "Pinned" ? "No pinned libraries yet." : `No library matches “${esc(lq)}”.`}</p>`;
+    } else {
+      $("l-body").innerHTML = `<label class="drop tall"><input type="file" multiple class="sr" data-add><b>Give your characters something to read</b><span>Drop notes, code or documents here to make your first library. They stay on this PC.</span></label>`;
+    }
+    const activeTok = estTokens(libraries.filter(x => activeLibs.includes(x.id)).reduce((n, x) => n + libChars(x), 0));
+    $("lib-menu").innerHTML = (libraries.length ? `<span class="dim">Used in every chat</span>` + libraries.map(x => `<label class="check"><input type="checkbox" data-use="${esc(x.id)}" ${activeLibs.includes(x.id) ? "checked" : ""}> <span class="grow">${esc(x.name)}</span><span class="dim">${files(x)}</span></label>`).join("") : `<span class="dim">No libraries yet.</span>`) +
+      (activeTok > ctx ? `<span class="warn" style="font-size:12px">Active libraries total ~${compactTok(activeTok)} tok (model context: ~${compactTok(ctx)}).</span>` : "") + `<button class="quiet" data-manage>Manage libraries</button>`;
   }
   async function addFiles(list) {
     let l = libraries.find(x => x.id === openLib), n = 0, failed = "";
@@ -339,19 +421,26 @@
     else if ("add" in d) addFiles([...t.files]);
     else if (t.id === "l-name") { const l = libraries.find(x => x.id === openLib); if (l) { l.name = t.value.trim() || l.name; saveLibs(); changed(); } }
   });
-  $("l-new").onclick = () => { const l = { id: "lib_" + crypto.randomUUID(), name: "Untitled library", files: [] }; libraries.push(l); openLib = l.id; openFile = null; saveLibs(); changed(); $("l-name").select(); };
+  document.addEventListener("input", e => {
+    if (e.target.id === "l-f-q") { fileQuery = e.target.value; renderLibFiles(libraries.find(x => x.id === openLib)); }
+  });
+  $("l-q").oninput = e => { libQuery = e.target.value; renderLibs(); };
+  $("l-cats").onclick = e => { if (e.target.dataset.lcat) { libFilter = e.target.dataset.lcat; renderLibs(); } };
+  $("l-new").onclick = () => { const l = { id: "lib_" + crypto.randomUUID(), name: "Untitled library", files: [] }; libraries.push(l); openLib = l.id; openFile = null; fileQuery = ""; saveLibs(); changed(); $("l-name").select(); };
   $("l-body").onclick = e => {
     const b = e.target.closest("button"); if (!b) return; const d = b.dataset, l = libraries.find(x => x.id === openLib);
-    if ("back" in d) openLib = null;
-    else if (d.lib) { openLib = d.lib; openFile = null; }
+    if ("back" in d) { openLib = null; fileQuery = ""; }
+    else if (d.pinLib) { const id = d.pinLib; pinnedLibs = pinnedLibs.includes(id) ? pinnedLibs.filter(x => x !== id) : [...pinnedLibs, id]; savePinnedLibs(); }
+    else if (d.lib) { openLib = d.lib; openFile = null; fileQuery = ""; }
     else if (d.see) openFile = openFile === +d.see ? null : +d.see;
     else if (d.remove) { if (!confirm(`Remove ${l.files[+d.remove].name} from this library?`)) return; l.files.splice(+d.remove, 1); openFile = null; saveLibs(); }
     else if ("delete" in d) {
       if (!confirm(`Delete “${l.name}” and its ${files(l)}? This can't be undone.`)) return;
-      libraries = libraries.filter(x => x !== l); activeLibs = activeLibs.filter(x => x !== l.id); people.forEach(p => p.libs = p.libs.filter(x => x !== l.id)); openLib = null; saveActive(); saveLibs(); savePeople();
+      libraries = libraries.filter(x => x !== l); activeLibs = activeLibs.filter(x => x !== l.id); pinnedLibs = pinnedLibs.filter(x => x !== l.id); people.forEach(p => p.libs = p.libs.filter(x => x !== l.id)); openLib = null; saveActive(); savePinnedLibs(); saveLibs(); savePeople();
     }
     changed();
   };
+  window.addEventListener("strata-model", renderLibs);
   $("lib-menu").onclick = e => { if ("manage" in e.target.dataset) { e.target.closest("details").open = false; goTo("libraries"); } };
   document.addEventListener("click", e => document.querySelectorAll("details.pop[open]").forEach(d => { if (!e.composedPath().includes(d)) d.open = false; }));
   for (const [view, take] of [["characters", importFiles], ["libraries", addFiles]]) {

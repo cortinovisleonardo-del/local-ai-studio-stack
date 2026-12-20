@@ -152,17 +152,22 @@
     .open { position: absolute; inset: 0; background: none !important; border: 0; border-radius: inherit; }
     .open:focus-visible { outline-offset: -3px; }
     .person .edit { position: absolute; top: 10px; right: 10px; background: #07090cc4; border-color: transparent; font-size: 12.5px; padding: 3px 11px; opacity: 0; }
-    .person:hover .edit, .person .edit:focus-visible { opacity: 1; }
-    @media (hover: none) { .person .edit, .chat-item .x, .msg .tools { opacity: 1 !important; } }
+    .person .pin { position: absolute; top: 10px; left: 10px; background: #07090cc4; border-color: transparent; font-size: 12.5px; padding: 3px 9px; opacity: 0; color: var(--muted); }
+    .person .pin[aria-pressed=true] { opacity: 1; color: var(--mint); }
+    .person:hover .edit, .person .edit:focus-visible, .person:hover .pin, .person .pin:focus-visible { opacity: 1; }
+    @media (hover: none) { .person .edit, .person .pin, .chat-item .x, .msg .tools { opacity: 1 !important; } }
     .make { border: 1.5px dashed #343d4c; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; text-align: center; padding: 18px; }
     .make span { color: var(--muted); font-size: 12.5px; }
     .make .plus { font-size: 34px; line-height: 1; color: var(--mint); margin-bottom: 6px; }
     .shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
     .lib { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; display: flex; flex-direction: column; gap: 6px; }
     .lib:hover { border-color: #3b4453; }
-    .lib b { font: 600 16px var(--display); }
+    .lib b { font: 600 16px var(--display); padding-right: 44px; }
+    .lib .pin-lib { position: absolute; top: 12px; right: 12px; z-index: 1; font-size: 12px; padding: 3px 8px; }
+    .lib .pin-lib[aria-pressed=true] { color: var(--mint); }
     .lib .row { margin-top: 10px; min-height: 26px; }
     .lib .switch { position: relative; z-index: 1; }
+    #chat-q { width: 100%; padding: 6px 10px; font-size: 13px; }
     .faces { margin-left: auto; display: flex; }
     .faces .face { width: 26px; height: 26px; margin-left: -7px; border: 2px solid var(--panel); }
     .switch { display: inline-flex; align-items: center; gap: 9px; cursor: pointer; color: var(--muted); font-size: 13px; }
@@ -187,7 +192,9 @@
     dialog { margin: auto; background: var(--panel); color: var(--text); border: 1px solid #2c3340; border-radius: 18px; padding: 0; width: min(880px, 94vw); max-height: 90vh; }
     dialog::backdrop { background: #05070ad0; }
     dialog h1 { font: 650 22px var(--display); }
-    #me-box { width: min(440px, 94vw); } #me-form { padding: 22px; display: flex; flex-direction: column; gap: 14px; }
+    #me-box, #srv-box { width: min(460px, 94vw); } #me-form, #srv-form { padding: 22px; display: flex; flex-direction: column; gap: 14px; }
+    #srv-status { min-height: 18px; }
+    #chat-empty { padding: 10px 9px; }
     #e-box[open] { display: flex; } #e-form { display: flex; flex-direction: column; width: 100%; min-height: 0; }
     .e-cols { display: grid; grid-template-columns: 224px 1fr; gap: 24px; padding: 22px; overflow-y: auto; }
     .e-side { display: flex; flex-direction: column; gap: 11px; position: sticky; top: 0; align-self: start; }
@@ -249,6 +256,7 @@
       <button role="tab" data-view="models" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M12 3l8 4.500v9L12 21l-8-4.500v-9zM4 7.500l8 4.500 8-4.500M12 12v9"/></svg>Models</button>
       <button role="tab" data-view="usage" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M3 13h4l3-8 4 14 3-6h4"/></svg>PC usage</button>
     </nav>
+    <input id="chat-q" type="text" placeholder="Search chats" aria-label="Search chats">
     <div id="chat-list"></div>
   </aside>
   <main id="main">
@@ -258,6 +266,7 @@
         <span id="conn-dot" style="color:#2ee59d">●</span>
         <select id="model-select" aria-label="Loaded model" disabled><option>Connecting...</option></select>
         <button id="model-eject" title="Unload the model and free its memory" hidden>Unload</button>
+        <button id="srv-btn" class="quiet" title="Connect to a custom OpenAI-compatible or llama.cpp server">Server</button>
         <span id="model-state" class="dim" role="status"></span>
       </div>
       <div>
@@ -289,6 +298,7 @@
     </div>
     <div id="view-libraries" class="view page" hidden>
       <div id="l-head" class="row"><div class="grow"><h1>Libraries</h1><span class="dim">Files your characters can look things up in. Attach one to a character, or use it in every chat.</span></div><button id="l-new" class="main-btn">New library</button></div>
+      <div id="l-bar" class="row" hidden><input id="l-q" type="text" class="grow" placeholder="Search libraries or file text" aria-label="Search libraries" style="max-width:320px"><div id="l-cats" class="row"></div></div>
       <div id="l-body"></div>
     </div>
     <div id="view-models" class="view page" hidden>
@@ -345,6 +355,12 @@
     <label class="field">Anything they should know<textarea id="me-about" rows="4" maxlength="1000"></textarea></label>
     <div class="row" style="justify-content:flex-end"><button type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="main-btn">Save</button></div>
   </form></dialog>
+  <dialog id="srv-box" aria-labelledby="srv-title"><form id="srv-form">
+    <h1 id="srv-title">Model server</h1><span class="dim">Point STRATA to any OpenAI-compatible or llama.cpp server (for example Ollama or LM Studio). Leave blank to use the default server.</span>
+    <label class="field">Server URL<input id="srv-url" type="text" placeholder="http://localhost:8080 or http://localhost:11434/v1" maxlength="300"><small>Stored only in this browser. Make sure the target server allows browser CORS requests. For authenticated servers, configure LLAMA_SERVER_URL on the backend instead.</small></label>
+    <span id="srv-status" class="dim" role="status"></span>
+    <div class="row"><button type="button" id="srv-reset" class="quiet">Use default</button><span class="grow"></span><button type="button" id="srv-test">Test</button><button type="button" id="srv-cancel">Cancel</button><button class="main-btn">Save</button></div>
+  </form></dialog>
   <div id="toast" role="status"></div>
 
   <script>
@@ -375,11 +391,23 @@
         (live && !m.content ? `<span class="wait ${m.reasoning ? "hushed" : ""}" aria-label="Writing"><i></i><i></i><i></i></span>` : formatText(m.content)) + (m.note ? `<div class="dim">${esc(m.note)}</div>` : "");
     }
 
+    function chatMatch(c, q) {
+      if (!q) return { hit: true, snippet: "" };
+      const p = who(c), hay = `${c.title || ""} ${p.name}`.toLowerCase();
+      if (hay.includes(q)) return { hit: true, snippet: "" };
+      const m = c.messages.find(x => typeof x.content === "string" && x.content.toLowerCase().includes(q));
+      if (!m) return { hit: false, snippet: "" };
+      const idx = m.content.toLowerCase().indexOf(q), start = Math.max(0, idx - 18), end = Math.min(m.content.length, idx + q.length + 34);
+      return { hit: true, snippet: (start ? "…" : "") + m.content.slice(start, end).replace(/\s+/g, " ").trim() + (end < m.content.length ? "…" : "") };
+    }
     function renderSidebar() {
-      $("chat-list").innerHTML = chats.filter(c => started(c) || c.id === activeId).map(c => {
+      const q = ($("chat-q")?.value || "").trim().toLowerCase();
+      const shown = chats.filter(c => started(c) || (!q && c.id === activeId)).map(c => ({ c, ...chatMatch(c, q) })).filter(x => x.hit);
+      $("chat-list").innerHTML = shown.length ? shown.map(({ c, snippet }) => {
         const p = who(c), plain = p.id === "default";
-        return `<div class="chat-item ${c.id === activeId ? "active" : ""}"><button class="pickchat" data-id="${esc(c.id)}">${Strata.face(p)}<span><b>${esc(plain ? c.title || "New chat" : p.name)}</b>${plain ? "" : `<small>${esc(started(c) ? c.title : "New chat")}</small>`}</span></button><button class="x" data-del="${esc(c.id)}" aria-label="Delete this chat">×</button></div>`;
-      }).join("");
+        const sub = snippet || (plain ? "" : (started(c) ? c.title : "New chat"));
+        return `<div class="chat-item ${c.id === activeId ? "active" : ""}"><button class="pickchat" data-id="${esc(c.id)}">${Strata.face(p)}<span><b>${esc(plain ? c.title || "New chat" : p.name)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span></button><button class="x" data-del="${esc(c.id)}" aria-label="Delete this chat">×</button></div>`;
+      }).join("") : (q ? `<div id="chat-empty" class="dim">No chats match “${esc(q)}”.</div>` : "");
     }
     function tools(m, i, last) {
       if (m === writing) return "";
@@ -436,7 +464,8 @@
       };
       try {
         const max = parseInt($("max").value), history = chat.messages.slice(0, chat.messages.indexOf(m)).filter(x => x.content && !x.greeting).map(({ role, content }) => ({ role, content }));
-        const res = await fetch("/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json" }, signal: aborter.signal,
+        const apiUrl = window.strataApiUrl ? window.strataApiUrl("/v1/chat/completions") : "/v1/chat/completions";
+        const res = await fetch(apiUrl, { method: "POST", headers: { "Content-Type": "application/json" }, signal: aborter.signal,
           body: JSON.stringify({ model: activeModel, messages: await Strata.prepare(chat, history, max), temperature: parseFloat($("temp").value), max_tokens: max, stream: true }) });
         if (!res.ok) throw new Error((await res.json().catch(() => null))?.error?.message || "HTTP " + res.status);
         const reader = res.body.getReader(), decoder = new TextDecoder(); let buffer = "";
@@ -514,6 +543,7 @@
     $("temp").oninput = e => $("temp-val").textContent = e.target.value;
     $("max").oninput = e => $("max-val").textContent = e.target.value;
     $("prompt").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!writing) send(); } };
+    $("chat-q").oninput = renderSidebar;
     // Characters were loaded or changed: draw the page again, but leave an open message editor alone.
     window.addEventListener("strata-characters", () => { if (!currentChat()) newChat(); else if (!$("messages").querySelector("textarea")) render(); });
   </script>

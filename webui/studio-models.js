@@ -50,7 +50,23 @@
   }
   if (typeof document === "undefined") { module.exports = { fitTag, groupFiles, bestFile }; return; }
 
-  const el = id => document.getElementById(id), HELPER = "";
+  const el = id => document.getElementById(id), HELPER = location.port === "8080" ? `http://${location.hostname}:8081` : "";
+  const normalizeServerUrl = raw => {
+    const v = String(raw || "").trim().replace(/\/+$/, "");
+    if (!v) return "";
+    try {
+      const u = new URL(v);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+      return v.replace(/\/v1$/i, "");
+    } catch { return null; }
+  };
+  let serverUrl = "";
+  try { serverUrl = normalizeServerUrl(localStorage.getItem("strata_server_url")) || ""; } catch { serverUrl = ""; }
+  const apiUrl = path => serverUrl ? serverUrl + path : path;
+  window.strataApiUrl = apiUrl;
+  window.strataModelCtx = 8192;
+  const updateServerBtn = () => { const b = el("srv-btn"); if (b) { b.textContent = serverUrl ? "Server ●" : "Server"; b.style.color = serverUrl ? "var(--mint)" : ""; b.title = serverUrl ? `Connected endpoint: ${serverUrl}` : "Connect to a custom OpenAI-compatible or llama.cpp server"; } };
+  updateServerBtn();
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
   const size = b => b >= GB ? (b / GB).toFixed(1) + " GB" : Math.round(b / 2 ** 20) + " MB";
   const compact = n => Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n || 0);
@@ -82,12 +98,14 @@
   let local = [], router = false, busy = false;
   async function refreshLocal() {
     try {
-      local = (await api("/v1/models")).data || [];
+      local = (await api(apiUrl("/v1/models"))).data || [];
       el("conn-dot").style.color = "#2ee59d";
     } catch { el("conn-dot").style.color = "#f87171"; state.textContent = "disconnected"; sel.disabled = true; return; }
     router = local.some(m => m.status);
     const on = local.find(m => !router || m.status.value === "loaded"), loading = local.find(m => m.status?.value === "loading");
     activeModel = on?.id || "";
+    window.strataModelCtx = on?.context_length || on?.meta?.n_ctx || 8192;
+    window.dispatchEvent(new Event("strata-model"));
     const name = m => m.id.startsWith("sha256-") ? (m.meta?.general?.name || m.id.slice(0, 16)) : m.id.split(/[\\/]/).pop();
     sel.innerHTML = (on || loading ? "" : `<option value="">${local.length ? "Choose a model to load" : "No models yet: open the Models tab"}</option>`) +
       local.map(m => `<option value="${esc(m.id)}">${esc(name(m))}</option>`).join("");
@@ -103,7 +121,7 @@
   async function until(test) {
     const t0 = Date.now();
     while (Date.now() - t0 < 600000) {
-      local = (await api("/v1/models")).data || [];
+      local = (await api(apiUrl("/v1/models"))).data || [];
       if (test()) return true;
       state.textContent = `${busy} ${Math.round((Date.now() - t0) / 1000)}s`;
       await new Promise(r => setTimeout(r, 400));
@@ -116,7 +134,7 @@
     let problem = "";
     try {
       const find = () => local.find(m => m.id === id);
-      await api(load ? "/models/load" : "/models/unload", { model: id }); // --models-max 1: loading one unloads the other
+      await api(apiUrl(load ? "/models/load" : "/models/unload"), { model: id }); // --models-max 1: loading one unloads the other
       await until(() => {
         if (load && find()?.status.failed) throw new Error("it could not be loaded. It may need more free memory");
         return load ? find()?.status.value === "loaded" : find()?.status.value === "unloaded";
@@ -127,6 +145,40 @@
   }
   sel.onchange = () => sel.value && change(sel.value, true);
   eject.onclick = () => change(activeModel, false);
+
+  // ---------- custom server URL dialog ----------
+  const srvBox = el("srv-box"), srvInput = el("srv-url"), srvStatus = el("srv-status");
+  if (el("srv-btn") && srvBox) {
+    el("srv-btn").onclick = () => { srvInput.value = serverUrl; srvStatus.textContent = ""; srvBox.showModal(); srvInput.focus(); };
+    el("srv-cancel").onclick = () => srvBox.close();
+    el("srv-reset").onclick = () => {
+      serverUrl = ""; srvInput.value = ""; localStorage.removeItem("strata_server_url");
+      updateServerBtn(); srvStatus.textContent = "Using default server.";
+      refreshLocal().then(renderInstalled);
+    };
+    el("srv-test").onclick = async () => {
+      const raw = srvInput.value.trim(), norm = raw ? normalizeServerUrl(raw) : "";
+      if (raw && !norm) { srvStatus.textContent = "Enter a valid http:// or https:// URL."; return; }
+      srvStatus.textContent = "Testing connection…";
+      try {
+        const d = await api((norm || "") + "/v1/models");
+        const n = Array.isArray(d?.data) ? d.data.length : 0;
+        srvStatus.textContent = `Connected. ${n} ${n === 1 ? "model" : "models"} available.`;
+      } catch (e) {
+        srvStatus.textContent = `Could not connect: ${e.message}. Check URL and CORS settings.`;
+      }
+    };
+    el("srv-form").onsubmit = async e => {
+      e.preventDefault();
+      const raw = srvInput.value.trim(), norm = raw ? normalizeServerUrl(raw) : "";
+      if (raw && !norm) { srvStatus.textContent = "Enter a valid http:// or https:// URL."; return; }
+      serverUrl = norm || "";
+      if (serverUrl) localStorage.setItem("strata_server_url", serverUrl);
+      else localStorage.removeItem("strata_server_url");
+      updateServerBtn(); srvBox.close();
+      await refreshLocal(); renderInstalled();
+    };
+  }
 
   // ---------- models tab ----------
   let repos = [], next = "", token = 0, started = false, filter = new Set();
@@ -237,7 +289,7 @@
     const fresh = jobs.filter(j => j.state === "done" && !finished.has(j.id));
     if (fresh.length) {
       fresh.forEach(j => finished.add(j.id));
-      if (router) await api("/models?reload=1").catch(() => {});
+      if (router) await api(apiUrl("/models?reload=1")).catch(() => {});
       await refreshLocal(); await loadInfo();
     }
     const now = jobs.map(j => j.id + j.state).join();

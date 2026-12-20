@@ -9,6 +9,10 @@ A lightweight, zero-bloat local + cloud AI workstation for Windows. Run local **
 - **Unified Terminal Control (`code-llm`)**: Discover, launch, monitor, and delete local Ollama/GGUF models or cloud Mistral Agents from any CMD or PowerShell window.
 - **Fast Hugging Face Downloader (`hf-get`)**: Download `.gguf` models directly from Hugging Face using 16 parallel `aria2c` connections into `C:\Tools\llama-cpp\models\` and auto-register them in Ollama (if installed).
 - **Strata Telemetry WebUI**: Real-time `tok/s` speed meter, token counter, `[IDLE]` / `[GENERATING]` status HUD, and automatic clean model naming.
+- **Online Model Search**: The **Models** tab searches Hugging Face and tags every version for *your* PC, with downloads and progress in the page.
+- **Model Switcher**: Load and unload local models from the chat, one at a time, without going back to the terminal.
+- **PC Usage**: Live CPU, RAM, GPU, VRAM, temperature, power, disk and speed, plus a history of your last replies.
+- **GPU Acceleration**: NVIDIA GPUs use the CUDA build of llama.cpp; models too big for VRAM are split with RAM automatically.
 - **Personas & Presets**: Create, edit, and switch custom system prompts, temperatures, and `max_tokens` limits right from the browser.
 - **Multimodal Knowledge Libraries (IndexedDB RAG)**:
   - Upload text/code files (`.txt`, `.md`, `.json`, `.py`, `.cs`, `.ps1`, `.html`) and reference screenshots (`.png`, `.jpg`, `.webp` — auto-scaled to 1024px).
@@ -26,8 +30,11 @@ local-ai-studio-stack/
 ├── install.ps1                  # One-command bootstrap installer (llama-server, aria2c, code-llm & hf-get)
 ├── start-llama.ps1              # Main CLI launcher, auto-discovery & Mistral bridge generator
 ├── OLLAMA-HF-IMPORTER.bat       # Standalone interactive Hugging Face downloader & Ollama importer
+├── studio.py                    # Local helper: PC usage stats & model downloads (standard library only)
+├── tests/fit.test.js            # Checks the fit tags (node tests/fit.test.js)
 ├── webui/
 │   ├── index.html               # Zero-cache Local AI Studio frontend
+│   ├── studio-models.js         # Model search, fit tags, model switcher & PC usage
 │   └── studio-extensions.js     # Strata HUD, IndexedDB RAG, multimodal injector & Personas modal
 ├── presets/                     # Shareable .json bundles for Personas & Knowledge Libraries
 └── README.md
@@ -46,7 +53,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=[char]47; $h='raw'+'.
 This automatically:
 1. Creates `C:\Tools\llama-cpp\`, `webui\`, `presets\`, and `models\`.
 2. Clones the latest Strata WebUI, `start-llama.ps1`, `OLLAMA-HF-IMPORTER.bat`, and preset packs.
-3. Downloads the latest Windows CPU `llama-server.exe` binary if not already present.
+3. Downloads the latest `llama-server.exe` if not already present: the CUDA build (about 640 MB) if you have an NVIDIA GPU, otherwise the CPU build.
 4. Downloads portable `aria2c.exe` for multi-connection Hugging Face downloads.
 5. Checks for an existing **Ollama** installation.
 6. Generates global `code-llm.cmd` and `hf-get.cmd` launchers and adds `C:\Tools\llama-cpp` to your User `PATH`.
@@ -64,6 +71,7 @@ This automatically:
 | `code-llm -chat` | Launch server and open the **Strata WebUI** at `http://localhost:8080` |
 | `code-llm -code` | Launch headless OpenAI API on `http://localhost:8080` for **Zed / VS Code / Continue** |
 | `code-llm -moe` | Auto-select the first available `30B` MoE model without prompts |
+| `code-llm -bench` | Compare GPU and CPU speed for one model (plug in the charger first) |
 | `code-llm -status` | Show active server PID, loaded model name, and exact RAM usage |
 | `code-llm -stop` | Terminate the active server on port `8080` and immediately free RAM |
 | `code-llm -delete` | Interactive menu to permanently delete local Ollama or `.gguf` models |
@@ -81,6 +89,25 @@ This automatically:
    ```powershell
    code-llm -chat
    ```
+
+---
+
+## 🔎 Model Fit Tags
+
+| Tag | Meaning |
+| :--- | :--- |
+| `FULL GPU` | Fits entirely in graphics memory. Fastest |
+| `GPU + RAM` | Split between graphics memory and RAM. Slower |
+| `CPU NOW · GPU-READY` | Runs on the CPU today; would fit on your GPU with a GPU build |
+| `CPU ONLY` | Fits in RAM and runs on the CPU |
+| `TIGHT FIT` | Barely fits. Close other apps first |
+| `NEEDS GPU BUILD` | Too big for RAM alone; needs a GPU build to split it |
+| `TOO BIG` | Does not fit in this PC's memory |
+| `SIZE UNKNOWN` | No usable GGUF size was found |
+
+Extra labels: `INSTALLED`, `DOWNLOADING`, `NO DISK SPACE`, `LOGIN NEEDED` (accept the model's terms on Hugging Face, then set `HF_TOKEN`), `VISION MODEL` and `MoE`. The tags are estimates for an 8k context.
+
+The Models and PC usage tabs need Python 3 for the local helper (`studio.py`, port 8081, reachable only from this PC).
 
 ---
 

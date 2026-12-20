@@ -1,0 +1,313 @@
+// STRATA: model switcher, online model search with fit tags, PC usage tab.
+(() => {
+  const GB = 2 ** 30;
+  const TAGS = {
+    FULL_GPU:  { label: "FULL GPU",         color: "#2ee59d", tip: "Fits entirely in your graphics memory. Fastest option." },
+    GPU_RAM:   { label: "GPU + RAM",        color: "#38bdf8", tip: "Split between graphics memory and RAM. Works, but slower than FULL GPU." },
+    GPU_READY: { label: "CPU NOW · GPU-READY", color: "#a3e635", tip: "Runs on your CPU today. Would fit entirely on your GPU with a GPU build of llama.cpp." },
+    CPU:       { label: "CPU ONLY",         color: "#a78bfa", tip: "Fits in RAM and runs on the CPU. Expect slow replies with larger files." },
+    TIGHT:     { label: "TIGHT FIT",        color: "#fbbf24", tip: "Barely fits. Close other apps first; it may be slow or fail to load." },
+    NEEDS_GPU: { label: "NEEDS GPU BUILD",  color: "#fb923c", tip: "Too big for RAM alone, but it would fit across GPU + RAM with a GPU build of llama.cpp." },
+    TOO_BIG:   { label: "TOO BIG",          color: "#f87171", tip: "Does not fit in this PC's memory." },
+    UNKNOWN:   { label: "SIZE UNKNOWN",     color: "#94a3b8", tip: "No single-file GGUF size was available." }
+  };
+  const ORDER = Object.keys(TAGS);
+
+  // Estimate: file + 3% + 0.5 GB for context/buffers (8k context), checked against a 6.2 GB model on an 8 GB card.
+  // Keeps 0.65 GB of VRAM and 4.5 GB of RAM for Windows and apps.
+  // ponytail: a rule of thumb. Long contexts need more; tune these numbers if tags feel off.
+  function fitTag(bytes, hw) {
+    if (!bytes || !hw) return "UNKNOWN";
+    const need = bytes / GB * 1.03 + 0.5, V = Math.max(0, hw.vram / GB - 0.65), R = Math.max(0, hw.ram / GB - 4.5);
+    if (hw.gpuEngine && V) return need <= V ? "FULL_GPU" : need <= (V + R) * 0.9 ? "GPU_RAM" : need <= V + R ? "TIGHT" : "TOO_BIG";
+    if (need <= R * 0.9) return need <= V ? "GPU_READY" : "CPU";
+    return need <= R ? "TIGHT" : need <= (V + R) * 0.9 && V ? "NEEDS_GPU" : "TOO_BIG";
+  }
+
+  // Files that cannot chat on their own: vision projectors, LoRAs, speculative-decoding helpers. "Model-mtp.gguf" is a full model.
+  const HELPER_FILE = /mmproj|imatrix|denseonly|(?:^|[-_./])lora(?=[-_./])|(?:^|\/)(?:mtp|dflash|dspark|draft)[-_/]|-draft\.gguf$/i;
+  // Turn a repo file tree into downloadable models: merges split files, drops helper files.
+  function groupFiles(tree, params = 0) {
+    const out = new Map();
+    for (const f of tree) {
+      if (!/\.gguf$/i.test(f.path) || HELPER_FILE.test(f.path)) continue;
+      const m = f.path.match(/^(.*)-(\d{5})-of-(\d{5})\.gguf$/i), key = m ? m[1] : f.path;
+      const g = out.get(key) || { name: (m ? m[1] : f.path.replace(/\.gguf$/i, "")).split("/").pop(), size: 0, files: [], parts: m ? +m[3] : 1 };
+      g.size += f.size; g.files.push({ path: f.path, size: f.size, sha: f.lfs?.oid || "" }); out.set(key, g);
+    }
+    return [...out.values()].filter(g => g.files.length === g.parts && g.size * 8 >= params).map(g => {
+      g.files.sort((a, b) => a.path.localeCompare(b.path));
+      g.quant = (g.name.match(/(?:^|[-._])((?:UD-)?(?:I?Q\d\w*|BF16|F16|F32|TQ\d\w*))$/i) || g.name.match(/[-._]((?:I?Q\d+(?:_[A-Z0-9]+)*)|BF16|F16|F32)(?=[-._]|$)/i) || [])[1] || "";
+      return g;
+    }).sort((a, b) => a.size - b.size);
+  }
+  // Best pick: the largest (= best quality) file in the best fit class, or the smallest one when nothing fits.
+  function bestFile(groups, hw) {
+    return groups.reduce((b, g) => {
+      const r = ORDER.indexOf(fitTag(g.size, hw));
+      return !b || r < b.r || (r === b.r && (ORDER[r] === "TOO_BIG" ? g.size < b.g.size : g.size > b.g.size)) ? { g, r } : b;
+    }, null)?.g;
+  }
+  if (typeof document === "undefined") { module.exports = { fitTag, groupFiles, bestFile }; return; }
+
+  const el = id => document.getElementById(id), HELPER = `http://${location.hostname}:8081`;
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+  const size = b => b >= GB ? (b / GB).toFixed(1) + " GB" : Math.round(b / 2 ** 20) + " MB";
+  const compact = n => Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n || 0);
+  const tagHTML = k => `<span class="tag" style="--c:${TAGS[k].color}" title="${esc(TAGS[k].tip)}">${TAGS[k].label}</span>`;
+  const note = (t, color = "#94a3b8") => `<span class="tag plain" style="--c:${color}">${esc(t)}</span>`;
+  async function api(url, body) {
+    const r = await fetch(url, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : undefined);
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error?.message || d.error || `HTTP ${r.status}`);
+    return d;
+  }
+  const helper = (path, body) => api(HELPER + path, body);
+  let hw = null;
+  const tele = () => window.strataTelemetry || { status: "IDLE", tokPerSec: "0.0" };
+  const generating = () => tele().status === "GENERATING";
+
+  // ---------- views ----------
+  function show(view) {
+    document.querySelectorAll(".view").forEach(v => v.hidden = v.id !== "view-" + view);
+    document.querySelectorAll("#views button").forEach(b => b.setAttribute("aria-selected", b.dataset.view === view));
+    if (view === "models") openModels();
+    if (view === "usage") { sampleSoon(); drawUsage(); }
+  }
+  const visible = v => !el("view-" + v).hidden && !document.hidden;
+  document.querySelectorAll("#views button").forEach(b => b.onclick = () => show(b.dataset.view));
+
+  // ---------- local model switcher ----------
+  const sel = el("model-select"), eject = el("model-eject"), state = el("model-state");
+  let local = [], router = false, busy = false;
+  async function refreshLocal() {
+    try {
+      local = (await api("/v1/models")).data || [];
+      el("conn-dot").style.color = "#2ee59d";
+    } catch { el("conn-dot").style.color = "#f87171"; state.textContent = "disconnected"; sel.disabled = true; return; }
+    router = local.some(m => m.status);
+    const on = local.find(m => !router || m.status.value === "loaded"), loading = local.find(m => m.status?.value === "loading");
+    activeModel = on?.id || "";
+    const name = m => m.id.startsWith("sha256-") ? (m.meta?.general?.name || m.id.slice(0, 16)) : m.id.split(/[\\/]/).pop();
+    sel.innerHTML = (on || loading ? "" : `<option value="">${local.length ? "Choose a model to load" : "No models yet: open the Models tab"}</option>`) +
+      local.map(m => `<option value="${esc(m.id)}">${esc(name(m))}</option>`).join("");
+    sel.value = (loading || on)?.id || "";
+    lock(); if (!busy) state.textContent = loading ? "loading" : on || !local.length ? "" : "nothing loaded";
+    return { on, loading };
+  }
+  function lock() {
+    const g = generating();
+    sel.disabled = !router || busy || g; eject.hidden = !router; eject.disabled = busy || g || !activeModel;
+    window.strataLoading = busy;
+  }
+  async function until(test) {
+    const t0 = Date.now();
+    while (Date.now() - t0 < 600000) {
+      local = (await api("/v1/models")).data || [];
+      if (test()) return true;
+      state.textContent = `${busy} ${Math.round((Date.now() - t0) / 1000)}s`;
+      await new Promise(r => setTimeout(r, 400));
+    }
+    throw new Error("timed out");
+  }
+  async function change(id, load) {
+    if (busy) return;
+    busy = load ? "loading" : "unloading"; lock(); state.textContent = busy;
+    let problem = "";
+    try {
+      const find = () => local.find(m => m.id === id);
+      await api(load ? "/models/load" : "/models/unload", { model: id }); // --models-max 1: loading one unloads the other
+      await until(() => {
+        if (load && find()?.status.failed) throw new Error("it could not be loaded. It may need more free memory");
+        return load ? find()?.status.value === "loaded" : find()?.status.value === "unloaded";
+      });
+    } catch (e) { problem = "Failed: " + e.message; }
+    busy = false; await refreshLocal(); renderInstalled();
+    if (problem) state.textContent = problem;
+  }
+  sel.onchange = () => sel.value && change(sel.value, true);
+  eject.onclick = () => change(activeModel, false);
+
+  // ---------- models tab ----------
+  let repos = [], next = "", token = 0, started = false, filter = new Set();
+  const trees = new Map(), open = new Set();
+  async function openModels() {
+    if (started) return;
+    started = true;
+    await loadInfo(); pollDownloads(); search();
+  }
+  async function loadInfo() {
+    try { hw = await helper("/info"); } catch { hw = null; }
+    el("m-hw").innerHTML = hw
+      ? `<b>${esc(hw.gpu || "No NVIDIA GPU")}</b> ${hw.vram ? size(hw.vram) + " VRAM" : ""} · <b>${size(hw.ram)}</b> RAM · ${esc(hw.cpu)} · ${size(hw.diskFree)} free on disk` +
+        (hw.vram && !hw.gpuEngine ? `<div class="warn">Your llama.cpp is the CPU-only build, so models do not use the GPU yet. Tags take this into account.</div>` : "")
+      : `<div class="warn">The local helper is not running, so fit tags and downloads are off. Start the studio with <code>code-llm -chat</code>.</div>`;
+    renderInstalled();
+  }
+  function renderInstalled() {
+    if (!started) return;
+    el("m-local").innerHTML = local.length ? local.map(m => {
+      const on = !router || m.status.value === "loaded";
+      return `<div class="row"><span class="grow">${esc(m.id)}</span>${on ? note("LOADED", "#2ee59d") : ""}${router ? `<button data-${on ? "unload" : "load"}="${esc(m.id)}" ${busy || generating() ? "disabled" : ""}>${on ? "Unload" : "Load"}</button>` : ""}</div>`;
+    }).join("") : `<div class="dim">No models installed yet. Pick one below.</div>`;
+  }
+  el("m-local").onclick = e => {
+    const { load, unload } = e.target.dataset;
+    if (load) change(load, true); else if (unload) change(unload, false);
+    renderInstalled();
+  };
+  async function search(more) {
+    const my = more ? token : ++token;
+    if (!more) { repos = []; next = ""; filter.clear(); }
+    el("m-msg").textContent = "Searching Hugging Face…";
+    const p = new URLSearchParams({ filter: "gguf", sort: el("m-sort").value, limit: "20" }), q = el("m-q").value.trim();
+    if (q) p.set("search", q);
+    for (const x of ["gguf", "gated", "downloads", "likes", "lastModified", "pipeline_tag"]) p.append("expand[]", x);
+    try {
+      const r = await fetch(more ? next : "https://huggingface.co/api/models?" + p);
+      if (!r.ok) throw new Error(r.status === 429 ? "too many requests, wait a few minutes" : `HTTP ${r.status}`);
+      const found = await r.json();
+      if (my !== token) return;
+      next = (r.headers.get("Link") || "").match(/<(https:\/\/huggingface\.co\/[^>]+)>;\s*rel="next"/)?.[1] || "";
+      repos.push(...found.filter(m => !repos.some(x => x.id === m.id)));
+      const queue = found.filter(m => !trees.has(m.id)); renderRepos();
+      await Promise.all(Array.from({ length: 6 }, async () => {
+        for (let m; (m = queue.shift()) && my === token;) {
+          try {
+            const t = await fetch(`https://huggingface.co/api/models/${m.id}/tree/main?recursive=true`);
+            trees.set(m.id, t.ok ? groupFiles(await t.json(), m.gguf?.total) : []);
+          } catch { trees.set(m.id, []); }
+          if (my === token) renderRepos();
+        }
+      }));
+    } catch (e) { if (my === token) el("m-msg").textContent = "Search failed: " + e.message; }
+  }
+  const repoTag = m => { const g = trees.get(m.id), b = g && bestFile(g, hw); return b ? fitTag(b.size, hw) : "UNKNOWN"; };
+  function renderRepos() {
+    const ready = repos.filter(m => trees.has(m.id)), count = {};
+    ready.forEach(m => { const t = repoTag(m); count[t] = (count[t] || 0) + 1; });
+    el("m-filters").innerHTML = ORDER.filter(k => count[k]).map(k =>
+      `<button class="chip" data-tag="${k}" aria-pressed="${filter.has(k)}" style="--c:${TAGS[k].color}" title="${esc(TAGS[k].tip)}">${TAGS[k].label} ${count[k]}</button>`).join("");
+    const shown = repos.filter(m => !filter.size || (trees.has(m.id) && filter.has(repoTag(m))));
+    el("m-msg").textContent = ready.length < repos.length ? `Checking sizes ${ready.length}/${repos.length}…` : repos.length ? `${shown.length} of ${repos.length} models` : "No GGUF models found.";
+    el("m-more").hidden = !next;
+    el("m-list").innerHTML = shown.map(m => {
+      const groups = trees.get(m.id), best = groups && bestFile(groups, hw), [org, ...n] = m.id.split("/");
+      const badges = [m.gated && note("LOGIN NEEDED", "#fb923c"), /image/.test(m.pipeline_tag || "") && note("VISION MODEL"), /moe/i.test(m.gguf?.architecture || "") && note("MoE")].filter(Boolean).join("");
+      return `<article class="card"><div class="row"><div class="grow"><b>${esc(n.join("/"))}</b> <span class="dim">${esc(org)}</span></div>${groups ? tagHTML(repoTag(m)) : `<span class="dim">checking…</span>`}</div>
+        <div class="row dim"><span class="grow">${m.gguf?.total && (!best || best.size * 8 / m.gguf.total < 34) ? compact(m.gguf.total) + " params · " : ""}${compact(m.downloads)} downloads · ${compact(m.likes)} likes · ${esc((m.lastModified || "").slice(0, 10))}</span>${badges}</div>
+        ${best ? fileRow(m, best, repoTag(m) === "TOO_BIG" ? "Smallest version" : "Best for this PC") : ""}
+        ${groups?.length > 1 ? `<button class="link" data-open="${esc(m.id)}">${open.has(m.id) ? "Hide versions" : `All ${groups.length} versions`}</button>` : ""}
+        ${open.has(m.id) && groups ? groups.map(g => fileRow(m, g)).join("") : ""}
+        <a class="dim" href="https://huggingface.co/${esc(m.id)}" target="_blank" rel="noopener">Open on Hugging Face</a></article>`;
+    }).join("");
+  }
+  function fileRow(m, g, label) {
+    const have = g.files.every(f => hw?.installed.includes(f.path.split("/").pop())), names = g.files.map(f => f.path.split("/").pop());
+    const job = jobs.find(j => j.state === "downloading" && names.includes(j.names[0])), low = hw && g.size + 2 * GB > hw.diskFree;
+    return `<div class="row file"><span class="grow">${label ? `<span class="dim">${label}:</span> ` : ""}${esc(g.quant || g.name)} <span class="dim">${size(g.size)}${g.parts > 1 ? `, ${g.parts} parts` : ""}</span></span>${label ? "" : tagHTML(fitTag(g.size, hw))}` +
+      (have ? note("INSTALLED", "#2ee59d") : job ? note("DOWNLOADING", "#38bdf8") : low ? note("NO DISK SPACE", "#f87171")
+        : `<button data-repo="${esc(m.id)}" data-file="${esc(g.files[0].path)}" ${hw ? "" : "disabled"}>Download</button>`) + `</div>`;
+  }
+  el("m-list").onclick = async e => {
+    const d = e.target.dataset;
+    if (d.open) { open.has(d.open) ? open.delete(d.open) : open.add(d.open); renderRepos(); }
+    if (!d.repo) return;
+    const g = trees.get(d.repo).find(g => g.files[0].path === d.file), tag = fitTag(g.size, hw);
+    if (["TOO_BIG", "NEEDS_GPU"].includes(tag) && !confirm(`${TAGS[tag].label}: ${TAGS[tag].tip}\n\nDownload ${size(g.size)} anyway?`)) return;
+    e.target.disabled = true;
+    try { await helper("/download", { repo: d.repo, files: g.files }); await pollDownloads(); }
+    catch (err) { el("m-msg").textContent = "Download not started: " + err.message; e.target.disabled = false; }
+  };
+  el("m-filters").onclick = e => { const t = e.target.dataset.tag; if (t) { filter.has(t) ? filter.delete(t) : filter.add(t); renderRepos(); } };
+  el("m-form").onsubmit = e => { e.preventDefault(); search(); };
+  el("m-sort").onchange = () => search();
+  el("m-more").onclick = () => search(true);
+
+  let jobs = [], timer = 0;
+  const finished = new Set();
+  async function pollDownloads() {
+    clearTimeout(timer);
+    try { jobs = await helper("/downloads"); } catch { if (jobs.some(j => j.state === "downloading")) timer = setTimeout(pollDownloads, 3000); return; }
+    el("m-jobs").innerHTML = jobs.filter(j => j.state !== "cancelled").map(j => {
+      const pc = Math.floor(100 * j.done / j.size);
+      return `<div class="job"><div class="row"><span class="grow">${esc(j.names[0])}</span><span class="dim">${j.state === "downloading" ? `${pc}% of ${size(j.size)} ${esc(j.speed === "verifying" ? "· verifying" : j.speed && j.speed + "/s")} ${j.eta ? "· " + esc(j.eta) + " left" : ""}` : j.state === "done" ? "Downloaded" : "Failed: " + esc(j.error)}</span>
+        ${j.state === "downloading" ? `<button data-cancel="${esc(j.id)}">Cancel</button>` : ""}</div>${j.state === "downloading" ? `<progress max="100" value="${pc}"></progress>` : ""}</div>`;
+    }).join("");
+    const fresh = jobs.filter(j => j.state === "done" && !finished.has(j.id));
+    if (fresh.length) {
+      fresh.forEach(j => finished.add(j.id));
+      if (router) await api("/models?reload=1").catch(() => {});
+      await refreshLocal(); await loadInfo();
+    }
+    const now = jobs.map(j => j.id + j.state).join();
+    if (now !== pollDownloads.seen) { pollDownloads.seen = now; renderRepos(); }
+    if (jobs.some(j => j.state === "downloading")) timer = setTimeout(pollDownloads, 1000);
+  }
+  el("m-jobs").onclick = async e => { if (e.target.dataset.cancel) { await helper("/cancel", { id: e.target.dataset.cancel }).catch(() => {}); pollDownloads(); } };
+
+  // ---------- PC usage tab ----------
+  const KEEP = 120, hist = [];
+  const METRICS = [
+    { k: "cpu", name: "CPU", unit: "%", max: () => 100, get: s => s.cpu },
+    { k: "ram", name: "RAM", unit: " GB", d: 1, max: s => s.ram.total / GB, get: s => s.ram.used / GB },
+    { k: "gpu", name: "GPU", unit: "%", max: () => 100, get: s => s.gpu?.util },
+    { k: "vram", name: "GPU memory", unit: " GB", d: 1, max: s => s.gpu ? s.gpu.total / GB : 1, get: s => s.gpu && s.gpu.used / GB },
+    { k: "temp", name: "GPU temperature", unit: " °C", max: () => 100, get: s => s.gpu?.temp },
+    { k: "power", name: "GPU power", unit: " W", get: s => s.gpu?.power },
+    { k: "disk", name: "Disk read", unit: " MB/s", get: s => s.disk.read / 2 ** 20 },
+    { k: "tok", name: "Speed", unit: " tok/s", d: 1, get: s => s.tok }
+  ];
+  let runs = JSON.parse(localStorage.getItem("strata_runs") || "[]"), run = null, hover = null, tick = 0, helperOk = true;
+  el("u-tiles").innerHTML = METRICS.map(m => `<div class="tile" data-k="${m.k}"><div class="row"><span class="grow dim">${m.name}</span><span class="dim of"></span></div><div class="val">–</div><svg viewBox="0 0 ${KEEP - 1} 40" preserveAspectRatio="none" aria-hidden="true"></svg></div>`).join("");
+  const fmt = (m, v) => v == null ? "–" : v.toFixed(m.d || 0) + m.unit;
+  async function sample() {
+    clearTimeout(tick); tick = 0;
+    const g = generating();
+    if (!visible("usage") && !g && !run) return;
+    try {
+      const s = await helper("/stats"); helperOk = true;
+      const now = generating();
+      Object.assign(s, { t: Date.now(), gen: now, tok: now ? parseFloat(tele().tokPerSec) || 0 : 0 });
+      hist.push(s); if (hist.length > KEEP) hist.shift();
+      if (now) { run ||= { at: Date.now(), model: activeModel, s: [] }; run.s.push(METRICS.map(m => m.get(s) ?? null)); }
+      else if (run) finishRun();
+    } catch { helperOk = false; if (!generating()) run = null; }
+    if (visible("usage")) drawUsage();
+    tick = setTimeout(sample, 1000);
+  }
+  const sampleSoon = () => { if (!tick) tick = setTimeout(sample, 0); };
+  function finishRun() {
+    const col = i => run.s.map(r => r[i]).filter(v => v != null), avg = a => a.length ? a.reduce((x, y) => x + y) / a.length : null;
+    runs = [{ at: run.at, model: run.model, secs: Math.round((Date.now() - run.at) / 1000), tok: parseFloat(tele().tokPerSec) || 0,
+      avg: METRICS.map((_, i) => avg(col(i))), peak: METRICS.map((_, i) => col(i).length ? Math.max(...col(i)) : null) }, ...runs].slice(0, 10);
+    localStorage.setItem("strata_runs", JSON.stringify(runs)); run = null;
+  }
+  function drawUsage() {
+    const last = hist.at(-1), off = KEEP - hist.length, at = hover != null ? hist[hover - off] : null;
+    el("u-msg").textContent = !helperOk ? "The local helper is not running. Start the studio with code-llm -chat." : at ? `${Math.round((last.t - at.t) / 1000)} seconds ago${at.gen ? ", while generating" : ""}` : generating() ? "Generating now" : "Live. Shaded areas mark when a reply was being generated.";
+    if (last) for (const m of METRICS) {
+      const tile = el("u-tiles").querySelector(`[data-k=${m.k}]`), vals = hist.map(m.get), top = m.max ? m.max(last) : Math.max(1, ...vals.filter(v => v != null)) * 1.1;
+      tile.querySelector(".val").textContent = fmt(m, m.get(at || last)); tile.querySelector(".of").textContent = m.max && m.unit !== " °C" ? "of " + fmt({ ...m, d: 0 }, top) : "";
+      const y = v => (38 - 36 * Math.min(1, v / top)).toFixed(1), pts = vals.map((v, i) => v == null ? "" : `${i + off},${y(v)}`).filter(Boolean).join(" ");
+      tile.querySelector("svg").innerHTML = hist.map((s, i) => s.gen ? `<rect x="${i + off - .5}" y="0" width="1.05" height="40" fill="#1b2430"/>` : "").join("") +
+        `<line x1="0" x2="${KEEP}" y1="38.5" y2="38.5" stroke="#222730" vector-effect="non-scaling-stroke"/><polyline points="${pts}" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` +
+        (at ? `<line x1="${hover}" x2="${hover}" y1="0" y2="40" stroke="#94a3b8" vector-effect="non-scaling-stroke"/>` : "");
+    }
+    const ix = k => METRICS.findIndex(m => m.k === k), pair = (r, k) => { const i = ix(k), m = METRICS[i]; return r.avg[i] == null ? "–" : `${r.avg[i].toFixed(m.d || 0)} / ${r.peak[i].toFixed(m.d || 0)}${m.unit}`; };
+    el("u-runs").innerHTML = runs.length ? `<table><thead><tr><th>Reply</th><th>Model</th><th>Speed</th><th>CPU</th><th>RAM</th><th>GPU</th><th>GPU memory</th></tr></thead><tbody>` +
+      runs.map(r => `<tr><td>${new Date(r.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}, ${r.secs}s</td><td>${esc(r.model)}</td><td>${r.tok.toFixed(1)} tok/s</td><td>${pair(r, "cpu")}</td><td>${pair(r, "ram")}</td><td>${pair(r, "gpu")}</td><td>${pair(r, "vram")}</td></tr>`).join("") + `</tbody></table>` : `<div class="dim">Send a message in the chat and its usage will show up here.</div>`;
+  }
+  el("u-tiles").onmousemove = e => {
+    const svg = e.target.closest(".tile")?.querySelector("svg"); if (!svg) return;
+    const b = svg.getBoundingClientRect(), x = Math.round((e.clientX - b.left) / b.width * (KEEP - 1));
+    hover = hist[x - (KEEP - hist.length)] ? x : null; drawUsage();
+  };
+  el("u-tiles").onmouseleave = () => { hover = null; drawUsage(); };
+
+  let was = "";
+  window.addEventListener("strata-tick", () => { const s = tele().status; if (s !== was) { was = s; lock(); renderInstalled(); if (s === "GENERATING") sampleSoon(); } });
+  document.addEventListener("visibilitychange", () => visible("usage") && sampleSoon());
+  // The launcher may still be loading the model picked in the terminal.
+  (async function boot() { const r = await refreshLocal(); if (!r || r.loading) setTimeout(boot, 1000); else renderInstalled(); })();
+})();

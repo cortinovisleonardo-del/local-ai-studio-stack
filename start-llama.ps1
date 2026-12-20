@@ -5,6 +5,7 @@ param(
     [switch]$stop,
     [switch]$status,
     [switch]$verbose,
+    [switch]$bench,
     [switch]$delete
 )
 
@@ -13,16 +14,22 @@ $llamaDir = "C:\Tools\llama-cpp"
 $serverExe = Join-Path $llamaDir "llama-server.exe"
 $webuiDir = Join-Path $llamaDir "webui"
 $port = 8080
+$iniPath = Join-Path $llamaDir "models.ini"
+
+# Stops whatever serves port 8080 (with the model process it started) and the STRATA helper
+function Stop-Studio {
+    $found = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
+    foreach ($p in $found) { & taskkill.exe /f /t /pid $p 2>&1 | Out-Null }
+    Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" | Where-Object { $_.CommandLine -like "*$llamaDir\studio.py*" } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    return $found
+}
 
 # --- -stop: Kill any server listening on port 8080 ---
 if ($stop) {
-    $conns = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
-    if ($conns) {
-        $pids = $conns | Select-Object -ExpandProperty OwningProcess -Unique
-        foreach ($p in $pids) {
-            Stop-Process -Id $p -Force -ErrorAction SilentlyContinue
-            Write-Host "Stopped server process (PID $p) on port $port." -ForegroundColor Green
-        }
+    $stopped = @(Stop-Studio)
+    if ($stopped.Count) {
+        Write-Host "Stopped server process (PID $($stopped -join ', ')) on port $port." -ForegroundColor Green
     } else {
         Write-Host "No active server found on port $port." -ForegroundColor Yellow
     }
@@ -38,10 +45,11 @@ if ($status) {
     }
     $pidVal = ($conns | Select-Object -First 1).OwningProcess
     $proc = Get-Process -Id $pidVal -ErrorAction SilentlyContinue
-    $ramGB = [math]::Round($proc.WorkingSet64 / 1GB, 2)
+    $ramGB = [math]::Round(((@($proc) + @(Get-Process llama-server -ErrorAction SilentlyContinue)) | Sort-Object Id -Unique | Measure-Object WorkingSet64 -Sum).Sum / 1GB, 2)
     try {
         $mInfo = Invoke-RestMethod -Uri "http://127.0.0.1:$port/v1/models" -TimeoutSec 2
-        $mName = $mInfo.data[0].id
+        $active = @($mInfo.data | Where-Object { -not $_.status -or $_.status.value -eq "loaded" })
+        $mName = if ($active.Count) { $active[0].id } else { "(none loaded)" }
     } catch { $mName = "Unknown / Starting" }
     Write-Host "Status : ONLINE (http://localhost:$port)" -ForegroundColor Green
     Write-Host "Process: $($proc.ProcessName) (PID $pidVal) | RAM: $ramGB GB"
@@ -51,7 +59,9 @@ if ($status) {
 
 # --- Session Mode Selection ---
 $mode = $null
-if ($chat) {
+if ($bench) {
+    $mode = "bench"
+} elseif ($chat) {
     $mode = "chat"
 } elseif ($code) {
     $mode = "code"
@@ -61,13 +71,6 @@ if ($chat) {
     Write-Host "[2] CHAT MODE  (Local AI Studio Web UI in browser)"
     $modeChoice = Read-Host "`nEnter mode (1 or 2, default 1)"
     $mode = if ($modeChoice -eq "2") { "chat" } else { "code" }
-}
-
-# --- Auto Cache-Bust WebUI ---
-$htmlPath = Join-Path $webuiDir "index.html"
-if (Test-Path $htmlPath) {
-    $ver = [DateTimeOffset]::Now.ToUnixTimeSeconds()
-    (Get-Content $htmlPath -Raw -Encoding UTF8) -replace 'studio-extensions\.js(\?v=\d+)?', "studio-extensions.js?v=$ver" | Set-Content $htmlPath -Encoding UTF8
 }
 
 $models = @()
@@ -112,7 +115,7 @@ $searchDirs = @($llamaDir, (Join-Path $llamaDir "models"), (Join-Path $env:USERP
 foreach ($dir in $searchDirs) {
     if (Test-Path $dir) {
         Get-ChildItem -Path $dir -Filter "*.gguf" -File -ErrorAction SilentlyContinue | ForEach-Object {
-            if ($_.Name -notlike "mmproj*") {
+            if ($_.Name -notlike "mmproj*" -and ($_.Name -notmatch "-(\d{5})-of-\d{5}\.gguf$" -or $Matches[1] -eq "00001")) {
                 $sizeGB = [math]::Round($_.Length / 1GB, 2)
                 $models += [PSCustomObject]@{ Name = "[GGUF] $($_.BaseName)"; Path = $_.FullName; SizeGB = $sizeGB; Type = "local" }
             }
@@ -134,7 +137,7 @@ foreach ($root in $agentRoots) {
     }
 }
 
-if ($models.Count -eq 0) {
+if ($models.Count -eq 0 -and $mode -ne "chat") {
     Write-Host "[!] No local models (.gguf / Ollama) or Mistral Agents found." -ForegroundColor Red
     Write-Host "    Place .gguf files in $llamaDir\models or add a Mistral agent folder to Desktop." -ForegroundColor Yellow
     exit
@@ -172,22 +175,40 @@ $selected = $null
 if ($moe) {
     $selected = $models | Where-Object { $_.Name -match "30b|moe" } | Select-Object -First 1
 }
-if (-not $selected) {
+if (-not $selected -and $models.Count) {
     Write-Host "`n=== Available Models & Agents ===" -ForegroundColor Cyan
     for ($i = 0; $i -lt $models.Count; $i++) {
         $tag = if ($models[$i].Type -eq "agent") { "CLOUD AGENT" } else { "$($models[$i].SizeGB) GB" }
         Write-Host ("[{0}] {1,-50} ({2})" -f ($i + 1), $models[$i].Name, $tag)
     }
-    $choice = [int](Read-Host "`nSelect number") - 1
-    if ($choice -lt 0 -or $choice -ge $models.Count) { Write-Host "Invalid selection."; exit }
-    $selected = $models[$choice]
+    $hint = if ($mode -eq "chat") { "Select number (or press Enter to choose in the browser)" } else { "Select number" }
+    $answer = "$(Read-Host "`n$hint")".Trim()
+    if ($answer -or $mode -ne "chat") {
+        $choice = ($answer -as [int]) - 1
+        if ($choice -lt 0 -or $choice -ge $models.Count) { Write-Host "Invalid selection."; exit }
+        $selected = $models[$choice]
+    }
 }
 
 # Stop any previous server on port 8080
-Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
-    Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue
-}
+Stop-Studio | Out-Null
 Start-Sleep -Milliseconds 300
+# --- -bench: compare GPU and CPU speed on this PC ---
+if ($bench) {
+    if ($selected.Type -ne "local") { Write-Host "Only local models can be benchmarked."; exit }
+    Add-Type -AssemblyName System.Windows.Forms
+    if ([System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -eq "Offline") {
+        Write-Host "[!] On battery: the GPU and CPU run slower. Plug in the charger for real results." -ForegroundColor Yellow
+    }
+    Write-Host "`nBenchmarking, this takes a few minutes. Close other apps first. Higher t/s is faster; pp = reading the prompt, tg = writing the reply." -ForegroundColor Cyan
+    $benchExe = Join-Path $llamaDir "llama-bench.exe"
+    Write-Host "`nGPU (what code-llm uses):" -ForegroundColor Green
+    & $benchExe -m $selected.Path -fitt 256 -ctk q8_0 -ctv q8_0 -p 512 -n 64 -r 3
+    Write-Host "`nCPU only:" -ForegroundColor Green
+    & $benchExe -m $selected.Path -dev none -ngl 0 -p 128 -n 32 -r 2
+    exit
+}
+
 # --- Launch Backend ---
 if ($selected.Type -eq "agent") {
     $agentDir = $selected.Path
@@ -288,23 +309,43 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
     if (-not (Test-Path $serverExe)) {
         Write-Host "[!] llama-server.exe not found in $llamaDir" -ForegroundColor Red; exit
     }
-    $cleanName = $selected.Name -replace '^\[GGUF\]\s*', ''
+    $cleanName = "$($selected.Name)" -replace '^\[GGUF\]\s*', ''
     $threads = [Math]::Max(4, [Environment]::ProcessorCount - 2)
     $totalRamGB = [Math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
     $ctxSize = if ($totalRamGB -le 20) { "8192" } else { "32768" }
     $serverArgs = @(
-        "-m", $selected.Path,
-        "--alias", $cleanName,
         "--host", "127.0.0.1",
         "--port", "$port",
-        "--path", $webuiDir,
+        "--path", "`"$webuiDir`"",
         "-c", $ctxSize,
-        "-ngl", "0",
         "-t", "$threads",
         "--cache-reuse", "256"
     )
+    if (Get-ChildItem $llamaDir -Filter "ggml-*.dll" | Where-Object { $_.Name -match "cuda|vulkan|sycl|hip" }) {
+        # Measured on an RTX 5050 8 GB: these nearly double the speed of llama.cpp's defaults, which leave part of the model on the CPU.
+        # It still picks the GPU layers itself, so bigger models are split with RAM. One slot = one reply at a time.
+        # ponytail: the compressed cache needs flash attention; if a rare model refuses to load, remove the -ctk/-ctv pair.
+        $serverArgs += "--fit-target", "256", "-np", "1", "-ctk", "q8_0", "-ctv", "q8_0"
+    } else { $serverArgs += "-ngl", "0" }
 
-    Write-Host "`nStarting Local Model [$cleanName] on http://localhost:$port ..." -ForegroundColor Cyan
+    if ($mode -eq "chat") {
+        # Router mode: the page can load and unload any model listed in models.ini, one at a time
+        $ini = "version = 1`n"
+        $used = @{}
+        foreach ($m in @($models | Where-Object { $_.Type -eq "local" })) {
+            $id = ($m.Name -replace '^\[GGUF\]\s*', '') -replace '[^A-Za-z0-9._ -]', '-'
+            while ($used[$id]) { $id += "-2" }
+            $used[$id] = $true
+            if ($selected -and $m.Path -eq $selected.Path) { $cleanName = $id }
+            $ini += "`n[$id]`nmodel = $($m.Path)`n"
+        }
+        [System.IO.File]::WriteAllText($iniPath, $ini, (New-Object System.Text.UTF8Encoding $false))
+        $serverArgs += "--models-preset", "`"$iniPath`"", "--models-max", "1", "--cors-origins", "localhost"
+        Write-Host "`nStarting STRATA on http://localhost:$port ..." -ForegroundColor Cyan
+    } else {
+        $serverArgs += "-m", "`"$($selected.Path)`"", "--alias", "`"$cleanName`""
+        Write-Host "`nStarting Local Model [$cleanName] on http://localhost:$port ..." -ForegroundColor Cyan
+    }
     $winStyle = if ($verbose) { "Normal" } else { "Hidden" }
     Start-Process $serverExe -ArgumentList $serverArgs -WorkingDirectory $llamaDir -WindowStyle $winStyle
 }
@@ -323,5 +364,17 @@ if (-not $online) {
 }
 
 Write-Host "[OK] Server online at http://localhost:$port ($($mode.ToUpper()) MODE)" -ForegroundColor Green
-if ($mode -eq "chat") { Start-Process "http://localhost:$port" }
-
+if ($mode -eq "chat") {
+    # Helper for the Models and PC usage tabs
+    $py = (Get-Command python -ErrorAction SilentlyContinue).Source
+    if ($py -and $py -notlike "*\WindowsApps\*") {
+        Start-Process $py -ArgumentList "`"$llamaDir\studio.py`"", "--port", "8081", "--ui-port", "$port" -WorkingDirectory $llamaDir -WindowStyle Hidden
+    } else {
+        Write-Host "[!] Python not found: model downloads, fit tags and PC usage will be off." -ForegroundColor Yellow
+    }
+    if ($selected -and $selected.Type -eq "local") {
+        Write-Host "Loading [$cleanName]. You can switch models in the browser." -ForegroundColor Cyan
+        Invoke-RestMethod -Uri "http://127.0.0.1:$port/models/load" -Method Post -ContentType "application/json" -Body (@{ model = $cleanName } | ConvertTo-Json) -TimeoutSec 30 | Out-Null
+    }
+    Start-Process "http://localhost:$port"
+}

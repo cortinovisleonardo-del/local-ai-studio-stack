@@ -10,21 +10,37 @@ git clone --depth 1 $repoUrl $tmp
 Copy-Item "$tmp\*" "$base\" -Recurse -Force
 Remove-Item $tmp -Recurse -Force
 
-# 2. Auto-download latest Windows CPU llama-server.exe if missing
+# 2. Auto-download the latest llama-server.exe if missing: the CUDA build for NVIDIA GPUs, otherwise the CPU build
 if (-not (Test-Path "$base\llama-server.exe")) {
     Write-Host "Fetching latest llama-server.exe release..." -ForegroundColor Cyan
     $apiHost = 'api' + '.github.com'
     $apiUrl = 'https:' + $s + $s + $apiHost + $s + 'repos' + $s + 'ggml-org' + $s + 'llama.cpp' + $s + 'releases?per_page=1'
     $rels = Invoke-RestMethod -Uri $apiUrl -Headers @{ "User-Agent" = "PowerShell" }
-    $asset = $rels[0].assets | Where-Object { $_.name -match "bin-win-cpu-x64\.zip$" } | Select-Object -First 1
-    if ($asset) {
-        $zip = Join-Path $env:TEMP "llama-win.zip"
-        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip
-        Expand-Archive -Path $zip -DestinationPath $base -Force
-        Remove-Item $zip -Force
+    $assets = @()
+    $cuda = $null
+    if ((Get-Command nvidia-smi -ErrorAction SilentlyContinue) -and ((nvidia-smi | Out-String) -match 'CUDA[^:|]*Version:\s*(\d+\.\d+)')) {
+        # Newest CUDA build this driver supports
+        $driverCuda = [version]$Matches[1]
+        $cuda = $rels[0].assets | Where-Object { $_.name -match '^llama-.*-bin-win-cuda-(\d+\.\d+)-x64\.zip$' -and [version]$Matches[1] -le $driverCuda } |
+            Sort-Object { [version]($_.name -replace '^.*-cuda-(\d+\.\d+)-x64\.zip$', '$1') } | Select-Object -Last 1
+    }
+    if ($cuda) {
+        $cudaVer = $cuda.name -replace '^.*-cuda-(\d+\.\d+)-x64\.zip$', '$1'
+        $assets = @($cuda) + @($rels[0].assets | Where-Object { $_.name -eq "cudart-llama-bin-win-cuda-$cudaVer-x64.zip" })
+    } else {
+        $assets = @($rels[0].assets | Where-Object { $_.name -match "bin-win-cpu-x64\.zip$" } | Select-Object -First 1)
+    }
+    if ($assets.Count) {
+        foreach ($asset in $assets) {
+            Write-Host "Downloading $($asset.name) ($([math]::Round($asset.size / 1MB)) MB)..." -ForegroundColor Cyan
+            $zip = Join-Path $env:TEMP $asset.name
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip
+            Expand-Archive -Path $zip -DestinationPath $base -Force
+            Remove-Item $zip -Force
+        }
         Write-Host "Installed llama-server.exe to $base" -ForegroundColor Green
     } else {
-        Write-Host "[!] Could not locate win-cpu-x64 zip automatically." -ForegroundColor Yellow
+        Write-Host "[!] Could not find a llama.cpp Windows build automatically." -ForegroundColor Yellow
     }
 }
 

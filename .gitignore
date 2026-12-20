@@ -1,5 +1,16 @@
-﻿*.gguf
+*.gguf
 *.bin
 .env
 _studio_bridge.py
 *.bak
+*.part
+*.aria2
+models.ini
+__pycache__/
+
+# llama.cpp, aria2c and the launchers are created by install.ps1
+*.exe
+*.dll
+LICENSE-LLVM-OpenMP
+code-llm.cmd
+hf-get.*

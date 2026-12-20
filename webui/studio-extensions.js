@@ -10,10 +10,22 @@
 
   let personas = load("studio_personas", DEFAULT_PERSONAS);
   let libraries = [];
+  // Choosing or editing a persona sets the Temp and Max sliders; moving a slider afterwards wins.
+  let slidersFor = "";
+  function syncSliders(p) {
+    const key = [p.id, p.temp, p.max].join();
+    if (key === slidersFor) return;
+    slidersFor = key;
+    for (const [id, v] of [["temp", p.temp], ["max", p.max]]) {
+      const s = document.getElementById(id);
+      if (s) { s.value = v; s.dispatchEvent(new Event("input")); }
+    }
+  }
   let activePersonaId = localStorage.getItem("studio_active_persona") || "default";
   let activeLibIds = load("studio_active_libs", []);
   let openLibIds = new Set();
   let telemetry = { status: "IDLE", tokPerSec: "0.0", tokens: 0, model: "local-model" };
+  window.strataTelemetry = telemetry;
 
   // IndexedDB wrapper for large screenshot & document libraries
   const dbReady = new Promise((resolve) => {
@@ -135,7 +147,6 @@
           ? [{ role: "system", content: sysParts.join("\n\n") + "\n\n" + body.messages[0].content }, ...body.messages.slice(1)]
           : [sysMsg, ...(body.messages || [])];
       }
-      if (persona) { body.temperature = persona.temp; body.max_tokens = persona.max; }
 
       const activeImgs = libraries
         .filter(l => activeLibIds.includes(l.id))
@@ -155,31 +166,37 @@
 
       opts.body = JSON.stringify(body);
       telemetry.status = "GENERATING"; telemetry.tokens = 0;
-      const t0 = performance.now();
+      let t0 = 0;
+      const idle = () => { telemetry.status = "IDLE"; window.dispatchEvent(new Event("strata-tick")); };
       window.dispatchEvent(new Event("strata-tick"));
-      const res = await origFetch(url, opts);
+      let res;
+      try { res = await origFetch(url, opts); } catch (e) { idle(); throw e; }
 
       if (res.body && body.stream) {
         const reader = res.body.getReader();
         const stream = new ReadableStream({
           async start(ctrl) {
             while (true) {
-              const { done, value } = await reader.read();
-              if (done) { telemetry.status = "IDLE"; window.dispatchEvent(new Event("strata-tick")); ctrl.close(); break; }
+              let done, value;
+              try { ({ done, value } = await reader.read()); } catch (e) { idle(); ctrl.error(e); break; }
+              if (done) { idle(); ctrl.close(); break; }
               const txt = new TextDecoder().decode(value);
-              const chunks = (txt.match(/"content":/g) || []).length;
+              const chunks = (txt.match(/"(?:reasoning_)?content":\s*"/g) || []).length;
               if (chunks) {
+                t0 ||= performance.now(); // from the first token, so reading the prompt does not count
                 telemetry.tokens += chunks;
-                telemetry.tokPerSec = (telemetry.tokens / Math.max(0.1, (performance.now() - t0) / 1000)).toFixed(1);
+                telemetry.tokPerSec = (telemetry.tokens / Math.max(0.5, (performance.now() - t0) / 1000)).toFixed(1);
                 window.dispatchEvent(new Event("strata-tick"));
               }
+              const exact = txt.match(/"predicted_per_second":\s*([\d.]+)/); // the server's own figure, sent at the end
+              if (exact) telemetry.tokPerSec = Number(exact[1]).toFixed(1);
               ctrl.enqueue(value);
             }
           }
         });
         return new Response(stream, { headers: res.headers, status: res.status });
       }
-      telemetry.status = "IDLE"; window.dispatchEvent(new Event("strata-tick"));
+      idle();
       return res;
     }
     return origFetch(url, opts);
@@ -236,6 +253,7 @@
 
     const updateHUD = () => {
       const cur = personas.find(p => p.id === activePersonaId) || personas[0] || DEFAULT_PERSONAS[0];
+      syncSliders(cur);
       const stColor = telemetry.status === "GENERATING" ? "var(--s-mint)" : "var(--s-muted)";
       hud.innerHTML = `
         <div style="display:flex;align-items:center;gap:12px">

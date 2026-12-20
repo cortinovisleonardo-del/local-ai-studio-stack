@@ -13,7 +13,7 @@ Find models that fit your PC, chat with them in the browser, and use them in you
 
 [Install](#install) · [Quick start](#quick-start) · [Fit tags](#fit-tags) · [Commands](#commands) · [Editor setup](#use-it-in-your-editor) · [Troubleshooting](#troubleshooting)
 
-<img src="docs/screenshot.jpg" alt="The Models tab: Hugging Face search results, each tagged by how well it fits this PC" width="850">
+<img src="docs/screenshot.jpg" alt="The Characters page: a gallery of portrait cards, with a card for creating your own" width="850">
 
 </div>
 

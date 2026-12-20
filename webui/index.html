@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="strata-ui-version" content="2026-12-20.2" />
+  <meta name="strata-ui-version" content="2026-12-20.3" />
   <script>
     (() => {
       const cur = document.querySelector('meta[name="strata-ui-version"]')?.content || "";
@@ -55,8 +55,11 @@
     .main-btn { background: var(--mint); border-color: var(--mint); color: #04150d; font-weight: 600; }
     .main-btn:hover:not(:disabled) { background: #5cf0b5; border-color: #5cf0b5; }
     .face { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; object-position: 50% 22%; flex: none; display: block; }
-    #hud { position: fixed; inset: 0 0 auto; height: 28px; display: flex; align-items: center; gap: 16px; padding: 0 16px; background: #0d1015; border-bottom: 1px solid var(--line); font: 11.5px var(--mono); color: var(--muted); z-index: 5; }
+    #hud { position: fixed; inset: 0 0 auto; height: 28px; display: flex; align-items: center; gap: 16px; padding: 0 12px 0 16px; background: #0d1015; border-bottom: 1px solid var(--line); font: 11.5px var(--mono); color: var(--muted); z-index: 5; }
+    #hud-info { display: flex; align-items: center; gap: 16px; min-width: 0; }
     #hud b, #hud .live { color: var(--mint); }
+    #hud-reload { margin-left: auto; background: none; border: 1px solid transparent; border-radius: 5px; color: var(--muted); font: 11.5px var(--mono); padding: 2px 8px; line-height: 1.2; cursor: pointer; }
+    #hud-reload:hover:not(:disabled) { color: var(--text); border-color: var(--line); background: var(--raise); }
     #toast { position: fixed; left: 50%; bottom: 150px; translate: -50% 12px; max-width: min(560px, 90vw); background: #e2e8f0; color: #0b0d10; padding: 9px 16px; border-radius: 10px; opacity: 0; pointer-events: none; transition: opacity .18s, translate .18s; z-index: 20; }
     #toast.on { opacity: 1; translate: -50% 0; }
 
@@ -276,7 +279,7 @@
   </style>
 </head>
 <body>
-  <div id="hud"></div>
+  <div id="hud"><div id="hud-info"></div><button type="button" id="hud-reload" title="Clear browser cache and reload the latest UI (keeps your chats, characters, and libraries)">Hard reload</button></div>
   <aside id="sidebar">
     <button id="new-chat">New chat</button>
     <nav id="views" role="tablist" aria-orientation="vertical">
@@ -614,6 +617,20 @@
     $("max").oninput = e => $("max-val").textContent = e.target.value;
     $("prompt").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!writing) send(); } };
     $("chat-q").oninput = renderSidebar;
+    $("hud-reload").onclick = async () => {
+      const btn = $("hud-reload");
+      btn.disabled = true; btn.textContent = "Clearing…";
+      try {
+        if (window.caches?.keys) await Promise.all((await caches.keys()).map(k => caches.delete(k))).catch(() => {});
+        if (navigator.serviceWorker?.getRegistrations) await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.unregister())).catch(() => {});
+        try { sessionStorage.removeItem("strata_ui_reloaded"); } catch {}
+        await Promise.all(["index.html", "studio-extensions.js", "studio-models.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
+      } finally {
+        const u = new URL(location.href);
+        u.searchParams.set("v", String(Date.now()));
+        location.replace(u.toString());
+      }
+    };
     // Characters were loaded or changed: draw the page again, but leave an open message editor alone.
     window.addEventListener("strata-characters", () => { if (!currentChat()) newChat(); else if (!$("messages").querySelector("textarea")) render(); });
   </script>

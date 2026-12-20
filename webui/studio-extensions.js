@@ -445,7 +445,7 @@
   };
   function bar() {
     const on = telemetry.status === "GENERATING";
-    $("hud").innerHTML = `<b>≡ STRATA</b><span class="${on ? "live" : ""}">● ${on ? "Generating" : "Idle"}</span><span>${esc(telemetry.tokPerSec)} tok/s</span><span>${telemetry.tokens} tokens</span>`;
+    ($("hud-info") || $("hud")).innerHTML = `<b>≡ STRATA</b><span class="${on ? "live" : ""}">● ${on ? "Generating" : "Idle"}</span><span>${esc(telemetry.tokPerSec)} tok/s</span><span>${telemetry.tokens} tokens</span>`;
   }
   window.addEventListener("strata-tick", bar); bar();
 

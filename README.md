@@ -146,6 +146,7 @@ Open **Characters** and pick a card to start chatting. Six original characters a
 - **Import** character cards (`.png` or `.json`, in the V1, V2 or V3 format used by SillyTavern and similar apps). A card's built-in lorebook is not used.
 - **Back up** saves every character and library to one file. Importing it adds what is missing and never overwrites anything.
 - In a chat you can try a reply again and switch between its versions, or edit your own message and send it again.
+- **Show thinking**, at the top, shows or hides what reasoning models think before they answer. Hiding it does not stop the thinking.
 
 **Libraries** hold text files that characters can look things up in. Attach one to a character, or turn on **Use in every chat**.
 

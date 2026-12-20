@@ -330,6 +330,14 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
 
     if ($mode -eq "chat") {
         # Router mode: the page can load and unload any model listed in models.ini, one at a time
+        $savedCtx = @{}
+        if (Test-Path $iniPath) {
+            $curSec = ""
+            foreach ($line in Get-Content $iniPath) {
+                if ($line -match '^\[(.+)\]$') { $curSec = $Matches[1] }
+                elseif ($curSec -and $line -match '^\s*ctx-size\s*=\s*(\d+)\s*$') { $savedCtx[$curSec] = $Matches[1] }
+            }
+        }
         $ini = "version = 1`n"
         $used = @{}
         foreach ($m in @($models | Where-Object { $_.Type -eq "local" })) {
@@ -338,6 +346,7 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
             $used[$id] = $true
             if ($selected -and $m.Path -eq $selected.Path) { $cleanName = $id }
             $ini += "`n[$id]`nmodel = $($m.Path)`n"
+            if ($savedCtx.ContainsKey($id)) { $ini += "ctx-size = $($savedCtx[$id])`n" }
         }
         [System.IO.File]::WriteAllText($iniPath, $ini, (New-Object System.Text.UTF8Encoding $false))
         $serverArgs += "--models-preset", "`"$iniPath`"", "--models-max", "1", "--cors-origins", "localhost"

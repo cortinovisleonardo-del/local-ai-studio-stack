@@ -212,11 +212,20 @@
   const MSG_OVERHEAD = 12, IMG_TOKENS = 512;
   const knownCtx = new Map(), tokenizeSupport = new Map();
   const ctxKey = (modelId = activeModel) => `${apiUrl("")}::${modelId || ""}`;
+  function clearModelCtx(modelId = activeModel) {
+    knownCtx.delete(ctxKey(modelId));
+  }
   function rememberModelCtx(ctx, modelId = activeModel) {
     const n = Number(ctx);
     if (!Number.isFinite(n) || n < 256) return;
-    knownCtx.set(ctxKey(modelId), Math.floor(n));
-    if (modelId === activeModel) { window.strataModelCtx = Math.floor(n); window.dispatchEvent(new Event("strata-model")); }
+    const val = Math.floor(n);
+    knownCtx.set(ctxKey(modelId), val);
+    if (modelId === activeModel) {
+      window.strataServerCtx = val;
+      const ov = Number(window.strataCtxOverride) || 0;
+      window.strataModelCtx = ov >= 1024 ? Math.min(ov, val) : val;
+      window.dispatchEvent(new Event("strata-model"));
+    }
   }
   async function fetchJsonQuick(path, opts = {}, ms = 1500) {
     const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), ms);
@@ -236,9 +245,13 @@
     const fromServer = [props.data?.default_generation_settings?.n_ctx, props.data?.n_ctx, Array.isArray(slots.data) ? slots.data[0]?.n_ctx : 0]
       .map(Number).filter(n => Number.isFinite(n) && n >= 256);
     const candidates = fromServer.length ? fromServer : fromModel;
-    const found = candidates.length ? Math.min(...candidates) : (modelCtx() || 8192);
-    if (candidates.length) rememberModelCtx(found);
-    return found;
+    if (candidates.length) {
+      const found = Math.min(...candidates);
+      rememberModelCtx(found);
+      return found;
+    }
+    const ov = Number(window.strataCtxOverride) || 0;
+    return ov >= 1024 ? ov : (modelCtx() || 8192);
   }
   async function countServerTokens(text) {
     const key = apiUrl("");
@@ -384,7 +397,7 @@
     const key = [p.id, p.temp, p.max].join(); if (key === slidersFor) return; slidersFor = key;
     for (const [id, v] of [["temp", p.temp], ["max", p.max]]) { $(id).value = v; $(id).dispatchEvent(new Event("input")); }
   }
-  window.Strata = { get, face, art, fill, prepare, prepareRequest, rememberModelCtx, parseContextError, estimateTokens, sliders, toast, usedLibs, edit: id => edit(get(id)), list: () => people, me: () => me };
+  window.Strata = { get, face, art, fill, prepare, prepareRequest, rememberModelCtx, clearModelCtx, parseContextError, estimateTokens, sliders, toast, usedLibs, edit: id => edit(get(id)), list: () => people, me: () => me };
 
   // ---------- speed counter ----------
   const telemetry = window.strataTelemetry = { status: "IDLE", tokPerSec: "0.0", tokens: 0 }, tick = () => window.dispatchEvent(new Event("strata-tick"));

@@ -121,6 +121,35 @@ def register(path):
     return name
 
 
+def set_model_ctx(model, ctx):
+    """Set or clear ctx-size for an existing model section in models.ini."""
+    if not isinstance(model, str) or not model or len(model) > 200 or re.search(r"[\[\]\r\n\x00]", model):
+        raise ValueError("Invalid model name")
+    if isinstance(ctx, bool) or not isinstance(ctx, (int, float)) or int(ctx) != ctx:
+        raise ValueError("Context size must be a whole number")
+    ctx = int(ctx)
+    if ctx != 0 and not (1024 <= ctx <= 262144):
+        raise ValueError("Context size must be between 1024 and 262144 (or 0 for default)")
+    with ini_lock:
+        if not os.path.exists(INI):
+            raise ValueError("models.ini not found")
+        lines = open(INI, encoding="utf-8").read().splitlines()
+        target = f"[{model}]"
+        start = next((i for i, line in enumerate(lines) if line.strip() == target), -1)
+        if start < 0:
+            raise ValueError(f"Model {model} is not in models.ini")
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].strip().startswith("[")), len(lines))
+        body = [line for line in lines[start + 1:end] if not re.match(r"^\s*ctx-size\s*=", line, re.IGNORECASE)]
+        if ctx > 0:
+            body.insert(0, f"ctx-size = {ctx}")
+        updated = lines[:start + 1] + body + lines[end:]
+        tmp = INI + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("\n".join(updated).rstrip() + "\n")
+        os.replace(tmp, INI)
+    return {"model": model, "ctx": ctx}
+
+
 def check(body):
     """Validate a download request; raises ValueError with a message for the page."""
     repo, files = body.get("repo", ""), body.get("files") or []
@@ -247,6 +276,8 @@ class Handler(BaseHTTPRequestHandler):
                     if job.get("proc"):
                         job["proc"].terminate()
                 return self.reply(200, public(job))
+            if self.path == "/context":
+                return self.reply(200, set_model_ctx(body.get("model"), body.get("ctx")))
             self.reply(404, {"error": "not found"})
         except (ValueError, KeyError, TypeError, AttributeError) as e:
             self.reply(400, {"error": str(e)})

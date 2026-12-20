@@ -192,8 +192,15 @@
     dialog { margin: auto; background: var(--panel); color: var(--text); border: 1px solid #2c3340; border-radius: 18px; padding: 0; width: min(880px, 94vw); max-height: 90vh; }
     dialog::backdrop { background: #05070ad0; }
     dialog h1 { font: 650 22px var(--display); }
-    #me-box, #srv-box { width: min(460px, 94vw); } #me-form, #srv-form { padding: 22px; display: flex; flex-direction: column; gap: 14px; }
-    #srv-status { min-height: 18px; }
+    #me-box, #srv-box, #ctx-box { width: min(460px, 94vw); } #me-form, #srv-form, #ctx-form { padding: 22px; display: flex; flex-direction: column; gap: 14px; }
+    #srv-status, #ctx-status { min-height: 18px; }
+    #ctx-btn { padding: 4px 10px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+    #ctx-btn.boost { border-color: var(--mint); color: var(--mint); }
+    #ctx-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+    #ctx-presets .pick { padding: 4px 11px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+    #ctx-flag-row { display: flex; align-items: center; gap: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font: 12.5px var(--mono); }
+    #ctx-flag-row code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; }
+    #ctx-flag-row button { padding: 3px 9px; font: 12px var(--display); flex: none; }
     #chat-empty { padding: 10px 9px; }
     #e-box[open] { display: flex; } #e-form { display: flex; flex-direction: column; width: 100%; min-height: 0; }
     .e-cols { display: grid; grid-template-columns: 224px 1fr; gap: 24px; padding: 22px; overflow-y: auto; }
@@ -273,6 +280,7 @@
         <label title="Show what the model thinks before it answers">Show thinking <input id="think" type="checkbox" checked></label>
         <label title="Low is focused, high is inventive">Creativity <span id="temp-val">0.7</span><input id="temp" type="range" min="0" max="2" step="0.1" value="0.7"></label>
         <label title="Longest reply, in tokens">Length <span id="max-val">2048</span><input id="max" type="range" min="256" max="8192" step="256" value="2048"></label>
+        <button id="ctx-btn" title="Amplify or change the context window">Context 8k</button>
       </div>
     </header>
     <div id="view-chat" class="view">
@@ -360,6 +368,28 @@
     <label class="field">Server URL<input id="srv-url" type="text" placeholder="http://localhost:8080 or http://localhost:11434/v1" maxlength="300"><small>Stored only in this browser. Make sure the target server allows browser CORS requests. For authenticated servers, configure LLAMA_SERVER_URL on the backend instead.</small></label>
     <span id="srv-status" class="dim" role="status"></span>
     <div class="row"><button type="button" id="srv-reset" class="quiet">Use default</button><span class="grow"></span><button type="button" id="srv-test">Test</button><button type="button" id="srv-cancel">Cancel</button><button class="main-btn">Save</button></div>
+  </form></dialog>
+  <dialog id="ctx-box" aria-labelledby="ctx-title"><form id="ctx-form">
+    <h1 id="ctx-title">Context window</h1>
+    <span id="ctx-summary" class="dim"></span>
+    <div class="field">Target size
+      <div id="ctx-presets">
+        <button type="button" class="pick" data-ctx="0">Auto</button>
+        <button type="button" class="pick" data-ctx="8192">8k</button>
+        <button type="button" class="pick" data-ctx="16384">16k</button>
+        <button type="button" class="pick" data-ctx="32768">32k</button>
+        <button type="button" class="pick" data-ctx="65536">64k</button>
+        <button type="button" class="pick" data-ctx="131072">128k</button>
+        <button type="button" class="pick" id="ctx-double" title="Double the current context window">×2</button>
+      </div>
+    </div>
+    <label class="field">Custom tokens<input id="ctx-custom" type="number" min="1024" max="262144" step="1024" placeholder="Leave blank for Auto"><small>Larger contexts use more VRAM and RAM. 32k–128k may slow replies or fail to load on lower-memory PCs.</small></label>
+    <div id="ctx-flag-wrap" hidden>
+      <span class="dim">Server launch flag:</span>
+      <div id="ctx-flag-row"><code id="ctx-flag"></code><button type="button" id="ctx-copy">Copy</button></div>
+    </div>
+    <span id="ctx-status" class="dim" role="status"></span>
+    <div class="row"><button type="button" id="ctx-reset" class="quiet">Reset to Auto</button><span class="grow"></span><button type="button" id="ctx-cancel">Cancel</button><button type="submit" id="ctx-apply" class="main-btn">Apply</button></div>
   </form></dialog>
   <div id="toast" role="status"></div>
 

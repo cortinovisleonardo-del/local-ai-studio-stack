@@ -167,6 +167,17 @@ app.post("/cancel", (req, res) => {
   return res.json(job);
 });
 
+app.post("/context", (req, res) => {
+  setNoStore(res);
+  const ctx = Number(req.body?.ctx);
+  if (!Number.isInteger(ctx) || (ctx !== 0 && (ctx < 1024 || ctx > 262144))) {
+    return res.status(400).json({ error: "Context size must be between 1024 and 262144 (or 0 for default)." });
+  }
+  return res.status(501).json({
+    error: "Live context resizing requires the local Windows helper (studio.py). Restart your model server with the new context flag instead.",
+  });
+});
+
 // ---------- optional llama.cpp / OpenAI-compatible proxy ----------
 function isSafeProxyTarget(urlStr) {
   try {

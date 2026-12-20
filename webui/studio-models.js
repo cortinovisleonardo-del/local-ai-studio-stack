@@ -64,7 +64,20 @@
   try { serverUrl = normalizeServerUrl(localStorage.getItem("strata_server_url")) || ""; } catch { serverUrl = ""; }
   const apiUrl = path => serverUrl ? serverUrl + path : path;
   window.strataApiUrl = apiUrl;
-  window.strataModelCtx = 8192;
+  let ctxOverride = 0;
+  try { const v = Number(localStorage.getItem("strata_ctx_override") || 0); if (Number.isInteger(v) && v >= 1024 && v <= 262144) ctxOverride = v; } catch { ctxOverride = 0; }
+  window.strataCtxOverride = ctxOverride;
+  window.strataServerCtx = 0;
+  window.strataModelCtx = ctxOverride || 8192;
+  const fmtCtx = n => n >= 1024 && n % 1024 === 0 ? `${n / 1024}k` : n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
+  const updateCtxBtn = () => {
+    const b = el("ctx-btn"); if (!b) return;
+    const eff = window.strataModelCtx || 8192, boosted = ctxOverride > 0 && eff > 8192;
+    b.textContent = `Context ${fmtCtx(eff)}`;
+    b.classList.toggle("boost", boosted);
+    b.title = ctxOverride ? `Target context: ${ctxOverride.toLocaleString()} tokens (active: ${eff.toLocaleString()})` : `Active context window: ${eff.toLocaleString()} tokens (click to amplify)`;
+  };
+  updateCtxBtn();
   const updateServerBtn = () => { const b = el("srv-btn"); if (b) { b.textContent = serverUrl ? "Server ●" : "Server"; b.style.color = serverUrl ? "var(--mint)" : ""; b.title = serverUrl ? `Connected endpoint: ${serverUrl}` : "Connect to a custom OpenAI-compatible or llama.cpp server"; } };
   updateServerBtn();
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -113,8 +126,14 @@
         runtimeCtx = Number(Array.isArray(slots) ? slots[0]?.n_ctx : 0) || 0;
       }
     }
-    window.strataModelCtx = runtimeCtx >= 256 ? Math.floor(runtimeCtx) : 8192;
-    if (runtimeCtx >= 256) window.Strata?.rememberModelCtx?.(window.strataModelCtx, activeModel);
+    window.strataServerCtx = runtimeCtx >= 256 ? Math.floor(runtimeCtx) : 0;
+    if (window.strataServerCtx) {
+      window.strataModelCtx = ctxOverride >= 1024 ? Math.min(ctxOverride, window.strataServerCtx) : window.strataServerCtx;
+      window.Strata?.rememberModelCtx?.(window.strataServerCtx, activeModel);
+    } else {
+      window.strataModelCtx = ctxOverride >= 1024 ? ctxOverride : 8192;
+    }
+    updateCtxBtn();
     window.dispatchEvent(new Event("strata-model"));
     const name = m => m.id.startsWith("sha256-") ? (m.meta?.general?.name || m.id.slice(0, 16)) : m.id.split(/[\\/]/).pop();
     sel.innerHTML = (on || loading ? "" : `<option value="">${local.length ? "Choose a model to load" : "No models yet: open the Models tab"}</option>`) +
@@ -189,6 +208,122 @@
       await refreshLocal(); renderInstalled();
     };
   }
+
+  // ---------- context window dialog ----------
+  const ctxBox = el("ctx-box"), ctxCustom = el("ctx-custom"), ctxStatus = el("ctx-status");
+  const ctxSummary = el("ctx-summary"), ctxFlagWrap = el("ctx-flag-wrap"), ctxFlag = el("ctx-flag");
+  let ctxDraft = ctxOverride;
+  const syncCtxUI = () => {
+    const srv = window.strataServerCtx || 0, eff = window.strataModelCtx || 8192;
+    if (ctxSummary) {
+      ctxSummary.textContent = srv
+        ? `Server limit: ${srv.toLocaleString()} tokens · Active budget: ${eff.toLocaleString()} tokens${ctxOverride ? ` · Target: ${ctxOverride.toLocaleString()}` : ""}`
+        : `Active budget: ${eff.toLocaleString()} tokens (server limit not reported)`;
+    }
+    el("ctx-presets")?.querySelectorAll("[data-ctx]").forEach(btn => btn.setAttribute("aria-pressed", Number(btn.dataset.ctx) === ctxDraft));
+    if (ctxCustom && document.activeElement !== ctxCustom) ctxCustom.value = ctxDraft || "";
+    const showFlag = ctxDraft > 0 && srv > 0 && ctxDraft > srv;
+    if (ctxFlagWrap && ctxFlag) {
+      ctxFlagWrap.hidden = !showFlag;
+      ctxFlag.textContent = `llama-server -c ${ctxDraft}`;
+    }
+  };
+  const saveCtxOverride = val => {
+    ctxOverride = val;
+    window.strataCtxOverride = val;
+    try {
+      if (val) localStorage.setItem("strata_ctx_override", String(val));
+      else localStorage.removeItem("strata_ctx_override");
+    } catch { /* ignore storage errors */ }
+    const srv = window.strataServerCtx || 0;
+    window.strataModelCtx = srv ? (val ? Math.min(val, srv) : srv) : (val || 8192);
+    updateCtxBtn();
+    window.dispatchEvent(new Event("strata-model"));
+  };
+  async function applyContext(target) {
+    if (busy || generating()) { ctxStatus.textContent = "Wait for the current action to finish."; return; }
+    const cleanTarget = Number(target) || 0;
+    if (cleanTarget !== 0 && (!Number.isInteger(cleanTarget) || cleanTarget < 1024 || cleanTarget > 262144)) {
+      ctxStatus.textContent = "Enter a whole number between 1024 and 262144 (or leave blank for Auto).";
+      return;
+    }
+    const label = cleanTarget ? fmtCtx(cleanTarget) : "Auto", modelId = activeModel;
+    if (modelId && router) {
+      ctxStatus.textContent = `Applying ${label} context and reloading model…`;
+      el("ctx-apply").disabled = true;
+      let helperWorked = false;
+      try {
+        await helper("/context", { model: modelId, ctx: cleanTarget });
+        helperWorked = true;
+        saveCtxOverride(cleanTarget);
+        window.Strata?.clearModelCtx?.(modelId);
+        await api(apiUrl("/models?reload=1")).catch(() => {});
+        const wasLoaded = local.some(m => m.id === modelId && m.status?.value === "loaded");
+        if (wasLoaded) {
+          await change(modelId, false);
+          await change(modelId, true);
+        } else {
+          await refreshLocal();
+        }
+        window.Strata?.clearModelCtx?.(modelId);
+        await refreshLocal();
+        el("ctx-apply").disabled = false;
+        syncCtxUI();
+        if (wasLoaded && !local.some(m => m.id === modelId && m.status?.value === "loaded")) {
+          ctxStatus.textContent = `Could not reload model with ${label} context. It may need more free VRAM/RAM — try a smaller size or Reset to Auto.`;
+          return;
+        }
+        ctxStatus.textContent = cleanTarget ? `Applied ${fmtCtx(window.strataModelCtx)} context.` : "Reset to server default.";
+        window.Strata?.toast?.(cleanTarget ? `Context set to ${fmtCtx(window.strataModelCtx)}` : "Context reset to Auto");
+        ctxBox.close();
+        return;
+      } catch (err) {
+        el("ctx-apply").disabled = false;
+        if (helperWorked) {
+          ctxStatus.textContent = `Updated config, but reload failed: ${err.message}`;
+          return;
+        }
+      }
+    }
+    saveCtxOverride(cleanTarget);
+    syncCtxUI();
+    const srv = window.strataServerCtx || 0;
+    if (cleanTarget && srv && cleanTarget > srv) {
+      ctxStatus.textContent = `Saved ${label} target, but this server is currently capped at ${fmtCtx(srv)}. Restart it with -c ${cleanTarget} to expand it.`;
+    } else {
+      ctxStatus.textContent = "";
+      window.Strata?.toast?.(cleanTarget ? `Context window set to ${fmtCtx(cleanTarget)}` : "Context window reset to Auto");
+      ctxBox.close();
+    }
+  }
+  if (el("ctx-btn") && ctxBox) {
+    el("ctx-btn").onclick = () => { ctxDraft = ctxOverride; ctxStatus.textContent = ""; syncCtxUI(); ctxBox.showModal(); };
+    el("ctx-cancel").onclick = () => ctxBox.close();
+    el("ctx-reset").onclick = () => { ctxDraft = 0; if (ctxCustom) ctxCustom.value = ""; syncCtxUI(); applyContext(0); };
+    el("ctx-presets").onclick = e => {
+      const btn = e.target.closest("button"); if (!btn) return;
+      if (btn.id === "ctx-double") {
+        const base = ctxDraft || window.strataServerCtx || window.strataModelCtx || 8192;
+        ctxDraft = Math.min(262144, base * 2);
+      } else if ("ctx" in btn.dataset) {
+        ctxDraft = Number(btn.dataset.ctx) || 0;
+      }
+      if (ctxCustom) ctxCustom.value = ctxDraft || "";
+      syncCtxUI();
+    };
+    ctxCustom.oninput = () => {
+      const raw = ctxCustom.value.trim();
+      ctxDraft = raw ? Math.round(Number(raw)) : 0;
+      syncCtxUI();
+    };
+    el("ctx-copy").onclick = () => navigator.clipboard?.writeText(ctxFlag.textContent).then(() => window.Strata?.toast?.("Copied"));
+    el("ctx-form").onsubmit = e => {
+      e.preventDefault();
+      const raw = ctxCustom.value.trim();
+      applyContext(raw ? Number(raw) : ctxDraft);
+    };
+  }
+  window.addEventListener("strata-model", updateCtxBtn);
 
   // ---------- models tab ----------
   let repos = [], next = "", token = 0, started = false, filter = new Set();

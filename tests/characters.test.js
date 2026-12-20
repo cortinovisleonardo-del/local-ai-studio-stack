@@ -1,5 +1,5 @@
 // node tests/characters.test.js
-const assert = require("node:assert"), { clean, fromCard, cardFromPNG, trim, retrieve, fill } = require("../webui/studio-extensions.js");
+const assert = require("node:assert"), { clean, fromCard, cardFromPNG, trim, retrieve, fill, estimateTokens, truncateMiddle, fitTextToTokens, parseContextError } = require("../webui/studio-extensions.js");
 
 // a character card hidden in a PNG, with non-English text
 const card = { spec: "chara_card_v2", data: { name: "Åsa", description: "{{char}} è una pilota.", personality: "calm", scenario: "", first_mes: "Ciao {{user}} ☕", mes_example: "", system_prompt: "", creator_notes: "<b>A pilot</b>\nmore", alternate_greetings: ["Hey"] } };
@@ -24,4 +24,15 @@ assert.equal(trim(chat, 1000).length, 5); assert.deepEqual(trim(chat, 65).map(x 
 const libs = [{ name: "L", files: [{ name: "big.txt", text: "filler ".repeat(3000) + " zebra" }, { name: "b.txt", text: "The zebra eats grass.\n\n" + "other words ".repeat(200) }, { name: "i.png", isImage: true }] }];
 const found = retrieve(libs, "what does the zebra eat?"); assert.ok(found.includes("L/b.txt") && found.includes("zebra") && found.length <= 6000);
 assert.equal(retrieve(libs, "unrelated question"), "");
+const capped = retrieve(libs, "zebra", 400); assert.ok(capped.length > 0 && capped.length <= 405 && capped.includes("zebra"));
+
+// context budgeting helpers
+assert.deepEqual(parseContextError("request (9078 tokens) exceeds the available context size (8192 tokens), try increasing it"), { requestedTokens: 9078, contextSize: 8192 });
+assert.deepEqual(parseContextError("This model's maximum context length is 4096 tokens. However, your messages resulted in 5120 tokens."), { requestedTokens: 5120, contextSize: 4096 });
+assert.equal(parseContextError("HTTP 500 Internal Server Error"), null);
+assert.ok(estimateTokens("hello world") < estimateTokens("1234567890!") && estimateTokens("1234567890!") < estimateTokens("你好世界àèéìòù"));
+const mid = truncateMiddle("HEAD_" + "x".repeat(500) + "_TAIL", 180);
+assert.ok(mid.startsWith("HEAD_") && mid.endsWith("_TAIL") && mid.length <= 180);
+const fitted = fitTextToTokens("word ".repeat(2000), 300);
+assert.ok(estimateTokens(fitted) <= 300);
 console.log("character tests ok");

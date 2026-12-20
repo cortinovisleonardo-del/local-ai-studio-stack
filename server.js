@@ -269,6 +269,30 @@ app.post("/v1/chat/completions", (req, res) => {
   });
 });
 
+app.get("/props", (req, res) => {
+  setNoStore(res);
+  if (hasLlamaServer) {
+    return proxyRequest(req, res, "/props");
+  }
+  return res.status(404).json({ error: "No llama.cpp server connected." });
+});
+
+app.get("/slots", (req, res) => {
+  setNoStore(res);
+  if (hasLlamaServer) {
+    return proxyRequest(req, res, "/slots");
+  }
+  return res.status(404).json({ error: "No llama.cpp server connected." });
+});
+
+app.post("/tokenize", (req, res) => {
+  setNoStore(res);
+  if (hasLlamaServer) {
+    return proxyRequest(req, res, "/tokenize");
+  }
+  return res.status(404).json({ error: "No llama.cpp server connected." });
+});
+
 // ---------- static frontend ----------
 app.use("/docs", express.static(DOCS_DIR, { fallthrough: true }));
 app.use(

@@ -68,8 +68,54 @@
     if (!raw) throw new Error("this picture has no character inside");
     return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(raw), c => c.charCodeAt(0))));
   }
+  // Conservative token estimator: handles prose, code/JSON punctuation, digits, and non-ASCII text.
+  function estimateTokens(text) {
+    const s = String(text || "");
+    if (!s) return 0;
+    let tok = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c > 127) tok += 1.0;
+      else if (c >= 48 && c <= 57) tok += 0.65;
+      else if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 32) tok += 0.30;
+      else tok += 0.55;
+    }
+    return Math.ceil(tok);
+  }
+  function truncateMiddle(text, maxChars, note = "\n\n[...trimmed to fit model context...]\n\n") {
+    const s = String(text || "");
+    if (s.length <= maxChars) return s;
+    if (maxChars <= 0) return "";
+    if (maxChars < note.length + 80) return s.slice(0, maxChars);
+    const keep = maxChars - note.length, head = Math.ceil(keep * 0.65), tail = keep - head;
+    return s.slice(0, head).trimEnd() + note + s.slice(s.length - tail).trimStart();
+  }
+  function fitTextToTokens(text, maxTokens, countFn = estimateTokens, note) {
+    const s = String(text || "");
+    if (!s || maxTokens <= 0) return "";
+    let out = s, tok = countFn(out);
+    if (tok <= maxTokens) return out;
+    for (let i = 0; i < 4 && tok > maxTokens; i++) {
+      const nextLen = Math.max(0, Math.floor(out.length * (maxTokens / tok) * 0.94));
+      if (nextLen >= out.length) break;
+      out = truncateMiddle(s, nextLen, note);
+      tok = countFn(out);
+    }
+    return tok > maxTokens ? out.slice(0, Math.max(0, Math.floor(out.length * (maxTokens / tok) * 0.9))) : out;
+  }
+  function parseContextError(message) {
+    const s = String(message || "");
+    let m = s.match(/request\s*\(\s*(\d+)\s*tokens?\s*\)\s*exceeds\s+(?:the\s+)?available\s+context\s+size\s*\(\s*(\d+)\s*tokens?\s*\)/i);
+    if (m) return { requestedTokens: Number(m[1]), contextSize: Number(m[2]) };
+    m = s.match(/maximum\s+context\s+(?:length|size)\s+is\s+(\d+)\s*tokens?.*?(?:resulted\s+in|requested|got)\s+(\d+)\s*tokens?/i);
+    if (m) return { requestedTokens: Number(m[2]), contextSize: Number(m[1]) };
+    if (/exceed|too\s+long|context\s+(?:limit|overflow)/i.test(s)) {
+      m = s.match(/context\s*(?:length|size|window)[^0-9]*(\d{3,})/i);
+      if (m) return { requestedTokens: null, contextSize: Number(m[1]) };
+    }
+    return null;
+  }
   // Drop the oldest messages so long chats keep fitting in the model's context. The newest one always stays.
-  // ponytail: 3 characters per token is a cautious guess; ask the server's /tokenize if it cuts too early.
   function trim(messages, budget) {
     let used = 0, from = messages.length;
     while (from > 0 && (from === messages.length || used + messages[from - 1].content.length <= budget)) used += messages[--from].content.length;
@@ -96,11 +142,13 @@
         if (score > 0 || f.text.length < 1500) scored.push({ score, text: `[Source: ${lib.name}/${f.name}]\n${text}\n\n` });
       }
     }
+    const ranked = scored.sort((a, b) => b.score - a.score);
     let out = "";
-    for (const c of scored.sort((a, b) => b.score - a.score)) if (out.length + c.text.length <= maxChars) out += c.text;
+    for (const c of ranked) if (out.length + c.text.length <= maxChars) out += c.text;
+    if (!out && ranked.length && Number.isFinite(maxChars) && maxChars > 200) out = ranked[0].text.slice(0, maxChars).trimEnd() + "\n\n";
     return out;
   }
-  if (typeof document === "undefined") { module.exports = { clean, fromCard, cardFromPNG, trim, retrieve, fill }; return; }
+  if (typeof document === "undefined") { module.exports = { clean, fromCard, cardFromPNG, trim, retrieve, fill, estimateTokens, truncateMiddle, fitTextToTokens, parseContextError }; return; }
 
   // ---------- storage ----------
   const $ = id => document.getElementById(id);
@@ -161,29 +209,182 @@
   }
 
   // ---------- what the chat page uses ----------
+  const MSG_OVERHEAD = 12, IMG_TOKENS = 512;
+  const knownCtx = new Map(), tokenizeSupport = new Map();
+  const ctxKey = (modelId = activeModel) => `${apiUrl("")}::${modelId || ""}`;
+  function rememberModelCtx(ctx, modelId = activeModel) {
+    const n = Number(ctx);
+    if (!Number.isFinite(n) || n < 256) return;
+    knownCtx.set(ctxKey(modelId), Math.floor(n));
+    if (modelId === activeModel) { window.strataModelCtx = Math.floor(n); window.dispatchEvent(new Event("strata-model")); }
+  }
+  async function fetchJsonQuick(path, opts = {}, ms = 1500) {
+    const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), ms);
+    try {
+      const r = await origFetch(apiUrl(path), { ...opts, signal: ctrl.signal });
+      if (!r.ok) return { ok: false, status: r.status, data: null };
+      return { ok: true, status: r.status, data: await r.json().catch(() => null) };
+    } catch { return { ok: false, status: 0, data: null }; }
+    finally { clearTimeout(t); }
+  }
+  async function detectRuntimeCtx(model) {
+    const cached = knownCtx.get(ctxKey());
+    if (cached) return cached;
+    const fromModel = [model?.context_length, model?.meta?.n_ctx, model?.n_ctx].map(Number).filter(n => Number.isFinite(n) && n >= 256);
+    const props = await fetchJsonQuick("/props");
+    const slots = props.ok ? { ok: false, data: null } : await fetchJsonQuick("/slots");
+    const fromServer = [props.data?.default_generation_settings?.n_ctx, props.data?.n_ctx, Array.isArray(slots.data) ? slots.data[0]?.n_ctx : 0]
+      .map(Number).filter(n => Number.isFinite(n) && n >= 256);
+    const candidates = fromServer.length ? fromServer : fromModel;
+    const found = candidates.length ? Math.min(...candidates) : (modelCtx() || 8192);
+    if (candidates.length) rememberModelCtx(found);
+    return found;
+  }
+  async function countServerTokens(text) {
+    const key = apiUrl("");
+    if (tokenizeSupport.get(key) === false || !text) return null;
+    const r = await fetchJsonQuick("/tokenize", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: text }) }, 1500);
+    if (r.ok && Array.isArray(r.data?.tokens)) { tokenizeSupport.set(key, true); return r.data.tokens.length; }
+    if ([404, 405, 501].includes(r.status)) tokenizeSupport.set(key, false);
+    return null;
+  }
   const get = id => people.find(p => p.id === id) || people.find(p => p.id === "default") || people[0];
   const usedLibs = p => libraries.filter(l => activeLibs.includes(l.id) || p.libs.includes(l.id));
-  async function prepare(chat, messages, maxTokens) {
+  async function prepareRequest(chat, messages, maxTokens, opts = {}) {
     const p = get(chat.persona), libs = usedLibs(p), last = messages.findLast(m => m.role === "user");
-    const model = (await origFetch(apiUrl("/v1/models")).then(r => r.json()).catch(() => null))?.data?.find(m => m.id === activeModel);
-    const ctx = model?.context_length || model?.meta?.n_ctx || modelCtx(), sees = model?.architecture?.input_modalities?.includes("image") ?? true;
-    const opening = chat.messages[0]?.greeting ? chat.messages[0].content : "", notes = retrieve(libs, last?.content || "");
-    const system = [fill(p.prompt, p.name, me.name), (me.name || me.about) && `About the user: ${[me.name && `their name is ${me.name}.`, me.about].filter(Boolean).join(" ")}`,
-      opening && `You already opened this conversation with:\n"""\n${opening}\n"""`, notes && "=== KNOWLEDGE LIBRARY ===\n" + notes].filter(Boolean).join("\n\n");
-    const ctxBudget = Math.max(0, ctx - Math.min(maxTokens, ctx / 2) - 200), sysTokens = estTokens(system.length);
-    if (notes && sysTokens > ctxBudget) toast(`Context warning: attached libraries (~${compactTok(sysTokens)} tokens) may exceed this model's ${compactTok(ctx)} token context.`);
-    const out = trim(messages, Math.max(1500, ctxBudget * 3 - system.length)).map(m => ({ ...m }));
-    const pics = libs.flatMap(l => l.files.filter(f => f.isImage && f.dataUrl)), user = out.findLast(m => m.role === "user");
-    if (pics.length && !sees) toast("Pictures were left out: this model can only read text.");
-    else if (pics.length && user) user.content = [{ type: "text", text: user.content }, ...pics.map(f => ({ type: "image_url", image_url: { url: f.dataUrl } }))];
-    return system ? [{ role: "system", content: system }, ...out] : out;
+    const modelRes = await fetchJsonQuick("/v1/models", {}, 2000);
+    const model = modelRes.data?.data?.find(m => m.id === activeModel);
+    const rawCtx = opts.ctxOverride || await detectRuntimeCtx(model);
+    const cached = knownCtx.get(ctxKey());
+    const ctx = opts.ctxOverride ? Math.floor(opts.ctxOverride) : (cached ? Math.min(rawCtx, cached) : rawCtx);
+    const sees = model?.architecture?.input_modalities?.includes("image") ?? true;
+    const pics = sees ? libs.flatMap(l => l.files.filter(f => f.isImage && f.dataUrl)) : [];
+    if (!sees && libs.some(l => l.files.some(f => f.isImage && f.dataUrl))) toast("Pictures were left out: this model can only read text.");
+
+    const scale = Number.isFinite(opts.tokenScale) && opts.tokenScale > 0 ? opts.tokenScale : 1;
+    const countTok = text => Math.ceil(estimateTokens(text) * scale);
+    const replyReserve = Math.min(Math.max(64, maxTokens || 512), Math.floor(ctx * 0.5));
+    const margin = Math.max(256, Math.floor(ctx * 0.06));
+    const picTokens = pics.length * IMG_TOKENS;
+    const defaultPromptBudget = Math.max(128, ctx - replyReserve - margin - picTokens);
+    const promptBudget = opts.maxPromptTokens ? Math.max(128, Math.min(defaultPromptBudget, Math.floor(opts.maxPromptTokens) - picTokens)) : defaultPromptBudget;
+
+    const charPrompt = fill(p.prompt, p.name, me.name);
+    const userAbout = (me.name || me.about) ? `About the user: ${[me.name && `their name is ${me.name}.`, me.about].filter(Boolean).join(" ")}` : "";
+    const openingRaw = chat.messages[0]?.greeting ? chat.messages[0].content : "";
+    const openingBlock = openingRaw ? `You already opened this conversation with:\n"""\n${openingRaw}\n"""` : "";
+
+    const joinParts = (...parts) => parts.filter(Boolean).join("\n\n");
+    let baseSystem = joinParts(charPrompt, userAbout, openingBlock);
+    let trimmedNote = "";
+
+    const minMsgReserve = Math.min(Math.max(256, countTok(last?.content || "") + MSG_OVERHEAD + 64), Math.floor(promptBudget * 0.45));
+    const maxBaseTokens = Math.max(128, promptBudget - minMsgReserve - MSG_OVERHEAD);
+    if (baseSystem && countTok(baseSystem) > maxBaseTokens) {
+      baseSystem = joinParts(charPrompt, userAbout); // drop greeting reminder first
+    }
+    if (baseSystem && countTok(baseSystem) > maxBaseTokens) {
+      baseSystem = fitTextToTokens(baseSystem, maxBaseTokens, countTok, "\n\n[...instructions trimmed to fit model context...]\n\n");
+      trimmedNote = `Character instructions were trimmed to fit this model's ${compactTok(ctx)} token context.`;
+    }
+
+    const baseTokens = baseSystem ? countTok(baseSystem) + MSG_OVERHEAD : 0;
+    const availAfterBase = Math.max(0, promptBudget - baseTokens);
+    const lastTokens = countTok(last?.content || "") + MSG_OVERHEAD;
+    const msgKeep = Math.min(Math.max(lastTokens + 64, 512), Math.floor(availAfterBase * 0.55));
+    const notesTokenBudget = Math.max(0, availAfterBase - msgKeep);
+    const notesHeader = "=== KNOWLEDGE LIBRARY ===\n";
+    let notes = "";
+    if (libs.length && notesTokenBudget > 64) {
+      const targetNotesTok = Math.max(0, notesTokenBudget - countTok(notesHeader) - 8);
+      const maxNotesChars = Math.max(200, Math.floor((targetNotesTok / scale) * 2.9));
+      const candidate = retrieve(libs, last?.content || "", maxNotesChars + 1);
+      if (candidate) {
+        const wasCutByChars = candidate.length > maxNotesChars;
+        notes = wasCutByChars ? retrieve(libs, last?.content || "", maxNotesChars) : candidate;
+        const beforeFit = notes.length;
+        if (notes && countTok(notesHeader + notes) > notesTokenBudget) {
+          notes = fitTextToTokens(notes, targetNotesTok, countTok, "\n\n[...library excerpt trimmed...]\n\n");
+        }
+        if (wasCutByChars || notes.length < beforeFit) trimmedNote ||= `Attached libraries were trimmed to fit this model's ${compactTok(ctx)} token context.`;
+      }
+    } else if (libs.length && notesTokenBudget <= 64) {
+      trimmedNote ||= `Attached libraries were skipped to fit this model's ${compactTok(ctx)} token context.`;
+    }
+
+    let system = joinParts(baseSystem, notes && notesHeader + notes);
+    const buildHistory = (sysStr, tokScale) => {
+      const counter = t => Math.ceil(estimateTokens(t) * tokScale);
+      const sysTok = sysStr ? counter(sysStr) + MSG_OVERHEAD : 0;
+      const msgBudget = Math.max(64, promptBudget - sysTok);
+      let used = 0, from = messages.length;
+      while (from > 0) {
+        const cost = counter(messages[from - 1].content) + MSG_OVERHEAD;
+        if (from < messages.length && used + cost > msgBudget) break;
+        used += cost; from--;
+      }
+      while (from < messages.length - 1 && messages[from].role !== "user") from++;
+      const kept = messages.slice(from).map(m => ({ ...m }));
+      let truncatedMsg = false;
+      if (kept.length) {
+        const newest = kept[kept.length - 1];
+        const prevUsed = kept.slice(0, -1).reduce((n, m) => n + counter(m.content) + MSG_OVERHEAD, 0);
+        const allowNewest = Math.max(32, msgBudget - prevUsed - MSG_OVERHEAD);
+        if (counter(newest.content) > allowNewest) {
+          newest.content = fitTextToTokens(newest.content, allowNewest, counter);
+          truncatedMsg = true;
+        }
+      }
+      return { kept, dropped: from > 0, truncatedMsg };
+    };
+
+    let { kept: out, dropped, truncatedMsg } = buildHistory(system, scale);
+    let estPromptTokens = (system ? countTok(system) + MSG_OVERHEAD : 0) + out.reduce((n, m) => n + countTok(m.content) + MSG_OVERHEAD, 0) + picTokens;
+
+    // Double-check against llama.cpp's exact tokenizer when available.
+    const serialized = (sysStr, msgs) => [sysStr, ...msgs.map(m => m.content)].filter(Boolean).join("\n\n");
+    const exactTokens = await countServerTokens(serialized(system, out));
+    if (exactTokens !== null) {
+      const exactTotal = exactTokens + (system ? MSG_OVERHEAD : 0) + out.length * MSG_OVERHEAD + picTokens;
+      if (exactTotal > promptBudget) {
+        const ratio = (exactTotal / Math.max(1, estPromptTokens)) * 1.08;
+        if (notes) {
+          const newNotesTok = Math.max(0, Math.floor((notesTokenBudget) / ratio) - countTok(notesHeader));
+          notes = newNotesTok > 40 ? fitTextToTokens(notes, newNotesTok, estimateTokens, "\n\n[...library excerpt trimmed...]\n\n") : "";
+          system = joinParts(baseSystem, notes && notesHeader + notes);
+        }
+        const sysAfter = system ? Math.ceil(estimateTokens(system) * ratio) + MSG_OVERHEAD : 0;
+        if (sysAfter > promptBudget - 128 && baseSystem) {
+          baseSystem = fitTextToTokens(baseSystem, Math.max(64, Math.floor((promptBudget - 128) / ratio)), estimateTokens, "\n\n[...instructions trimmed to fit model context...]\n\n");
+          system = joinParts(baseSystem, notes && notesHeader + notes);
+        }
+        ({ kept: out, dropped, truncatedMsg } = buildHistory(system, Math.max(scale, ratio)));
+        estPromptTokens = Math.ceil((system ? estimateTokens(system) + MSG_OVERHEAD : 0) * Math.max(scale, ratio)) + out.reduce((n, m) => n + Math.ceil(estimateTokens(m.content) * Math.max(scale, ratio)) + MSG_OVERHEAD, 0) + picTokens;
+        trimmedNote ||= `Request trimmed to fit this model's ${compactTok(ctx)} token context.`;
+      } else {
+        estPromptTokens = exactTotal;
+      }
+    }
+
+    if (trimmedNote) toast(trimmedNote);
+    else if (truncatedMsg) toast(`Your message was trimmed to fit this model's ${compactTok(ctx)} token context.`);
+    else if (dropped && !opts.silent) toast(`Older messages were skipped to fit this model's ${compactTok(ctx)} token context.`);
+
+    const user = out.findLast(m => m.role === "user");
+    if (pics.length && user) user.content = [{ type: "text", text: user.content }, ...pics.map(f => ({ type: "image_url", image_url: { url: f.dataUrl } }))];
+    const safeMaxTokens = Math.max(64, Math.min(maxTokens, ctx - estPromptTokens - 64));
+    const finalMessages = system ? [{ role: "system", content: system }, ...out] : out;
+    return { messages: finalMessages, maxTokens: safeMaxTokens, ctx, estPromptTokens, trimmed: Boolean(trimmedNote || truncatedMsg || dropped) };
+  }
+  async function prepare(chat, messages, maxTokens, opts) {
+    return (await prepareRequest(chat, messages, maxTokens, opts)).messages;
   }
   let slidersFor = "";
   function sliders(p) { // choosing a character sets Temp and Max; moving a slider afterwards wins
     const key = [p.id, p.temp, p.max].join(); if (key === slidersFor) return; slidersFor = key;
     for (const [id, v] of [["temp", p.temp], ["max", p.max]]) { $(id).value = v; $(id).dispatchEvent(new Event("input")); }
   }
-  window.Strata = { get, face, art, fill, prepare, sliders, toast, usedLibs, edit: id => edit(get(id)), list: () => people, me: () => me };
+  window.Strata = { get, face, art, fill, prepare, prepareRequest, rememberModelCtx, parseContextError, estimateTokens, sliders, toast, usedLibs, edit: id => edit(get(id)), list: () => people, me: () => me };
 
   // ---------- speed counter ----------
   const telemetry = window.strataTelemetry = { status: "IDLE", tokPerSec: "0.0", tokens: 0 }, tick = () => window.dispatchEvent(new Event("strata-tick"));

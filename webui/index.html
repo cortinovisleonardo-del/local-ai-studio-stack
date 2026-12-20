@@ -465,9 +465,26 @@
       try {
         const max = parseInt($("max").value), history = chat.messages.slice(0, chat.messages.indexOf(m)).filter(x => x.content && !x.greeting).map(({ role, content }) => ({ role, content }));
         const apiUrl = window.strataApiUrl ? window.strataApiUrl("/v1/chat/completions") : "/v1/chat/completions";
-        const res = await fetch(apiUrl, { method: "POST", headers: { "Content-Type": "application/json" }, signal: aborter.signal,
-          body: JSON.stringify({ model: activeModel, messages: await Strata.prepare(chat, history, max), temperature: parseFloat($("temp").value), max_tokens: max, stream: true }) });
-        if (!res.ok) throw new Error((await res.json().catch(() => null))?.error?.message || "HTTP " + res.status);
+        const sendAttempt = async (opts = {}) => {
+          const req = await Strata.prepareRequest(chat, history, max, opts);
+          const r = await fetch(apiUrl, { method: "POST", headers: { "Content-Type": "application/json" }, signal: aborter.signal,
+            body: JSON.stringify({ model: activeModel, messages: req.messages, temperature: parseFloat($("temp").value), max_tokens: req.maxTokens, stream: true }) });
+          return { res: r, req };
+        };
+        let { res, req } = await sendAttempt();
+        if (!res.ok) {
+          const errMsg = (await res.json().catch(() => null))?.error?.message || "HTTP " + res.status;
+          const ctxErr = Strata.parseContextError?.(errMsg);
+          if (ctxErr?.contextSize) {
+            Strata.rememberModelCtx?.(ctxErr.contextSize);
+            const target = Math.max(256, Math.floor(ctxErr.contextSize * 0.85) - Math.min(Math.floor(ctxErr.contextSize * 0.25), max));
+            const ratio = ctxErr.requestedTokens && req.estPromptTokens ? Math.max(1.15, (ctxErr.requestedTokens / req.estPromptTokens) * 1.1) : 1.35;
+            ({ res } = await sendAttempt({ ctxOverride: ctxErr.contextSize, maxPromptTokens: target, tokenScale: ratio, silent: true }));
+            if (!res.ok) throw new Error((await res.json().catch(() => null))?.error?.message || "HTTP " + res.status);
+          } else {
+            throw new Error(errMsg);
+          }
+        }
         const reader = res.body.getReader(), decoder = new TextDecoder(); let buffer = "";
         while (true) {
           const { done, value } = await reader.read(); if (done) break;

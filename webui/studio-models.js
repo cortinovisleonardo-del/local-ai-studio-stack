@@ -104,7 +104,17 @@
     router = local.some(m => m.status);
     const on = local.find(m => !router || m.status.value === "loaded"), loading = local.find(m => m.status?.value === "loading");
     activeModel = on?.id || "";
-    window.strataModelCtx = on?.context_length || on?.meta?.n_ctx || 8192;
+    let runtimeCtx = Number(on?.context_length || on?.meta?.n_ctx || on?.n_ctx) || 0;
+    if (!runtimeCtx && activeModel) {
+      const props = await api(apiUrl("/props")).catch(() => null);
+      runtimeCtx = Number(props?.default_generation_settings?.n_ctx || props?.n_ctx) || 0;
+      if (!runtimeCtx) {
+        const slots = await api(apiUrl("/slots")).catch(() => null);
+        runtimeCtx = Number(Array.isArray(slots) ? slots[0]?.n_ctx : 0) || 0;
+      }
+    }
+    window.strataModelCtx = runtimeCtx >= 256 ? Math.floor(runtimeCtx) : 8192;
+    if (runtimeCtx >= 256) window.Strata?.rememberModelCtx?.(window.strataModelCtx, activeModel);
     window.dispatchEvent(new Event("strata-model"));
     const name = m => m.id.startsWith("sha256-") ? (m.meta?.general?.name || m.id.slice(0, 16)) : m.id.split(/[\\/]/).pop();
     sel.innerHTML = (on || loading ? "" : `<option value="">${local.length ? "Choose a model to load" : "No models yet: open the Models tab"}</option>`) +

@@ -30,7 +30,7 @@ STRATA puts a browser interface and a simple launcher on top of [llama.cpp](http
 | **Model switching** | Load and unload models from the chat, without going back to the terminal. |
 | **GPU acceleration** | Uses your NVIDIA GPU. Models too big for it are split with RAM automatically. |
 | **PC usage** | Live CPU, RAM, GPU, temperature, power and speed, plus a history of your last replies. |
-| **Personas** | Save system prompts with their own temperature and reply length. |
+| **Characters** | Chat with the included characters, create your own, or import character cards. |
 | **Knowledge libraries** | Add text and code files as context for your chats. |
 | **Editor support** | One OpenAI-compatible address for Zed, Continue and other tools. |
 | **Cloud agents** | Use your own Mistral agents in the same interface. |
@@ -138,13 +138,16 @@ Start a model with `code-llm -code`, then use these settings in any OpenAI-compa
 | API key | Any text, such as `not-needed` |
 | Model | The name shown by `code-llm -status` |
 
-## Personas and libraries
+## Characters and libraries
 
-Click **[CONFIGURE]** in the top bar.
+Open **Characters** and pick a card to start chatting. Six original characters and three assistants are included.
 
-- **Personas** set the system prompt, temperature and maximum reply length. Choosing one moves the sliders, and you can still adjust them afterwards.
-- **Libraries** hold files that are added to your messages as context. Tick a library to use it.
-- **EXPORT JSON** and **IMPORT JSON** back up or share your personas and libraries.
+- **Create a character** by hand, or describe an idea and let your local model draft it with **Write it for me**. Each character has a portrait, greeting, instructions, starter messages, creativity and reply length.
+- **Import** character cards (`.png` or `.json`, in the V1, V2 or V3 format used by SillyTavern and similar apps). A card's built-in lorebook is not used.
+- **Back up** saves every character and library to one file. Importing it adds what is missing and never overwrites anything.
+- In a chat you can try a reply again and switch between its versions, or edit your own message and send it again.
+
+**Libraries** hold text files that characters can look things up in. Attach one to a character, or turn on **Use in every chat**.
 
 Libraries also accept images, but the launcher does not load the extra vision file (`mmproj`) that local models need to see them.
 
@@ -193,7 +196,7 @@ Accept the model's terms on Hugging Face, set your token as the `HF_TOKEN` envir
 ## Privacy
 
 - The servers listen only on your own PC (`127.0.0.1`).
-- Chats, personas and libraries are stored in your browser.
+- Chats, characters and libraries are stored in your browser.
 - Model search and downloads connect to Hugging Face. Cloud agents connect to Mistral.
 
 ## Project files
@@ -206,9 +209,9 @@ Accept the model's terms on Hugging Face, set your token as the `HF_TOKEN` envir
 ├── webui/
 │   ├── index.html            The page and the chat
 │   ├── studio-models.js      Model search, fit tags, switching and PC usage
-│   └── studio-extensions.js  Personas, libraries and the top bar
+│   └── studio-extensions.js  Characters, libraries and the top bar
 ├── docs/screenshot.jpg       The image above
-└── tests/fit.test.js         Run with: node tests/fit.test.js
+└── tests/                    Run with: node tests/fit.test.js and node tests/characters.test.js
 ```
 
 ## Built with

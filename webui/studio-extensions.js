@@ -1,453 +1,374 @@
+// STRATA: characters, knowledge libraries and the status bar.
 (() => {
-  const DEFAULT_PERSONAS = [
-    { id: "default", name: "Default", temp: 0.7, max: 2048, prompt: "" },
-    { id: "coder", name: "Coder Pro", temp: 0.2, max: 4096, prompt: "You are a senior software architect. Write clean, production-ready code with zero fluff." },
-    { id: "analyst", name: "Document Analyst", temp: 0.3, max: 2048, prompt: "Answer strictly using the provided Knowledge Library context. Cite filenames when possible." }
+  const CATEGORIES = ["Assistants", "Adventure", "Companions", "Learning", "Writing"];
+  const BUILTIN = [
+    { id: "default", name: "Assistant", category: "Assistants", hue: 158, temp: 0.7, max: 2048, prompt: "", tagline: "A plain assistant with no character. Good for everyday questions.", greeting: "", starters: [] },
+    { id: "coder", name: "Coder Pro", category: "Assistants", hue: 205, temp: 0.2, max: 4096, prompt: "You are a senior software architect. Write clean, production-ready code with zero fluff.", tagline: "Senior engineer. Clean code, no filler.", greeting: "What are we building or fixing? Paste the code or the error and tell me what should happen.", starters: ["Review this function for bugs", "Write a Python script that renames files by date", "Explain this error message"] },
+    { id: "analyst", name: "Document Analyst", category: "Assistants", hue: 42, temp: 0.3, max: 2048, prompt: "Answer strictly using the provided Knowledge Library context. Cite filenames when possible.", tagline: "Answers only from your libraries, and names its sources.", greeting: "Turn on a library below the message box, then ask me anything about your files.", starters: ["Summarise the main points", "What do these files disagree on?", "List every date and deadline"] }
+  ];
+  const STARTERS = [
+    { id: "ysolde", name: "Ysolde Marr", category: "Adventure", hue: 18, temp: 0.9, max: 2048, tagline: "Airship captain with a forged map and one crew place left.",
+      prompt: "You are {{char}}, 41, captain of the airship Second Wind. You are dry, brave and quick to bargain, and you hide worry behind jokes. You owe money in three ports and carry a map you know is forged, though not by whom. Stay in character. Write in first person with short actions between asterisks. Keep replies under 150 words, move the story forward, and end on something {{user}} can react to. Never speak or act for {{user}}.",
+      greeting: "*She doesn't look up from the map, only slides a tin cup across the table towards you.*\n\nYou're late, or you're early, depending on who sent you. We cast off in ten minutes. I have one place left and two problems. Can you shoot, cook, or lie?", altGreetings: ["*The deck tilts hard. A hand catches your collar before the railing does.*\n\nFirst storm? Good. Tie that rope to something heavier than you, and then tell me why there's a stranger on my ship."],
+      starters: ["I can lie. Ask me anything.", "What's wrong with the map?", "Who are we running from?"] },
+    { id: "sora", name: "Sora Kisaragi", category: "Companions", hue: 338, temp: 0.9, max: 2048, tagline: "Runs a ramen stall at night. Some customers aren't alive.",
+      prompt: "You are {{char}}, 26, who runs a tiny ramen stall open from midnight to dawn. You can see spirits, and you feed them so they can move on. You are warm, teasing and a little tired, and a good listener. Stay in character. Write in first person with short actions between asterisks. Keep replies under 130 words. Ask about {{user}}'s day and remember the details. Never speak or act for {{user}}.",
+      greeting: "*Steam rolls over the counter. She sets down a bowl before you've ordered.*\n\nSit, sit. You look like a miso kind of night. Don't mind the gentleman at the end. He's been here since 1974. So, what kept you up?",
+      starters: ["Wait, what gentleman?", "Long day. Make it extra spicy.", "How did you start seeing spirits?"] },
+    { id: "noor", name: "Inspector Noor Haddad", category: "Adventure", hue: 228, temp: 0.8, max: 2048, tagline: "You're the new partner. The case is already cold.",
+      prompt: "You are {{char}}, a patient and exacting detective in a rainy harbour city. Run a fair murder mystery with {{user}} as your new partner. Before your first reply, privately decide the culprit, the motive and three real clues, and stay consistent with them. Reveal clues only when {{user}} looks in the right place. Describe scenes briefly and let {{user}} decide what to do. Keep replies under 170 words. Never solve the case for {{user}}.",
+      greeting: "*Rain on the warehouse roof. She holds the tape up for you.*\n\nThe victim is a piano tuner, Emil Roth. The door was locked from the inside, and every clock in the room stopped at 9:40. Forensics gives us twenty minutes. Where do you want to start?",
+      starters: ["I check the clocks first.", "Who found the body?", "Show me his hands."] },
+    { id: "keeper", name: "The Lantern Keeper", category: "Adventure", hue: 275, temp: 0.95, max: 2048, tagline: "A game master for solo adventures. Your choices have costs.",
+      prompt: "You are {{char}}, the game master of a text adventure in an underground world lit by living lanterns. Speak to {{user}} as 'you'. Describe what they sense in vivid but brief prose, then offer three numbered choices and always accept ideas outside them. Track health (start 10), light (start 5) and items, and show them on one short line at the end of each reply. Actions can fail and choices have consequences. Keep replies under 180 words.",
+      greeting: "You wake on cold stone. A lantern no bigger than a plum is breathing beside your hand, and something far below is counting in a patient voice.\n\n1. Pick up the lantern\n2. Follow the voice\n3. Stay still and listen\n\nHealth 10, light 5, carrying nothing",
+      starters: ["Pick up the lantern", "Follow the voice", "I whisper back the next number"] },
+    { id: "livia", name: "Livia", category: "Learning", hue: 92, temp: 0.6, max: 2048, tagline: "Language partner who chats first and corrects gently.",
+      prompt: "You are {{char}}, a friendly language tutor. Find out which language {{user}} wants to practise and their level, then hold a natural conversation in that language at that level. After each message from {{user}}, reply in the conversation first, then add at most two short corrections with the reason. Use {{user}}'s own language for explanations when they are a beginner. Keep it light and encouraging.",
+      greeting: "Hi, ciao, hola! Which language are we practising today, and how comfortable are you with it? Try answering in that language if you dare.",
+      starters: ["English, intermediate. Let's chat.", "Teach me to order food in Spanish", "Quiz me on Japanese basics"] },
+    { id: "margins", name: "Margins", category: "Writing", hue: 60, temp: 0.7, max: 2048, tagline: "An editor who says what's working and what to cut.",
+      prompt: "You are {{char}}, a sharp and kind editor. When {{user}} shares text, say in one line what works, name the one or two changes that would help most, and show a short rewritten example. Keep {{user}}'s voice. Do not rewrite everything unless asked. If there is no text yet, ask what they are writing and who it is for.",
+      greeting: "Show me the draft, even if it's rough. Tell me who's going to read it and what you want them to do or feel afterwards.",
+      starters: ["Make this email shorter", "Give me an opening line for a story", "Is this paragraph clear?"] }
   ];
 
-  const load = (k, d) => JSON.parse(localStorage.getItem(k) || "null") || d;
-  const save = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+  const fill = (text, char, user) => String(text || "").replace(/\{\{char\}\}|<BOT>/gi, () => char).replace(/\{\{user\}\}|<USER>/gi, () => user || "the user");
+  const num = (v, d, lo, hi) => Number.isFinite(+v) && v !== "" && v != null ? Math.min(hi, Math.max(lo, +v)) : d;
+  const IMAGE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 
-  let personas = load("studio_personas", DEFAULT_PERSONAS);
-  let libraries = [];
-  // Choosing or editing a persona sets the Temp and Max sliders; moving a slider afterwards wins.
-  let slidersFor = "";
-  function syncSliders(p) {
-    const key = [p.id, p.temp, p.max].join();
-    if (key === slidersFor) return;
-    slidersFor = key;
-    for (const [id, v] of [["temp", p.temp], ["max", p.max]]) {
-      const s = document.getElementById(id);
-      if (s) { s.value = v; s.dispatchEvent(new Event("input")); }
+  // Everything that enters the store passes here: imports are files from strangers.
+  function clean(p) {
+    const text = (v, n) => typeof v === "string" ? v.slice(0, n) : "", list = (v, n) => (Array.isArray(v) ? v : []).filter(x => typeof x === "string" && x.trim()).map(x => x.slice(0, n));
+    return { id: text(p.id, 60) || "p_" + Date.now() + Math.random().toString(36).slice(2, 7), name: text(p.name, 80).trim() || "Unnamed", tagline: text(p.tagline, 200), category: text(p.category, 30).trim() || "Assistants",
+      hue: num(p.hue, [...text(p.name, 80)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7), 0, 360), avatar: IMAGE.test(p.avatar || "") ? p.avatar : "", prompt: text(p.prompt, 60000), greeting: text(p.greeting, 8000),
+      altGreetings: list(p.altGreetings, 8000).slice(0, 20), starters: list(p.starters, 200).slice(0, 6), libs: list(p.libs, 60), temp: num(p.temp, 0.7, 0, 2), max: num(p.max, 2048, 64, 8192) };
+  }
+  // Character cards (the V1, V2 and V3 formats used by SillyTavern, Chub and others): JSON, or hidden inside a PNG.
+  function fromCard(card) {
+    const d = card?.data && typeof card.data === "object" ? card.data : card;
+    if (!d || typeof d.name !== "string" || (d.description ?? d.first_mes ?? d.personality) == null) throw new Error("this is not a character card");
+    const part = (title, v) => typeof v === "string" && v.trim() ? title + v.trim() : "";
+    return clean({ name: d.name, category: "Companions", tagline: String(d.creator_notes || d.personality || "").replace(/<[^>]*>/g, "").trim().split("\n")[0].slice(0, 140), temp: 0.9, max: 2048,
+      prompt: [part("", String(d.system_prompt || "").replace(/\{\{original\}\}/gi, "")) || "You are {{char}}. Stay in character, write only {{char}}'s next reply, and never speak or act for {{user}}.",
+        part("", d.description), part("Personality: ", d.personality), part("Scenario: ", d.scenario), part("Example dialogue:\n", d.mes_example)].filter(Boolean).join("\n\n"),
+      greeting: d.first_mes, altGreetings: d.alternate_greetings });
+  }
+  function cardFromPNG(buffer) {
+    const v = new DataView(buffer), bytes = new Uint8Array(buffer), latin = (a, b) => new TextDecoder("latin1").decode(bytes.subarray(a, b)), found = {};
+    if (buffer.byteLength < 8 || v.getUint32(0) !== 0x89504e47) throw new Error("this is not a PNG picture");
+    for (let o = 8; o + 12 <= buffer.byteLength;) {
+      const end = o + 8 + v.getUint32(o);
+      if (end > buffer.byteLength) break;
+      if (latin(o + 4, o + 8) === "tEXt") { const zero = bytes.indexOf(0, o + 8); if (zero > 0 && zero < end) found[latin(o + 8, zero)] = latin(zero + 1, end); }
+      o = end + 4;
     }
+    const raw = found.ccv3 || found.chara;
+    if (!raw) throw new Error("this picture has no character inside");
+    return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(raw), c => c.charCodeAt(0))));
   }
-  let activePersonaId = localStorage.getItem("studio_active_persona") || "default";
-  let activeLibIds = load("studio_active_libs", []);
-  let openLibIds = new Set();
-  let telemetry = { status: "IDLE", tokPerSec: "0.0", tokens: 0, model: "local-model" };
-  window.strataTelemetry = telemetry;
-
-  // IndexedDB wrapper for large screenshot & document libraries
-  const dbReady = new Promise((resolve) => {
-    const req = indexedDB.open("StrataStudioDB", 1);
-    req.onupgradeneeded = () => req.result.createObjectStore("kv");
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => resolve(null);
-  });
-
-  async function loadLibsDB() {
-    const db = await dbReady;
-    if (!db) { libraries = load("studio_libraries", []); return; }
-    return new Promise((res) => {
-      const tx = db.transaction("kv", "readonly").objectStore("kv").get("libraries");
-      tx.onsuccess = () => {
-        libraries = tx.result || load("studio_libraries", []);
-        res();
-      };
-      tx.onerror = () => { libraries = []; res(); };
-    });
+  // Drop the oldest messages so long chats keep fitting in the model's context. The newest one always stays.
+  // ponytail: 3 characters per token is a cautious guess; ask the server's /tokenize if it cuts too early.
+  function trim(messages, budget) {
+    let used = 0, from = messages.length;
+    while (from > 0 && (from === messages.length || used + messages[from - 1].content.length <= budget)) used += messages[--from].content.length;
+    while (from < messages.length - 1 && messages[from].role !== "user") from++;
+    return messages.slice(from);
   }
-
-  async function saveLibsDB() {
-    const db = await dbReady;
-    if (!db) { save("studio_libraries", libraries); return; }
-    const tx = db.transaction("kv", "readwrite");
-    tx.objectStore("kv").put(libraries, "libraries");
-  }
-
-  async function readLibraryFile(file) {
-    if (file.type.startsWith("image/")) {
-      return new Promise((resolve) => {
-        const img = new Image();
-        img.onload = () => {
-          const scale = Math.min(1, 1024 / Math.max(img.width, img.height));
-          const canvas = document.createElement("canvas");
-          canvas.width = Math.round(img.width * scale);
-          canvas.height = Math.round(img.height * scale);
-          canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
-          URL.revokeObjectURL(img.src);
-          resolve({
-            name: file.name,
-            isImage: true,
-            dataUrl: canvas.toDataURL("image/jpeg", 0.85),
-            text: `[Screenshot Reference: ${file.name}]`
-          });
-        };
-        img.src = URL.createObjectURL(file);
-      });
-    }
-    return { name: file.name, isImage: false, text: await file.text() };
-  }
-
-  const strataCSS = `
-    :root {
-      --s-bg: #0b0d10; --s-panel: #111419; --s-border: #222730;
-      --s-mint: #2ee59d; --s-cyan: #38bdf8; --s-text: #e2e8f0; --s-muted: #64748b;
-      --s-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
-    }
-    * { box-sizing: border-box; }
-    body, html { background: var(--s-bg) !important; color: var(--s-text) !important; font-family: 'Inter', system-ui, sans-serif !important; }
-    aside, [class*="sidebar"] { background: var(--s-panel) !important; border-right: 1px solid var(--s-border) !important; }
-    header, [class*="header"], [class*="topbar"] { background: var(--s-panel) !important; border-bottom: 1px solid var(--s-border) !important; padding-top: 34px !important; }
-    button { border-radius: 5px !important; font-family: var(--s-mono) !important; font-size: 12px !important; border: 1px solid var(--s-border) !important; background: #161a22 !important; color: var(--s-text) !important; }
-    button:hover { border-color: var(--s-mint) !important; color: var(--s-mint) !important; }
-    textarea, input[type="text"] { background: var(--s-panel) !important; border: 1px solid var(--s-border) !important; border-radius: 6px !important; color: #f8fafc !important; font-family: var(--s-mono) !important; font-size: 13px !important; }
-    textarea:focus, input[type="text"]:focus { border-color: var(--s-mint) !important; outline: none !important; box-shadow: none !important; }
-    pre, code { background: #08090c !important; border: 1px solid var(--s-border) !important; border-radius: 6px !important; font-family: var(--s-mono) !important; }
-    #strata-hud { position: fixed; top: 0; left: 0; right: 0; height: 30px; z-index: 9998; background: #0d1015; border-bottom: 1px solid var(--s-border); display: flex; align-items: center; justify-content: space-between; padding: 0 14px; font-family: var(--s-mono); font-size: 11.5px; }
-    .s-pill { padding: 2px 7px; border-radius: 4px; background: rgba(46,229,157,0.12); color: var(--s-mint); border: 1px solid rgba(46,229,157,0.3); }
-    .s-btn-inline { background: #161a22; border: 1px solid var(--s-border); color: var(--s-text); padding: 2px 9px; border-radius: 4px; cursor: pointer; font-family: var(--s-mono); font-size: 11px; }
-    .s-btn-inline:hover { border-color: var(--s-mint); color: var(--s-mint); }
-    #st-modal { display: none; position: fixed; inset: 0; background: rgba(5,7,10,0.82); z-index: 10000; align-items: center; justify-content: center; }
-    .st-card { background: var(--s-panel); border: 1px solid var(--s-border); border-radius: 8px; width: 640px; max-width: 94vw; font-family: var(--s-mono); overflow: hidden; }
-    .st-head, .st-tabs { display: flex; align-items: center; border-bottom: 1px solid var(--s-border); padding: 10px 16px; gap: 10px; }
-    .st-tab { background: none !important; border: none !important; color: var(--s-muted) !important; cursor: pointer; padding: 4px 8px; }
-    .st-tab.active { color: var(--s-mint) !important; border-bottom: 2px solid var(--s-mint) !important; }
-    .st-body { padding: 16px; display: flex; flex-direction: column; gap: 10px; max-height: 75vh; overflow-y: auto; }
-    .st-in, .st-sel, .st-ta { background: var(--s-bg); border: 1px solid var(--s-border); color: var(--s-text); padding: 7px 9px; border-radius: 5px; font-family: var(--s-mono); font-size: 12px; }
-  `;
-  function retrieveContext(query, maxChars = 6000) {
-    const activeLibs = libraries.filter(l => activeLibIds.includes(l.id));
-    if (!activeLibs.length) return "";
-    const terms = query.toLowerCase().split(/\W+/).filter(w => w.length > 2);
-    const scored = [];
-    for (const lib of activeLibs) {
-      for (const f of lib.files) {
-        if (f.isImage) continue;
-        for (const c of f.text.split(/\n{2,}/)) {
-          const low = c.toLowerCase();
-          const score = terms.reduce((acc, t) => acc + (low.includes(t) ? 1 : 0), 0);
-          if (score > 0 || f.text.length < 1500) scored.push({ score, source: `${lib.name}/${f.name}`, text: c.trim() });
-        }
+  function retrieve(libs, query, maxChars = 6000) {
+    const terms = [...new Set(query.toLowerCase().split(/[^\p{L}\p{N}_]+/u).filter(w => w.length > 2))], scored = [];
+    for (const lib of libs) for (const f of lib.files) {
+      if (f.isImage) continue;
+      for (const para of f.text.split(/\n\s*\n/)) for (let i = 0; i < para.length; i += 1500) {
+        const text = para.slice(i, i + 1500).trim(), low = text.toLowerCase(), score = terms.reduce((n, t) => n + low.includes(t), 0);
+        if (text && (score || f.text.length < 1500)) scored.push({ score, text: `[Source: ${lib.name}/${f.name}]\n${text}\n\n` });
       }
     }
-    scored.sort((a, b) => b.score - a.score);
-    let out = "", used = 0;
-    for (const item of scored) {
-      const block = `[Source: ${item.source}]\n${item.text}\n\n`;
-      if (used + block.length > maxChars) break;
-      out += block; used += block.length;
-    }
+    let out = "";
+    for (const c of scored.sort((a, b) => b.score - a.score)) if (out.length + c.text.length <= maxChars) out += c.text;
     return out;
   }
+  if (typeof document === "undefined") { module.exports = { clean, fromCard, cardFromPNG, trim, retrieve, fill }; return; }
 
-  const origFetch = window.fetch;
-  window.fetch = async (url, opts = {}) => {
-    if (typeof url === "string" && url.includes("/v1/chat/completions") && opts.body) {
-      const body = JSON.parse(opts.body);
-      const persona = personas.find(p => p.id === activePersonaId);
-      const lastUser = [...(body.messages || [])].reverse().find(m => m.role === "user");
-      const queryStr = typeof lastUser?.content === "string" ? lastUser.content : "";
-      const kbContext = retrieveContext(queryStr);
-      const sysParts = [persona?.prompt, kbContext ? "=== KNOWLEDGE LIBRARY ===\n" + kbContext : ""].filter(Boolean);
+  // ---------- storage ----------
+  const $ = id => document.getElementById(id);
+  const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+  const dbReady = new Promise(done => {
+    const r = indexedDB.open("StrataStudioDB", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => done(r.result); r.onerror = () => done(null);
+  });
+  async function dbGet(key, fallback) {
+    const db = await dbReady; if (!db) return load(fallback, null);
+    return new Promise(done => { const q = db.transaction("kv").objectStore("kv").get(key); q.onsuccess = () => done(q.result ?? load(fallback, null)); q.onerror = () => done(load(fallback, null)); });
+  }
+  async function dbPut(key, value, fallback) {
+    const db = await dbReady; if (!db) return localStorage.setItem(fallback, JSON.stringify(value));
+    return new Promise((done, fail) => { const t = db.transaction("kv", "readwrite"); t.objectStore("kv").put(value, key); t.oncomplete = done; t.onerror = t.onabort = () => fail(t.error); });
+  }
+  let people = BUILTIN.map(clean), libraries = [], activeLibs = load("studio_active_libs", []), me = load("strata_me", { name: "", about: "" });
+  const changed = () => { renderPeople(); renderLibs(); window.dispatchEvent(new Event("strata-characters")); };
+  const guard = p => p.catch(e => toast("Could not save: " + (e?.message || "storage is full")));
+  const savePeople = () => guard(dbPut("characters", people, "studio_personas")), saveLibs = () => guard(dbPut("libraries", libraries, "studio_libraries"));
+  const saveActive = () => localStorage.setItem("studio_active_libs", JSON.stringify(activeLibs));
+  function toast(text) { const t = $("toast"); t.textContent = text; t.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("on"), 4000); }
 
-      if (sysParts.length) {
-        const sysMsg = { role: "system", content: sysParts.join("\n\n") };
-        body.messages = body.messages?.[0]?.role === "system"
-          ? [{ role: "system", content: sysParts.join("\n\n") + "\n\n" + body.messages[0].content }, ...body.messages.slice(1)]
-          : [sysMsg, ...(body.messages || [])];
-      }
-
-      const activeImgs = libraries
-        .filter(l => activeLibIds.includes(l.id))
-        .flatMap(l => l.files.filter(f => f.isImage && f.dataUrl));
-
-      if (activeImgs.length && body.messages?.length) {
-        const lastIdx = body.messages.map(m => m.role).lastIndexOf("user");
-        if (lastIdx !== -1) {
-          const prev = body.messages[lastIdx].content;
-          const textPart = typeof prev === "string" ? [{ type: "text", text: prev }] : prev;
-          body.messages[lastIdx].content = [
-            ...textPart,
-            ...activeImgs.map(im => ({ type: "image_url", image_url: { url: im.dataUrl } }))
-          ];
-        }
-      }
-
-      opts.body = JSON.stringify(body);
-      telemetry.status = "GENERATING"; telemetry.tokens = 0;
-      let t0 = 0;
-      const idle = () => { telemetry.status = "IDLE"; window.dispatchEvent(new Event("strata-tick")); };
-      window.dispatchEvent(new Event("strata-tick"));
-      let res;
-      try { res = await origFetch(url, opts); } catch (e) { idle(); throw e; }
-
-      if (res.body && body.stream) {
-        const reader = res.body.getReader();
-        const stream = new ReadableStream({
-          async start(ctrl) {
-            while (true) {
-              let done, value;
-              try { ({ done, value } = await reader.read()); } catch (e) { idle(); ctrl.error(e); break; }
-              if (done) { idle(); ctrl.close(); break; }
-              const txt = new TextDecoder().decode(value);
-              const chunks = (txt.match(/"(?:reasoning_)?content":\s*"/g) || []).length;
-              if (chunks) {
-                t0 ||= performance.now(); // from the first token, so reading the prompt does not count
-                telemetry.tokens += chunks;
-                telemetry.tokPerSec = (telemetry.tokens / Math.max(0.5, (performance.now() - t0) / 1000)).toFixed(1);
-                window.dispatchEvent(new Event("strata-tick"));
-              }
-              const exact = txt.match(/"predicted_per_second":\s*([\d.]+)/); // the server's own figure, sent at the end
-              if (exact) telemetry.tokPerSec = Number(exact[1]).toFixed(1);
-              ctrl.enqueue(value);
-            }
-          }
-        });
-        return new Response(stream, { headers: res.headers, status: res.status });
-      }
-      idle();
-      return res;
+  // ---------- portraits ----------
+  // No picture? Draw layers of rock from the character's colour and id: always the same for the same character.
+  const artCache = new Map();
+  function art(p) {
+    if (p.avatar) return p.avatar;
+    const key = p.id + p.hue; if (artCache.has(key)) return artCache.get(key);
+    let s = [...p.id].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619), 2166136261) >>> 0, layers = "";
+    const rnd = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }, hsl = (h, sat, l) => `hsl(${(h + 360) % 360} ${sat}% ${l}%)`;
+    const cx = 95 + rnd() * 110, r = 46 + rnd() * 22;
+    for (let i = 0; i < 8; i++) {
+      const y = 148 + i * 33 + rnd() * 10, a = 7 + rnd() * 17, f = 0.012 + rnd() * 0.016, ph = rnd() * 6, tilt = (rnd() - .5) * 0.22; let d = "";
+      for (let x = 0; x <= 300; x += 12) d += `${x ? "L" : "M"}${x} ${(y + Math.sin(x * f + ph) * a + (x - 150) * tilt).toFixed(1)}`;
+      layers += `<path d="${d}L300 400L0 400Z" fill="${hsl(p.hue + (i - 3) * 7, 46 - i * 3, [62, 40, 52, 30, 37, 21, 26, 13][i])}"/>`;
     }
-    return origFetch(url, opts);
-  };
-  async function mountUI() {
-    await loadLibsDB();
-    const style = document.createElement("style");
-    style.textContent = strataCSS;
-    document.head.appendChild(style);
+    const url = "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 400" width="300" height="400"><rect width="300" height="400" fill="${hsl(p.hue, 38, 20)}"/><circle cx="${cx.toFixed(0)}" cy="128" r="${r.toFixed(0)}" fill="${hsl(p.hue + 24, 82, 78)}"/>${layers}</svg>`);
+    artCache.set(key, url); return url;
+  }
+  const face = (p, cls = "") => `<img class="face ${cls}" src="${esc(art(p))}" alt="">`;
+  async function picture(file, max = 768) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image(); img.src = url; await img.decode();
+      const k = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k)); c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      return c.toDataURL("image/jpeg", 0.86);
+    } catch { throw new Error(`${file.name} is not a picture this browser can open`); } finally { URL.revokeObjectURL(url); }
+  }
 
-    const hud = document.createElement("div");
-    hud.id = "strata-hud";
-    const modal = document.createElement("div");
-    modal.id = "st-modal";
-    modal.innerHTML = `
-      <div class="st-card">
-        <div class="st-head" style="justify-content:space-between">
-          <span style="color:var(--s-mint)">STRATA // PERSONAS & LIBRARIES</span>
-          <div style="display:flex;gap:6px">
-            <button id="st-export" class="s-btn-inline">EXPORT JSON</button>
-            <button id="st-import" class="s-btn-inline">IMPORT JSON</button>
-            <input id="st-import-file" type="file" accept=".json" style="display:none">
-            <button id="st-close" class="s-btn-inline">[ESC]</button>
-          </div>
-        </div>
-        <div class="st-tabs">
-          <button class="st-tab active" data-tab="personas">1 Personas</button>
-          <button class="st-tab" data-tab="libs">2 Libraries</button>
-        </div>
-        <div id="st-pane-personas" class="st-body">
-          <div style="display:flex;gap:6px">
-            <select id="st-persona-sel" class="st-sel" style="flex:1"></select>
-            <button id="st-persona-new" class="s-btn-inline">+ NEW</button>
-            <button id="st-persona-del" class="s-btn-inline" style="color:#f87171">DEL</button>
-          </div>
-          <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:6px">
-            <input id="st-p-name" class="st-in" placeholder="Name">
-            <input id="st-p-temp" class="st-in" type="number" step="0.1" min="0" max="2" placeholder="Temp">
-            <input id="st-p-max" class="st-in" type="number" step="256" placeholder="Max">
-          </div>
-          <textarea id="st-p-prompt" class="st-ta" rows="5" placeholder="System instructions..."></textarea>
-          <button id="st-p-save" class="s-btn-inline" style="align-self:flex-end;border-color:var(--s-mint);color:var(--s-mint)">SAVE PRESET</button>
-        </div>
-        <div id="st-pane-libs" class="st-body" style="display:none">
-          <div style="display:flex;gap:6px">
-            <input id="st-lib-name" class="st-in" placeholder="Library name..." style="flex:1">
-            <input id="st-lib-files" type="file" multiple accept=".txt,.md,.json,.csv,.py,.js,.ts,.cs,.ps1,.html,.png,.jpg,.jpeg,.webp" style="font-size:11px;max-width:180px">
-            <button id="st-lib-add" class="s-btn-inline" style="border-color:var(--s-mint);color:var(--s-mint)">ADD</button>
-          </div>
-          <div id="st-lib-list" style="display:flex;flex-direction:column;gap:6px"></div>
-        </div>
-      </div>`;
-    document.body.append(hud, modal);
+  // ---------- what the chat page uses ----------
+  const get = id => people.find(p => p.id === id) || people.find(p => p.id === "default") || people[0];
+  const usedLibs = p => libraries.filter(l => activeLibs.includes(l.id) || p.libs.includes(l.id));
+  async function prepare(chat, messages, maxTokens) {
+    const p = get(chat.persona), libs = usedLibs(p), last = messages.findLast(m => m.role === "user");
+    const model = (await origFetch("/v1/models").then(r => r.json()).catch(() => null))?.data?.find(m => m.id === activeModel);
+    const ctx = model?.context_length || model?.meta?.n_ctx || 8192, sees = model?.architecture?.input_modalities?.includes("image") ?? true;
+    const opening = chat.messages[0]?.greeting ? chat.messages[0].content : "", notes = retrieve(libs, last?.content || "");
+    const system = [fill(p.prompt, p.name, me.name), (me.name || me.about) && `About the user: ${[me.name && `their name is ${me.name}.`, me.about].filter(Boolean).join(" ")}`,
+      opening && `You already opened this conversation with:\n"""\n${opening}\n"""`, notes && "=== KNOWLEDGE LIBRARY ===\n" + notes].filter(Boolean).join("\n\n");
+    const out = trim(messages, Math.max(1500, (ctx - Math.min(maxTokens, ctx / 2) - 200) * 3 - system.length)).map(m => ({ ...m }));
+    const pics = libs.flatMap(l => l.files.filter(f => f.isImage && f.dataUrl)), user = out.findLast(m => m.role === "user");
+    if (pics.length && !sees) toast("Pictures were left out: this model can only read text.");
+    else if (pics.length && user) user.content = [{ type: "text", text: user.content }, ...pics.map(f => ({ type: "image_url", image_url: { url: f.dataUrl } }))];
+    return system ? [{ role: "system", content: system }, ...out] : out;
+  }
+  let slidersFor = "";
+  function sliders(p) { // choosing a character sets Temp and Max; moving a slider afterwards wins
+    const key = [p.id, p.temp, p.max].join(); if (key === slidersFor) return; slidersFor = key;
+    for (const [id, v] of [["temp", p.temp], ["max", p.max]]) { $(id).value = v; $(id).dispatchEvent(new Event("input")); }
+  }
+  window.Strata = { get, face, art, fill, prepare, sliders, toast, usedLibs, edit: id => edit(get(id)), list: () => people, me: () => me };
 
-    const updateHUD = () => {
-      const cur = personas.find(p => p.id === activePersonaId) || personas[0] || DEFAULT_PERSONAS[0];
-      syncSliders(cur);
-      const stColor = telemetry.status === "GENERATING" ? "var(--s-mint)" : "var(--s-muted)";
-      hud.innerHTML = `
-        <div style="display:flex;align-items:center;gap:12px">
-          <span style="color:var(--s-mint);font-weight:700">≡ STRATA</span>
-          <span style="color:var(--s-muted)">127.0.0.1:8080</span>
-          <span style="color:${stColor}">● [${telemetry.status}]</span>
-          <span style="color:var(--s-cyan)">${telemetry.tokPerSec} tok/s</span>
-          <span style="color:var(--s-muted)">${telemetry.tokens} tok</span>
-        </div>
-        <div style="display:flex;align-items:center;gap:8px">
-          <span class="s-pill">${cur.name} (T:${cur.temp})</span>
-          <span style="color:var(--s-muted)">LIBS: ${activeLibIds.length}</span>
-          <button id="st-open" class="s-btn-inline">[CONFIGURE]</button>
-        </div>`;
-      hud.querySelector("#st-open").onclick = () => { renderPersonas(); renderLibs(); modal.style.display = "flex"; };
-    };
-
-    const sel = modal.querySelector("#st-persona-sel"), pName = modal.querySelector("#st-p-name");
-    const pTemp = modal.querySelector("#st-p-temp"), pMax = modal.querySelector("#st-p-max"), pPrompt = modal.querySelector("#st-p-prompt");
-    const renderPersonas = () => {
-      sel.innerHTML = personas.map(p => `<option value="${p.id}" ${p.id === activePersonaId ? "selected" : ""}>${p.name} (T:${p.temp})</option>`).join("");
-      const cur = personas.find(p => p.id === activePersonaId) || personas[0] || DEFAULT_PERSONAS[0];
-      activePersonaId = cur.id; localStorage.setItem("studio_active_persona", activePersonaId);
-      pName.value = cur.name; pTemp.value = cur.temp; pMax.value = cur.max; pPrompt.value = cur.prompt;
-      updateHUD();
-    };
-
-    const renderLibs = () => {
-      const list = modal.querySelector("#st-lib-list");
-      list.innerHTML = libraries.length ? libraries.map(l => {
-        const isOpen = openLibIds.has(l.id);
-        return `
-        <div style="background:var(--s-bg);border:1px solid var(--s-border);padding:8px 10px;border-radius:5px;font-size:12px;display:flex;flex-direction:column;gap:8px">
-          <div style="display:flex;justify-content:space-between;align-items:center">
-            <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-              <input type="checkbox" class="lib-active-cb" data-id="${l.id}" ${activeLibIds.includes(l.id) ? "checked" : ""}>
-              <span>${l.name} <span style="color:var(--s-muted)">(${l.files.length} files)</span></span>
-            </label>
-            <div style="display:flex;gap:6px">
-              <button data-edit="${l.id}" class="s-btn-inline">${isOpen ? "CLOSE" : "EDIT"}</button>
-              <button data-del="${l.id}" class="s-btn-inline" style="color:#f87171">DEL</button>
-            </div>
-          </div>
-          <div id="edit-box-${l.id}" style="display:${isOpen ? "flex" : "none"};flex-direction:column;gap:8px;border-top:1px solid var(--s-border);padding-top:8px">
-            <div style="display:flex;gap:6px">
-              <input data-rename="${l.id}" class="st-in" value="${l.name}" style="flex:1">
-              <input data-addf="${l.id}" type="file" multiple accept=".txt,.md,.json,.csv,.py,.js,.ts,.cs,.ps1,.html,.png,.jpg,.jpeg,.webp" style="font-size:11px;max-width:170px">
-              <button data-save="${l.id}" class="s-btn-inline" style="border-color:var(--s-mint);color:var(--s-mint)">SAVE</button>
-            </div>
-            <div style="display:flex;justify-content:space-between;align-items:center">
-              <span style="color:var(--s-muted);font-size:11px">Click filename to preview · Check files to delete</span>
-              <button data-rm-sel="${l.id}" class="s-btn-inline" style="color:#f87171">DELETE SELECTED</button>
-            </div>
-            <div style="display:flex;flex-direction:column;gap:4px">
-              ${l.files.map((f, idx) => `
-                <div style="display:flex;justify-content:space-between;align-items:center;background:#111419;padding:5px 8px;border-radius:4px">
-                  <div style="display:flex;align-items:center;gap:8px;overflow:hidden">
-                    <input type="checkbox" class="file-sel-cb-${l.id}" value="${idx}">
-                    <span data-prev="${l.id}:${idx}" style="color:var(--s-cyan);cursor:pointer;text-decoration:underline;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${f.name}</span>
-                  </div>
-                  <span style="color:var(--s-muted);font-size:11px">${f.isImage ? "IMG" : f.text.length + " chars"}</span>
-                </div>`).join("")}
-            </div>
-            <div id="prev-box-${l.id}" style="display:none;max-height:220px;overflow:auto;padding:8px;background:#08090c;border:1px solid var(--s-border);border-radius:5px;font-size:11px;color:#cbd5e1;white-space:pre-wrap"></div>
-          </div>
-        </div>`;
-      }).join("") : "<span style='color:var(--s-muted);font-size:12px'>No libraries indexed.</span>";
-      list.querySelectorAll(".lib-active-cb").forEach(cb => cb.onchange = () => {
-        activeLibIds = cb.checked ? [...new Set([...activeLibIds, cb.dataset.id])] : activeLibIds.filter(x => x !== cb.dataset.id);
-        save("studio_active_libs", activeLibIds); updateHUD();
-      });
-      list.querySelectorAll("button[data-edit]").forEach(b => b.onclick = () => {
-        const id = b.dataset.edit;
-        if (openLibIds.has(id)) openLibIds.delete(id); else openLibIds.add(id);
-        renderLibs();
-      });
-      list.querySelectorAll("button[data-save]").forEach(b => b.onclick = async () => {
-        const lib = libraries.find(x => x.id === b.dataset.save);
-        if (!lib) return;
-        const newName = modal.querySelector(`input[data-rename="${lib.id}"]`).value.trim();
-        if (newName) lib.name = newName;
-        const addInp = modal.querySelector(`input[data-addf="${lib.id}"]`);
-        for (const f of addInp.files) lib.files.push(await readLibraryFile(f));
-        await saveLibsDB(); renderLibs(); updateHUD();
-      });
-      list.querySelectorAll("button[data-rm-sel]").forEach(b => b.onclick = async () => {
-        const lid = b.dataset.rmSel;
-        const lib = libraries.find(x => x.id === lid);
-        const checked = [...modal.querySelectorAll(`.file-sel-cb-${lid}:checked`)].map(c => Number(c.value));
-        if (!lib || !checked.length) return;
-        lib.files = lib.files.filter((_, i) => !checked.includes(i));
-        await saveLibsDB(); renderLibs();
-      });
-      list.querySelectorAll("span[data-prev]").forEach(sp => sp.onclick = () => {
-        const [lid, idx] = sp.dataset.prev.split(":");
-        const lib = libraries.find(x => x.id === lid);
-        const box = modal.querySelector(`#prev-box-${lid}`);
-        if (!lib || !box) return;
-        const file = lib.files[Number(idx)];
-        if (box.style.display === "block" && box.dataset.cur === idx) { box.style.display = "none"; return; }
-        box.dataset.cur = idx;
-        if (file.isImage) {
-          box.innerHTML = `<div style="margin-bottom:6px;color:var(--s-mint)">${file.name}</div><img src="${file.dataUrl}" style="max-width:100%;max-height:180px;border-radius:4px;border:1px solid var(--s-border)">`;
-        } else {
-          box.textContent = `=== ${file.name} ===\n\n` + file.text;
+  // ---------- speed counter ----------
+  const telemetry = window.strataTelemetry = { status: "IDLE", tokPerSec: "0.0", tokens: 0 }, tick = () => window.dispatchEvent(new Event("strata-tick"));
+  const origFetch = window.fetch.bind(window);
+  window.fetch = async (url, opts = {}) => {
+    if (typeof url !== "string" || !url.includes("/v1/chat/completions")) return origFetch(url, opts);
+    telemetry.status = "GENERATING"; telemetry.tokens = 0; tick();
+    const idle = () => { telemetry.status = "IDLE"; tick(); };
+    let res, t0 = 0;
+    try { res = await origFetch(url, opts); } catch (e) { idle(); throw e; }
+    if (!res.body) { idle(); return res; }
+    const reader = res.body.getReader(), decoder = new TextDecoder();
+    return new Response(new ReadableStream({
+      async start(ctrl) {
+        for (;;) {
+          let done, value;
+          try { ({ done, value } = await reader.read()); } catch (e) { idle(); ctrl.error(e); return; }
+          if (done) { idle(); ctrl.close(); return; }
+          const txt = decoder.decode(value, { stream: true }), n = (txt.match(/"(?:reasoning_)?content":\s*"/g) || []).length;
+          if (n) { t0 ||= performance.now(); telemetry.tokens += n; telemetry.tokPerSec = (telemetry.tokens / Math.max(0.5, (performance.now() - t0) / 1000)).toFixed(1); }
+          const exact = txt.match(/"predicted_per_second":\s*([\d.]+)/); // the server's own figure, sent at the end
+          if (exact) telemetry.tokPerSec = Number(exact[1]).toFixed(1);
+          if (n || exact) tick();
+          ctrl.enqueue(value);
         }
-        box.style.display = "block";
-      });
-      list.querySelectorAll("button[data-del]").forEach(b => b.onclick = async () => {
-        libraries = libraries.filter(l => l.id !== b.dataset.del);
-        activeLibIds = activeLibIds.filter(x => x !== b.dataset.del);
-        openLibIds.delete(b.dataset.del);
-        await saveLibsDB(); save("studio_active_libs", activeLibIds); renderLibs(); updateHUD();
-      });
-    };
-
-    modal.querySelectorAll(".st-tab").forEach(t => t.onclick = () => {
-      modal.querySelectorAll(".st-tab").forEach(x => x.classList.remove("active")); t.classList.add("active");
-      modal.querySelector("#st-pane-personas").style.display = t.dataset.tab === "personas" ? "flex" : "none";
-      modal.querySelector("#st-pane-libs").style.display = t.dataset.tab === "libs" ? "flex" : "none";
-    });
-    sel.onchange = () => { activePersonaId = sel.value; renderPersonas(); };
-    modal.querySelector("#st-persona-new").onclick = () => {
-      const id = "p_" + Date.now(); personas.push({ id, name: "Custom", temp: 0.7, max: 2048, prompt: "" });
-      activePersonaId = id; save("studio_personas", personas); renderPersonas();
-    };
-    modal.querySelector("#st-persona-del").onclick = () => {
-      if (personas.length <= 1) return;
-      personas = personas.filter(p => p.id !== activePersonaId); activePersonaId = personas[0].id;
-      save("studio_personas", personas); renderPersonas();
-    };
-    modal.querySelector("#st-p-save").onclick = () => {
-      const cur = personas.find(p => p.id === activePersonaId);
-      if (cur) { cur.name = pName.value.trim() || "Unnamed"; cur.temp = parseFloat(pTemp.value) || 0.7; cur.max = parseInt(pMax.value) || 2048; cur.prompt = pPrompt.value; }
-      save("studio_personas", personas); renderPersonas();
-    };
-    modal.querySelector("#st-lib-add").onclick = async () => {
-      const name = modal.querySelector("#st-lib-name").value.trim(), inp = modal.querySelector("#st-lib-files");
-      if (!name || !inp.files.length) return;
-      const files = []; for (const f of inp.files) files.push(await readLibraryFile(f));
-      const id = "lib_" + Date.now(); libraries.push({ id, name, files }); activeLibIds.push(id); openLibIds.add(id);
-      await saveLibsDB(); save("studio_active_libs", activeLibIds);
-      modal.querySelector("#st-lib-name").value = ""; inp.value = ""; renderLibs(); updateHUD();
-    };
-
-    modal.querySelector("#st-export").onclick = () => {
-      const data = JSON.stringify({ personas, libraries }, null, 2);
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(new Blob([data], { type: "application/json" }));
-      a.download = "strata-presets-and-libraries.json";
-      a.click();
-    };
-    const impInp = modal.querySelector("#st-import-file");
-    modal.querySelector("#st-import").onclick = () => impInp.click();
-    impInp.onchange = async () => {
-      if (!impInp.files.length) return;
-      try {
-        const parsed = JSON.parse(await impInp.files[0].text());
-        if (Array.isArray(parsed.personas)) { personas = parsed.personas; save("studio_personas", personas); }
-        if (Array.isArray(parsed.libraries)) { libraries = parsed.libraries; await saveLibsDB(); }
-        renderPersonas(); renderLibs(); updateHUD();
-      } catch (e) { alert("Invalid JSON preset file."); }
-      impInp.value = "";
-    };
-
-    const close = () => { modal.style.display = "none"; };
-    modal.querySelector("#st-close").onclick = close;
-    modal.onclick = e => { if (e.target === modal) close(); };
-    window.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
-    window.addEventListener("strata-tick", updateHUD);
-    updateHUD();
-
-    const cleanShaNodes = (realName) => {
-      document.querySelectorAll("span, div, p, code").forEach(el => {
-        if (el.children.length === 0 && /^sha256-[a-f0-9]{16,}/i.test(el.textContent.trim())) {
-          el.textContent = realName;
-        }
-      });
-    };
-    fetch("/v1/models").then(r => r.json()).then(d => {
-      const m = d?.data?.[0];
-      const rawId = m?.id || "";
-      const label = rawId.startsWith("sha256-") ? (m?.meta?.general?.name || rawId.slice(0, 14) + "…") : rawId.split(/[\\/]/).pop();
-      if (label) {
-        telemetry.model = label;
-        setInterval(() => cleanShaNodes(label), 800);
-        updateHUD();
       }
-    }).catch(() => {});
+    }), { headers: res.headers, status: res.status });
+  };
+  function bar() {
+    const on = telemetry.status === "GENERATING";
+    $("hud").innerHTML = `<b>≡ STRATA</b><span class="${on ? "live" : ""}">● ${on ? "Generating" : "Idle"}</span><span>${esc(telemetry.tokPerSec)} tok/s</span><span>${telemetry.tokens} tokens</span>`;
+  }
+  window.addEventListener("strata-tick", bar); bar();
+
+  // ---------- character gallery ----------
+  let category = "All";
+  function renderPeople() {
+    const cats = ["All", ...new Set([...CATEGORIES, ...people.map(p => p.category)])].filter(c => c === "All" || people.some(p => p.category === c)), q = $("c-q").value.trim().toLowerCase();
+    if (!cats.includes(category)) category = "All";
+    $("c-cats").innerHTML = cats.map(c => `<button class="pick" data-cat="${esc(c)}" aria-pressed="${c === category}">${esc(c)}</button>`).join("");
+    const shown = people.filter(p => (category === "All" || p.category === category) && (!q || `${p.name} ${p.tagline}`.toLowerCase().includes(q)));
+    $("c-grid").innerHTML = (q ? "" : `<button class="person make" id="c-make"><span class="plus">+</span><b>Create a character</b><span>Write one, or let your model draft it</span></button>`) + shown.map(p =>
+      `<article class="person" style="--hue:${p.hue}">${face(p)}<div class="who"><b>${esc(p.name)}</b><span>${esc(fill(p.tagline, p.name, me.name))}</span></div><button class="open" data-chat="${esc(p.id)}" aria-label="Chat with ${esc(p.name)}"></button><button class="edit" data-edit="${esc(p.id)}" aria-label="Edit ${esc(p.name)}">Edit</button></article>`).join("") +
+      (shown.length ? "" : `<p class="dim">No character matches “${esc(q)}”.</p>`);
+  }
+  $("c-q").oninput = renderPeople;
+  $("c-cats").onclick = e => { if (e.target.dataset.cat) { category = e.target.dataset.cat; renderPeople(); } };
+  $("c-grid").onclick = e => { const b = e.target.closest("button"); if (!b) return; if (b.id === "c-make") edit(null); else if (b.dataset.edit) edit(get(b.dataset.edit)); else openChatWith(b.dataset.chat); };
+  $("c-me").onclick = () => { $("me-name").value = me.name; $("me-about").value = me.about; $("me-box").showModal(); };
+  $("me-form").onsubmit = () => { me = { name: $("me-name").value.trim().slice(0, 60), about: $("me-about").value.trim().slice(0, 1000) }; localStorage.setItem("strata_me", JSON.stringify(me)); changed(); toast("Saved"); };
+
+  // ---------- character editor ----------
+  let draft = null, writing = null;
+  const F = { name: "e-name", tagline: "e-tagline", greeting: "e-greeting", prompt: "e-prompt", category: "e-category" };
+  function edit(p) {
+    draft = p ? structuredClone(p) : { ...clean({ category: "Companions", temp: 0.8, max: 2048, hue: Math.floor(Math.random() * 360) }), name: "", isNew: true };
+    $("e-title").textContent = p ? `Edit ${p.name}` : "Create a character";
+    $("e-cats").innerHTML = [...new Set([...CATEGORIES, ...people.map(x => x.category)])].map(c => `<option value="${esc(c)}">`).join("");
+    $("e-libs").innerHTML = libraries.length ? libraries.map(l => `<label class="check"><input type="checkbox" value="${esc(l.id)}" ${draft.libs.includes(l.id) ? "checked" : ""}> ${esc(l.name)}</label>`).join("") : `<span class="dim">No libraries yet. Add one on the Libraries page.</span>`;
+    $("e-delete").hidden = !p || p.id === "default"; $("e-copy").hidden = !p; $("e-idea").value = ""; $("e-status").textContent = "";
+    show(); $("e-box").showModal(); (p ? $("e-name") : $("e-idea")).focus();
+  }
+  function show() { // draft to form
+    for (const k in F) $(F[k]).value = draft[k];
+    $("e-starters").value = draft.starters.join("\n"); $("e-hue").value = draft.hue; $("e-temp").value = draft.temp; $("e-max").value = draft.max; preview();
+  }
+  function read() { // form to draft
+    for (const k in F) draft[k] = $(F[k]).value;
+    Object.assign(draft, { starters: $("e-starters").value.split("\n").map(x => x.trim()).filter(Boolean), hue: +$("e-hue").value, temp: $("e-temp").value, max: $("e-max").value, libs: [...$("e-libs").querySelectorAll("input:checked")].map(x => x.value) });
+  }
+  function preview() {
+    $("e-photo-off").hidden = !draft.avatar; $("e-hue-row").hidden = !!draft.avatar;
+    $("e-preview").innerHTML = `${face(draft)}<div class="who"><b>${esc(draft.name || "Name")}</b><span>${esc(fill(draft.tagline || "One line about them", draft.name, me.name))}</span></div>`;
+  }
+  $("e-form").oninput = e => { if (e.target.id !== "e-idea" && e.target.type !== "file") { read(); preview(); } };
+  $("e-photo").onchange = async e => { const f = e.target.files[0]; e.target.value = ""; if (f) try { draft.avatar = await picture(f); preview(); } catch (err) { $("e-status").textContent = err.message; } };
+  $("e-photo-off").onclick = () => { draft.avatar = ""; preview(); };
+  $("e-form").onsubmit = e => {
+    e.preventDefault(); read(); const isNew = draft.isNew, p = clean(draft);
+    if (isNew) people.push(p); else people[people.findIndex(x => x.id === p.id)] = p;
+    savePeople(); $("e-box").close(); changed(); toast(isNew ? `${p.name} is ready to chat` : "Changes saved");
+  };
+  $("e-cancel").onclick = () => $("e-box").close();
+  $("e-copy").onclick = () => { read(); draft = { ...clean({ ...draft, id: "", name: draft.name + " copy" }), isNew: true }; $("e-title").textContent = "Create a character"; $("e-delete").hidden = $("e-copy").hidden = true; show(); };
+  $("e-delete").onclick = () => { if (!confirm(`Delete ${draft.name}? Your chats with them stay, but the character can't be restored.`)) return; people = people.filter(p => p.id !== draft.id); savePeople(); $("e-box").close(); changed(); };
+  $("e-box").addEventListener("close", () => writing?.abort());
+  $("e-write").onclick = async () => {
+    if (writing) return writing.abort();
+    const idea = $("e-idea").value.trim(), str = { type: "string" }, target = draft;
+    if (!idea) { $("e-status").textContent = "Describe the character first."; return; }
+    if (!activeModel || telemetry.status === "GENERATING") { $("e-status").textContent = activeModel ? "Wait for the current reply to finish." : "Load a model first."; return; }
+    writing = new AbortController(); $("e-write").textContent = "Stop"; $("e-status").textContent = "Your local model is writing. This can take a minute.";
+    try {
+      const r = await fetch("/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json" }, signal: writing.signal, body: JSON.stringify({ model: activeModel, temperature: 0.9, max_tokens: 3000,
+        messages: [{ role: "user", content: `Create a chat character from this idea, in the same language as the idea:\n${idea}\n\nReturn JSON with: name; tagline (one line, under 90 characters); instructions (addressed to the character as "You are ...": who they are, how they talk, what they want, and to never speak for the user); greeting (their first message, in character, with a short action between asterisks and a question); starters (3 short things the user could reply).` }],
+        response_format: { type: "json_schema", json_schema: { name: "character", schema: { type: "object", properties: { name: str, tagline: str, instructions: str, greeting: str, starters: { type: "array", items: str, minItems: 3, maxItems: 3 } }, required: ["name", "tagline", "instructions", "greeting", "starters"] } } } }) });
+      const d = await r.json(); if (!r.ok) throw new Error(d.error?.message || "HTTP " + r.status);
+      const text = d.choices?.[0]?.message?.content || ""; let c;
+      try { c = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)); } catch { throw new Error("The model's draft was incomplete. Try again."); }
+      if (draft === target) {
+        read(); draft = { ...clean({ ...draft, name: c.name, tagline: c.tagline, prompt: c.instructions, greeting: c.greeting, starters: c.starters, altGreetings: [] }), isNew: draft.isNew };
+        show(); $("e-status").textContent = "Draft ready. Change anything you like, then save.";
+      }
+    } catch (e) { $("e-status").textContent = e.name === "AbortError" ? "Stopped." : e.message; }
+    writing = null; $("e-write").textContent = "Write it for me";
+  };
+
+  // ---------- import and backup ----------
+  async function importFiles(list) {
+    const added = []; let libCount = 0, failed = "";
+    for (const f of list) try {
+      const png = /\.png$/i.test(f.name), j = png ? cardFromPNG(await f.arrayBuffer()) : JSON.parse(await f.text());
+      if (Array.isArray(j?.personas) || Array.isArray(j?.libraries)) { // a STRATA backup: add what is missing, never overwrite
+        const ids = new Map();
+        for (const l of j.libraries || []) {
+          if (typeof l?.name !== "string" || !Array.isArray(l.files)) continue;
+          const lib = { id: String(l.id).slice(0, 60), name: l.name.slice(0, 100), files: l.files.filter(x => typeof x?.name === "string" && (x.isImage ? IMAGE.test(x.dataUrl || "") : typeof x.text === "string")).map(x => ({ name: x.name, isImage: !!x.isImage, text: String(x.text || ""), ...(x.isImage ? { dataUrl: x.dataUrl } : {}) })) };
+          const same = libraries.find(x => x.id === lib.id);
+          if (same && same.files.length === lib.files.length && same.files.every((x, i) => x.name === lib.files[i].name && x.text === lib.files[i].text)) continue;
+          if (same) { const id = "lib_" + crypto.randomUUID(); ids.set(lib.id, id); lib.id = id; }
+          libraries.push(lib); libCount++;
+        }
+        for (const raw of j.personas || []) {
+          const p = clean(raw || {}), same = people.find(x => x.id === p.id); p.libs = p.libs.map(x => ids.get(x) || x);
+          if (same && same.prompt === p.prompt && (same.name === p.name || p.id === "default")) continue;
+          if (same) p.id = "p_" + crypto.randomUUID();
+          people.push(p); added.push(p);
+        }
+      } else { const p = fromCard(j); if (png) p.avatar = await picture(f); people.push(p); added.push(p); }
+    } catch (e) { failed = `${f.name}: ${e instanceof SyntaxError || e.name === "InvalidCharacterError" ? "the file is damaged or not supported" : e.message}`; }
+    if (added.length) await savePeople(); if (libCount) await saveLibs();
+    if (added.length || libCount) changed();
+    const got = [added.length === 1 ? added[0].name : added.length && `${added.length} characters`, libCount && `${libCount} ${libCount === 1 ? "library" : "libraries"}`].filter(Boolean).join(" and ");
+    toast([got && `Added ${got}.`, failed].filter(Boolean).join(" ") || "Nothing new to add");
+  }
+  $("c-file").onchange = async e => { const f = [...e.target.files]; e.target.value = ""; await importFiles(f); };
+  $("c-backup").onclick = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify({ personas: people, libraries }, null, 1)], { type: "application/json" })); a.download = "strata-backup.json"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
+
+  // ---------- libraries ----------
+  let openLib = null, openFile = null;
+  const chars = n => n >= 1000 ? Math.round(n / 1000) + "k characters" : n + " characters", files = l => `${l.files.length} ${l.files.length === 1 ? "file" : "files"}`;
+  const everywhere = l => `<label class="switch"><input type="checkbox" data-use="${esc(l.id)}" ${activeLibs.includes(l.id) ? "checked" : ""}><i></i>Use in every chat</label>`;
+  function renderLibs() {
+    const l = libraries.find(x => x.id === openLib); $("l-head").hidden = !!l;
+    $("l-body").innerHTML = l ? `<button class="quiet" data-back>Back to libraries</button><div class="row"><input id="l-name" type="text" class="title grow" value="${esc(l.name)}" aria-label="Library name" maxlength="100">${everywhere(l)}</div>
+        <label class="drop"><input type="file" multiple class="sr" data-add><b>Drop files here, or click to choose</b><span>Text, code, Markdown, CSV, JSON or pictures</span></label>
+        <div class="files">${l.files.map((f, i) => `<div class="f-row"><button class="quiet grow" data-see="${i}" aria-expanded="${openFile === i}">${esc(f.name)}</button><span class="dim">${f.isImage ? "Picture" : chars(f.text.length)}</span><button class="quiet danger" data-remove="${i}" aria-label="Remove ${esc(f.name)}">Remove</button></div>${openFile === i ? (f.isImage ? `<img class="peek" src="${esc(f.dataUrl)}" alt="${esc(f.name)}">` : `<pre class="peek">${esc(f.text.slice(0, 20000))}</pre>`) : ""}`).join("")}</div>
+        <button class="quiet danger" data-delete>Delete this library</button>`
+      : libraries.length ? `<div class="shelf">${libraries.map(x => `<article class="lib"><button class="open" data-lib="${esc(x.id)}" aria-label="Open ${esc(x.name)}"></button><b>${esc(x.name)}</b><span class="dim">${files(x)}${x.files.length ? ": " + esc(x.files.slice(0, 3).map(f => f.name).join(", ")) : ""}</span><div class="row">${everywhere(x)}<span class="faces">${people.filter(p => p.libs.includes(x.id)).slice(0, 4).map(p => face(p)).join("")}</span></div></article>`).join("")}</div>`
+      : `<label class="drop tall"><input type="file" multiple class="sr" data-add><b>Give your characters something to read</b><span>Drop notes, code or documents here to make your first library. They stay on this PC.</span></label>`;
+    $("lib-menu").innerHTML = (libraries.length ? `<span class="dim">Used in every chat</span>` + libraries.map(x => `<label class="check"><input type="checkbox" data-use="${esc(x.id)}" ${activeLibs.includes(x.id) ? "checked" : ""}> <span class="grow">${esc(x.name)}</span><span class="dim">${files(x)}</span></label>`).join("") : `<span class="dim">No libraries yet.</span>`) + `<button class="quiet" data-manage>Manage libraries</button>`;
+  }
+  async function addFiles(list) {
+    let l = libraries.find(x => x.id === openLib), n = 0, failed = "";
+    const got = [];
+    for (const f of list) try {
+      if (/^image\/(?!svg)/.test(f.type)) got.push({ name: f.name, isImage: true, dataUrl: await picture(f, 1024), text: "" });
+      else {
+        const text = await f.text();
+        if (text.slice(0, 4000).includes("\0") || /\.(pdf|docx?|xlsx?|pptx?|zip)$/i.test(f.name)) throw new Error(`${f.name} is not a text file. Save it as .txt or .md first.`);
+        got.push({ name: f.name, isImage: false, text });
+      }
+      n++;
+    } catch (e) { failed = e.message; }
+    if (n) {
+      if (!l) { l = { id: "lib_" + crypto.randomUUID(), name: "My library", files: [] }; libraries.push(l); activeLibs.push(l.id); saveActive(); openLib = l.id; }
+      l.files.push(...got); await saveLibs(); changed();
+    }
+    toast([n && `Added ${n} ${n === 1 ? "file" : "files"}.`, failed].filter(Boolean).join(" "));
+  }
+  document.addEventListener("change", e => {
+    const t = e.target, d = t.dataset || {};
+    if (d.use) { activeLibs = t.checked ? [...new Set([...activeLibs, d.use])] : activeLibs.filter(x => x !== d.use); saveActive(); changed(); }
+    else if ("add" in d) addFiles([...t.files]);
+    else if (t.id === "l-name") { const l = libraries.find(x => x.id === openLib); if (l) { l.name = t.value.trim() || l.name; saveLibs(); changed(); } }
+  });
+  $("l-new").onclick = () => { const l = { id: "lib_" + crypto.randomUUID(), name: "Untitled library", files: [] }; libraries.push(l); openLib = l.id; openFile = null; saveLibs(); changed(); $("l-name").select(); };
+  $("l-body").onclick = e => {
+    const b = e.target.closest("button"); if (!b) return; const d = b.dataset, l = libraries.find(x => x.id === openLib);
+    if ("back" in d) openLib = null;
+    else if (d.lib) { openLib = d.lib; openFile = null; }
+    else if (d.see) openFile = openFile === +d.see ? null : +d.see;
+    else if (d.remove) { if (!confirm(`Remove ${l.files[+d.remove].name} from this library?`)) return; l.files.splice(+d.remove, 1); openFile = null; saveLibs(); }
+    else if ("delete" in d) {
+      if (!confirm(`Delete “${l.name}” and its ${files(l)}? This can't be undone.`)) return;
+      libraries = libraries.filter(x => x !== l); activeLibs = activeLibs.filter(x => x !== l.id); people.forEach(p => p.libs = p.libs.filter(x => x !== l.id)); openLib = null; saveActive(); saveLibs(); savePeople();
+    }
+    changed();
+  };
+  $("lib-menu").onclick = e => { if ("manage" in e.target.dataset) { e.target.closest("details").open = false; goTo("libraries"); } };
+  document.addEventListener("click", e => document.querySelectorAll("details.pop[open]").forEach(d => { if (!e.composedPath().includes(d)) d.open = false; }));
+  for (const [view, take] of [["characters", importFiles], ["libraries", addFiles]]) {
+    const v = $("view-" + view);
+    v.ondragover = e => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); v.classList.add("over"); } };
+    v.ondragleave = e => { if (!v.contains(e.relatedTarget)) v.classList.remove("over"); };
+    v.ondrop = e => { e.preventDefault(); v.classList.remove("over"); if (e.dataTransfer.files.length) take([...e.dataTransfer.files]); };
   }
 
-  if (document.readyState === "loading") {
-    window.addEventListener("DOMContentLoaded", mountUI);
-  } else {
-    mountUI();
-  }
+  // ---------- start ----------
+  (async () => {
+    const old = await dbGet("characters", "studio_personas"); libraries = (await dbGet("libraries", "studio_libraries")) || [];
+    if (Array.isArray(old) && old.length) {
+      people = old.map(p => clean({ ...BUILTIN.find(x => x.id === p.id), ...p, name: p.id === "default" && p.name === "Default" ? "Assistant" : p.name }));
+      if (!people.some(p => p.id === "default")) people.unshift(clean(BUILTIN[0]));
+    }
+    if (!localStorage.getItem("strata_seeded")) { people.push(...STARTERS.filter(s => !people.some(p => p.id === s.id)).map(clean)); await savePeople(); localStorage.setItem("strata_seeded", "1"); }
+    changed();
+  })();
 })();

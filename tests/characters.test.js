@@ -1,0 +1,27 @@
+// node tests/characters.test.js
+const assert = require("node:assert"), { clean, fromCard, cardFromPNG, trim, retrieve, fill } = require("../webui/studio-extensions.js");
+
+// a character card hidden in a PNG, with non-English text
+const card = { spec: "chara_card_v2", data: { name: "Åsa", description: "{{char}} è una pilota.", personality: "calm", scenario: "", first_mes: "Ciao {{user}} ☕", mes_example: "", system_prompt: "", creator_notes: "<b>A pilot</b>\nmore", alternate_greetings: ["Hey"] } };
+const chunk = (type, data) => { const b = Buffer.alloc(12 + data.length); b.writeUInt32BE(data.length, 0); b.write(type, 4, "latin1"); data.copy(b, 8); return b; };
+const png = (...parts) => { const b = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), ...parts, chunk("IEND", Buffer.alloc(0))]); return b.buffer.slice(b.byteOffset, b.byteOffset + b.length); };
+const p = fromCard(cardFromPNG(png(chunk("tEXt", Buffer.from("chara\0" + Buffer.from(JSON.stringify(card)).toString("base64"), "latin1")))));
+assert.equal(p.name, "Åsa"); assert.equal(p.tagline, "A pilot"); assert.equal(p.greeting, "Ciao {{user}} ☕"); assert.deepEqual(p.altGreetings, ["Hey"]);
+assert.ok(p.prompt.includes("è una pilota") && p.prompt.includes("Personality: calm") && !p.prompt.includes("Scenario"));
+assert.throws(() => cardFromPNG(png()), /no character/); assert.throws(() => cardFromPNG(new ArrayBuffer(4)), /not a PNG/); assert.throws(() => fromCard({ name: "x" }), /not a character card/);
+
+// imported values are limited to safe types and ranges
+const bad = clean({ id: 5, name: " ", avatar: 'https://x/"onerror=1', hue: "red", temp: 99, max: -1, starters: ["a", 3, ""], libs: "x" });
+assert.equal(bad.name, "Unnamed"); assert.equal(bad.avatar, ""); assert.ok(bad.hue >= 0 && bad.hue <= 360); assert.deepEqual([bad.temp, bad.max, bad.starters, bad.libs], [2, 64, ["a"], []]);
+assert.equal(clean({ name: "x", temp: 0 }).temp, 0);
+assert.equal(fill("{{CHAR}} meets {{user}}", "A$&", ""), "A$& meets the user");
+
+// long chats: the newest message always stays, and the first one kept is from the user
+const m = (role, n) => ({ role, content: "x".repeat(n) }), chat = [m("user", 50), m("assistant", 50), m("user", 50), m("assistant", 50), m("user", 10)];
+assert.equal(trim(chat, 1000).length, 5); assert.deepEqual(trim(chat, 65).map(x => x.role), ["user"]); assert.equal(trim(chat, 115).length, 3); assert.equal(trim([m("user", 500)], 10).length, 1);
+
+// libraries: best match first, and one huge paragraph no longer hides everything
+const libs = [{ name: "L", files: [{ name: "big.txt", text: "filler ".repeat(3000) + " zebra" }, { name: "b.txt", text: "The zebra eats grass.\n\n" + "other words ".repeat(200) }, { name: "i.png", isImage: true }] }];
+const found = retrieve(libs, "what does the zebra eat?"); assert.ok(found.includes("L/b.txt") && found.includes("zebra") && found.length <= 6000);
+assert.equal(retrieve(libs, "unrelated question"), "");
+console.log("character tests ok");

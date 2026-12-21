@@ -305,29 +305,58 @@ def download(job, repo, files):
                 return
             p = job["proc"] = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                                encoding="utf-8", errors="replace", bufsize=1, creationflags=NOWIN)
-            tail = []
+            tail, errors = [], []
             for raw_line in p.stdout:
                 for line in raw_line.split("\r"):
-                    m = re.search(r"\((\d+)%\)(?:.*?DL:(\S+?))?(?:\s+ETA:(\S+?))?\]", line)
-                    if m and "Checksum" not in line:
+                    s = line.strip()
+                    if not s:
+                        continue
+                    m = re.search(r"\((\d+)%\)(?:.*?DL:(\S+?))?(?:\s+ETA:(\S+?))?\]", s)
+                    if m and "Checksum" not in s:
                         pct = int(m[1])
                         job["done"] = done + fsize * pct // 100
                         job["speed"] = m[2] or ""
                         job["eta"] = m[3] or ""
-                    elif "Checksum" in line:
-                        cm = re.search(r"\((\d+)%\)", line)
+                    elif "Checksum" in s:
+                        cm = re.search(r"\((\d+)%\)", s)
                         if cm:
                             job["done"] = done + fsize * int(cm[1]) // 100
                         job["speed"], job["eta"] = "verifying", ""
-                    elif line.strip():
-                        tail = (tail + [line.strip()])[-4:]
+                    else:
+                        if re.search(r"\[ERROR\]|errorCode=|Exception:|status=\d{3}|not found|denied|unauthorized|forbidden|timeout|too many requests", s, re.IGNORECASE):
+                            errors = (errors + [s])[-3:]
+                        if not re.match(r"^[-=]{6,}$", s) and "aria2 will resume download" not in s and "see the log file" not in s.lower() and not s.endswith(".part"):
+                            tail = (tail + [s])[-4:]
             code = p.wait()
             job["proc"] = None
             if job["state"] != "downloading":
                 return
             if code:
-                msg = {24: "Hugging Face needs a login for this model: accept its terms, then set HF_TOKEN",
-                       32: "The file failed its integrity check"}.get(code, " ".join(tail)[-300:] or f"aria2c error {code}")
+                detail = " | ".join(errors or tail)[-300:]
+                http_m = re.search(r"status=(\d{3})", detail)
+                http_code = int(http_m[1]) if http_m else 0
+                if code == 24 or http_code in (401, 403):
+                    msg = "Hugging Face denied access (login or gated model terms needed). Accept the model terms on Hugging Face, then set HF_TOKEN."
+                elif code == 3 or http_code == 404:
+                    msg = "File not found on Hugging Face (404). It may have been renamed or removed."
+                elif http_code == 429:
+                    msg = "Hugging Face rate-limited the download (429). Wait a minute and try again."
+                elif code == 2:
+                    msg = "Download timed out. Check your connection and retry to resume."
+                elif code == 6:
+                    msg = "Network error while downloading. Check your connection and retry to resume."
+                elif code == 9:
+                    msg = "Not enough free disk space to finish this download."
+                elif code == 16:
+                    msg = "Could not open the download file (it may be locked by another download or antivirus)."
+                elif code == 19:
+                    msg = "Could not reach Hugging Face (DNS / name resolution failed)."
+                elif code == 29 or http_code == 503:
+                    msg = "Hugging Face is temporarily overloaded (503). Try again shortly."
+                elif code == 32:
+                    msg = "The file failed its integrity check."
+                else:
+                    msg = f"Download error (code {code}): {detail}" if detail else f"aria2c error {code}"
                 raise RuntimeError(msg)
             if f.get("sha"):
                 ok = verify_sha256(job, part_path, f["sha"], done, fsize)

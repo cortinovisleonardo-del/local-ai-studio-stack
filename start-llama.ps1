@@ -3,6 +3,7 @@ param(
     [switch]$chat,
     [switch]$code,
     [switch]$stop,
+    [switch]$restart,
     [switch]$status,
     [switch]$verbose,
     [switch]$bench,
@@ -14,29 +15,116 @@ $llamaDir = "C:\Tools\llama-cpp"
 $serverExe = Join-Path $llamaDir "llama-server.exe"
 $webuiDir = Join-Path $llamaDir "webui"
 $port = 8080
+$helperPort = 8081
 $iniPath = Join-Path $llamaDir "models.ini"
+$slotCacheDir = Join-Path $llamaDir "cache\slots"
+$daemonStatePath = Join-Path $llamaDir "daemon-state.json"
 
-# Stops whatever serves port 8080 (with the model process it started) and the STRATA helper
+function Start-DetachedProcess {
+    param(
+        [string]$FilePath,
+        [string]$Arguments,
+        [string]$WorkingDirectory,
+        [switch]$ShowWindow
+    )
+    if ($ShowWindow) {
+        $p = Start-Process -FilePath $FilePath -ArgumentList $Arguments -WorkingDirectory $WorkingDirectory -WindowStyle Normal -PassThru
+        return $p.Id
+    }
+    # Win32_Process.Create spawns completely outside the terminal's console & Job Object so closing PowerShell/Terminal never kills it.
+    $cmdLine = "`"$FilePath`" $Arguments"
+    try {
+        $startup = New-CimInstance -ClassName Win32_ProcessStartup -Property @{ ShowWindow = [uint16]0 } -ClientOnly
+        $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+            CommandLine = $cmdLine
+            CurrentDirectory = $WorkingDirectory
+            ProcessStartupInformation = $startup
+        }
+        if ($res -and $res.ReturnValue -eq 0 -and $res.ProcessId) {
+            return [int]$res.ProcessId
+        }
+    } catch {}
+    $p = Start-Process -FilePath $FilePath -ArgumentList $Arguments -WorkingDirectory $WorkingDirectory -WindowStyle Hidden -PassThru
+    return $p.Id
+}
+
+function Start-HelperDaemon {
+    $py = (Get-Command python -ErrorAction SilentlyContinue).Source
+    if ($py -and $py -notlike "*\WindowsApps\*") {
+        $args = "`"$llamaDir\studio.py`" --port $helperPort --ui-port $port"
+        return Start-DetachedProcess -FilePath $py -Arguments $args -WorkingDirectory $llamaDir
+    }
+    Write-Host "[!] Python not found: model downloads, fit tags, slot cache and PC usage will be off." -ForegroundColor Yellow
+    return $null
+}
+
+function Get-LlamaCaps {
+    param([string]$ExePath)
+    $caps = @{ noWarmup = $false; flashAttn = $false; slotSave = $false; specType = $false; ngramMod = $false; ngramSimple = $false; threadsBatch = $false }
+    try {
+        $helpText = (& $ExePath --help 2>&1 | Out-String)
+        $caps.noWarmup     = $helpText -match '--no-warmup'
+        $caps.flashAttn    = $helpText -match '--flash-attn|-fa\b'
+        $caps.slotSave     = $helpText -match '--slot-save-path'
+        $caps.specType     = $helpText -match '--spec-type'
+        $caps.ngramMod     = $helpText -match 'ngram-mod'
+        $caps.ngramSimple  = $helpText -match 'ngram-simple'
+        $caps.threadsBatch = $helpText -match '--threads-batch|-tb\b'
+    } catch {}
+    return $caps
+}
+
+function Save-DaemonState {
+    param([hashtable]$State)
+    try {
+        $utf8 = New-Object System.Text.UTF8Encoding $false
+        [System.IO.File]::WriteAllText($daemonStatePath, ($State | ConvertTo-Json -Depth 4), $utf8)
+    } catch {}
+}
+
+function Read-DaemonState {
+    if (Test-Path $daemonStatePath) {
+        try { return Get-Content $daemonStatePath -Raw | ConvertFrom-Json } catch {}
+    }
+    return $null
+}
+
+function Test-ServerOnline {
+    $conns = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
+    if (-not $conns) { return $false }
+    try {
+        Invoke-RestMethod -Uri "http://127.0.0.1:$port/v1/models" -TimeoutSec 2 | Out-Null
+        return $true
+    } catch { return $false }
+}
+
 function Stop-Studio {
+    # Best-effort save of active KV-cache slot before shutting down (short timeout so stop never hangs)
+    try {
+        Invoke-RestMethod -Uri "http://127.0.0.1:$helperPort/slot-cache/save-active" -Method Post -TimeoutSec 3 | Out-Null
+    } catch {}
     $found = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
     foreach ($p in $found) { & taskkill.exe /f /t /pid $p 2>&1 | Out-Null }
+    $helperPids = @(Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
+    foreach ($p in $helperPids) { & taskkill.exe /f /t /pid $p 2>&1 | Out-Null }
     Get-CimInstance Win32_Process -Filter "Name LIKE 'python%'" | Where-Object { $_.CommandLine -like "*$llamaDir\studio.py*" } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Remove-Item -Path $daemonStatePath -Force -ErrorAction SilentlyContinue
     return $found
 }
 
-# --- -stop: Kill any server listening on port 8080 ---
+# --- -stop: Kill any server listening on port 8080 & helper ---
 if ($stop) {
     $stopped = @(Stop-Studio)
     if ($stopped.Count) {
-        Write-Host "Stopped server process (PID $($stopped -join ', ')) on port $port." -ForegroundColor Green
+        Write-Host "Saved active cache (if any) and stopped STRATA (PID $($stopped -join ', ')) on port $port." -ForegroundColor Green
     } else {
         Write-Host "No active server found on port $port." -ForegroundColor Yellow
     }
     exit
 }
 
-# --- -status: Inspect port 8080 & RAM usage ---
+# --- -status: Inspect detached daemon, model, backend, RAM & slot cache ---
 if ($status) {
     $conns = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
     if (-not $conns) {
@@ -46,15 +134,39 @@ if ($status) {
     $pidVal = ($conns | Select-Object -First 1).OwningProcess
     $proc = Get-Process -Id $pidVal -ErrorAction SilentlyContinue
     $ramGB = [math]::Round(((@($proc) + @(Get-Process llama-server -ErrorAction SilentlyContinue)) | Sort-Object Id -Unique | Measure-Object WorkingSet64 -Sum).Sum / 1GB, 2)
+    $st = Read-DaemonState
     try {
         $mInfo = Invoke-RestMethod -Uri "http://127.0.0.1:$port/v1/models" -TimeoutSec 2
         $active = @($mInfo.data | Where-Object { -not $_.status -or $_.status.value -eq "loaded" })
         $mName = if ($active.Count) { $active[0].id } else { "(none loaded)" }
     } catch { $mName = "Unknown / Starting" }
-    Write-Host "Status : ONLINE (http://localhost:$port)" -ForegroundColor Green
+    $slotInfo = "off"
+    try {
+        $sc = Invoke-RestMethod -Uri "http://127.0.0.1:$helperPort/slot-cache" -TimeoutSec 2
+        $slotInfo = "$($sc.count) slot(s), $([math]::Round($sc.totalBytes / 1MB, 1)) MB / $([math]::Round($sc.capBytes / 1GB, 1)) GB"
+    } catch {}
+    Write-Host "Status : ONLINE (http://localhost:$port) [detached background service]" -ForegroundColor Green
     Write-Host "Process: $($proc.ProcessName) (PID $pidVal) | RAM: $ramGB GB"
+    if ($st -and $st.backend) { Write-Host "Backend: $($st.backend) | Flags: $($st.flags)" }
+    if ($st -and $st.startedAt) { Write-Host "Started: $($st.startedAt)" }
     Write-Host "Model  : $mName"
+    Write-Host "Slots  : $slotInfo"
     exit
+}
+
+# --- Fast reattach if the detached background daemon is already online ---
+if (-not $restart -and -not $bench -and -not $delete -and ($chat -or $code -or (-not $moe))) {
+    if (($chat -or $code) -and (Test-ServerOnline)) {
+        if (-not (Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue)) {
+            Start-HelperDaemon | Out-Null
+        }
+        Write-Host "[OK] STRATA is already running in the background at http://localhost:$port (use -restart to reload, -stop to shut down)." -ForegroundColor Green
+        if ($chat) {
+            $uiBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            Start-Process "http://localhost:$port/?v=$uiBust"
+        }
+        exit
+    }
 }
 
 # --- Session Mode Selection ---
@@ -71,6 +183,15 @@ if ($bench) {
     Write-Host "[2] CHAT MODE  (Local AI Studio Web UI in browser)"
     $modeChoice = Read-Host "`nEnter mode (1 or 2, default 1)"
     $mode = if ($modeChoice -eq "2") { "chat" } else { "code" }
+}
+if ($mode -eq "chat" -and -not $restart -and (Test-ServerOnline)) {
+    if (-not (Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue)) {
+        Start-HelperDaemon | Out-Null
+    }
+    Write-Host "[OK] Reattached to running STRATA daemon at http://localhost:$port." -ForegroundColor Green
+    $uiBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    Start-Process "http://localhost:$port/?v=$uiBust"
+    exit
 }
 
 $models = @()
@@ -310,7 +431,14 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
         Write-Host "[!] llama-server.exe not found in $llamaDir" -ForegroundColor Red; exit
     }
     $cleanName = "$($selected.Name)" -replace '^\[GGUF\]\s*', ''
-    $threads = [Math]::Max(4, [Environment]::ProcessorCount - 2)
+    $logicalThreads = [Environment]::ProcessorCount
+    $physicalCores = $logicalThreads
+    try {
+        $cpuObj = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cpuObj -and $cpuObj.NumberOfCores) { $physicalCores = [int]$cpuObj.NumberOfCores }
+    } catch {}
+    $threads = [Math]::Max(2, [Math]::Min($physicalCores, $logicalThreads - 1))
+    $batchThreads = [Math]::Max($threads, $logicalThreads - 1)
     $totalRamGB = [Math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
     $profilePath = Join-Path $llamaDir "device-profile.json"
     $deviceProfile = $null
@@ -319,6 +447,9 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
     }
     $ctxSize = if ($deviceProfile -and $deviceProfile.recommendedCtx -ge 1024) { "$($deviceProfile.recommendedCtx)" }
                elseif ($totalRamGB -le 20) { "8192" } else { "32768" }
+    New-Item -ItemType Directory -Force -Path $slotCacheDir | Out-Null
+    $caps = Get-LlamaCaps -ExePath $serverExe
+    $activeFlags = @()
     $serverArgs = @(
         "--host", "127.0.0.1",
         "--port", "$port",
@@ -326,16 +457,25 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
         "-t", "$threads",
         "--cache-reuse", "256"
     )
+    if ($caps.threadsBatch) { $serverArgs += "-tb", "$batchThreads"; $activeFlags += "-tb $batchThreads" }
+    if ($caps.noWarmup)     { $serverArgs += "--no-warmup"; $activeFlags += "--no-warmup" }
+    if ($caps.flashAttn)    { $serverArgs += "-fa", "auto"; $activeFlags += "-fa auto" }
+    if ($caps.slotSave)     { $serverArgs += "--slot-save-path", "`"$slotCacheDir`""; $activeFlags += "slot-cache" }
+    if ($caps.specType) {
+        $specKind = if ($caps.ngramMod) { "ngram-mod" } elseif ($caps.ngramSimple) { "ngram-simple" } else { $null }
+        if ($specKind) { $serverArgs += "--spec-type", $specKind; $activeFlags += $specKind }
+    }
     $gpuDll = Get-ChildItem $llamaDir -Filter "ggml-*.dll" | Where-Object { $_.Name -match "cuda|vulkan|sycl|hip|rocm|opencl" } | Select-Object -First 1
+    $backendName = "CPU"
     if ($gpuDll) {
         $backendName = ($gpuDll.BaseName -replace '^ggml-', '').ToUpper()
-        Write-Host "Backend: $backendName | Default context: $ctxSize" -ForegroundColor DarkGray
+        Write-Host "Backend: $backendName | Default context: $ctxSize | Fast flags: $($activeFlags -join ', ')" -ForegroundColor DarkGray
         # Measured on an RTX 5050 8 GB: these nearly double the speed of llama.cpp's defaults, which leave part of the model on the CPU.
         # It still picks the GPU layers itself, so bigger models are split with RAM. One slot = one reply at a time.
         # ponytail: the compressed cache needs flash attention; if a rare model refuses to load, remove the -ctk/-ctv pair.
         $serverArgs += "--fit-target", "256", "-np", "1", "-ctk", "q8_0", "-ctv", "q8_0"
     } else {
-        Write-Host "Backend: CPU | Default context: $ctxSize" -ForegroundColor DarkGray
+        Write-Host "Backend: CPU | Default context: $ctxSize | Fast flags: $($activeFlags -join ', ')" -ForegroundColor DarkGray
         $serverArgs += "-ngl", "0"
     }
 
@@ -361,41 +501,51 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
         }
         [System.IO.File]::WriteAllText($iniPath, $ini, (New-Object System.Text.UTF8Encoding $false))
         $serverArgs += "--models-preset", "`"$iniPath`"", "--models-max", "1", "--cors-origins", "localhost"
-        Write-Host "`nStarting STRATA on http://localhost:$port ..." -ForegroundColor Cyan
+        Write-Host "`nStarting detached STRATA service on http://localhost:$port ..." -ForegroundColor Cyan
     } else {
         $serverArgs += "-c", $ctxSize, "-m", "`"$($selected.Path)`"", "--alias", "`"$cleanName`""
-        Write-Host "`nStarting Local Model [$cleanName] on http://localhost:$port ..." -ForegroundColor Cyan
+        Write-Host "`nStarting detached Local Model [$cleanName] on http://localhost:$port ..." -ForegroundColor Cyan
     }
-    $winStyle = if ($verbose) { "Normal" } else { "Hidden" }
-    Start-Process $serverExe -ArgumentList $serverArgs -WorkingDirectory $llamaDir -WindowStyle $winStyle
+    $llamaPid = Start-DetachedProcess -FilePath $serverExe -Arguments ($serverArgs -join " ") -WorkingDirectory $llamaDir -ShowWindow:$verbose
 }
 
 $online = $false
 for ($i = 0; $i -lt 40; $i++) {
-    Start-Sleep -Milliseconds 400
+    Start-Sleep -Milliseconds 350
     if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
         $online = $true; break
     }
 }
 
 if (-not $online) {
-    Write-Host "[!] Server failed to start on port $port. Re-run with 'code-llm -verbose' to see the error." -ForegroundColor Red
+    Write-Host "[!] Server failed to start on port $port. Re-run with 'code-llm -restart -verbose' to see the error." -ForegroundColor Red
     exit 1
 }
 
-Write-Host "[OK] Server online at http://localhost:$port ($($mode.ToUpper()) MODE)" -ForegroundColor Green
+$helperPid = $null
+Write-Host "[OK] Server online at http://localhost:$port ($($mode.ToUpper()) MODE) — stays running after you close this window or tab." -ForegroundColor Green
+Write-Host "     Stop anytime with: code-llm -stop | Status: code-llm -status | Restart: code-llm -restart" -ForegroundColor DarkGray
 if ($mode -eq "chat") {
-    # Helper for the Models and PC usage tabs
-    $py = (Get-Command python -ErrorAction SilentlyContinue).Source
-    if ($py -and $py -notlike "*\WindowsApps\*") {
-        Start-Process $py -ArgumentList "`"$llamaDir\studio.py`"", "--port", "8081", "--ui-port", "$port" -WorkingDirectory $llamaDir -WindowStyle Hidden
-    } else {
-        Write-Host "[!] Python not found: model downloads, fit tags and PC usage will be off." -ForegroundColor Yellow
-    }
+    $helperPid = Start-HelperDaemon
     if ($selected -and $selected.Type -eq "local") {
-        Write-Host "Loading [$cleanName]. You can switch models in the browser." -ForegroundColor Cyan
-        Invoke-RestMethod -Uri "http://127.0.0.1:$port/models/load" -Method Post -ContentType "application/json" -Body (@{ model = $cleanName } | ConvertTo-Json) -TimeoutSec 30 | Out-Null
+        Write-Host "Loading [$cleanName]..." -ForegroundColor Cyan
+        $loadT0 = Get-Date
+        Invoke-RestMethod -Uri "http://127.0.0.1:$port/models/load" -Method Post -ContentType "application/json" -Body (@{ model = $cleanName } | ConvertTo-Json) -TimeoutSec 60 | Out-Null
+        $loadSecs = [math]::Round(((Get-Date) - $loadT0).TotalSeconds, 1)
+        Write-Host "[OK] Loaded [$cleanName] in ${loadSecs}s." -ForegroundColor Green
+        if ($loadSecs -ge 20) {
+            Write-Host "[i] Tip: If cold loading feels slow, adding $llamaDir\models to Windows Security exclusions prevents antivirus from re-scanning large .gguf files on every load." -ForegroundColor Yellow
+        }
     }
     $uiBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     Start-Process "http://localhost:$port/?v=$uiBust"
+}
+Save-DaemonState @{
+    llamaPid  = $llamaPid
+    helperPid = $helperPid
+    mode      = $mode
+    backend   = if ($backendName) { $backendName } else { "AGENT" }
+    flags     = ($activeFlags -join ", ")
+    startedAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+    slotPath  = $slotCacheDir
 }

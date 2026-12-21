@@ -1,5 +1,5 @@
 // node tests/characters.test.js
-const assert = require("node:assert"), { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop } = require("../webui/studio-extensions.js");
+const assert = require("node:assert"), { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta } = require("../webui/studio-extensions.js");
 
 // a character card hidden in a PNG, with non-English text
 const card = { spec: "chara_card_v2", data: { name: "Åsa", description: "{{char}} è una pilota.", personality: "calm", scenario: "", first_mes: "Ciao {{user}} ☕", mes_example: "", system_prompt: "", creator_notes: "<b>A pilot</b>\nmore", alternate_greetings: ["Hey"] } };
@@ -92,4 +92,45 @@ assert.ok(stutter && stutter.repeated && stutter.count >= 6);
 assert.equal(detectRepetitionLoop("This is a normal, well-written reply with varied words and structure."), null);
 assert.equal(detectRepetitionLoop("=".repeat(120) + "\n" + "-".repeat(120)), null);
 assert.equal(detectRepetitionLoop("```js\nconst a = 1;\nconst a = 1;\nconst a = 1;\n```"), null);
+
+// chunk-hashed exact /tokenize cache: collision-free, per-model isolated, LRU bounded, serializable
+assert.notEqual(chunkKey("modelA", "A".repeat(200) + "X"), chunkKey("modelA", "A".repeat(200) + "Y"));
+assert.notEqual(chunkKey("modelA", "same text"), chunkKey("modelB", "same text"));
+const cache = createTokenChunkCache(3);
+cache.set("modelA", "alpha", 11);
+cache.set("modelA", "beta", 22);
+cache.set("modelB", "alpha", 99);
+assert.equal(cache.get("modelA", "alpha"), 11);
+assert.equal(cache.get("modelB", "alpha"), 99);
+assert.equal(cache.get("modelA", "missing"), null);
+assert.equal(cache.get("modelA", ""), 0);
+
+const insp = cache.inspectChunks("modelA", ["alpha", "gamma", "beta", "gamma"]);
+assert.equal(insp.hits, 2);
+assert.equal(insp.total, 4);
+assert.equal(insp.knownTokens, 33);
+assert.equal(insp.exact, false);
+assert.equal(insp.pct, 50);
+assert.equal(insp.misses.length, 1);
+assert.equal(insp.misses[0].text, "gamma");
+
+// adding a 4th entry evicts the least-recently-used key (modelB/alpha since modelA alpha & beta were just touched)
+cache.set("modelA", "delta", 44);
+assert.equal(cache.size(), 3);
+assert.equal(cache.get("modelB", "alpha"), null);
+assert.equal(cache.get("modelA", "alpha"), 11);
+assert.equal(cache.get("modelA", "delta"), 44);
+
+const restored = createTokenChunkCache(3);
+restored.loadJSON(cache.exportJSON());
+assert.equal(restored.get("modelA", "beta"), 22);
+assert.equal(restored.inspectChunks("modelA", ["alpha", "beta", "delta"]).exact, true);
+restored.clear("modelA");
+assert.equal(restored.size(), 0);
+
+const meta = buildSlotMeta("qwen-9b", "chat-1", "You are helpful.");
+assert.equal(meta.model, "qwen-9b");
+assert.equal(meta.chat, "chat-1");
+assert.ok(meta.promptHash.length > 0 && !meta.promptHash.startsWith("default::") && meta.promptHash.length <= 64);
+assert.equal(buildSlotMeta("qwen-9b", "chat-1", "").promptHash, "");
 console.log("character tests ok");

@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="strata-ui-version" content="2026-12-21.3" />
+  <meta name="strata-ui-version" content="2026-12-21.4" />
   <script>
     (() => {
       const cur = document.querySelector('meta[name="strata-ui-version"]')?.content || "";
@@ -230,8 +230,9 @@
     #ctx-legend b { margin-left: auto; color: var(--text); font-weight: 500; }
     #ctx-legend i { width: 7px; height: 7px; border-radius: 2px; flex: none; }
     #ctx-savings { font: 11.5px var(--mono); color: var(--mint); }
-    #ctx-cal-row { display: flex; align-items: center; gap: 8px; font: 11.5px var(--mono); color: var(--muted); }
-    #ctx-cal-row button { font: 11.5px var(--display); padding: 2px 7px; margin-left: auto; }
+    #ctx-cal-row, .ctx-slot-row { display: flex; align-items: center; gap: 8px; font: 11.5px var(--mono); color: var(--muted); }
+    #ctx-cal-row button, .ctx-slot-row button { font: 11.5px var(--display); padding: 2px 7px; }
+    #ctx-cal-row button { margin-left: auto; }
     #ctx-mem { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; }
     #ctx-mem summary { cursor: pointer; color: var(--muted); display: flex; align-items: center; gap: 6px; }
     #ctx-mem pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 120px; overflow-y: auto; margin: 8px 0; font: 12px/1.45 var(--mono); color: var(--text); }
@@ -460,6 +461,7 @@
       <div id="ctx-legend"></div>
       <div id="ctx-savings" hidden></div>
       <div id="ctx-cal-row"><span id="ctx-cal-text"></span><button type="button" id="ctx-cal-reset" class="quiet">Reset calibration</button></div>
+      <div class="ctx-slot-row"><span id="ctx-slot-text">KV cache: checking…</span><span class="spacer"></span><button type="button" id="ctx-slot-save" class="quiet">Save slot</button><button type="button" id="ctx-slot-clear" class="quiet danger">Clear cache</button></div>
     </div>
     <details id="ctx-mem"><summary>Rolling memory summary <span id="ctx-mem-meta" class="dim"></span></summary>
       <pre id="ctx-mem-text"></pre>
@@ -573,7 +575,7 @@
       chats.unshift({ id: "c_" + Date.now(), title: "New chat", persona: p.id, messages: greetings.length ? [{ role: "assistant", greeting: true, ...greetings[0], alts: greetings, alt: 0 }] : [] });
       activeId = chats[0].id; saveChats(); render();
     }
-    function openChat(id) { activeId = id; render(); goTo("chat"); $("sidebar").classList.remove("on"); }
+    function openChat(id) { activeId = id; render(); goTo("chat"); $("sidebar").classList.remove("on"); Strata.restoreSlot?.(currentChat()); }
     function openChatWith(persona) { const c = chats.find(c => (c.persona || "default") === persona && started(c)); if (c) openChat(c.id); else { newChat(persona); goTo("chat"); $("prompt").focus(); } }
 
     let aborter = null, writing = null; // the request and the message being written
@@ -684,6 +686,7 @@
       const pane = $("messages"), atEnd = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80, top = pane.scrollTop;
       render(); if (!atEnd) pane.scrollTop = top;
       Strata.measureContext?.(currentChat(), parseInt($("max").value), $("prompt").value);
+      if (!loopStopped && !m.stopped) Strata.saveSlot?.(chat);
     }
     function ready() {
       if (writing) return false;

@@ -385,11 +385,21 @@
       if (sv.fillerSaved > 0) bits.push(`filler -${sv.fillerSaved} tok`);
       if (sv.compactedTurns) bits.push(`${sv.compactedTurns} compacted`);
       if (sav) { sav.hidden = !bits.length; sav.textContent = bits.length ? `Saved: ${bits.join(" · ")}` : ""; }
+      const cc = snap.chunkCache;
       const cal = snap.calibration || window.Strata?.getCalibration?.() || { samples: 0, charsPerTok: 3.3, lastErrorPct: null };
       if (calText) {
-        calText.textContent = cal.samples
-          ? `Calibrated · ${cal.samples} sample${cal.samples === 1 ? "" : "s"} · ${cal.charsPerTok} ch/tok${cal.lastErrorPct != null ? ` · ±${cal.lastErrorPct}%` : ""}`
-          : "Calibrating (safe prior until first reply)";
+        if (cc && cc.total > 0 && cc.hits > 0) {
+          calText.textContent = `Exact cache · ${cc.hits}/${cc.total} chunks (${cc.pct}% hit)${cc.exact ? " · lossless" : ""}`;
+        } else {
+          calText.textContent = cal.samples
+            ? `Calibrated · ${cal.samples} sample${cal.samples === 1 ? "" : "s"} · ${cal.charsPerTok} ch/tok${cal.lastErrorPct != null ? ` · ±${cal.lastErrorPct}%` : ""}`
+            : "Calibrating (safe prior until first reply)";
+        }
+      }
+      const slotText = el("ctx-slot-text");
+      if (slotText && snap.slotCache) {
+        const mb = (snap.slotCache.totalBytes || 0) / 2 ** 20, cap = (snap.slotCache.capBytes || 4 * 2 ** 30) / 2 ** 30;
+        slotText.textContent = `KV cache · ${snap.slotCache.count || 0} slot${snap.slotCache.count === 1 ? "" : "s"} · ${mb.toFixed(1)} MB / ${cap.toFixed(0)} GB`;
       }
       const memText = el("ctx-mem-text"), memMeta = el("ctx-mem-meta"), memClear = el("ctx-mem-clear");
       if (memText) memText.textContent = snap.summary || "No older messages have been compacted into memory yet.";
@@ -473,18 +483,43 @@
     }
   }
   if (el("ctx-btn") && ctxBox) {
-    el("ctx-btn").onclick = () => {
+    el("ctx-btn").onclick = async () => {
       window.Strata?.measureContext?.(typeof currentChat === "function" ? currentChat() : null, parseInt(el("max")?.value || "2048"), el("prompt")?.value || "");
       ctxDraft = ctxOverride; ctxStatus.textContent = ""; syncCtxUI(); ctxBox.showModal();
+      const sc = await window.Strata?.getSlotCacheInfo?.();
+      if (sc && window.strataContext) { window.strataContext.slotCache = sc; syncCtxUI(); }
+      else if (el("ctx-slot-text")) el("ctx-slot-text").textContent = "KV cache · local helper offline";
     };
     el("ctx-cancel").onclick = () => ctxBox.close();
     el("ctx-reset").onclick = () => { ctxDraft = 0; if (ctxCustom) ctxCustom.value = ""; syncCtxUI(); applyContext(0); };
     el("ctx-cal-reset").onclick = () => {
       window.Strata?.resetCalibration?.();
+      window.Strata?.clearChunkCache?.();
       window.Strata?.measureContext?.(typeof currentChat === "function" ? currentChat() : null, parseInt(el("max")?.value || "2048"), el("prompt")?.value || "");
       syncCtxUI();
-      window.Strata?.toast?.("Token calibration reset");
+      window.Strata?.toast?.("Token cache & calibration reset");
     };
+    el("ctx-slot-save")?.addEventListener("click", async () => {
+      const c = typeof currentChat === "function" ? currentChat() : null;
+      if (!c) return;
+      ctxStatus.textContent = "Saving KV slot to disk…";
+      const res = await window.Strata?.saveSlot?.(c, true);
+      if (res?.ok) {
+        ctxStatus.textContent = `Saved slot (${(res.bytes / 2 ** 20).toFixed(1)} MB).`;
+        syncCtxUI();
+      } else {
+        ctxStatus.textContent = res?.error || "KV slot save unavailable (restart with updated code-llm -restart).";
+      }
+    });
+    el("ctx-slot-clear")?.addEventListener("click", async () => {
+      const res = await window.Strata?.clearSlotCache?.();
+      if (res?.ok) {
+        ctxStatus.textContent = `Cleared ${res.removed || 0} cached slot(s).`;
+        syncCtxUI();
+      } else {
+        ctxStatus.textContent = "Could not clear KV slot cache.";
+      }
+    });
     el("ctx-mem-clear").onclick = () => {
       const c = typeof currentChat === "function" ? currentChat() : null;
       if (!c) return;

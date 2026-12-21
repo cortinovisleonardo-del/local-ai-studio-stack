@@ -109,11 +109,12 @@ Test your own PC with `code-llm -bench`. On a laptop, plug in the charger first:
 | Command | What it does |
 | :--- | :--- |
 | `code-llm` | Asks for a mode and a model |
-| `code-llm -chat` | Opens the studio in your browser |
-| `code-llm -code` | Starts only the API, for code editors |
+| `code-llm -chat` | Starts the background service (or reattaches instantly) and opens the browser |
+| `code-llm -code` | Starts only the background API, for code editors |
+| `code-llm -restart` | Cleanly restarts the background server and helper |
 | `code-llm -bench` | Compares GPU and CPU speed for one model |
-| `code-llm -status` | Shows the running model and its memory use |
-| `code-llm -stop` | Stops the server and frees the memory |
+| `code-llm -status` | Shows the running model, backend, fast flags, RAM, and KV slot cache |
+| `code-llm -stop` | Saves the active KV cache slot and stops the background server |
 | `code-llm -delete` | Permanently deletes a local model, after asking |
 | `code-llm -moe` | Picks the first model with `30b` or `moe` in its name |
 | `code-llm -verbose` | Shows the server window with its logs |

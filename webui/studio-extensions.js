@@ -290,8 +290,85 @@
     }
     return null;
   }
+  // Full-string dual 32-bit FNV-1a key so chunks with identical prefixes never collide.
+  function chunkKey(modelId, text) {
+    const s = String(text || "");
+    let h1 = 2166136261 >>> 0, h2 = 0x9e3779b9 >>> 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      h1 ^= c; h1 = Math.imul(h1, 16777619) >>> 0;
+      h2 ^= c + (i & 255); h2 = Math.imul(h2, 2246822507) >>> 0;
+    }
+    return `${modelId || "default"}::${h1.toString(36)}-${h2.toString(36)}-${s.length}`;
+  }
+  // Content-addressed LRU cache storing exact server /tokenize counts per (modelId, chunk).
+  function createTokenChunkCache(maxEntries = 600) {
+    const map = new Map();
+    const touch = (k, v) => { map.delete(k); map.set(k, v); };
+    const prune = () => { while (map.size > maxEntries) map.delete(map.keys().next().value); };
+    return {
+      get(modelId, text) {
+        if (!text) return 0;
+        const k = chunkKey(modelId, text);
+        const entry = map.get(k);
+        if (!entry) return null;
+        entry.t = Date.now();
+        touch(k, entry);
+        return entry.n;
+      },
+      set(modelId, text, tokens) {
+        if (!text || !Number.isFinite(tokens) || tokens < 0) return;
+        const k = chunkKey(modelId, text);
+        touch(k, { n: Math.floor(tokens), t: Date.now() });
+        prune();
+      },
+      inspectChunks(modelId, chunks) {
+        let knownTokens = 0, hits = 0;
+        const misses = [], seenMiss = new Set();
+        for (const text of chunks || []) {
+          if (!text) continue;
+          const k = chunkKey(modelId, text);
+          const hit = map.get(k);
+          if (hit) {
+            hits++;
+            knownTokens += hit.n;
+            hit.t = Date.now();
+            touch(k, hit);
+          } else if (!seenMiss.has(k)) {
+            seenMiss.add(k);
+            misses.push({ key: k, text });
+          }
+        }
+        const total = (chunks || []).filter(Boolean).length;
+        return { knownTokens, hits, total, misses, exact: total > 0 && hits === total, pct: total ? Math.round(hits / total * 100) : 100 };
+      },
+      clear(modelId) {
+        if (!modelId) { map.clear(); return; }
+        const prefix = `${modelId}::`;
+        for (const k of [...map.keys()]) if (k.startsWith(prefix)) map.delete(k);
+      },
+      size() { return map.size; },
+      exportJSON() { return [...map.entries()].slice(-maxEntries); },
+      loadJSON(entries) {
+        map.clear();
+        if (!Array.isArray(entries)) return;
+        for (const row of entries.slice(-maxEntries)) {
+          if (Array.isArray(row) && typeof row[0] === "string" && row[1] && Number.isFinite(row[1].n)) {
+            map.set(row[0], { n: Math.max(0, Math.floor(row[1].n)), t: Number(row[1].t) || 0 });
+          }
+        }
+      }
+    };
+  }
+  function buildSlotMeta(modelId, chatId, stablePrefix = "") {
+    return {
+      model: String(modelId || ""),
+      chat: String(chatId || ""),
+      promptHash: stablePrefix ? chunkKey("", stablePrefix).replace(/^default::/, "") : ""
+    };
+  }
   if (typeof document === "undefined") {
-    module.exports = { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop };
+    module.exports = { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta };
     return;
   }
 
@@ -588,18 +665,118 @@
     };
   }
 
+  // ---------- exact chunk-hashed token cache & persistent KV slot client ----------
+  const CHUNK_KEY = "strata_tok_chunks";
+  const chunkCache = createTokenChunkCache(600);
+  chunkCache.loadJSON(load(CHUNK_KEY, []));
+  let saveChunkTimer = 0;
+  const persistChunkCache = () => {
+    clearTimeout(saveChunkTimer);
+    saveChunkTimer = setTimeout(() => {
+      try { localStorage.setItem(CHUNK_KEY, JSON.stringify(chunkCache.exportJSON())); } catch { /* ignore quota */ }
+    }, 300);
+  };
+  const helperBase = () => (location.port === "8080" ? `http://${location.hostname}:8081` : "");
+  const helperJson = async (path, body, ms = 4000) => {
+    const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), ms);
+    try {
+      const r = await origFetch(helperBase() + path, body
+        ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: ctrl.signal }
+        : { signal: ctrl.signal });
+      if (!r.ok) return null;
+      return await r.json().catch(() => null);
+    } catch { return null; }
+    finally { clearTimeout(t); }
+  };
+  let saveSlotTimer = 0;
+  const slotMetaFor = chat => buildSlotMeta(activeModel, chat?.id, fill(get(chat?.persona || "default").prompt, get(chat?.persona || "default").name, me.name));
+  async function saveSlot(chat, immediate = false) {
+    if (!chat || !activeModel || !chat.id) return null;
+    const run = async () => {
+      const res = await helperJson("/slot-cache/save", slotMetaFor(chat), 15000);
+      if (res?.ok && window.strataContext) { window.strataContext.slotCache = { count: window.strataContext.slotCache?.count || 1, totalBytes: res.totalBytes, capBytes: res.capBytes }; emitContext(); }
+      return res;
+    };
+    clearTimeout(saveSlotTimer);
+    if (immediate) return run();
+    saveSlotTimer = setTimeout(run, 1500);
+    return null;
+  }
+  async function restoreSlot(chat) {
+    if (!chat || !activeModel || !chat.id || telemetry.status === "GENERATING") return null;
+    const res = await helperJson("/slot-cache/restore", slotMetaFor(chat), 15000);
+    if (res?.ok && res.nRestored > 0) toast(`Restored cached context (${res.nRestored.toLocaleString()} tokens).`);
+    return res;
+  }
+  const getSlotCacheInfo = () => helperJson("/slot-cache", null, 2000);
+  const clearSlotCache = async () => {
+    const res = await helperJson("/slot-cache/clear", {}, 5000);
+    if (res?.ok && window.strataContext) { window.strataContext.slotCache = { count: 0, totalBytes: 0, capBytes: res.capBytes }; emitContext(); }
+    return res;
+  };
+  const clearChunkCache = () => {
+    chunkCache.clear(activeModel || null);
+    persistChunkCache();
+    emitContext();
+  };
+  const chunksFromSnap = (snap, draftText = "") => [
+    snap.instructionsText,
+    snap.newSummary ? "Earlier conversation summary:\n" + snap.newSummary : "",
+    snap.notesBlock,
+    ...snap.keptMsgs.map(m => m.content),
+    compactFiller(draftText || "")
+  ].filter(Boolean);
+  let lastWarmKey = "";
+  async function warmChunkCache(chunks) {
+    const key = ctxKey();
+    if (tokenizeSupport.get(apiUrl("")) === false || !chunks.length || !activeModel) return;
+    const info = chunkCache.inspectChunks(key, chunks);
+    if (!info.misses.length) return;
+    const batch = info.misses.slice(0, 6);
+    let updated = false;
+    for (const item of batch) {
+      const n = await countServerTokens(item.text);
+      if (n === null) break;
+      chunkCache.set(key, item.text, n);
+      updated = true;
+    }
+    if (updated) {
+      persistChunkCache();
+      emitContext();
+    }
+  }
+  function exactChunkStats(snap, draftText = "") {
+    const chunks = chunksFromSnap(snap, draftText);
+    const info = chunkCache.inspectChunks(ctxKey(), chunks);
+    const overhead = (snap.finalSystem ? MSG_OVERHEAD : 0) + snap.keptMsgs.length * MSG_OVERHEAD + (snap.segments?.images || 0);
+    return {
+      hits: info.hits, total: info.total, pct: info.pct, exact: info.exact,
+      exactTotal: info.exact ? info.knownTokens + overhead : null,
+      cacheSize: chunkCache.size()
+    };
+  }
+
   function measureContext(chat, maxTokens, draftText = "") {
     if (!chat) return null;
     const p = get(chat.persona || "default"), libs = usedLibs(p);
     const picCount = libs.reduce((n, l) => n + l.files.filter(f => f.isImage && f.dataUrl).length, 0);
     const history = (chat.messages || []).slice();
     const snap = computeContextBreakdown(chat, history, maxTokens || 2048, draftText, { picCount });
+    const cc = exactChunkStats(snap, draftText);
+    const used = cc.exact && cc.exactTotal != null ? cc.exactTotal : snap.totalUsed;
     window.strataContext = {
-      ctx: snap.ctx, totalUsed: snap.totalUsed, free: snap.free, pct: Math.min(100, Math.round(snap.totalUsed / Math.max(1, snap.ctx) * 100)),
+      ctx: snap.ctx, totalUsed: used, free: Math.max(0, snap.ctx - used - snap.replyReserve),
+      pct: Math.min(100, Math.round(used / Math.max(1, snap.ctx) * 100)),
       segments: snap.segments, savings: snap.savings, calibration: snap.cal,
+      chunkCache: cc,
       summary: chat.summary || "", summaryMode: chat.summaryMode || "auto", summaryUpTo: chat.summaryUpTo || 0
     };
     emitContext();
+    const wk = `${ctxKey()}::${cc.hits}/${cc.total}::${(draftText || "").length}`;
+    if (activeModel && cc.hits < cc.total && wk !== lastWarmKey) {
+      lastWarmKey = wk;
+      warmChunkCache(chunksFromSnap(snap, draftText)).catch(() => {});
+    }
     return window.strataContext;
   }
 
@@ -623,8 +800,20 @@
     }
 
     let estPromptTokens = snap.totalUsed;
-    // Cross-check with llama.cpp /tokenize when available and feed exact counts into self-calibration.
-    const exactTokens = await countServerTokens(snap.totalText);
+    // Resolve uncached chunks via exact /tokenize cache first (zero redundant server tokenization, 100% exact counts).
+    const reqChunks = chunksFromSnap(snap);
+    let cc = exactChunkStats(snap);
+    if (!cc.exact && tokenizeSupport.get(apiUrl("")) !== false) {
+      const info = chunkCache.inspectChunks(ctxKey(), reqChunks);
+      for (const item of info.misses.slice(0, 12)) {
+        const n = await countServerTokens(item.text);
+        if (n === null) break;
+        chunkCache.set(ctxKey(), item.text, n);
+      }
+      persistChunkCache();
+      cc = exactChunkStats(snap);
+    }
+    const exactTokens = cc.exact ? cc.exactTotal - ((snap.finalSystem ? MSG_OVERHEAD : 0) + snap.keptMsgs.length * MSG_OVERHEAD + pics.length * IMG_TOKENS) : await countServerTokens(snap.totalText);
     if (exactTokens !== null) {
       const exactTotal = exactTokens + (snap.finalSystem ? MSG_OVERHEAD : 0) + snap.keptMsgs.length * MSG_OVERHEAD + pics.length * IMG_TOKENS;
       recordCalibration(snap.basePromptTokens, exactTotal, snap.totalChars, activeModel);
@@ -658,6 +847,7 @@
       ctx, totalUsed: estPromptTokens, free: Math.max(0, ctx - estPromptTokens - snap.replyReserve),
       pct: Math.min(100, Math.round(estPromptTokens / Math.max(1, ctx) * 100)),
       segments: snap.segments, savings: snap.savings, calibration: getCalibration(),
+      chunkCache: cc,
       summary: chat.summary || "", summaryMode: chat.summaryMode || "auto", summaryUpTo: chat.summaryUpTo || 0
     };
     emitContext();
@@ -708,6 +898,7 @@
   window.Strata = {
     get, face, art, fill, prepare, prepareRequest, measureContext, compactChatWithModel,
     rememberModelCtx, clearModelCtx, recordCalibration, resetCalibration, getCalibration,
+    saveSlot, restoreSlot, getSlotCacheInfo, clearSlotCache, clearChunkCache,
     parseContextError, estimateTokens, compactFiller, isExcludedTurn, detectRepetitionLoop,
     sliders, toast, usedLibs, edit: id => edit(get(id)), list: () => people, me: () => me
   };

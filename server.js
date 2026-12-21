@@ -179,6 +179,16 @@ app.post("/context", (req, res) => {
   });
 });
 
+app.get("/slot-cache", (_req, res) => {
+  setNoStore(res);
+  res.json({ count: 0, totalBytes: 0, capBytes: 4 * 2 ** 30, unsupported: true });
+});
+
+app.post(["/slot-cache/save", "/slot-cache/restore", "/slot-cache/clear"], (_req, res) => {
+  setNoStore(res);
+  res.status(501).json({ ok: false, error: "Persistent KV slot cache requires the local Windows helper (studio.py)." });
+});
+
 // ---------- optional llama.cpp / OpenAI-compatible proxy ----------
 function isSafeProxyTarget(urlStr) {
   try {

@@ -6,15 +6,21 @@ import argparse, ctypes, glob, hashlib, json, os, re, shutil, socket, subprocess
 from ctypes import wintypes as W
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote
+from urllib.request import Request, urlopen
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--base", default=os.path.dirname(os.path.abspath(__file__)))
 ap.add_argument("--port", type=int, default=8081)
 ap.add_argument("--ui-port", type=int, default=8080)
+ap.add_argument("--slot-cap-gb", type=float, default=4.0)
+ap.add_argument("--watchdog", action="store_true", help="Exit automatically when ui-port closes")
 A = ap.parse_args()
 MODELS = os.path.join(A.base, "models")
 INI = os.path.join(A.base, "models.ini")
 PROFILE = os.path.join(A.base, "device-profile.json")
+SLOTS_DIR = os.path.join(A.base, "cache", "slots")
+SLOTS_INDEX = os.path.join(SLOTS_DIR, "index.json")
+SLOT_CAP_BYTES = max(256 * 2**20, int(A.slot_cap_gb * 2**30))
 HF = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 NOWIN = subprocess.CREATE_NO_WINDOW
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -344,6 +350,148 @@ def download(job, repo, files):
         job["state"], job["error"] = "error", str(e)
 
 
+# ---------- persistent KV-cache slots ----------
+slot_lock = threading.Lock()
+last_active_slot = {"model": "", "chat": "", "promptHash": ""}
+
+
+def slot_key(model_id, chat_id):
+    raw = f"{model_id}::{chat_id}".encode("utf-8", errors="replace")
+    return "slot_" + hashlib.sha256(raw).hexdigest()[:24] + ".bin"
+
+
+def _load_slot_index():
+    try:
+        if os.path.exists(SLOTS_INDEX):
+            with open(SLOTS_INDEX, encoding="utf-8") as f:
+                data = json.load(f)
+                return data if isinstance(data, dict) else {}
+    except Exception:
+        pass
+    return {}
+
+
+def _save_slot_index(idx):
+    os.makedirs(SLOTS_DIR, exist_ok=True)
+    tmp = SLOTS_INDEX + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(idx, f)
+    os.replace(tmp, SLOTS_INDEX)
+
+
+def _prune_slots(idx):
+    # Drop missing files first
+    for k in list(idx.keys()):
+        fp = os.path.join(SLOTS_DIR, idx[k].get("filename", ""))
+        if not idx[k].get("filename") or not os.path.isfile(fp):
+            idx.pop(k, None)
+        else:
+            idx[k]["bytes"] = os.path.getsize(fp)
+    total = sum(v.get("bytes", 0) for v in idx.values())
+    if total > SLOT_CAP_BYTES:
+        for k, v in sorted(idx.items(), key=lambda kv: kv[1].get("lastUsed", 0)):
+            if total <= SLOT_CAP_BYTES:
+                break
+            fp = os.path.join(SLOTS_DIR, v.get("filename", ""))
+            try:
+                if os.path.isfile(fp):
+                    os.remove(fp)
+            except OSError:
+                pass
+            total -= v.get("bytes", 0)
+            idx.pop(k, None)
+    return total
+
+
+def _llama_slot_action(action, filename):
+    url = f"http://127.0.0.1:{A.ui_port}/slots/0?action={quote(action)}"
+    req = Request(url, data=json.dumps({"filename": filename}).encode("utf-8"),
+                  headers={"Content-Type": "application/json"}, method="POST")
+    with urlopen(req, timeout=20) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+
+
+def slot_cache_info():
+    with slot_lock:
+        idx = _load_slot_index()
+        total = _prune_slots(idx)
+        _save_slot_index(idx)
+        return {"count": len(idx), "totalBytes": total, "capBytes": SLOT_CAP_BYTES, "dir": SLOTS_DIR}
+
+
+def slot_cache_save(model_id, chat_id, prompt_hash=""):
+    if not isinstance(model_id, str) or not model_id or not isinstance(chat_id, str) or not chat_id:
+        raise ValueError("Missing model or chat id")
+    os.makedirs(SLOTS_DIR, exist_ok=True)
+    fname = slot_key(model_id, chat_id)
+    try:
+        res = _llama_slot_action("save", fname)
+    except Exception as e:
+        return {"ok": False, "supported": False, "error": str(e)}
+    fp = os.path.join(SLOTS_DIR, fname)
+    if not os.path.isfile(fp):
+        return {"ok": False, "supported": False, "error": "Slot file was not created (is --slot-save-path enabled?)"}
+    size_bytes = os.path.getsize(fp)
+    with slot_lock:
+        idx = _load_slot_index()
+        idx[fname] = {
+            "filename": fname,
+            "model": model_id[:160],
+            "chat": chat_id[:80],
+            "promptHash": str(prompt_hash or "")[:64],
+            "bytes": size_bytes,
+            "lastUsed": time.time(),
+        }
+        total = _prune_slots(idx)
+        _save_slot_index(idx)
+        last_active_slot.update({"model": model_id, "chat": chat_id, "promptHash": str(prompt_hash or "")})
+    return {"ok": True, "supported": True, "filename": fname, "bytes": size_bytes, "totalBytes": total, "capBytes": SLOT_CAP_BYTES, "timings": res.get("timings")}
+
+
+def slot_cache_restore(model_id, chat_id, prompt_hash=""):
+    if not isinstance(model_id, str) or not model_id or not isinstance(chat_id, str) or not chat_id:
+        raise ValueError("Missing model or chat id")
+    fname = slot_key(model_id, chat_id)
+    fp = os.path.join(SLOTS_DIR, fname)
+    if not os.path.isfile(fp):
+        return {"ok": False, "found": False}
+    with slot_lock:
+        idx = _load_slot_index()
+        meta = idx.get(fname)
+        if not meta or meta.get("model") != model_id[:160]:
+            return {"ok": False, "found": False}
+        if prompt_hash and meta.get("promptHash") and meta.get("promptHash") != str(prompt_hash)[:64]:
+            return {"ok": False, "found": False, "stale": True}
+    try:
+        res = _llama_slot_action("restore", fname)
+    except Exception as e:
+        return {"ok": False, "found": True, "error": str(e)}
+    with slot_lock:
+        idx = _load_slot_index()
+        if fname in idx:
+            idx[fname]["lastUsed"] = time.time()
+            _save_slot_index(idx)
+        last_active_slot.update({"model": model_id, "chat": chat_id, "promptHash": str(prompt_hash or "")})
+    return {"ok": True, "found": True, "nRestored": res.get("n_restored", 0)}
+
+
+def slot_cache_clear():
+    removed = 0
+    with slot_lock:
+        os.makedirs(SLOTS_DIR, exist_ok=True)
+        for name in os.listdir(SLOTS_DIR):
+            if name.endswith(".bin") or name.startswith("slot_"):
+                fp = os.path.join(SLOTS_DIR, name)
+                try:
+                    if os.path.isfile(fp):
+                        os.remove(fp)
+                        removed += 1
+                except OSError:
+                    pass
+        _save_slot_index({})
+    return {"ok": True, "removed": removed, "totalBytes": 0, "capBytes": SLOT_CAP_BYTES}
+
+
 def public(j):
     return {k: v for k, v in j.items() if k != "proc"}
 
@@ -359,6 +507,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def allowed(self):
         return self.headers.get("Host") in HOSTS and self.headers.get("Origin") in ORIGINS
+
+    def is_local_cli(self):
+        return self.headers.get("Host") in HOSTS and not self.headers.get("Origin")
 
     def reply(self, code, obj=None):
         body = json.dumps(obj).encode() if obj is not None else b""
@@ -378,12 +529,23 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(204 if self.allowed() else 403)
 
     def do_GET(self):
+        if self.path == "/slot-cache" and (self.allowed() or self.is_local_cli()):
+            return self.reply(200, slot_cache_info())
         if not self.allowed():
             return self.reply(403, {"error": "forbidden"})
-        fn = {"/stats": stats, "/info": info, "/downloads": lambda: [public(j) for j in jobs.values()]}.get(self.path)
+        fn = {
+            "/stats": stats,
+            "/info": info,
+            "/downloads": lambda: [public(j) for j in jobs.values()],
+            "/slot-cache": slot_cache_info,
+        }.get(self.path)
         self.reply(200, fn()) if fn else self.reply(404, {"error": "not found"})
 
     def do_POST(self):
+        if self.path == "/slot-cache/save-active" and self.is_local_cli():
+            if last_active_slot["model"] and last_active_slot["chat"]:
+                return self.reply(200, slot_cache_save(last_active_slot["model"], last_active_slot["chat"], last_active_slot["promptHash"]))
+            return self.reply(200, {"ok": False, "reason": "no active slot"})
         if not self.allowed() or self.headers.get("Content-Type") != "application/json":
             return self.reply(403, {"error": "forbidden"})
         try:
@@ -405,13 +567,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, public(job))
             if self.path == "/context":
                 return self.reply(200, set_model_ctx(body.get("model"), body.get("ctx")))
+            if self.path == "/slot-cache/save":
+                return self.reply(200, slot_cache_save(body.get("model"), body.get("chat"), body.get("promptHash", "")))
+            if self.path == "/slot-cache/restore":
+                return self.reply(200, slot_cache_restore(body.get("model"), body.get("chat"), body.get("promptHash", "")))
+            if self.path == "/slot-cache/clear":
+                return self.reply(200, slot_cache_clear())
             self.reply(404, {"error": "not found"})
         except (ValueError, KeyError, TypeError, AttributeError) as e:
             self.reply(400, {"error": str(e)})
 
 
 def watchdog():
-    """Quit about a minute after the main server is gone, unless something is still downloading."""
+    """Opt-in only (--watchdog): quit about a minute after the main server is gone."""
     misses = 0
     while misses < 12:
         time.sleep(5)
@@ -425,5 +593,6 @@ def watchdog():
 
 if __name__ == "__main__":
     server = ThreadingHTTPServer(("127.0.0.1", A.port), Handler)
-    threading.Thread(target=watchdog, daemon=True).start()
+    if A.watchdog:
+        threading.Thread(target=watchdog, daemon=True).start()
     server.serve_forever()

@@ -15,6 +15,8 @@ Find models that fit your PC, chat with them in the browser, and use them in you
 
 <img src="docs/screenshot.jpg" alt="The Characters page: a gallery of portrait cards, with a card for creating your own" width="850">
 
+<p><strong>▶ <a href="docs/strata-guide.mp4">Watch the 43-second explainer video</a></strong> — what STRATA is, how to install it, and how it works.</p>
+
 </div>
 
 ---
@@ -213,7 +215,9 @@ Accept the model's terms on Hugging Face, set your token as the `HF_TOKEN` envir
 │   ├── index.html            The page and the chat
 │   ├── studio-models.js      Model search, fit tags, switching and PC usage
 │   └── studio-extensions.js  Characters, libraries and the top bar
-├── docs/screenshot.jpg       The image above
+├── docs/
+│   ├── screenshot.jpg        The image above
+│   └── strata-guide.mp4      43-second explainer video
 └── tests/                    Run with: node tests/fit.test.js and node tests/characters.test.js
 ```
 

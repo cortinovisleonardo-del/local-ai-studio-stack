@@ -2,7 +2,7 @@
 
 Listens on 127.0.0.1 and only answers the STRATA page (Host + Origin checks), so other sites can't start downloads.
 """
-import argparse, ctypes, glob, json, os, re, shutil, socket, subprocess, threading, time, uuid, winreg
+import argparse, ctypes, glob, hashlib, json, os, re, shutil, socket, subprocess, threading, time, uuid, winreg
 from ctypes import wintypes as W
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote
@@ -245,6 +245,39 @@ def check(body):
     return repo, files, size
 
 
+def format_eta(secs):
+    s = max(0, int(secs))
+    if s >= 60:
+        return f"{s // 60}m{s % 60:02d}s"
+    return f"{s}s"
+
+
+def verify_sha256(job, path, expected, base_done, file_size):
+    """Stream SHA-256 in 8 MB chunks so progress, ETA, and cancel work instantaneously."""
+    h = hashlib.sha256()
+    read_bytes, t0, last_ui = 0, time.monotonic(), 0.0
+    job["speed"], job["eta"], job["done"] = "verifying", "", base_done
+    with open(path, "rb") as fp:
+        while True:
+            if job["state"] != "downloading":
+                return False
+            chunk = fp.read(8 * 1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+            read_bytes += len(chunk)
+            now = time.monotonic()
+            if now - last_ui >= 0.25 or read_bytes >= file_size:
+                last_ui = now
+                elapsed = max(0.001, now - t0)
+                rate = read_bytes / elapsed
+                rem = max(0, file_size - read_bytes) / max(1.0, rate)
+                job["done"] = base_done + min(file_size, read_bytes)
+                job["speed"] = "verifying"
+                job["eta"] = format_eta(rem) if rem >= 1 else ""
+    return h.hexdigest().lower() == expected.lower()
+
+
 def download(job, repo, files):
     aria, done = shutil.which("aria2c", path=A.base + os.pathsep + os.environ["PATH"]), 0
     os.makedirs(MODELS, exist_ok=True)
@@ -252,36 +285,58 @@ def download(job, repo, files):
         for f in files:
             base = f["path"].split("/")[-1]
             part = base + ".part"  # renamed only when complete, so the launcher never lists a half file
-            cmd = [aria, "-x16", "-s16", "-k1M", "-c", "--file-allocation=none", "--summary-interval=1", "--download-result=hide",
-                   "--console-log-level=error", "--allow-overwrite=true", "--auto-file-renaming=false", "-d", MODELS, "-o", part]
-            if f.get("sha"):
-                cmd.append("--checksum=sha-256=" + f["sha"])
+            part_path = os.path.join(MODELS, part)
+            fsize = int(f["size"])
+            cmd = [aria, "-x16", "-s16", "-k1M", "-c", "--file-allocation=none",
+                   "--show-console-readout=false", "--summary-interval=1", "--download-result=hide",
+                   "--connect-timeout=15", "--timeout=30", "--max-tries=5", "--retry-wait=3",
+                   "--console-log-level=error", "--allow-overwrite=true", "--auto-file-renaming=false",
+                   "-d", MODELS, "-o", part]
             if os.environ.get("HF_TOKEN"):
                 cmd.append("--header=Authorization: Bearer " + os.environ["HF_TOKEN"].strip())
             cmd.append(f"{HF}/{repo}/resolve/main/{quote(f['path'])}")
             if job["state"] != "downloading":
                 return
             p = job["proc"] = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                               encoding="utf-8", errors="replace", creationflags=NOWIN)
+                                               encoding="utf-8", errors="replace", bufsize=1, creationflags=NOWIN)
             tail = []
-            for line in p.stdout:
-                m = re.search(r"\((\d+)%\).*?DL:(\S+?)(?:\s+ETA:(\S+?))?\]", line)
-                if m:
-                    job["done"] = done + int(f["size"]) * int(m[1]) // 100
-                    job["speed"], job["eta"] = m[2], m[3] or ""
-                elif "Checksum" in line:
-                    job["speed"], job["eta"] = "verifying", ""
-                elif line.strip():
-                    tail = (tail + [line.strip()])[-4:]
+            for raw_line in p.stdout:
+                for line in raw_line.split("\r"):
+                    m = re.search(r"\((\d+)%\)(?:.*?DL:(\S+?))?(?:\s+ETA:(\S+?))?\]", line)
+                    if m and "Checksum" not in line:
+                        pct = int(m[1])
+                        job["done"] = done + fsize * pct // 100
+                        job["speed"] = m[2] or ""
+                        job["eta"] = m[3] or ""
+                    elif "Checksum" in line:
+                        cm = re.search(r"\((\d+)%\)", line)
+                        if cm:
+                            job["done"] = done + fsize * int(cm[1]) // 100
+                        job["speed"], job["eta"] = "verifying", ""
+                    elif line.strip():
+                        tail = (tail + [line.strip()])[-4:]
             code = p.wait()
+            job["proc"] = None
             if job["state"] != "downloading":
                 return
             if code:
                 msg = {24: "Hugging Face needs a login for this model: accept its terms, then set HF_TOKEN",
                        32: "The file failed its integrity check"}.get(code, " ".join(tail)[-300:] or f"aria2c error {code}")
                 raise RuntimeError(msg)
-            os.replace(os.path.join(MODELS, part), os.path.join(MODELS, base))
-            done += int(f["size"])
+            if f.get("sha"):
+                ok = verify_sha256(job, part_path, f["sha"], done, fsize)
+                if job["state"] != "downloading":
+                    return
+                if not ok:
+                    for stale in (part_path, part_path + ".aria2"):
+                        try:
+                            if os.path.exists(stale):
+                                os.remove(stale)
+                        except OSError:
+                            pass
+                    raise RuntimeError("The file failed its integrity check. Try downloading again.")
+            os.replace(part_path, os.path.join(MODELS, base))
+            done += fsize
             job["done"] = done
         job["model"] = register(os.path.join(MODELS, files[0]["path"].split("/")[-1]))
         job["state"] = "done"

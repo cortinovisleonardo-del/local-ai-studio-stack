@@ -714,8 +714,13 @@
     clearTimeout(timer);
     try { jobs = await helper("/downloads"); } catch { if (jobs.some(j => j.state === "downloading")) timer = setTimeout(pollDownloads, 3000); return; }
     el("m-jobs").innerHTML = jobs.filter(j => j.state !== "cancelled").map(j => {
-      const pc = Math.floor(100 * j.done / j.size);
-      return `<div class="job"><div class="row"><span class="grow">${esc(j.names[0])}</span><span class="dim">${j.state === "downloading" ? `${pc}% of ${size(j.size)} ${esc(j.speed === "verifying" ? "· verifying" : j.speed && j.speed + "/s")} ${j.eta ? "· " + esc(j.eta) + " left" : ""}` : j.state === "done" ? "Downloaded" : "Failed: " + esc(j.error)}</span>
+      const pc = Math.min(100, Math.floor(100 * (j.done || 0) / Math.max(1, j.size || 1)));
+      const label = j.state === "downloading"
+        ? (j.speed === "verifying"
+            ? `Verifying ${pc}% of ${size(j.size)}${j.eta ? " · " + esc(j.eta) + " left" : ""}`
+            : (!j.speed && pc === 0 ? `Starting download (${size(j.size)})…` : `${pc}% of ${size(j.size)}${j.speed ? " · " + esc(j.speed) + "/s" : ""}${j.eta ? " · " + esc(j.eta) + " left" : ""}`))
+        : j.state === "done" ? "Downloaded" : "Failed: " + esc(j.error);
+      return `<div class="job"><div class="row"><span class="grow">${esc(j.names[0])}</span><span class="dim">${label}</span>
         ${j.state === "downloading" ? `<button data-cancel="${esc(j.id)}">Cancel</button>` : ""}</div>${j.state === "downloading" ? `<progress max="100" value="${pc}"></progress>` : ""}</div>`;
     }).join("");
     const fresh = jobs.filter(j => j.state === "done" && !finished.has(j.id));

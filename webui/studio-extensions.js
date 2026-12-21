@@ -246,6 +246,81 @@
   function retrieve(libs, query, maxChars = Infinity) {
     return retrieveDeduped(libs, query, maxChars).text;
   }
+  function formatFileRef(trigger, libName, fileName) {
+    const t = trigger === "/" ? "/" : "@";
+    const raw = t === "/" ? (fileName ? `${libName}/${fileName}` : `${libName}`) : `${fileName || libName}`;
+    return /\s/.test(raw) ? `${t}"${raw}"` : `${t}${raw}`;
+  }
+  // Extract @file, @"my file.txt", /Lib/file, /"My Lib/file", and /Lib references without matching emails or URLs.
+  function parseFileRefs(text) {
+    const s = String(text || "");
+    if (!s || (s.indexOf("@") < 0 && s.indexOf("/") < 0)) return [];
+    const re = /(^|[\s(\[{,"';:])([@/])(?:"([^"\n]+)"|([^\s)\]}",;!?]+))/g;
+    const seen = new Set(), out = [];
+    let m;
+    while ((m = re.exec(s))) {
+      const trigger = m[2];
+      let query = (m[3] !== undefined ? m[3] : m[4]).trim();
+      if (m[3] === undefined) query = query.replace(/[.,;:!?]+$/, "");
+      if (!query || query === "/" || query === "@") continue;
+      if (trigger === "/" && /^\/|[a-z]+:\/\//i.test(query)) continue;
+      const key = `${trigger}:${query.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ raw: m[2] + (m[3] !== undefined ? `"${m[3]}"` : query), trigger, query });
+    }
+    return out;
+  }
+  // Match parsed @ / / references against accessible text files in libs.
+  function resolveLibraryRefs(libs, texts) {
+    const list = Array.isArray(texts) ? texts : [texts];
+    const refs = [], seenRef = new Set();
+    for (const txt of list) {
+      for (const r of parseFileRefs(txt)) {
+        const k = `${r.trigger}:${r.query.toLowerCase()}`;
+        if (!seenRef.has(k)) { seenRef.add(k); refs.push(r); }
+      }
+    }
+    if (!refs.length || !Array.isArray(libs) || !libs.length) return { pinned: [], unmatched: refs };
+    const entries = [];
+    for (const lib of libs) {
+      for (const f of lib?.files || []) {
+        if (f.isImage || !f.text) continue;
+        const stem = f.name.replace(/\.[^.]+$/, "");
+        entries.push({
+          libName: String(lib.name || ""),
+          fileName: String(f.name || ""),
+          text: String(f.text || ""),
+          libLow: String(lib.name || "").toLowerCase(),
+          fileLow: String(f.name || "").toLowerCase(),
+          stemLow: stem.toLowerCase(),
+          pathLow: `${lib.name || ""}/${f.name || ""}`.toLowerCase(),
+          pathStemLow: `${lib.name || ""}/${stem}`.toLowerCase()
+        });
+      }
+    }
+    const pinned = [], seenFile = new Set(), unmatched = [];
+    const add = (e, ref) => {
+      const k = `${e.libLow}\0${e.fileLow}`;
+      if (seenFile.has(k)) return;
+      seenFile.add(k);
+      pinned.push({ libName: e.libName, fileName: e.fileName, ref: ref.raw, text: e.text });
+    };
+    for (const r of refs) {
+      const q = r.query.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+      if (!q) continue;
+      let hits = entries.filter(e => e.pathLow === q || e.fileLow === q);
+      if (!hits.length && r.trigger === "/") hits = entries.filter(e => e.libLow === q);
+      if (!hits.length) hits = entries.filter(e => e.pathStemLow === q || e.stemLow === q);
+      if (!hits.length && q.length >= 3) {
+        const sub = entries.filter(e => e.pathLow.includes(q) || e.fileLow.includes(q));
+        if (sub.length === 1) hits = sub;
+      }
+      if (hits.length) hits.forEach(h => add(h, r));
+      else unmatched.push(r);
+    }
+    return { pinned, unmatched };
+  }
   // Detect degenerate cyclic repetition loops in streamed reasoning or reply text.
   function detectRepetitionLoop(text) {
     const s = String(text || "");
@@ -368,7 +443,7 @@
     };
   }
   if (typeof document === "undefined") {
-    module.exports = { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta };
+    module.exports = { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, formatFileRef, parseFileRefs, resolveLibraryRefs, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta };
     return;
   }
 
@@ -612,21 +687,49 @@
       if (m.content.length > 60) seenHashes.add(hashText(m.content));
     }
     let notes = "", duplicatesSaved = 0, dedupedCount = 0;
+    const recentUserTexts = cleanedMsgs.filter(m => m.role === "user").slice(-2).map(m => m.content);
+    const refHits = libs.length ? resolveLibraryRefs(libs, [p.prompt, charPrompt, rawLastUser, ...recentUserTexts]) : { pinned: [], unmatched: [] };
     if (libs.length && notesTokenBudget > 64) {
       const targetNotesTok = Math.max(0, notesTokenBudget - countTok(NOTES_OPEN + NOTES_CLOSE) - 8);
-      const maxNotesChars = Math.max(200, Math.floor((targetNotesTok / scale) * (cal.charsPerTok || 3.1)));
-      const hit = retrieveDeduped(libs, rawLastUser, maxNotesChars + 1, seenHashes);
-      dedupedCount = hit.dedupedCount;
-      duplicatesSaved = Math.ceil(estimateTokens("x".repeat(hit.savedChars)) * scale);
-      if (hit.text) {
-        const wasCut = hit.text.length > maxNotesChars;
-        notes = wasCut ? retrieveDeduped(libs, rawLastUser, maxNotesChars, seenHashes).text : hit.text;
-        notes = compactFiller(notes);
-        if (notes && countTok(NOTES_OPEN + notes + NOTES_CLOSE) > notesTokenBudget) {
-          notes = fitTextToTokens(notes, targetNotesTok, countTok, "\n\n[...library excerpt trimmed...]\n\n");
+      const blocks = [];
+      let usedNotesTok = 0;
+      if (refHits.pinned.length) {
+        const perFileCap = Math.max(120, Math.floor(targetNotesTok / Math.min(refHits.pinned.length, 2)));
+        for (const pf of refHits.pinned) {
+          const remain = targetNotesTok - usedNotesTok;
+          if (remain < 80) break;
+          const head = `[Pinned file: ${pf.libName}/${pf.fileName}]\n`;
+          const bodyBudget = Math.max(40, Math.min(perFileCap, remain) - countTok(head) - 4);
+          let body = compactFiller(pf.text);
+          const wasCut = countTok(body) > bodyBudget;
+          if (wasCut) {
+            body = fitTextToTokens(body, bodyBudget, countTok, "\n\n[...file trimmed to fit context...]\n\n");
+            trimmedNote ||= `Pinned file ${pf.fileName} was trimmed to fit this model's ${compactTok(ctx)} token context.`;
+          }
+          const block = `${head}${body}\n\n`;
+          blocks.push(block);
+          usedNotesTok += countTok(block);
+          for (const para of pf.text.split(/\n\s*\n/)) if (para.trim().length > 24) seenHashes.add(hashText(para));
         }
-        if (wasCut) trimmedNote ||= `Attached libraries were trimmed to fit this model's ${compactTok(ctx)} token context.`;
       }
+      const remNotesTok = Math.max(0, targetNotesTok - usedNotesTok);
+      if (remNotesTok > 64) {
+        const maxNotesChars = Math.max(200, Math.floor((remNotesTok / scale) * (cal.charsPerTok || 3.1)));
+        const hit = retrieveDeduped(libs, rawLastUser, maxNotesChars + 1, seenHashes);
+        dedupedCount = hit.dedupedCount;
+        duplicatesSaved = Math.ceil(estimateTokens("x".repeat(hit.savedChars)) * scale);
+        if (hit.text) {
+          const wasCut = hit.text.length > maxNotesChars;
+          let autoNotes = wasCut ? retrieveDeduped(libs, rawLastUser, maxNotesChars, seenHashes).text : hit.text;
+          autoNotes = compactFiller(autoNotes);
+          if (autoNotes && countTok(autoNotes) > remNotesTok) {
+            autoNotes = fitTextToTokens(autoNotes, remNotesTok, countTok, "\n\n[...library excerpt trimmed...]\n\n");
+          }
+          if (autoNotes) blocks.push(autoNotes);
+          if (wasCut && !refHits.pinned.length) trimmedNote ||= `Attached libraries were trimmed to fit this model's ${compactTok(ctx)} token context.`;
+        }
+      }
+      notes = blocks.join("").trim();
     } else if (libs.length && notesTokenBudget <= 64) {
       trimmedNote ||= `Attached libraries were skipped to fit this model's ${compactTok(ctx)} token context.`;
     }
@@ -903,6 +1006,7 @@
     rememberModelCtx, clearModelCtx, recordCalibration, resetCalibration, getCalibration,
     saveSlot, restoreSlot, getSlotCacheInfo, clearSlotCache, clearChunkCache,
     parseContextError, estimateTokens, compactFiller, isExcludedTurn, detectRepetitionLoop,
+    formatFileRef, parseFileRefs, resolveLibraryRefs,
     sliders, toast, usedLibs, edit: id => edit(get(id)), list: () => people, me: () => me
   };
 
@@ -1001,7 +1105,140 @@
   $("e-cancel").onclick = () => $("e-box").close();
   $("e-copy").onclick = () => { read(); draft = { ...clean({ ...draft, id: "", name: draft.name + " copy" }), isNew: true }; $("e-title").textContent = "Create a character"; $("e-delete").hidden = $("e-copy").hidden = true; show(); };
   $("e-delete").onclick = () => { if (!confirm(`Delete ${draft.name}? Your chats with them stay, but the character can't be restored.`)) return; people = people.filter(p => p.id !== draft.id); savePeople(); $("e-box").close(); changed(); };
-  $("e-box").addEventListener("close", () => writing?.abort());
+  $("e-box").addEventListener("close", () => { writing?.abort(); hideRefPopup(); });
+
+  // ---------- @ and / library file picker + cheat sheet ----------
+  let refPopup = null, refTarget = null, refState = { start: 0, end: 0, trigger: "@", items: [], idx: 0 };
+  const ensureRefPopup = host => {
+    if (!refPopup) {
+      refPopup = document.createElement("div");
+      refPopup.id = "ref-popup";
+      refPopup.setAttribute("role", "listbox");
+      refPopup.setAttribute("aria-label", "Library files");
+      refPopup.hidden = true;
+      refPopup.addEventListener("mousedown", e => {
+        const b = e.target.closest(".ref-item");
+        if (!b) return;
+        e.preventDefault();
+        pickRefItem(Number(b.dataset.i));
+      });
+    }
+    const parent = host?.closest("dialog[open]") || document.body;
+    if (refPopup.parentNode !== parent) parent.appendChild(refPopup);
+    return refPopup;
+  };
+  const hideRefPopup = () => { if (refPopup) refPopup.hidden = true; refTarget = null; refState.items = []; };
+  const getLibsForTarget = ta => {
+    if (!ta) return [];
+    if (ta.id === "e-prompt") {
+      const checked = new Set([...$("e-libs").querySelectorAll("input:checked")].map(x => x.value));
+      return libraries.filter(l => activeLibs.includes(l.id) || checked.has(l.id));
+    }
+    const c = typeof currentChat === "function" ? currentChat() : null;
+    return usedLibs(get(c?.persona || "default"));
+  };
+  const buildRefItems = (ta, trigger, query) => {
+    const q = query.replace(/^"+/, "").toLowerCase();
+    const libs = getLibsForTarget(ta);
+    const items = [];
+    for (const lib of libs) {
+      const textFiles = (lib.files || []).filter(f => !f.isImage && f.text);
+      if (trigger === "/" && textFiles.length) {
+        const ref = formatFileRef("/", lib.name, "");
+        if (!q || lib.name.toLowerCase().includes(q)) items.push({ label: `${lib.name}/`, meta: `${textFiles.length} file${textFiles.length === 1 ? "" : "s"}`, insert: ref });
+      }
+      for (const f of textFiles) {
+        const path = `${lib.name}/${f.name}`;
+        if (!q || f.name.toLowerCase().includes(q) || path.toLowerCase().includes(q)) {
+          items.push({
+            label: trigger === "/" ? path : f.name,
+            meta: trigger === "/" ? "file" : lib.name,
+            insert: formatFileRef(trigger, lib.name, f.name)
+          });
+        }
+      }
+    }
+    return items.slice(0, 14);
+  };
+  const positionRefPopup = ta => {
+    const pop = ensureRefPopup(ta), r = ta.getBoundingClientRect();
+    const below = window.innerHeight - r.bottom;
+    pop.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - 360))}px`;
+    pop.style.width = `${Math.min(Math.max(260, r.width * 0.72), 420)}px`;
+    if (below > 180 || below >= r.top) {
+      pop.style.top = `${Math.min(window.innerHeight - 16, r.bottom + 4)}px`;
+      pop.style.bottom = "";
+    } else {
+      pop.style.top = "";
+      pop.style.bottom = `${Math.max(8, window.innerHeight - r.top + 4)}px`;
+    }
+  };
+  const renderRefPopup = () => {
+    if (!refTarget || !refPopup) return;
+    if (!refState.items.length) {
+      refPopup.innerHTML = `<div class="ref-empty">No matching text files in attached libraries.</div>`;
+    } else {
+      refPopup.innerHTML = refState.items.map((it, i) => `<button type="button" class="ref-item" role="option" data-i="${i}" aria-selected="${i === refState.idx}"><b>${esc(it.label)}</b><small>${esc(it.meta)}</small></button>`).join("");
+    }
+    refPopup.hidden = false;
+    positionRefPopup(refTarget);
+  };
+  const pickRefItem = i => {
+    const item = refState.items[i], ta = refTarget;
+    if (!item || !ta) return;
+    const before = ta.value.slice(0, refState.start);
+    const after = ta.value.slice(refState.end);
+    const insert = item.insert + (after.startsWith(" ") ? "" : " ");
+    ta.value = before + insert + after;
+    const pos = before.length + insert.length;
+    ta.focus();
+    ta.setSelectionRange(pos, pos);
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    hideRefPopup();
+  };
+  const updateRefPopup = ta => {
+    const pos = ta.selectionStart;
+    if (pos !== ta.selectionEnd) { hideRefPopup(); return; }
+    const before = ta.value.slice(0, pos);
+    const m = before.match(/(?:^|[\s(\[{,"';:])([@/])("[^"\n]*|[^\s)\]}",;!?]*)$/);
+    if (!m) { hideRefPopup(); return; }
+    const trigger = m[1], q = m[2];
+    if (trigger === "/" && q.startsWith("/")) { hideRefPopup(); return; }
+    refTarget = ta;
+    refState = { start: pos - trigger.length - q.length, end: pos, trigger, items: buildRefItems(ta, trigger, q), idx: 0 };
+    ensureRefPopup(ta);
+    renderRefPopup();
+  };
+  const attachRefPicker = ta => {
+    if (!ta) return;
+    ta.addEventListener("input", () => updateRefPopup(ta));
+    ta.addEventListener("click", () => updateRefPopup(ta));
+    ta.addEventListener("blur", () => setTimeout(hideRefPopup, 120));
+    ta.addEventListener("keydown", e => {
+      if (!refPopup || refPopup.hidden || refTarget !== ta) return;
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); hideRefPopup(); return; }
+      if (!refState.items.length) return;
+      if (e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); refState.idx = (refState.idx + 1) % refState.items.length; renderRefPopup(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); refState.idx = (refState.idx - 1 + refState.items.length) % refState.items.length; renderRefPopup(); }
+      else if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); e.stopPropagation(); pickRefItem(refState.idx); }
+    }, true);
+  };
+  attachRefPicker($("e-prompt"));
+  attachRefPicker($("prompt"));
+  $("e-cheatsheet")?.addEventListener("click", e => {
+    const code = e.target.closest("code[data-insert]");
+    if (!code) return;
+    const ta = $("e-prompt"), tok = code.dataset.insert;
+    const start = ta.selectionStart ?? ta.value.length, end = ta.selectionEnd ?? ta.value.length;
+    const padBefore = start > 0 && !/\s/.test(ta.value[start - 1]) ? " " : "";
+    const text = padBefore + tok;
+    ta.value = ta.value.slice(0, start) + text + ta.value.slice(end);
+    const pos = start + text.length;
+    ta.focus();
+    ta.setSelectionRange(pos, pos);
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    if (tok === "@" || tok === "/") updateRefPopup(ta);
+  });
   $("e-write").onclick = async () => {
     if (writing) return writing.abort();
     const idea = $("e-idea").value.trim(), str = { type: "string" }, target = draft;

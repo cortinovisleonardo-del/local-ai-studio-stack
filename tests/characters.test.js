@@ -1,5 +1,5 @@
 // node tests/characters.test.js
-const assert = require("node:assert"), { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta } = require("../webui/studio-extensions.js");
+const assert = require("node:assert"), { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, formatFileRef, parseFileRefs, resolveLibraryRefs, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta } = require("../webui/studio-extensions.js");
 
 // a character card hidden in a PNG, with non-English text
 const card = { spec: "chara_card_v2", data: { name: "Åsa", description: "{{char}} è una pilota.", personality: "calm", scenario: "", first_mes: "Ciao {{user}} ☕", mes_example: "", system_prompt: "", creator_notes: "<b>A pilot</b>\nmore", alternate_greetings: ["Hey"] } };
@@ -133,4 +133,32 @@ assert.equal(meta.model, "qwen-9b");
 assert.equal(meta.chat, "chat-1");
 assert.ok(meta.promptHash.length > 0 && !meta.promptHash.startsWith("default::") && meta.promptHash.length <= 64);
 assert.equal(buildSlotMeta("qwen-9b", "chat-1", "").promptHash, "");
+
+// @ and / library file references: quoted names, library-wide refs, stem matching, ignoring emails/URLs
+assert.equal(formatFileRef("@", "Lore", "rules.md"), "@rules.md");
+assert.equal(formatFileRef("@", "Lore", "my rules.md"), '@"my rules.md"');
+assert.equal(formatFileRef("/", "World Lore", "map.txt"), '/"World Lore/map.txt"');
+assert.equal(formatFileRef("/", "Lore", ""), "/Lore");
+const parsedRefs = parseFileRefs('Check @rules.md, @"my rules.md", /Lore/map.txt, and /"Lore/extra notes.txt"! Ignore me@example.com, https://example.com/a/b, and foo/bar.');
+assert.deepEqual(parsedRefs.map(r => [r.trigger, r.query]), [
+  ["@", "rules.md"],
+  ["@", "my rules.md"],
+  ["/", "Lore/map.txt"],
+  ["/", "Lore/extra notes.txt"]
+]);
+const refLibs = [
+  { name: "Lore", files: [
+    { name: "rules.md", text: "Rule 1: stay concise." },
+    { name: "my rules.md", text: "Extra style notes." },
+    { name: "map.txt", text: "Harbour is north." },
+    { name: "pic.png", isImage: true, text: "" }
+  ]},
+  { name: "Notes", files: [{ name: "bio.txt", text: "Born in 2042." }] }
+];
+const resolved1 = resolveLibraryRefs(refLibs, ['Follow @rules and /Lore/map.txt']);
+assert.deepEqual(resolved1.pinned.map(x => `${x.libName}/${x.fileName}`), ["Lore/rules.md", "Lore/map.txt"]);
+const resolved2 = resolveLibraryRefs(refLibs, ['/Notes and @"my rules.md" and @missing.txt']);
+assert.deepEqual(resolved2.pinned.map(x => `${x.libName}/${x.fileName}`), ["Notes/bio.txt", "Lore/my rules.md"]);
+assert.equal(resolved2.unmatched.length, 1);
+assert.equal(resolved2.unmatched[0].query, "missing.txt");
 console.log("character tests ok");

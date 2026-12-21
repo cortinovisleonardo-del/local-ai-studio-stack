@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="strata-ui-version" content="2026-12-21.5" />
+  <meta name="strata-ui-version" content="2026-12-21.6" />
   <script>
     (() => {
       const cur = document.querySelector('meta[name="strata-ui-version"]')?.content || "";
@@ -260,6 +260,20 @@
     .two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
     .e-foot { display: flex; gap: 8px; padding: 14px 22px; border-top: 1px solid var(--line); } .e-foot .gap { flex: 1; }
     details.more summary { cursor: pointer; color: var(--muted); } details.more > div { display: flex; flex-direction: column; gap: 14px; padding-top: 14px; }
+    #e-cheatsheet { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px; margin-top: 2px; font-size: 12.5px; }
+    #e-cheatsheet summary { cursor: pointer; color: var(--muted); font-weight: 500; user-select: none; }
+    #e-cheatsheet summary:hover { color: var(--text); }
+    .cheat-grid { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin-top: 9px; align-items: baseline; }
+    .cheat-grid code { background: var(--raise); border: 1px solid var(--line); color: var(--mint); border-radius: 5px; padding: 1px 6px; font: 11.5px var(--mono); cursor: pointer; white-space: nowrap; }
+    .cheat-grid code:hover { border-color: var(--mint); }
+    .cheat-grid span { color: var(--muted); font-size: 12px; line-height: 1.4; }
+    .cheat-note { margin-top: 8px; color: var(--muted); font-size: 11.5px; }
+    #ref-popup { position: fixed; z-index: 9000; min-width: 240px; max-width: min(420px, 92vw); max-height: 240px; overflow-y: auto; background: var(--panel); border: 1px solid #354052; border-radius: 10px; padding: 4px; box-shadow: 0 12px 32px #000000a0; }
+    #ref-popup .ref-item { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; color: var(--text); text-align: left; padding: 7px 9px; border-radius: 7px; font-size: 12.5px; cursor: pointer; }
+    #ref-popup .ref-item:hover, #ref-popup .ref-item[aria-selected="true"] { background: var(--raise); }
+    #ref-popup .ref-item b { font: 500 12.5px var(--mono); color: var(--mint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #ref-popup .ref-item small { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; flex: none; }
+    #ref-popup .ref-empty { padding: 8px 10px; color: var(--muted); font-size: 12px; }
 
     /* models and usage */
     .chip[aria-pressed=true] { border-color: var(--mint); color: var(--mint); }
@@ -433,7 +447,18 @@
         <div class="two"><label class="field">Name<input id="e-name" type="text" required maxlength="80"></label><label class="field">Category<input id="e-category" type="text" list="e-cats" maxlength="30"><datalist id="e-cats"></datalist></label></div>
         <label class="field">Tagline<input id="e-tagline" type="text" maxlength="200" placeholder="One line shown on their card"></label>
         <label class="field">Greeting<textarea id="e-greeting" rows="4" placeholder="Their first message. Put actions between *asterisks*."></textarea></label>
-        <label class="field">Instructions<textarea id="e-prompt" rows="8" placeholder="You are {{char}}. Who they are, how they talk, what they want."></textarea><small>{{char}} becomes their name, {{user}} becomes yours.</small></label>
+        <label class="field">Instructions<textarea id="e-prompt" rows="8" placeholder="You are {{char}}. Use @file or /Library/file to point to library files."></textarea><small>{{char}} = their name · {{user}} = yours · type <code>@</code> or <code>/</code> to pick a library file.</small></label>
+        <details id="e-cheatsheet"><summary>Cheat sheet: placeholders &amp; library references</summary>
+          <div class="cheat-grid">
+            <code data-insert="{{char}}" title="Click to insert into Instructions">{{char}}</code><span>Replaced with this character's name.</span>
+            <code data-insert="{{user}}" title="Click to insert into Instructions">{{user}}</code><span>Replaced with your name (from About you).</span>
+            <code data-insert="@" title="Click to insert @ and open file picker">@file.ext</code><span>Pins a specific file from attached libraries (use <code>@"my file.txt"</code> for spaces).</span>
+            <code data-insert="/" title="Click to insert / and open file picker">/Library/file</code><span>Pins a file from a named library (or <code>/Library</code> for all text files in it).</span>
+            <code data-insert="*action*" title="Click to insert">*action*</code><span>Renders as italicized narration or stage direction.</span>
+            <code data-insert="`code`" title="Click to insert">`code`</code><span>Inline code; wrap multi-line snippets in <code>```</code> (preserved verbatim).</span>
+          </div>
+          <div class="cheat-note">Click any tag above to insert it into Instructions. <code>@</code> and <code>/</code> also work directly in the chat box.</div>
+        </details>
         <label class="field">Starter messages<textarea id="e-starters" rows="3" placeholder="One per line, up to six"></textarea></label>
         <div class="field">Libraries they can read<div id="e-libs" style="display:flex;flex-direction:column;gap:6px"></div></div>
         <details class="more"><summary>Reply settings</summary><div class="two"><label class="field">Creativity<input id="e-temp" type="number" min="0" max="2" step="0.05"><small>Low is focused, high is inventive.</small></label><label class="field">Max reply, in tokens<input id="e-max" type="number" min="64" max="8192"><small>Upper limit only — the model stops naturally when finished.</small></label></div></details>

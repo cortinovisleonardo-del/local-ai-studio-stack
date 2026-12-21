@@ -1006,7 +1006,7 @@
     rememberModelCtx, clearModelCtx, recordCalibration, resetCalibration, getCalibration,
     saveSlot, restoreSlot, getSlotCacheInfo, clearSlotCache, clearChunkCache,
     parseContextError, estimateTokens, compactFiller, isExcludedTurn, detectRepetitionLoop,
-    formatFileRef, parseFileRefs, resolveLibraryRefs,
+    formatFileRef, parseFileRefs, resolveLibraryRefs, highlightChatRefs: (escaped, chat) => highlightRefsInEscaped(escaped, usedLibs(get(chat?.persona || "default"))),
     sliders, toast, usedLibs, edit: id => edit(get(id)), list: () => people, me: () => me
   };
 
@@ -1081,6 +1081,7 @@
     $("e-libs").innerHTML = libraries.length ? libraries.map(l => `<label class="check"><input type="checkbox" value="${esc(l.id)}" ${draft.libs.includes(l.id) ? "checked" : ""}> ${esc(l.name)}</label>`).join("") : `<span class="dim">No libraries yet. Add one on the Libraries page.</span>`;
     $("e-delete").hidden = !p || p.id === "default"; $("e-copy").hidden = !p; $("e-idea").value = ""; $("e-status").textContent = "";
     show(); $("e-box").showModal(); (p ? $("e-name") : $("e-idea")).focus();
+    setTimeout(() => typeof refreshAllRefMirrors === "function" && refreshAllRefMirrors(), 20);
   }
   function show() { // draft to form
     for (const k in F) $(F[k]).value = draft[k];
@@ -1204,11 +1205,116 @@
     if (!m) { hideRefPopup(); return; }
     const trigger = m[1], q = m[2];
     if (trigger === "/" && q.startsWith("/")) { hideRefPopup(); return; }
+    // Consume the rest of an in-progress token/quoted ref so selecting mid-word leaves no stray characters behind.
+    let end = pos;
+    const after = ta.value.slice(pos);
+    if (q.startsWith('"')) {
+      const close = after.match(/^[^"\n]*"/);
+      if (close) end = pos + close[0].length;
+    } else {
+      const rest = after.match(/^[^\s)\]}",;!?]+/);
+      if (rest) end = pos + rest[0].length;
+    }
     refTarget = ta;
-    refState = { start: pos - trigger.length - q.length, end: pos, trigger, items: buildRefItems(ta, trigger, q), idx: 0 };
+    refState = { start: pos - trigger.length - q.length, end, trigger, items: buildRefItems(ta, trigger, q), idx: 0 };
     ensureRefPopup(ta);
     renderRefPopup();
   };
+  // Highlight @file, /Lib/file, and {{char}}/{{user}} live inside textareas & sent chat messages.
+  const unescHtml = s => String(s || "").replace(/&quot;/g, '"').replace(/&#39;|&#34;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+  const highlightRefsInEscaped = (escapedHtml, libs) => {
+    const s = String(escapedHtml || "");
+    if (!s || (s.indexOf("@") < 0 && s.indexOf("/") < 0)) return s;
+    return s.replace(/(^|[\s(\[{,;:>])([@/])((?:&#34;|&quot;)[^&\n]+?(?:&#34;|&quot;)|[^\s)\]}",;!?<]+)/g, (full, lead, trig, body) => {
+      const unq = unescHtml(body);
+      const isQuoted = /^(?:&#34;|&quot;)/.test(body);
+      const trailM = !isQuoted ? unq.match(/([.,;:!?]+)$/) : null;
+      const trail = trailM ? trailM[1] : "";
+      const core = trail ? body.slice(0, body.length - trail.length) : body;
+      const query = unescHtml(core).replace(/^"|"$/g, "").trim();
+      if (!query || query === "/" || query === "@") return full;
+      if (trig === "/" && /^\/|[a-z]+:\/\//i.test(query)) return full;
+      const rawRef = trig + (isQuoted ? `"${query}"` : query);
+      const res = resolveLibraryRefs(libs, rawRef);
+      const ok = res.pinned.length > 0;
+      const tip = ok ? `Matched: ${res.pinned.map(x => `${x.libName}/${x.fileName}`).join(", ")}` : "No matching text file in attached libraries";
+      return `${lead}<span class="ref-pill${ok ? "" : " miss"}" title="${esc(tip)}">${trig}${core}</span>${trail}`;
+    });
+  };
+  const renderMirrorHTML = (text, libs) => {
+    const raw = String(text || "");
+    const re = /(^|[\s(\[{,"';:])((?:[@/](?:"[^"\n]+"|[^\s)\]}",;!?]+))|\{\{(?:char|user)\}\})/gi;
+    let out = "", last = 0, m;
+    while ((m = re.exec(raw))) {
+      const lead = m[1], tok = m[2], idx = m.index + lead.length;
+      if (idx > last) out += esc(raw.slice(last, idx));
+      if (/^\{\{/i.test(tok)) {
+        out += `<mark class="ref-var">${esc(tok)}</mark>`;
+        last = idx + tok.length;
+        continue;
+      }
+      const isQuoted = /^[@/]"/.test(tok);
+      const trailM = !isQuoted ? tok.match(/([.,;:!?]+)$/) : null;
+      const trail = trailM ? trailM[1] : "";
+      const core = trail ? tok.slice(0, tok.length - trail.length) : tok;
+      const trig = core[0], body = core.slice(1).replace(/^"|"$/g, "");
+      if (!body || body === "/" || body === "@" || (trig === "/" && /^\/|[a-z]+:\/\//i.test(body))) {
+        out += esc(tok);
+      } else {
+        const res = resolveLibraryRefs(libs, core);
+        out += `<mark class="${res.pinned.length ? "ref-ok" : "ref-miss"}">${esc(core)}</mark>${esc(trail)}`;
+      }
+      last = idx + tok.length;
+    }
+    if (last < raw.length) out += esc(raw.slice(last));
+    return out + (raw.endsWith("\n") ? " " : "");
+  };
+  const mirrorUpdaters = [];
+  const attachHighlightMirror = ta => {
+    if (!ta) return;
+    ta.spellcheck = false;
+    const wrap = document.createElement("div");
+    wrap.className = "ref-wrap" + (ta.id === "prompt" ? " in-dock" : "");
+    ta.parentNode.insertBefore(wrap, ta);
+    const mirror = document.createElement("div");
+    mirror.className = "ref-mirror";
+    mirror.setAttribute("aria-hidden", "true");
+    wrap.appendChild(mirror);
+    wrap.appendChild(ta);
+    ta.classList.add("ref-active");
+    const chips = document.createElement("div");
+    chips.className = "ref-chips";
+    chips.setAttribute("aria-live", "polite");
+    wrap.parentNode.insertBefore(chips, wrap.nextSibling);
+
+    const syncMetrics = () => {
+      const cs = getComputedStyle(ta);
+      for (const prop of ["fontFamily", "fontSize", "fontWeight", "fontStyle", "lineHeight", "letterSpacing", "wordSpacing", "textIndent", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "borderStyle", "boxSizing"]) {
+        mirror.style[prop] = cs[prop];
+      }
+      mirror.style.width = `${ta.clientWidth + parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth)}px`;
+      mirror.style.height = `${ta.clientHeight + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth)}px`;
+    };
+    const update = () => {
+      const libs = getLibsForTarget(ta);
+      syncMetrics();
+      mirror.innerHTML = renderMirrorHTML(ta.value, libs);
+      mirror.scrollTop = ta.scrollTop;
+      mirror.scrollLeft = ta.scrollLeft;
+      const res = resolveLibraryRefs(libs, ta.value);
+      const html = [
+        ...res.pinned.map(f => `<span class="ref-chip" title="Will be pinned straight into context">● ${esc(f.fileName)} <small>${esc(f.libName)}</small></span>`),
+        ...res.unmatched.map(u => `<span class="ref-chip miss" title="No matching text file in attached libraries">? ${esc(u.raw)} <small>not found</small></span>`)
+      ].join("");
+      chips.innerHTML = html;
+    };
+    ta.addEventListener("input", update);
+    ta.addEventListener("scroll", () => { mirror.scrollTop = ta.scrollTop; mirror.scrollLeft = ta.scrollLeft; });
+    if (typeof ResizeObserver === "function") new ResizeObserver(update).observe(ta);
+    mirrorUpdaters.push(update);
+    requestAnimationFrame(update);
+  };
+  const refreshAllRefMirrors = () => mirrorUpdaters.forEach(fn => fn());
   const attachRefPicker = ta => {
     if (!ta) return;
     ta.addEventListener("input", () => updateRefPopup(ta));
@@ -1222,9 +1328,12 @@
       else if (e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); refState.idx = (refState.idx - 1 + refState.items.length) % refState.items.length; renderRefPopup(); }
       else if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); e.stopPropagation(); pickRefItem(refState.idx); }
     }, true);
+    attachHighlightMirror(ta);
   };
   attachRefPicker($("e-prompt"));
   attachRefPicker($("prompt"));
+  $("e-libs")?.addEventListener("change", refreshAllRefMirrors);
+  window.addEventListener("strata-change", refreshAllRefMirrors);
   $("e-cheatsheet")?.addEventListener("click", e => {
     const code = e.target.closest("code[data-insert]");
     if (!code) return;

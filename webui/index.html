@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="strata-ui-version" content="2026-12-21.6" />
+  <meta name="strata-ui-version" content="2026-12-21.7" />
   <script>
     (() => {
       const cur = document.querySelector('meta[name="strata-ui-version"]')?.content || "";
@@ -274,6 +274,23 @@
     #ref-popup .ref-item b { font: 500 12.5px var(--mono); color: var(--mint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     #ref-popup .ref-item small { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; flex: none; }
     #ref-popup .ref-empty { padding: 8px 10px; color: var(--muted); font-size: 12px; }
+    .ref-wrap { position: relative; width: 100%; border-radius: 9px; background: var(--bg); }
+    .ref-wrap.in-dock { background: transparent; border-radius: 0; }
+    .ref-mirror { position: absolute; top: 0; left: 0; pointer-events: none; overflow: hidden; white-space: pre-wrap; overflow-wrap: break-word; word-wrap: break-word; color: var(--text); border-color: transparent !important; background: transparent !important; z-index: 0; }
+    .ref-mirror mark { font: inherit; background: transparent; color: inherit; border-radius: 4px; }
+    .ref-mirror mark.ref-ok { color: var(--mint); background: #2ee59d20; box-shadow: 0 0 0 1px #2ee59d40; }
+    .ref-mirror mark.ref-miss { color: #fbbf24; background: #fbbf241a; box-shadow: 0 1px 0 0 #fbbf2499; }
+    .ref-mirror mark.ref-var { color: #38bdf8; background: #38bdf81c; box-shadow: 0 0 0 1px #38bdf838; }
+    textarea.ref-active { width: 100%; display: block; position: relative; z-index: 1; background: transparent !important; color: transparent !important; caret-color: var(--text) !important; }
+    textarea.ref-active::selection { background: #2ee59d38; color: transparent; }
+    textarea.ref-active::placeholder { color: var(--muted); opacity: .75; }
+    .ref-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+    .ref-chips:empty { display: none; }
+    .ref-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font: 11.5px var(--mono); border: 1px solid #2ee59d55; background: #2ee59d14; color: var(--mint); }
+    .ref-chip small { color: var(--muted); font: 11px var(--display); }
+    .ref-chip.miss { border-color: #fbbf2466; background: #fbbf2414; color: #fbbf24; }
+    .ref-pill { display: inline-block; padding: 0 6px; border-radius: 5px; font: 500 0.92em var(--mono); color: var(--mint); background: #2ee59d1c; border: 1px solid #2ee59d44; }
+    .ref-pill.miss { color: #fbbf24; background: #fbbf2418; border-color: #fbbf244a; }
 
     /* models and usage */
     .chip[aria-pressed=true] { border-color: var(--mint); color: var(--mint); }
@@ -530,12 +547,13 @@
     // Small, safe Markdown: everything is escaped first, only these few tags are added.
     function formatText(text) {
       const kept = [], keep = h => { kept.push(h); return `\u0001${kept.length - 1}\u0001`; };
-      return esc(String(text ?? "").replace(/\u0001/g, "")
+      const raw = esc(String(text ?? "").replace(/\u0001/g, "")
         .replace(/```[^\n`]*\n([\s\S]*?)(?:```|$)/g, (_, c) => keep(`<pre><button data-do="code">Copy</button><code>${esc(c.replace(/\n$/, ""))}</code></pre>`))
         .replace(/`([^`\n]+)`/g, (_, c) => keep(`<code>${esc(c)}</code>`)))
         .replace(/^(\s*)[*-] +/gm, "$1• ").replace(/^#{1,4} +(.+)$/gm, `<span class="h">$1</span>`)
-        .replace(/\*\*(?=\S)(.+?)\*\*/g, "<strong>$1</strong>").replace(/(?<![\w*])\*(?=[^\s*])([^*\n]+?)\*(?![\w*])/g, "<em>$1</em>")
-        .replace(/\u0001(\d+)\u0001/g, (_, i) => kept[i]);
+        .replace(/\*\*(?=\S)(.+?)\*\*/g, "<strong>$1</strong>").replace(/(?<![\w*])\*(?=[^\s*])([^*\n]+?)\*(?![\w*])/g, "<em>$1</em>");
+      const out = window.Strata?.highlightChatRefs ? window.Strata.highlightChatRefs(raw, currentChat()) : raw;
+      return out.replace(/\u0001(\d+)\u0001/g, (_, i) => kept[i]);
     }
     function msgHTML(m, live) {
       return (m.reasoning ? `<details class="think" ${live === "open" || (live && !m.content) ? "open" : ""}><summary>Thinking</summary>${formatText(m.reasoning)}</details>` : "") +

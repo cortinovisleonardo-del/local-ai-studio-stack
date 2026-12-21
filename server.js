@@ -317,6 +317,14 @@ app.post("/tokenize", (req, res) => {
   return res.status(404).json({ error: "No llama.cpp server connected." });
 });
 
+app.post("/shutdown", (_req, res) => {
+  setNoStore(res);
+  return res.status(501).json({
+    unsupported: true,
+    error: "Safe shutdown requires the local STRATA helper (studio.py) or running code-llm -stop."
+  });
+});
+
 // ---------- static frontend ----------
 app.use("/docs", express.static(DOCS_DIR, { fallthrough: true }));
 app.use(

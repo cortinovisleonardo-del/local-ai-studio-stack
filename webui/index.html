@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="strata-ui-version" content="2026-12-21.7" />
+  <meta name="strata-ui-version" content="2026-12-21.8" />
   <script>
     (() => {
       const cur = document.querySelector('meta[name="strata-ui-version"]')?.content || "";
@@ -87,6 +87,13 @@
     #topbar label { color: var(--muted); display: flex; align-items: center; gap: 7px; }
     #topbar label span { color: var(--text); font-variant-numeric: tabular-nums; min-width: 24px; }
     #topbar input[type=range] { width: 84px; }
+    #think-ctl { display: flex; align-items: center; gap: 7px; color: var(--muted); }
+    #think-mode { display: inline-flex; align-items: center; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 2px; gap: 2px; }
+    #think-mode button { background: none; border: 1px solid transparent; border-radius: 6px; padding: 2px 8px; font-size: 12px; color: var(--muted); line-height: 1.35; }
+    #think-mode button:hover:not(:disabled) { color: var(--text); background: var(--raise); border-color: transparent; }
+    #think-mode button[aria-pressed=true] { background: #2ee59d1c; border-color: #2ee59d66; color: var(--mint); font-weight: 600; }
+    #stop-btn { font-size: 12.5px; padding: 4px 10px; border-color: transparent; }
+    #stop-btn:hover:not(:disabled) { color: #f87171; border-color: #f8717155; background: #f8717114; }
     #model-select { max-width: 330px; padding: 6px 9px; }
     #menu { display: none; }
     .view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -126,8 +133,9 @@
     .text :not(pre) > code { background: var(--raise); border-radius: 5px; padding: 1px 6px; }
     .text pre button { position: sticky; left: 100%; float: right; font: 12px var(--display); padding: 2px 9px; }
     .think { color: var(--muted); font-size: 13px; margin-bottom: 8px; border-left: 2px solid var(--line); padding-left: 12px; }
-    body:has(#think:not(:checked)) #messages .think, body:has(#think:checked) .wait.hushed { display: none; }
+    body:not([data-think-mode="off"]) .wait.hushed { display: none; }
     .think summary { cursor: pointer; }
+    .note-warn { color: #fbbf24; font-size: 12.5px; margin-top: 4px; }
     .wait { display: inline-flex; gap: 5px; padding: 9px 0; }
     .wait i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: wait 1.1s infinite; }
     .wait i:nth-child(2) { animation-delay: .15s; } .wait i:nth-child(3) { animation-delay: .3s; }
@@ -217,8 +225,15 @@
     dialog { margin: auto; background: var(--panel); color: var(--text); border: 1px solid #2c3340; border-radius: 18px; padding: 0; width: min(880px, 94vw); max-height: 90vh; }
     dialog::backdrop { background: #05070ad0; }
     dialog h1 { font: 650 22px var(--display); }
-    #me-box, #srv-box, #ctx-box { width: min(460px, 94vw); } #me-form, #srv-form, #ctx-form { padding: 22px; display: flex; flex-direction: column; gap: 14px; }
-    #srv-status, #ctx-status { min-height: 18px; }
+    #me-box, #srv-box, #ctx-box, #stop-box { width: min(460px, 94vw); } #me-form, #srv-form, #ctx-form, #stop-form { padding: 22px; display: flex; flex-direction: column; gap: 14px; }
+    #srv-status, #ctx-status, #stop-status { min-height: 18px; }
+    #stop-list { margin-left: 18px; display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 13px; }
+    #stop-confirm { background: #dc2626; border-color: #ef4444; color: #fff; font-weight: 600; }
+    #stop-confirm:hover:not(:disabled) { background: #ef4444; border-color: #f87171; }
+    #stopped-screen { position: fixed; inset: 0; z-index: 9500; background: var(--bg); display: flex; align-items: center; justify-content: center; padding: 24px; }
+    #stopped-card { max-width: 440px; width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 26px; display: flex; flex-direction: column; gap: 12px; text-align: center; }
+    #stopped-card h1 { font: 650 22px var(--display); }
+    #stopped-card code { display: inline-block; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; font: 13px var(--mono); color: var(--mint); }
     #ctx-btn { position: relative; overflow: hidden; padding: 4px 10px 6px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
     #ctx-btn::after { content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: var(--ctx-pct, 0%); background: var(--ctx-bar, var(--mint)); transition: width .2s, background .2s; }
     #ctx-btn.boost { border-color: var(--mint); color: var(--mint); }
@@ -355,10 +370,18 @@
         <span id="model-state" class="dim" role="status"></span>
       </div>
       <div>
-        <label title="Show what the model thinks before it answers">Show thinking <input id="think" type="checkbox" checked></label>
+        <div id="think-ctl" title="Control how many tokens reasoning models spend thinking">
+          <span>Thinking</span>
+          <div id="think-mode" role="group" aria-label="Thinking mode">
+            <button type="button" data-mode="off" aria-pressed="false" title="Ask the model not to think and enforce a low safety cap">Off</button>
+            <button type="button" data-mode="compact" aria-pressed="true" title="Keep thinking brief (budget + soft cap)">Compact</button>
+            <button type="button" data-mode="full" aria-pressed="false" title="Allow full reasoning (loop guard still active)">Full</button>
+          </div>
+        </div>
         <label title="Low is focused, high is inventive">Creativity <span id="temp-val">0.7</span><input id="temp" type="range" min="0" max="2" step="0.1" value="0.7"></label>
         <label title="Upper limit for a reply, in tokens. The model stops naturally when done and does not need to reach this limit.">Max reply <span id="max-val">2048</span><input id="max" type="range" min="256" max="8192" step="256" value="2048"></label>
         <button id="ctx-btn" title="Amplify or change the context window">Context 8k</button>
+        <button id="stop-btn" class="quiet" title="Save cache and safely shut down llama-server and studio.py">Shut down</button>
       </div>
     </header>
     <div id="view-chat" class="view">
@@ -529,6 +552,25 @@
     <span id="ctx-status" class="dim" role="status"></span>
     <div class="row" style="flex-wrap:nowrap"><button type="button" id="ctx-reset" class="quiet">Reset to Auto</button><span class="spacer"></span><button type="button" id="ctx-cancel">Cancel</button><button type="submit" id="ctx-apply" class="main-btn">Apply</button></div>
   </form></dialog>
+  <dialog id="stop-box" aria-labelledby="stop-title"><form id="stop-form">
+    <h1 id="stop-title">Shut down STRATA?</h1>
+    <span class="dim">This safely closes every background process so nothing stays open in RAM or VRAM:</span>
+    <ul id="stop-list">
+      <li>Saves the active KV-cache slot (best effort)</li>
+      <li>Cancels any running model downloads (resumable later)</li>
+      <li>Stops <code>llama-server</code> and the local <code>studio.py</code> helper</li>
+    </ul>
+    <span id="stop-status" class="dim" role="status"></span>
+    <div class="row" style="justify-content:flex-end;flex-wrap:nowrap"><button type="button" id="stop-cancel">Cancel</button><button type="button" id="stop-confirm">Shut down</button></div>
+  </form></dialog>
+  <div id="stopped-screen" hidden>
+    <div id="stopped-card">
+      <h1>STRATA is shut down</h1>
+      <p id="stopped-detail" class="dim">All background processes have been stopped safely. You can close this tab.</p>
+      <p class="dim">To start STRATA again later, run:</p>
+      <div><code>code-llm -chat</code></div>
+    </div>
+  </div>
   <div id="toast" role="status"></div>
 
   <script>
@@ -556,8 +598,10 @@
       return out.replace(/\u0001(\d+)\u0001/g, (_, i) => kept[i]);
     }
     function msgHTML(m, live) {
-      return (m.reasoning ? `<details class="think" ${live === "open" || (live && !m.content) ? "open" : ""}><summary>Thinking</summary>${formatText(m.reasoning)}</details>` : "") +
-        (live && !m.content ? `<span class="wait ${m.reasoning ? "hushed" : ""}" aria-label="Writing"><i></i><i></i><i></i></span>` : formatText(m.content)) + (m.note ? `<div class="dim">${esc(m.note)}</div>` : "");
+      const noteCls = m.note && /thinking cap/i.test(m.note) ? "note-warn" : "dim";
+      const openAttr = live === "open" || (live && !m.content && live !== "collapsed") ? "open" : "";
+      return (m.reasoning ? `<details class="think" ${openAttr}><summary>Thinking</summary>${formatText(m.reasoning)}</details>` : "") +
+        (live && !m.content ? `<span class="wait ${m.reasoning ? "hushed" : ""}" aria-label="Writing"><i></i><i></i><i></i></span>` : formatText(m.content)) + (m.note ? `<div class="${noteCls}">${esc(m.note)}</div>` : "");
     }
 
     function chatMatch(c, q) {
@@ -623,23 +667,39 @@
 
     let aborter = null, writing = null; // the request and the message being written
     const version = m => ({ content: m.content, reasoning: m.reasoning, note: m.note });
-    let streamOptsOk = true, llamaSamplingOk = true, penaltyOk = true;
+    let streamOptsOk = true, llamaSamplingOk = true, penaltyOk = true, thinkKwargsOk = true, reasoningBudgetOk = true;
     const antiRepeatOn = () => localStorage.getItem("strata_antirepeat") !== "off";
+    const loadThinkMode = () => {
+      const saved = localStorage.getItem("strata_think_mode");
+      if (saved === "off" || saved === "compact" || saved === "full") return saved;
+      return localStorage.getItem("strata_think") === "off" ? "off" : "compact";
+    };
+    let thinkMode = loadThinkMode();
+    const applyThinkUI = () => {
+      document.body.dataset.thinkMode = thinkMode;
+      document.querySelectorAll("#think-mode button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === thinkMode)));
+    };
     async function generate(chat, m) {
       writing = m; delete m.stopped; aborter = new AbortController(); render();
+      const turnThinkMode = thinkMode;
       $("messages").scrollTop = $("messages").scrollHeight;
       const paint = () => {
         const box = currentChat() === chat && $("messages").querySelector(`[data-i="${chat.messages.indexOf(m)}"] .text`); if (!box) return;
         const pane = $("messages"), atEnd = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80, open = box.querySelector("details")?.open;
-        box.innerHTML = msgHTML(m, m.content && open ? "open" : !m.content);
+        const liveState = open ? "open" : (!m.content ? (turnThinkMode === "off" ? "collapsed" : true) : false);
+        box.innerHTML = msgHTML(m, liveState);
         if (atEnd) pane.scrollTop = pane.scrollHeight;
       };
-      let lastReq = null, calibratedTurn = false, loopStopped = false, lastCheckR = 0, lastCheckC = 0;
+      let lastReq = null, calibratedTurn = false, loopStopped = false, thinkCapStopped = false, lastCheckR = 0, lastCheckC = 0;
       try {
         const max = parseInt($("max").value), rawHistory = chat.messages.slice(0, chat.messages.indexOf(m));
         const apiUrl = window.strataApiUrl ? window.strataApiUrl("/v1/chat/completions") : "/v1/chat/completions";
+        const softCap = Strata.thinkCapFor ? Strata.thinkCapFor(turnThinkMode) : Infinity;
         const buildPayload = req => {
-          const p = { model: activeModel, messages: req.messages, temperature: parseFloat($("temp").value), max_tokens: req.maxTokens, stream: true };
+          const thinkCfg = Strata.applyThinkingMode
+            ? Strata.applyThinkingMode(req.messages, turnThinkMode, { thinkKwargsOk, reasoningBudgetOk })
+            : { messages: req.messages, extraBody: {} };
+          const p = { model: activeModel, messages: thinkCfg.messages, temperature: parseFloat($("temp").value), max_tokens: req.maxTokens, stream: true, ...thinkCfg.extraBody };
           if (streamOptsOk) p.stream_options = { include_usage: true };
           if (antiRepeatOn()) {
             if (penaltyOk) { p.presence_penalty = 0.3; p.frequency_penalty = 0.2; }
@@ -651,9 +711,11 @@
           const req = await Strata.prepareRequest(chat, rawHistory, max, opts);
           lastReq = req;
           let r = await fetch(apiUrl, { method: "POST", headers: { "Content-Type": "application/json" }, signal: aborter.signal, body: JSON.stringify(buildPayload(req)) });
-          for (let retry = 0; !r.ok && r.status === 400 && retry < 3; retry++) {
+          for (let retry = 0; !r.ok && r.status === 400 && retry < 5; retry++) {
             const cloneMsg = (await r.clone().json().catch(() => null))?.error?.message || "";
             if (streamOptsOk && /stream_options/i.test(cloneMsg)) streamOptsOk = false;
+            else if (thinkKwargsOk && /chat_template_kwargs|enable_thinking/i.test(cloneMsg)) thinkKwargsOk = false;
+            else if (reasoningBudgetOk && /reasoning_budget/i.test(cloneMsg)) reasoningBudgetOk = false;
             else if (llamaSamplingOk && /repeat_penalty|repeat_last_n|dry_multiplier|min_p|unknown|unexpected|additional propert|not allowed|extra/i.test(cloneMsg)) llamaSamplingOk = false;
             else if (penaltyOk && /presence_penalty|frequency_penalty/i.test(cloneMsg)) penaltyOk = false;
             else break;
@@ -715,12 +777,28 @@
                 break;
               }
             }
+            if (Number.isFinite(softCap) && m.reasoning && !m.content) {
+              const approxThinkTok = Math.ceil(m.reasoning.length / 4);
+              if (approxThinkTok >= softCap) {
+                thinkCapStopped = true;
+                m.stopped = true;
+                m.reasoning = m.reasoning.trimEnd() + " …";
+                m.note = turnThinkMode === "off"
+                  ? `Stopped at Off thinking cap (~${approxThinkTok} tokens). Switch to Compact or Full for deeper reasoning, or use a non-reasoning model.`
+                  : `Stopped at Compact thinking cap (~${approxThinkTok} tokens). Switch to Full if this model needs more room to think.`;
+                Strata.toast?.(`Stopped thinking at the ${turnThinkMode === "off" ? "Off" : "Compact"} cap.`);
+                paint();
+                aborter.abort();
+                break;
+              }
+            }
             if (delta.reasoning_content || delta.content || m.note) paint();
           }
-          if (loopStopped) break;
+          if (loopStopped || thinkCapStopped) break;
         }
       } catch (e) {
         if (loopStopped) { m.stopped = true; m.note = "Stopped automatically: repetition loop detected."; }
+        else if (thinkCapStopped) { m.stopped = true; }
         else if (e.name === "AbortError") { m.stopped = true; m.note = "Stopped."; }
         else { m.note = "Error: " + e.message; }
       }
@@ -729,7 +807,7 @@
       const pane = $("messages"), atEnd = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80, top = pane.scrollTop;
       render(); if (!atEnd) pane.scrollTop = top;
       Strata.measureContext?.(currentChat(), parseInt($("max").value), $("prompt").value);
-      if (!loopStopped && !m.stopped) Strata.saveSlot?.(chat);
+      if (!loopStopped && !thinkCapStopped && !m.stopped) Strata.saveSlot?.(chat);
     }
     function ready() {
       if (writing) return false;
@@ -778,8 +856,47 @@
     $("menu").onclick = e => { e.stopPropagation(); $("sidebar").classList.toggle("on"); };
     $("main").addEventListener("click", () => $("sidebar").classList.remove("on"));
     $("views").addEventListener("click", () => $("sidebar").classList.remove("on"));
-    $("think").checked = localStorage.getItem("strata_think") !== "off";
-    $("think").onchange = e => localStorage.setItem("strata_think", e.target.checked ? "on" : "off");
+    applyThinkUI();
+    $("think-mode").onclick = e => {
+      const b = e.target.closest("button[data-mode]"); if (!b) return;
+      thinkMode = b.dataset.mode;
+      localStorage.setItem("strata_think_mode", thinkMode);
+      applyThinkUI();
+    };
+    $("stop-btn").onclick = () => {
+      $("stop-status").textContent = "";
+      $("stop-status").className = "dim";
+      $("stop-cancel").disabled = false;
+      $("stop-confirm").disabled = false;
+      $("stop-confirm").textContent = "Shut down";
+      $("stop-box").showModal();
+    };
+    $("stop-cancel").onclick = () => $("stop-box").close();
+    $("stop-confirm").onclick = async () => {
+      const btn = $("stop-confirm"), cancel = $("stop-cancel"), st = $("stop-status");
+      btn.disabled = true; cancel.disabled = true; btn.textContent = "Stopping…";
+      st.className = "dim"; st.textContent = "Saving active cache and stopping processes…";
+      if (aborter) { try { aborter.abort(); } catch {} }
+      const res = window.Strata?.shutdownStudio
+        ? await Strata.shutdownStudio({ saveCache: true })
+        : { ok: false, unreachable: true, error: "Helper script not loaded." };
+      if (res.ok) {
+        $("stop-box").close();
+        const saved = res.data?.savedSlot?.ok;
+        const cancelled = res.data?.cancelledDownloads || 0;
+        const notes = ["All background processes have been stopped safely."];
+        if (saved) notes.push("Active KV cache was saved.");
+        if (cancelled > 0) notes.push(`${cancelled} download${cancelled === 1 ? "" : "s"} paused cleanly for resume.`);
+        $("stopped-detail").textContent = notes.join(" ") + " You can close this tab.";
+        $("stopped-screen").hidden = false;
+        return;
+      }
+      cancel.disabled = false;
+      btn.disabled = false;
+      btn.textContent = "Try again";
+      st.className = "warn";
+      st.textContent = `${res.error || "Could not stop STRATA automatically."} You can also run code-llm -stop in PowerShell.`;
+    };
     $("ctx-antirepeat").checked = localStorage.getItem("strata_antirepeat") !== "off";
     $("ctx-antirepeat").onchange = e => localStorage.setItem("strata_antirepeat", e.target.checked ? "on" : "off");
     $("send").onclick = send;

@@ -499,11 +499,11 @@ def _prune_slots(idx):
     return total
 
 
-def _llama_slot_action(action, filename):
+def _llama_slot_action(action, filename, timeout=20):
     url = f"http://127.0.0.1:{A.ui_port}/slots/0?action={quote(action)}"
     req = Request(url, data=json.dumps({"filename": filename}).encode("utf-8"),
                   headers={"Content-Type": "application/json"}, method="POST")
-    with urlopen(req, timeout=20) as resp:
+    with urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
 
 
@@ -515,13 +515,13 @@ def slot_cache_info():
         return {"count": len(idx), "totalBytes": total, "capBytes": SLOT_CAP_BYTES, "dir": SLOTS_DIR}
 
 
-def slot_cache_save(model_id, chat_id, prompt_hash=""):
+def slot_cache_save(model_id, chat_id, prompt_hash="", timeout=20):
     if not isinstance(model_id, str) or not model_id or not isinstance(chat_id, str) or not chat_id:
         raise ValueError("Missing model or chat id")
     os.makedirs(SLOTS_DIR, exist_ok=True)
     fname = slot_key(model_id, chat_id)
     try:
-        res = _llama_slot_action("save", fname)
+        res = _llama_slot_action("save", fname, timeout=timeout)
     except Exception as e:
         return {"ok": False, "supported": False, "error": str(e)}
     fp = os.path.join(SLOTS_DIR, fname)
@@ -590,6 +590,105 @@ def slot_cache_clear():
 
 def public(j):
     return {k: v for k, v in j.items() if k != "proc"}
+
+
+# ---------- graceful shutdown ----------
+shutdown_lock = threading.Lock()
+shutdown_started = False
+
+
+def _kill_ui_port_pids():
+    """Find and terminate processes listening on A.ui_port (Windows)."""
+    pids = set()
+    port_suffix = f":{int(A.ui_port)}"
+    my_pid = os.getpid()
+    try:
+        out = subprocess.check_output(
+            ["netstat.exe", "-ano", "-p", "tcp"],
+            stderr=subprocess.DEVNULL, creationflags=NOWIN, timeout=5
+        ).decode("utf-8", errors="replace")
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) < 5 or parts[0].upper() != "TCP" or parts[3].upper() != "LISTENING":
+                continue
+            local_addr = parts[1]
+            if local_addr.endswith(port_suffix):
+                try:
+                    pid = int(parts[4])
+                except ValueError:
+                    continue
+                if pid > 4 and pid != my_pid:
+                    pids.add(pid)
+    except Exception:
+        pass
+    for pid in pids:
+        try:
+            subprocess.run(
+                ["taskkill.exe", "/f", "/t", "/pid", str(pid)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=NOWIN, timeout=5
+            )
+        except Exception:
+            pass
+    return sorted(pids)
+
+
+def _remove_daemon_state():
+    state_path = os.path.join(A.base, "daemon-state.json")
+    try:
+        if os.path.isfile(state_path):
+            os.remove(state_path)
+    except OSError:
+        pass
+
+
+def shutdown_all(save_cache=True):
+    """Cancel downloads, best-effort save active KV slot, then asynchronously stop llama-server and studio.py."""
+    global shutdown_started
+    with shutdown_lock:
+        if shutdown_started:
+            return {"ok": True, "stopping": True, "alreadyStopping": True}
+        shutdown_started = True
+
+    cancelled = 0
+    for job in list(jobs.values()):
+        if job.get("state") == "downloading":
+            job["state"] = "cancelled"
+            cancelled += 1
+            proc = job.get("proc")
+            if proc:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+
+    saved_slot = {"ok": False, "reason": "skipped" if not save_cache else "no active slot"}
+    if save_cache and last_active_slot.get("model") and last_active_slot.get("chat"):
+        try:
+            saved_slot = slot_cache_save(
+                last_active_slot["model"],
+                last_active_slot["chat"],
+                last_active_slot.get("promptHash", ""),
+                timeout=5,
+            )
+        except Exception as e:
+            saved_slot = {"ok": False, "error": str(e)}
+
+    def _teardown():
+        time.sleep(0.25)
+        _kill_ui_port_pids()
+        _remove_daemon_state()
+        srv = globals().get("server")
+        if srv is not None:
+            try:
+                srv.shutdown()
+            except Exception:
+                pass
+        time.sleep(0.2)
+        os._exit(0)
+
+    threading.Thread(target=_teardown, daemon=True).start()
+    return {"ok": True, "stopping": True, "savedSlot": saved_slot, "cancelledDownloads": cancelled}
 
 
 # ---------- http ----------
@@ -669,6 +768,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, slot_cache_restore(body.get("model"), body.get("chat"), body.get("promptHash", "")))
             if self.path == "/slot-cache/clear":
                 return self.reply(200, slot_cache_clear())
+            if self.path == "/shutdown":
+                save_cache = body.get("saveCache", True) is not False if isinstance(body, dict) else True
+                return self.reply(200, shutdown_all(save_cache=save_cache))
             self.reply(404, {"error": "not found"})
         except (ValueError, KeyError, TypeError, AttributeError) as e:
             self.reply(400, {"error": str(e)})

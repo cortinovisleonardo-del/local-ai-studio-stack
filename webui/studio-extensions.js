@@ -442,8 +442,61 @@
       promptHash: stablePrefix ? chunkKey("", stablePrefix).replace(/^default::/, "") : ""
     };
   }
+  const THINK_CAPS = { off: 120, compact: 600, full: Infinity };
+  const THINK_BUDGET_COMPACT = 512;
+  const normThinkMode = mode => (mode === "off" || mode === "compact" || mode === "full") ? mode : "compact";
+  function thinkCapFor(mode) {
+    return THINK_CAPS[normThinkMode(mode)];
+  }
+  function applyThinkingMode(messages, mode, opts = {}) {
+    const norm = normThinkMode(mode);
+    const out = (Array.isArray(messages) ? messages : []).map(m => {
+      if (!m || typeof m !== "object") return m;
+      return Array.isArray(m.content)
+        ? { ...m, content: m.content.map(part => (part && typeof part === "object" ? { ...part } : part)) }
+        : { ...m };
+    });
+    const extraBody = {};
+    if (norm === "full") return { mode: norm, messages: out, extraBody, softCap: Infinity };
+
+    if (norm === "off") {
+      if (opts.thinkKwargsOk !== false) extraBody.chat_template_kwargs = { enable_thinking: false };
+      if (opts.reasoningBudgetOk !== false) extraBody.reasoning_budget = 0;
+    } else {
+      if (opts.thinkKwargsOk !== false) extraBody.chat_template_kwargs = { enable_thinking: true, reasoning_budget: THINK_BUDGET_COMPACT };
+      if (opts.reasoningBudgetOk !== false) extraBody.reasoning_budget = THINK_BUDGET_COMPACT;
+    }
+
+    const hint = norm === "off"
+      ? "Do not output a thinking or reasoning block. Answer directly. /no_think"
+      : "Keep any internal thinking very brief and focused (a few short lines max), then give the final answer.";
+    if (out.length && out[0]?.role === "system" && typeof out[0].content === "string") {
+      if (!out[0].content.includes(hint)) {
+        out[0].content = out[0].content ? `${out[0].content}\n\n${hint}` : hint;
+      }
+    } else {
+      out.unshift({ role: "system", content: hint });
+    }
+
+    if (norm === "off") {
+      const lastUser = out.findLast(m => m && m.role === "user");
+      if (lastUser) {
+        if (typeof lastUser.content === "string") {
+          if (!/\/no_think\b/i.test(lastUser.content)) {
+            lastUser.content = lastUser.content ? `${lastUser.content}\n/no_think` : "/no_think";
+          }
+        } else if (Array.isArray(lastUser.content)) {
+          const textPart = lastUser.content.findLast(part => part && part.type === "text" && typeof part.text === "string");
+          if (textPart && !/\/no_think\b/i.test(textPart.text)) {
+            textPart.text = textPart.text ? `${textPart.text}\n/no_think` : "/no_think";
+          }
+        }
+      }
+    }
+    return { mode: norm, messages: out, extraBody, softCap: thinkCapFor(norm) };
+  }
   if (typeof document === "undefined") {
-    module.exports = { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, formatFileRef, parseFileRefs, resolveLibraryRefs, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta };
+    module.exports = { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, formatFileRef, parseFileRefs, resolveLibraryRefs, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta, thinkCapFor, applyThinkingMode };
     return;
   }
 
@@ -820,6 +873,29 @@
     if (res?.ok && window.strataContext) { window.strataContext.slotCache = { count: 0, totalBytes: 0, capBytes: res.capBytes }; emitContext(); }
     return res;
   };
+  async function shutdownStudio(opts = {}) {
+    const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), 10000);
+    try {
+      const r = await origFetch(helperBase() + "/shutdown", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ saveCache: opts.saveCache !== false }),
+        signal: ctrl.signal
+      });
+      const data = await r.json().catch(() => null);
+      if (r.status === 501 || data?.unsupported) {
+        return { ok: false, status: r.status, unsupported: true, error: data?.error || "Safe shutdown requires the local STRATA helper (studio.py) or running code-llm -stop." };
+      }
+      if (!r.ok) {
+        return { ok: false, status: r.status, error: data?.error || `HTTP ${r.status}` };
+      }
+      return { ok: true, status: r.status, data };
+    } catch (e) {
+      return { ok: false, unreachable: true, error: e?.name === "AbortError" ? "Timed out waiting for the local helper." : "Could not reach the local helper (studio.py)." };
+    } finally {
+      clearTimeout(t);
+    }
+  }
   const clearChunkCache = () => {
     chunkCache.clear(activeModel || null);
     persistChunkCache();
@@ -1004,7 +1080,8 @@
   window.Strata = {
     get, face, art, fill, prepare, prepareRequest, measureContext, compactChatWithModel,
     rememberModelCtx, clearModelCtx, recordCalibration, resetCalibration, getCalibration,
-    saveSlot, restoreSlot, getSlotCacheInfo, clearSlotCache, clearChunkCache,
+    saveSlot, restoreSlot, getSlotCacheInfo, clearSlotCache, clearChunkCache, shutdownStudio,
+    thinkCapFor, applyThinkingMode,
     parseContextError, estimateTokens, compactFiller, isExcludedTurn, detectRepetitionLoop,
     formatFileRef, parseFileRefs, resolveLibraryRefs, highlightChatRefs: (escaped, chat) => highlightRefsInEscaped(escaped, usedLibs(get(chat?.persona || "default"))),
     sliders, toast, usedLibs, edit: id => edit(get(id)), list: () => people, me: () => me

@@ -1,5 +1,5 @@
 // node tests/characters.test.js
-const assert = require("node:assert"), { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, formatFileRef, parseFileRefs, resolveLibraryRefs, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta } = require("../webui/studio-extensions.js");
+const assert = require("node:assert"), { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, formatFileRef, parseFileRefs, resolveLibraryRefs, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta, thinkCapFor, applyThinkingMode } = require("../webui/studio-extensions.js");
 
 // a character card hidden in a PNG, with non-English text
 const card = { spec: "chara_card_v2", data: { name: "Åsa", description: "{{char}} è una pilota.", personality: "calm", scenario: "", first_mes: "Ciao {{user}} ☕", mes_example: "", system_prompt: "", creator_notes: "<b>A pilot</b>\nmore", alternate_greetings: ["Hey"] } };
@@ -161,4 +161,53 @@ const resolved2 = resolveLibraryRefs(refLibs, ['/Notes and @"my rules.md" and @m
 assert.deepEqual(resolved2.pinned.map(x => `${x.libName}/${x.fileName}`), ["Notes/bio.txt", "Lore/my rules.md"]);
 assert.equal(resolved2.unmatched.length, 1);
 assert.equal(resolved2.unmatched[0].query, "missing.txt");
+
+// thinking mode controls: soft caps, payload flags, hidden hints, non-mutation, /no_think dedup, multimodal support
+assert.equal(thinkCapFor("off"), 120);
+assert.equal(thinkCapFor("compact"), 600);
+assert.equal(thinkCapFor("full"), Infinity);
+assert.equal(thinkCapFor("unknown"), 600);
+
+const origMsgs = [
+  { role: "system", content: "You are concise." },
+  { role: "user", content: "Explain gravity." }
+];
+const offRes = applyThinkingMode(origMsgs, "off");
+assert.equal(offRes.mode, "off");
+assert.equal(offRes.softCap, 120);
+assert.deepEqual(offRes.extraBody.chat_template_kwargs, { enable_thinking: false });
+assert.equal(offRes.extraBody.reasoning_budget, 0);
+assert.equal(offRes.messages.length, 2); // appended to existing system message
+assert.ok(offRes.messages[0].content.includes("/no_think") && offRes.messages[0].content.includes("You are concise."));
+assert.ok(offRes.messages[1].content.endsWith("/no_think"));
+// original messages remain untouched
+assert.equal(origMsgs[0].content, "You are concise.");
+assert.equal(origMsgs[1].content, "Explain gravity.");
+
+// dedupes /no_think and handles multimodal user content without mutating input parts
+const mmOrig = [{ role: "user", content: [{ type: "text", text: "Describe this /no_think" }, { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }] }];
+const mmOff = applyThinkingMode(mmOrig, "off", { thinkKwargsOk: false, reasoningBudgetOk: false });
+assert.equal(mmOff.messages[0].role, "system");
+assert.deepEqual(mmOff.extraBody, {});
+assert.equal(mmOff.messages[1].content[0].text, "Describe this /no_think"); // no duplicate /no_think
+
+const mmOrig2 = [{ role: "user", content: [{ type: "text", text: "Describe this" }, { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }] }];
+const mmOff2 = applyThinkingMode(mmOrig2, "off");
+assert.ok(mmOff2.messages[1].content[0].text.endsWith("/no_think"));
+assert.equal(mmOrig2[0].content[0].text, "Describe this");
+
+const compactRes = applyThinkingMode(origMsgs, "compact");
+assert.equal(compactRes.mode, "compact");
+assert.equal(compactRes.softCap, 600);
+assert.deepEqual(compactRes.extraBody.chat_template_kwargs, { enable_thinking: true, reasoning_budget: 512 });
+assert.equal(compactRes.extraBody.reasoning_budget, 512);
+assert.ok(compactRes.messages[0].content.includes("brief"));
+assert.equal(compactRes.messages[1].content, "Explain gravity.");
+
+const fullRes = applyThinkingMode(origMsgs, "full");
+assert.equal(fullRes.mode, "full");
+assert.equal(fullRes.softCap, Infinity);
+assert.deepEqual(fullRes.extraBody, {});
+assert.deepEqual(fullRes.messages, origMsgs);
+
 console.log("character tests ok");

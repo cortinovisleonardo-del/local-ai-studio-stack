@@ -284,6 +284,89 @@ def verify_sha256(job, path, expected, base_done, file_size):
     return h.hexdigest().lower() == expected.lower()
 
 
+def download_urllib(job, url, part_path, base_done, fsize):
+    """Fallback streaming HTTPS downloader using Windows native socket stack & system proxy."""
+    headers = {"User-Agent": "STRATA/1.0"}
+    if os.environ.get("HF_TOKEN"):
+        headers["Authorization"] = "Bearer " + os.environ["HF_TOKEN"].strip()
+    existing = os.path.getsize(part_path) if os.path.isfile(part_path) and not os.path.exists(part_path + ".aria2") else 0
+    if existing > 0 and existing < fsize:
+        headers["Range"] = f"bytes={existing}-"
+    else:
+        for stale in (part_path, part_path + ".aria2"):
+            try:
+                if os.path.exists(stale):
+                    os.remove(stale)
+            except OSError:
+                pass
+        existing = 0
+    req = Request(url, headers=headers)
+    with urlopen(req, timeout=45) as resp:
+        status = getattr(resp, "status", 200)
+        mode = "ab" if (existing > 0 and status == 206) else "wb"
+        cur = existing if mode == "ab" else 0
+        t0, last_ui = time.monotonic(), 0.0
+        with open(part_path, mode) as fp:
+            while True:
+                if job["state"] != "downloading":
+                    return False
+                chunk = resp.read(2 * 1024 * 1024)
+                if not chunk:
+                    break
+                fp.write(chunk)
+                cur += len(chunk)
+                now = time.monotonic()
+                if now - last_ui >= 0.25 or cur >= fsize:
+                    last_ui = now
+                    elapsed = max(0.001, now - t0)
+                    rate = max(1.0, (cur - (existing if mode == "ab" else 0)) / elapsed)
+                    mb_s = rate / (1024 * 1024)
+                    rem = max(0, fsize - cur) / rate
+                    job["done"] = base_done + min(fsize, cur)
+                    job["speed"] = f"{mb_s:.1f}MiB/s"
+                    job["eta"] = format_eta(rem) if rem >= 1 else ""
+    return True
+
+
+def _run_aria2(job, aria, url, part, done, fsize, conns=16):
+    cmd = [aria, f"-x{conns}", f"-s{conns}", "-k1M", "-c", "--file-allocation=none",
+           "--disable-ipv6=true",
+           "--show-console-readout=false", "--summary-interval=1", "--download-result=hide",
+           "--connect-timeout=15", "--timeout=30", "--max-tries=5", "--retry-wait=3",
+           "--console-log-level=error", "--allow-overwrite=true", "--auto-file-renaming=false",
+           "-d", MODELS, "-o", part]
+    if os.environ.get("HF_TOKEN"):
+        cmd.append("--header=Authorization: Bearer " + os.environ["HF_TOKEN"].strip())
+    cmd.append(url)
+    p = job["proc"] = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                       encoding="utf-8", errors="replace", bufsize=1, creationflags=NOWIN)
+    tail, errors = [], []
+    for raw_line in p.stdout:
+        for line in raw_line.split("\r"):
+            s = line.strip()
+            if not s:
+                continue
+            m = re.search(r"\((\d+)%\)(?:.*?DL:(\S+?))?(?:\s+ETA:(\S+?))?\]", s)
+            if m and "Checksum" not in s:
+                pct = int(m[1])
+                job["done"] = done + fsize * pct // 100
+                job["speed"] = m[2] or ""
+                job["eta"] = m[3] or ""
+            elif "Checksum" in s:
+                cm = re.search(r"\((\d+)%\)", s)
+                if cm:
+                    job["done"] = done + fsize * int(cm[1]) // 100
+                job["speed"], job["eta"] = "verifying", ""
+            else:
+                if re.search(r"\[ERROR\]|errorCode=|Exception:|status=\d{3}|not found|denied|unauthorized|forbidden|timeout|too many requests|unreachable|socket", s, re.IGNORECASE):
+                    errors = (errors + [s])[-3:]
+                if not re.match(r"^[-=]{6,}$", s) and "aria2 will resume download" not in s and "see the log file" not in s.lower() and not s.endswith(".part"):
+                    tail = (tail + [s])[-4:]
+    code = p.wait()
+    job["proc"] = None
+    return code, " | ".join(errors or tail)[-300:]
+
+
 def download(job, repo, files):
     aria, done = shutil.which("aria2c", path=A.base + os.pathsep + os.environ["PATH"]), 0
     os.makedirs(MODELS, exist_ok=True)
@@ -293,46 +376,28 @@ def download(job, repo, files):
             part = base + ".part"  # renamed only when complete, so the launcher never lists a half file
             part_path = os.path.join(MODELS, part)
             fsize = int(f["size"])
-            cmd = [aria, "-x16", "-s16", "-k1M", "-c", "--file-allocation=none",
-                   "--show-console-readout=false", "--summary-interval=1", "--download-result=hide",
-                   "--connect-timeout=15", "--timeout=30", "--max-tries=5", "--retry-wait=3",
-                   "--console-log-level=error", "--allow-overwrite=true", "--auto-file-renaming=false",
-                   "-d", MODELS, "-o", part]
-            if os.environ.get("HF_TOKEN"):
-                cmd.append("--header=Authorization: Bearer " + os.environ["HF_TOKEN"].strip())
-            cmd.append(f"{HF}/{repo}/resolve/main/{quote(f['path'])}")
+            url = f"{HF}/{repo}/resolve/main/{quote(f['path'])}"
             if job["state"] != "downloading":
                 return
-            p = job["proc"] = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                               encoding="utf-8", errors="replace", bufsize=1, creationflags=NOWIN)
-            tail, errors = [], []
-            for raw_line in p.stdout:
-                for line in raw_line.split("\r"):
-                    s = line.strip()
-                    if not s:
-                        continue
-                    m = re.search(r"\((\d+)%\)(?:.*?DL:(\S+?))?(?:\s+ETA:(\S+?))?\]", s)
-                    if m and "Checksum" not in s:
-                        pct = int(m[1])
-                        job["done"] = done + fsize * pct // 100
-                        job["speed"] = m[2] or ""
-                        job["eta"] = m[3] or ""
-                    elif "Checksum" in s:
-                        cm = re.search(r"\((\d+)%\)", s)
-                        if cm:
-                            job["done"] = done + fsize * int(cm[1]) // 100
-                        job["speed"], job["eta"] = "verifying", ""
-                    else:
-                        if re.search(r"\[ERROR\]|errorCode=|Exception:|status=\d{3}|not found|denied|unauthorized|forbidden|timeout|too many requests", s, re.IGNORECASE):
-                            errors = (errors + [s])[-3:]
-                        if not re.match(r"^[-=]{6,}$", s) and "aria2 will resume download" not in s and "see the log file" not in s.lower() and not s.endswith(".part"):
-                            tail = (tail + [s])[-4:]
-            code = p.wait()
-            job["proc"] = None
+            code, detail = _run_aria2(job, aria, url, part, done, fsize, conns=16)
             if job["state"] != "downloading":
                 return
+            # Retry gently with fewer connections, then fall back to native Python HTTPS if aria2 hits network/socket issues
+            net_err = code in (1, 2, 6, 19) or bool(re.search(r"unreachable|socket|reset|refused|network problem", detail, re.IGNORECASE))
+            if code and net_err:
+                code, detail = _run_aria2(job, aria, url, part, done, fsize, conns=4)
+                if job["state"] != "downloading":
+                    return
+                if code:
+                    job["speed"], job["eta"] = "fallback", ""
+                    try:
+                        ok = download_urllib(job, url, part_path, done, fsize)
+                        if not ok or job["state"] != "downloading":
+                            return
+                        code = 0
+                    except Exception as ue:
+                        detail = f"{detail} | fallback failed: {ue}"[-300:]
             if code:
-                detail = " | ".join(errors or tail)[-300:]
                 http_m = re.search(r"status=(\d{3})", detail)
                 http_code = int(http_m[1]) if http_m else 0
                 if code == 24 or http_code in (401, 403):
@@ -341,6 +406,8 @@ def download(job, repo, files):
                     msg = "File not found on Hugging Face (404). It may have been renamed or removed."
                 elif http_code == 429:
                     msg = "Hugging Face rate-limited the download (429). Wait a minute and try again."
+                elif re.search(r"unreachable|socket", detail, re.IGNORECASE):
+                    msg = "Could not reach Hugging Face's CDN (unreachable network). If a VPN or firewall is active, try toggling it and retry."
                 elif code == 2:
                     msg = "Download timed out. Check your connection and retry to resume."
                 elif code == 6:

@@ -51,11 +51,12 @@ Then **open a new terminal** so Windows finds the new commands.
 <summary>What the installer does</summary>
 
 1. Creates `C:\Tools\llama-cpp` and copies this project into it.
-2. Downloads llama.cpp if it is missing: the CUDA build (about 640 MB) for NVIDIA GPUs, otherwise the CPU build.
-3. Downloads `aria2c` for fast downloads, if it is missing.
-4. Creates the `code-llm` and `hf-get` commands and adds the folder to your user `PATH`.
+2. Scans your device (architecture, CPU, RAM, free disk, GPUs, and installed runtimes) and downloads the best llama.cpp build automatically: **CUDA** for NVIDIA, **ROCm/HIP** or **Vulkan** for AMD, **SYCL** or **Vulkan** for Intel, **OpenCL**/**Vulkan** for Windows on ARM64, or **CPU** as fallback. Re-running the installer automatically switches if your installed build doesn’t match your hardware.
+3. Saves your hardware profile to `device-profile.json` so STRATA picks a fitting default context window and shows your active backend in the Models tab.
+4. Downloads `aria2c` for fast downloads, if it is missing.
+5. Creates the `code-llm` and `hf-get` commands and adds the folder to your user `PATH`.
 
-Run it again to update STRATA. It replaces the project files, so back up any you have edited. Your models and your installed llama.cpp are kept.
+Run it again to update STRATA (or pass `-Backend vulkan` / `-ForceReinstall` to override). It replaces the project files, so back up any you have edited. Your models and `models.ini` are kept.
 
 </details>
 

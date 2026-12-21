@@ -312,7 +312,13 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
     $cleanName = "$($selected.Name)" -replace '^\[GGUF\]\s*', ''
     $threads = [Math]::Max(4, [Environment]::ProcessorCount - 2)
     $totalRamGB = [Math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
-    $ctxSize = if ($totalRamGB -le 20) { "8192" } else { "32768" }
+    $profilePath = Join-Path $llamaDir "device-profile.json"
+    $deviceProfile = $null
+    if (Test-Path $profilePath) {
+        try { $deviceProfile = Get-Content $profilePath -Raw | ConvertFrom-Json } catch {}
+    }
+    $ctxSize = if ($deviceProfile -and $deviceProfile.recommendedCtx -ge 1024) { "$($deviceProfile.recommendedCtx)" }
+               elseif ($totalRamGB -le 20) { "8192" } else { "32768" }
     $serverArgs = @(
         "--host", "127.0.0.1",
         "--port", "$port",
@@ -320,12 +326,18 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
         "-t", "$threads",
         "--cache-reuse", "256"
     )
-    if (Get-ChildItem $llamaDir -Filter "ggml-*.dll" | Where-Object { $_.Name -match "cuda|vulkan|sycl|hip" }) {
+    $gpuDll = Get-ChildItem $llamaDir -Filter "ggml-*.dll" | Where-Object { $_.Name -match "cuda|vulkan|sycl|hip|rocm|opencl" } | Select-Object -First 1
+    if ($gpuDll) {
+        $backendName = ($gpuDll.BaseName -replace '^ggml-', '').ToUpper()
+        Write-Host "Backend: $backendName | Default context: $ctxSize" -ForegroundColor DarkGray
         # Measured on an RTX 5050 8 GB: these nearly double the speed of llama.cpp's defaults, which leave part of the model on the CPU.
         # It still picks the GPU layers itself, so bigger models are split with RAM. One slot = one reply at a time.
         # ponytail: the compressed cache needs flash attention; if a rare model refuses to load, remove the -ctk/-ctv pair.
         $serverArgs += "--fit-target", "256", "-np", "1", "-ctk", "q8_0", "-ctv", "q8_0"
-    } else { $serverArgs += "-ngl", "0" }
+    } else {
+        Write-Host "Backend: CPU | Default context: $ctxSize" -ForegroundColor DarkGray
+        $serverArgs += "-ngl", "0"
+    }
 
     if ($mode -eq "chat") {
         # Router mode: put the default ctx-size in [*] so per-model ctx-size overrides take effect on reload

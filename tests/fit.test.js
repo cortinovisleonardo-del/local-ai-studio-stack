@@ -1,5 +1,5 @@
 // node tests/fit.test.js
-const assert = require("node:assert"), { fitTag, groupFiles, bestFile } = require("../webui/studio-models.js");
+const assert = require("node:assert"), { fitTag, groupFiles, bestFile, recommendInstall } = require("../webui/studio-models.js");
 const GB = 2 ** 30, cpu = { vram: 8 * GB, ram: 15.6 * GB, gpuEngine: false }, gpu = { ...cpu, gpuEngine: true }, none = { vram: 0, ram: 16 * GB, gpuEngine: false };
 const t = (gb, hw) => fitTag(gb * GB, hw);
 assert.deepEqual([4, 7, 9.6, 14, 40].map(g => t(g, cpu)), ["GPU_READY", "CPU", "TIGHT", "NEEDS_GPU", "TOO_BIG"]);
@@ -19,4 +19,19 @@ assert.equal(bestFile(groupFiles([f("M-Q8_0.gguf", 80), f("M-Q4_0.gguf", 40)]), 
 const names = ["M-LoRA.gguf", "lora/M.gguf", "mtp-M-Q8_0.gguf", "MTP/M-BF16.gguf", "dflash-M-Q4_K_M.gguf", "x/dspark-M.gguf", "M-draft.gguf", "M-DenseOnly.gguf", "M-Q4_0-mtp.gguf", "Explorable-Q4_0.gguf"];
 assert.deepEqual(groupFiles(names.map(n => f(n, 4))).map(x => x.name).sort(), ["Explorable-Q4_0", "M-Q4_0-mtp"]);
 assert.equal(groupFiles([f("M-Q8_0.gguf", 1)], 30e9).length, 0); // under 1 bit per weight: not the whole model
+
+// auto device scan backend selection
+assert.equal(recommendInstall({ arch: "x64", ram: 16 * GB, diskFree: 50 * GB, hasVulkan: true, gpus: [{ name: "NVIDIA GeForce RTX 5050 Laptop GPU", vram: 8 * GB, cudaVersion: "12.8" }] }).backend, "cuda");
+assert.equal(recommendInstall({ arch: "x64", ram: 16 * GB, diskFree: 1.5 * GB, hasVulkan: true, gpus: [{ name: "NVIDIA GeForce RTX 4060", vram: 8 * GB, cudaVersion: "12.4" }] }).backend, "vulkan");
+assert.equal(recommendInstall({ arch: "x64", ram: 16 * GB, diskFree: 50 * GB, hasVulkan: true, gpus: [{ name: "NVIDIA GeForce GTX 1060", vram: 6 * GB }] }).backend, "vulkan");
+assert.equal(recommendInstall({ arch: "x64", ram: 32 * GB, diskFree: 50 * GB, hasVulkan: true, hasRocm: true, gpus: [{ name: "AMD Radeon RX 7900 XTX", vram: 24 * GB }] }).backend, "rocm");
+assert.equal(recommendInstall({ arch: "x64", ram: 16 * GB, diskFree: 50 * GB, hasVulkan: true, hasRocm: false, gpus: [{ name: "AMD Radeon RX 7800 XT", vram: 16 * GB }] }).backend, "vulkan");
+assert.equal(recommendInstall({ arch: "x64", ram: 16 * GB, diskFree: 50 * GB, hasVulkan: true, hasSycl: true, gpus: [{ name: "Intel Arc B580", vram: 12 * GB }] }).backend, "sycl");
+assert.equal(recommendInstall({ arch: "x64", ram: 16 * GB, diskFree: 50 * GB, hasVulkan: true, hasSycl: false, gpus: [{ name: "Intel Arc A770", vram: 16 * GB }] }).backend, "vulkan");
+assert.equal(recommendInstall({ arch: "arm64", ram: 16 * GB, diskFree: 50 * GB, hasVulkan: true, gpus: [{ name: "Qualcomm Adreno X1-85", vram: 0 }] }).backend, "opencl");
+assert.equal(recommendInstall({ arch: "arm64", ram: 16 * GB, diskFree: 50 * GB, hasVulkan: true, hasOpencl: false, gpus: [{ name: "Qualcomm Adreno X1-85", vram: 0 }] }).backend, "vulkan");
+assert.equal(recommendInstall({ arch: "arm64", ram: 16 * GB, diskFree: 50 * GB, hasVulkan: false, gpus: [] }).backend, "cpu");
+assert.equal(recommendInstall({ arch: "x64", ram: 16 * GB, diskFree: 50 * GB, hasVulkan: true, gpus: [{ name: "Microsoft Basic Display Adapter", vram: 0 }] }).backend, "cpu");
+assert.equal(recommendInstall({ arch: "x64", ram: 32 * GB, diskFree: 50 * GB, hasVulkan: true, gpus: [{ name: "NVIDIA GeForce RTX 4090", vram: 24 * GB, cudaVersion: "12.8" }] }).recommendedCtx, 32768);
+assert.equal(recommendInstall({ arch: "x64", ram: 8 * GB, diskFree: 50 * GB, hasVulkan: false, gpus: [] }).recommendedCtx, 4096);
 console.log("fit tests ok");

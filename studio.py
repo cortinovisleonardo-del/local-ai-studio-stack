@@ -14,6 +14,7 @@ ap.add_argument("--ui-port", type=int, default=8080)
 A = ap.parse_args()
 MODELS = os.path.join(A.base, "models")
 INI = os.path.join(A.base, "models.ini")
+PROFILE = os.path.join(A.base, "device-profile.json")
 HF = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 NOWIN = subprocess.CREATE_NO_WINDOW
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -99,12 +100,83 @@ def stats():
         return cached
 
 
+_video_cache = None
+
+
+def detect_backend():
+    for name in ("cuda", "hip", "rocm", "sycl", "vulkan", "opencl"):
+        if glob.glob(os.path.join(A.base, f"ggml-{name}*.dll")):
+            return "rocm" if name == "hip" else name
+    return "cpu"
+
+
+def video_controllers():
+    global _video_cache
+    if _video_cache is not None:
+        return _video_cache
+    found = []
+    try:
+        cmd = [
+            "powershell", "-NoProfile", "-Command",
+            "Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM | ConvertTo-Json -Compress"
+        ]
+        raw = subprocess.run(cmd, capture_output=True, text=True, timeout=6, creationflags=NOWIN).stdout.strip()
+        if raw:
+            items = json.loads(raw)
+            if isinstance(items, dict):
+                items = [items]
+            skip = ("microsoft basic", "remote desktop", "parsec", "virtual desktop", "vmware", "virtualbox", "citrix")
+            for item in items:
+                nm = (item.get("Name") or "").strip()
+                if nm and not any(s in nm.lower() for s in skip):
+                    vram = int(item.get("AdapterRAM") or 0)
+                    found.append({"name": nm, "vram": max(0, vram)})
+    except Exception:
+        pass
+    _video_cache = found
+    return found
+
+
+def load_device_profile():
+    try:
+        if os.path.exists(PROFILE):
+            with open(PROFILE, encoding="utf-8") as f:
+                return json.load(f)
+    except Exception:
+        pass
+    return {}
+
+
 def info():
     g = gpu()
-    engine = any(glob.glob(os.path.join(A.base, f"ggml-{b}*.dll")) for b in ("cuda", "vulkan", "sycl", "hip"))
+    backend = detect_backend()
+    engine = backend != "cpu"
     installed = [os.path.basename(p) for p in glob.glob(os.path.join(MODELS, "*.gguf"))]
-    return {"cpu": cpu_name(), "threads": os.cpu_count(), "ram": memory()[0], "gpu": g and g["name"],
-            "vram": g["total"] if g else 0, "gpuEngine": engine, "diskFree": shutil.disk_usage(A.base).free, "installed": installed}
+    prof = load_device_profile()
+    gpu_name = g["name"] if g else None
+    vram = g["total"] if g else 0
+    if not gpu_name:
+        vcs = video_controllers()
+        if vcs:
+            best = max(vcs, key=lambda x: x["vram"])
+            gpu_name = best["name"]
+            vram = best["vram"]
+    arch = prof.get("arch") or ("arm64" if "arm" in os.environ.get("PROCESSOR_ARCHITECTURE", "").lower() else "x64")
+    return {
+        "cpu": cpu_name(),
+        "threads": os.cpu_count(),
+        "ram": memory()[0],
+        "gpu": gpu_name,
+        "vram": vram,
+        "gpuEngine": engine,
+        "backend": backend,
+        "arch": arch,
+        "recommendedBackend": prof.get("selectedBackend"),
+        "recommendedReason": prof.get("reason"),
+        "recommendedCtx": prof.get("recommendedCtx"),
+        "diskFree": shutil.disk_usage(A.base).free,
+        "installed": installed,
+    }
 
 
 # ---------- downloads ----------

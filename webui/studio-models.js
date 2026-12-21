@@ -48,7 +48,84 @@
       return !b || r < b.r || (r === b.r && (ORDER[r] === "TOO_BIG" ? g.size < b.g.size : g.size > b.g.size)) ? { g, r } : b;
     }, null)?.g;
   }
-  if (typeof document === "undefined") { module.exports = { fitTag, groupFiles, bestFile }; return; }
+  // Auto-scan recommendation: choose the best llama.cpp Windows build for a device profile.
+  function recommendInstall(hw) {
+    const GB = 2 ** 30;
+    const arch = /arm64|aarch64/i.test(String(hw?.arch || "")) ? "arm64" : "x64";
+    const ramGB = (Number(hw?.ram) || 0) / GB;
+    const diskGB = hw?.diskFree == null ? Infinity : Number(hw.diskFree) / GB;
+    const isVirtual = name => /microsoft basic|remote desktop|parsec|virtual desktop|vmware|virtualbox|citrix|mirror driver|idd sample|meta virtual/i.test(String(name || ""));
+    const rawGpus = Array.isArray(hw?.gpus) ? hw.gpus : (hw?.gpu ? [{ name: hw.gpu, vram: hw.vram || 0, cudaVersion: hw.cudaVersion || "" }] : []);
+    const gpus = rawGpus.filter(g => g && g.name && !isVirtual(g.name));
+    const normVendor = g => {
+      const s = `${g.vendor || ""} ${g.name || ""}`.toLowerCase();
+      if (/nvidia|geforce|rtx|gtx|quadro|tesla/.test(s)) return "nvidia";
+      if (/amd|radeon|ryzen|instinct|firepro/.test(s)) return "amd";
+      if (/intel|arc|iris|uhd/.test(s)) return "intel";
+      if (/qualcomm|adreno|snapdragon/.test(s)) return "qualcomm";
+      return "other";
+    };
+    const typed = gpus.map(g => ({ ...g, vendor: normVendor(g), vramGB: (Number(g.vram) || 0) / GB })).sort((a, b) => b.vramGB - a.vramGB);
+    const pick = v => typed.find(g => g.vendor === v) || null;
+    const nvidia = pick("nvidia"), amd = pick("amd"), intel = pick("intel"), qualcomm = pick("qualcomm");
+    const primaryGpu = nvidia || amd || intel || qualcomm || typed[0] || null;
+    const hasVulkan = Boolean(hw?.hasVulkan), hasRocm = Boolean(hw?.hasRocm), hasSycl = Boolean(hw?.hasSycl);
+    const lowDiskBig = diskGB < 2.5;
+    const ctxFor = (useGpu, vramGB) => {
+      if (useGpu && vramGB >= 16) return 32768;
+      if (useGpu && vramGB >= 11) return 16384;
+      if (ramGB > 36) return 32768;
+      if (ramGB > 20) return 16384;
+      if (ramGB >= 12 || (useGpu && vramGB >= 6)) return 8192;
+      return 4096;
+    };
+
+    let backend = "cpu", label = "CPU", reason = "No supported GPU detected", warn = "";
+    if (arch === "arm64") {
+      if (qualcomm && hw?.hasOpencl !== false) {
+        backend = "opencl"; label = "OpenCL (Adreno ARM64)"; reason = `Qualcomm Adreno GPU detected (${qualcomm.name})`;
+      } else if (primaryGpu && hasVulkan) {
+        backend = "vulkan"; label = "Vulkan (ARM64)"; reason = `GPU detected (${primaryGpu.name}) with Vulkan runtime`;
+      } else {
+        backend = "cpu"; label = "CPU (ARM64)"; reason = primaryGpu ? `ARM64 fallback (${primaryGpu.name})` : "Windows on ARM64 without GPU acceleration";
+      }
+    } else if (nvidia) {
+      if (nvidia.cudaVersion && !lowDiskBig) {
+        backend = "cuda"; label = `CUDA ${nvidia.cudaVersion}`; reason = `NVIDIA GPU detected (${nvidia.name}) with CUDA ${nvidia.cudaVersion} driver`;
+      } else if (hasVulkan) {
+        backend = "vulkan"; label = "Vulkan";
+        reason = lowDiskBig ? `Low disk space (${diskGB.toFixed(1)} GB free); Vulkan is much smaller than CUDA` : `NVIDIA GPU (${nvidia.name}) found, but nvidia-smi/CUDA driver was unavailable`;
+        if (lowDiskBig) warn = "Free at least 2.5 GB to install the faster CUDA build.";
+      } else {
+        backend = "cpu"; label = "CPU"; reason = `NVIDIA GPU (${nvidia.name}) found, but neither CUDA nor Vulkan runtime was detected`;
+        warn = "Install or update the NVIDIA driver for GPU acceleration.";
+      }
+    } else if (amd) {
+      if (hasRocm && !lowDiskBig) {
+        backend = "rocm"; label = "ROCm / HIP"; reason = `AMD GPU (${amd.name}) with ROCm/HIP runtime detected`;
+      } else if (hasVulkan) {
+        backend = "vulkan"; label = "Vulkan"; reason = `AMD GPU (${amd.name}) detected — Vulkan works out of the box with no extra SDK`;
+      } else {
+        backend = "cpu"; label = "CPU"; reason = `AMD GPU (${amd.name}) found, but Vulkan/ROCm runtime was missing`;
+        warn = "Update your AMD Adrenalin driver to enable Vulkan GPU acceleration.";
+      }
+    } else if (intel) {
+      if (hasSycl && !lowDiskBig) {
+        backend = "sycl"; label = "SYCL (oneAPI)"; reason = `Intel GPU (${intel.name}) with oneAPI/SYCL runtime detected`;
+      } else if (hasVulkan) {
+        backend = "vulkan"; label = "Vulkan"; reason = `Intel GPU (${intel.name}) detected — Vulkan works out of the box`;
+      } else {
+        backend = "cpu"; label = "CPU"; reason = `Intel GPU (${intel.name}) found, but Vulkan/oneAPI runtime was missing`;
+      }
+    } else if (primaryGpu && hasVulkan) {
+      backend = "vulkan"; label = "Vulkan"; reason = `GPU detected (${primaryGpu.name}) with Vulkan runtime`;
+    }
+
+    const useGpu = backend !== "cpu";
+    const recommendedCtx = ctxFor(useGpu, primaryGpu?.vramGB || 0);
+    return { backend, arch, label, reason, warn, recommendedCtx, gpu: primaryGpu?.name || null };
+  }
+  if (typeof document === "undefined") { module.exports = { fitTag, groupFiles, bestFile, recommendInstall }; return; }
 
   const el = id => document.getElementById(id), HELPER = location.port === "8080" ? `http://${location.hostname}:8081` : "";
   const normalizeServerUrl = raw => {
@@ -421,9 +498,16 @@
   }
   async function loadInfo() {
     try { hw = await helper("/info"); } catch { hw = null; }
+    const backendLabel = hw?.backend ? String(hw.backend).toUpperCase() : (hw?.gpuEngine ? "GPU" : "CPU");
+    const recBackend = hw?.recommendedBackend || "";
+    const mismatch = hw && recBackend && hw.backend && recBackend !== hw.backend;
+    const gpuSummary = hw?.gpu ? `<b>${esc(hw.gpu)}</b> ${hw.vram ? size(hw.vram) + " VRAM" : ""}` : "<b>No dedicated GPU</b>";
+    const recLine = hw?.recommendedBackend ? ` · Backend: <b>${esc(backendLabel)}</b>${hw.arch ? ` (${esc(hw.arch)})` : ""}` : "";
+    const mismatchWarn = mismatch
+      ? `<div class="warn">Best build for this device is <b>${esc(recBackend.toUpperCase())}</b>${hw.recommendedReason ? ` (${esc(hw.recommendedReason)})` : ""}, but <b>${esc(backendLabel)}</b> is installed. Re-run <code>install.ps1</code> to auto-switch.</div>`
+      : (hw?.vram && !hw?.gpuEngine ? `<div class="warn">Your llama.cpp is the CPU-only build, so models do not use the GPU yet. Re-run <code>install.ps1</code> to install the best GPU build automatically.</div>` : "");
     el("m-hw").innerHTML = hw
-      ? `<b>${esc(hw.gpu || "No NVIDIA GPU")}</b> ${hw.vram ? size(hw.vram) + " VRAM" : ""} · <b>${size(hw.ram)}</b> RAM · ${esc(hw.cpu)} · ${size(hw.diskFree)} free on disk` +
-        (hw.vram && !hw.gpuEngine ? `<div class="warn">Your llama.cpp is the CPU-only build, so models do not use the GPU yet. Tags take this into account.</div>` : "")
+      ? `${gpuSummary} · <b>${size(hw.ram)}</b> RAM · ${esc(hw.cpu)} · ${size(hw.diskFree)} free on disk${recLine}` + mismatchWarn
       : `<div class="warn">The local helper is not running, so fit tags and downloads are off. Start the studio with <code>code-llm -chat</code>.</div>`;
     renderInstalled();
   }

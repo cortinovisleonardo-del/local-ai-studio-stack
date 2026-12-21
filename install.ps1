@@ -1,8 +1,303 @@
+param(
+    [ValidateSet("auto", "cuda", "rocm", "sycl", "vulkan", "opencl", "cpu")]
+    [string]$Backend = "auto",
+    [switch]$ForceReinstall
+)
+
 $ErrorActionPreference = "Stop"
 $base = "C:\Tools\llama-cpp"
 New-Item -ItemType Directory -Force -Path "$base\webui", "$base\presets", "$base\models" | Out-Null
 
-# 1. Clone repo files into C:\Tools\llama-cpp
+function Get-InstalledBackend {
+    param([string]$Dir)
+    if (-not (Test-Path (Join-Path $Dir "llama-server.exe"))) { return $null }
+    foreach ($pair in @(
+        @{ Name = "cuda";   Pattern = "ggml-cuda*.dll" },
+        @{ Name = "rocm";   Pattern = "ggml-hip*.dll" },
+        @{ Name = "rocm";   Pattern = "ggml-rocm*.dll" },
+        @{ Name = "sycl";   Pattern = "ggml-sycl*.dll" },
+        @{ Name = "vulkan"; Pattern = "ggml-vulkan*.dll" },
+        @{ Name = "opencl"; Pattern = "ggml-opencl*.dll" }
+    )) {
+        if (Get-ChildItem -Path $Dir -Filter $pair.Pattern -File -ErrorAction SilentlyContinue) {
+            return $pair.Name
+        }
+    }
+    return "cpu"
+}
+
+function Get-DeviceProfile {
+    param([string]$TargetDir)
+
+    # Detect native OS architecture even when running under x64/x86 emulation on ARM64
+    $rawArch = "$env:PROCESSOR_ARCHITEW6432 $env:PROCESSOR_ARCHITECTURE"
+    try {
+        $rawArch += " $([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)"
+    } catch {}
+    $arch = if ($rawArch -match "ARM64|AArch64") { "arm64" } else { "x64" }
+
+    $osCaption = "Windows"
+    try {
+        $osInfo = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        $osCaption = "$($osInfo.Caption) (build $($osInfo.BuildNumber))"
+    } catch {}
+
+    $cpuName = "Unknown CPU"
+    $cores = [Environment]::ProcessorCount
+    $threads = [Environment]::ProcessorCount
+    try {
+        $cpu = Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1
+        if ($cpu) {
+            $cpuName = "$($cpu.Name)".Trim()
+            if ($cpu.NumberOfCores) { $cores = [int]$cpu.NumberOfCores }
+            if ($cpu.NumberOfLogicalProcessors) { $threads = [int]$cpu.NumberOfLogicalProcessors }
+        }
+    } catch {}
+
+    $ramGB = 0
+    try {
+        $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+        $ramGB = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1)
+    } catch {}
+
+    $diskFreeGB = 0
+    try {
+        $driveRoot = [System.IO.Path]::GetPathRoot($TargetDir)
+        $drive = New-Object System.IO.DriveInfo($driveRoot)
+        $diskFreeGB = [math]::Round($drive.AvailableFreeSpace / 1GB, 1)
+    } catch {}
+
+    # Detect GPUs via nvidia-smi (accurate VRAM + CUDA driver version) and Win32_VideoController (all vendors)
+    $gpus = @()
+    $cudaVersion = $null
+    if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
+        try {
+            $smiText = (nvidia-smi 2>$null | Out-String)
+            if ($smiText -match 'CUDA[^:|]*Version:\s*(\d+\.\d+)') {
+                $cudaVersion = $Matches[1]
+            }
+            $nvRows = nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>$null
+            foreach ($row in $nvRows) {
+                $parts = $row -split ","
+                if ($parts.Count -ge 2) {
+                    $gName = $parts[0].Trim()
+                    $gVramMB = 0
+                    [void][double]::TryParse($parts[1].Trim(), [ref]$gVramMB)
+                    $gpus += [PSCustomObject]@{
+                        Vendor      = "nvidia"
+                        Name        = $gName
+                        VramMB      = [int]$gVramMB
+                        CudaVersion = $cudaVersion
+                    }
+                }
+            }
+        } catch {}
+    }
+
+    $skipVirtual = 'microsoft basic|remote desktop|parsec|virtual desktop|vmware|virtualbox|citrix|mirror driver|idd sample|meta virtual'
+    try {
+        $vcs = Get-CimInstance Win32_VideoController -ErrorAction Stop
+        foreach ($vc in $vcs) {
+            $vcName = "$($vc.Name)".Trim()
+            if (-not $vcName -or $vcName -match $skipVirtual) { continue }
+            $vendor = if ($vcName -match 'nvidia|geforce|rtx|gtx|quadro|tesla') { "nvidia" }
+                      elseif ($vcName -match 'amd|radeon|ryzen|instinct|firepro') { "amd" }
+                      elseif ($vcName -match 'intel|arc|iris|uhd') { "intel" }
+                      elseif ($vcName -match 'qualcomm|adreno|snapdragon') { "qualcomm" }
+                      else { "other" }
+            if ($gpus | Where-Object { $_.Name -eq $vcName }) { continue }
+            $vramMB = if ($vc.AdapterRAM -and $vc.AdapterRAM -gt 0) { [int][math]::Round([double]$vc.AdapterRAM / 1MB) } else { 0 }
+            $gpus += [PSCustomObject]@{
+                Vendor      = $vendor
+                Name        = $vcName
+                VramMB      = $vramMB
+                CudaVersion = if ($vendor -eq "nvidia") { $cudaVersion } else { $null }
+            }
+        }
+    } catch {}
+
+    $hasVulkan = Test-Path "$env:SystemRoot\System32\vulkan-1.dll"
+    $hasRocm = [bool](
+        $env:HIP_PATH -or
+        (Get-Command hipconfig -ErrorAction SilentlyContinue) -or
+        (Get-ChildItem -Path "$env:SystemRoot\System32" -Filter "amdhip64*.dll" -ErrorAction SilentlyContinue) -or
+        (Test-Path "C:\Program Files\AMD\ROCm")
+    )
+    $hasSycl = [bool](
+        $env:ONEAPI_ROOT -or
+        (Get-Command sycl-ls -ErrorAction SilentlyContinue) -or
+        (Test-Path "C:\Program Files (x86)\Intel\oneAPI") -or
+        (Test-Path "C:\Program Files\Intel\oneAPI")
+    )
+
+    # Order GPUs by preference: dedicated NVIDIA -> AMD -> Intel -> Qualcomm -> other, highest VRAM first
+    $orderedGpus = @($gpus | Sort-Object @{ Expression = {
+        switch ($_.Vendor) {
+            "nvidia"   { 0 }
+            "amd"      { 1 }
+            "intel"    { 2 }
+            "qualcomm" { 3 }
+            default    { 4 }
+        }
+    }}, @{ Expression = { -$_.VramMB } })
+    $primaryGpu = if ($orderedGpus.Count) { $orderedGpus[0] } else { $null }
+    $nvGpu = $orderedGpus | Where-Object { $_.Vendor -eq "nvidia" } | Select-Object -First 1
+    $amdGpu = $orderedGpus | Where-Object { $_.Vendor -eq "amd" } | Select-Object -First 1
+    $intelGpu = $orderedGpus | Where-Object { $_.Vendor -eq "intel" } | Select-Object -First 1
+    $qcomGpu = $orderedGpus | Where-Object { $_.Vendor -eq "qualcomm" } | Select-Object -First 1
+
+    $lowDiskBig = $diskFreeGB -gt 0 -and $diskFreeGB -lt 2.5
+    $selected = "cpu"
+    $reason = "No supported GPU detected"
+
+    if ($arch -eq "arm64") {
+        if ($qcomGpu) {
+            $selected = "opencl"
+            $reason = "Qualcomm Adreno GPU detected ($($qcomGpu.Name))"
+        } elseif ($primaryGpu -and $hasVulkan) {
+            $selected = "vulkan"
+            $reason = "ARM64 GPU detected ($($primaryGpu.Name)) with Vulkan runtime"
+        } else {
+            $selected = "cpu"
+            $reason = "Windows on ARM64 without supported GPU runtime"
+        }
+    } elseif ($nvGpu) {
+        if ($nvGpu.CudaVersion -and -not $lowDiskBig) {
+            $selected = "cuda"
+            $reason = "NVIDIA GPU detected ($($nvGpu.Name)) with CUDA $($nvGpu.CudaVersion) driver"
+        } elseif ($hasVulkan) {
+            $selected = "vulkan"
+            $reason = if ($lowDiskBig) {
+                "Low disk space ($diskFreeGB GB free); choosing smaller Vulkan build instead of CUDA"
+            } else {
+                "NVIDIA GPU ($($nvGpu.Name)) found, but nvidia-smi/CUDA driver was unavailable"
+            }
+        } else {
+            $selected = "cpu"
+            $reason = "NVIDIA GPU ($($nvGpu.Name)) found, but neither CUDA nor Vulkan runtime was detected"
+        }
+    } elseif ($amdGpu) {
+        if ($hasRocm -and -not $lowDiskBig) {
+            $selected = "rocm"
+            $reason = "AMD GPU ($($amdGpu.Name)) with ROCm/HIP runtime detected"
+        } elseif ($hasVulkan) {
+            $selected = "vulkan"
+            $reason = "AMD GPU ($($amdGpu.Name)) detected — Vulkan works out of the box with no extra SDK"
+        } else {
+            $selected = "cpu"
+            $reason = "AMD GPU ($($amdGpu.Name)) found, but Vulkan/ROCm runtime was missing"
+        }
+    } elseif ($intelGpu) {
+        if ($hasSycl -and -not $lowDiskBig) {
+            $selected = "sycl"
+            $reason = "Intel GPU ($($intelGpu.Name)) with oneAPI/SYCL runtime detected"
+        } elseif ($hasVulkan) {
+            $selected = "vulkan"
+            $reason = "Intel GPU ($($intelGpu.Name)) detected — Vulkan works out of the box"
+        } else {
+            $selected = "cpu"
+            $reason = "Intel GPU ($($intelGpu.Name)) found, but Vulkan/oneAPI runtime was missing"
+        }
+    } elseif ($primaryGpu -and $hasVulkan) {
+        $selected = "vulkan"
+        $reason = "GPU detected ($($primaryGpu.Name)) with Vulkan runtime"
+    }
+
+    $vramGB = if ($primaryGpu -and $primaryGpu.VramMB -gt 0) { $primaryGpu.VramMB / 1024 } else { 0 }
+    $useGpu = $selected -ne "cpu"
+    $recCtx = if ($useGpu -and $vramGB -ge 16) { 32768 }
+              elseif ($useGpu -and $vramGB -ge 11) { 16384 }
+              elseif ($ramGB -gt 36) { 32768 }
+              elseif ($ramGB -gt 20) { 16384 }
+              elseif ($ramGB -ge 12 -or ($useGpu -and $vramGB -ge 6)) { 8192 }
+              else { 4096 }
+
+    return [PSCustomObject]@{
+        arch            = $arch
+        os              = $osCaption
+        cpu             = $cpuName
+        cores           = $cores
+        threads         = $threads
+        ramGB           = $ramGB
+        diskFreeGB      = $diskFreeGB
+        gpus            = $orderedGpus
+        primaryGpu      = if ($primaryGpu) { $primaryGpu.Name } else { $null }
+        primaryVramMB   = if ($primaryGpu) { $primaryGpu.VramMB } else { 0 }
+        cudaVersion     = $cudaVersion
+        hasVulkan       = $hasVulkan
+        hasRocm         = $hasRocm
+        hasSycl         = $hasSycl
+        selectedBackend = $selected
+        reason          = $reason
+        recommendedCtx  = $recCtx
+    }
+}
+
+function Select-BestLlamaAssets {
+    param(
+        [array]$Releases,
+        [string]$WantBackend,
+        [object]$Profile
+    )
+
+    $arch = $Profile.arch
+    $candidates = switch ($WantBackend) {
+        "cuda"   { @("cuda", "vulkan", "cpu") }
+        "rocm"   { @("rocm", "vulkan", "cpu") }
+        "sycl"   { @("sycl", "vulkan", "cpu") }
+        "opencl" { @("opencl", "vulkan", "cpu") }
+        "vulkan" { @("vulkan", "cpu") }
+        default  { @("cpu") }
+    }
+
+    foreach ($rel in $Releases) {
+        if (-not $rel.assets) { continue }
+        foreach ($cand in $candidates) {
+            $picked = @()
+            if ($cand -eq "cuda" -and $arch -eq "x64") {
+                $maxCuda = if ($Profile.cudaVersion) { [version]$Profile.cudaVersion } else { [version]"999.0" }
+                $cudaAsset = $rel.assets |
+                    Where-Object { $_.name -match '^llama-.*-bin-win-cuda-(\d+\.\d+)-x64\.zip$' -and [version]$Matches[1] -le $maxCuda } |
+                    Sort-Object { [version]($_.name -replace '^.*-cuda-(\d+\.\d+)-x64\.zip$', '$1') } |
+                    Select-Object -Last 1
+                if ($cudaAsset) {
+                    $cudaVer = $cudaAsset.name -replace '^.*-cuda-(\d+\.\d+)-x64\.zip$', '$1'
+                    $rtAsset = $rel.assets | Where-Object { $_.name -eq "cudart-llama-bin-win-cuda-$cudaVer-x64.zip" } | Select-Object -First 1
+                    $picked = @($cudaAsset)
+                    if ($rtAsset) { $picked += $rtAsset }
+                }
+            } elseif ($cand -eq "rocm" -and $arch -eq "x64") {
+                $rocmAsset = $rel.assets |
+                    Where-Object { $_.name -match '^llama-.*-bin-win-(?:hip-radeon|hip|rocm-[\d.]+)-x64\.zip$' } |
+                    Sort-Object name |
+                    Select-Object -Last 1
+                if ($rocmAsset) { $picked = @($rocmAsset) }
+            } elseif ($cand -eq "sycl" -and $arch -eq "x64") {
+                $syclAsset = $rel.assets | Where-Object { $_.name -match '^llama-.*-bin-win-sycl-x64\.zip$' } | Select-Object -First 1
+                if ($syclAsset) { $picked = @($syclAsset) }
+            } elseif ($cand -eq "opencl" -and $arch -eq "arm64") {
+                $oclAsset = $rel.assets | Where-Object { $_.name -match '^llama-.*-bin-win-(?:opencl-adreno-arm64|arm64-opencl)\.zip$' } | Select-Object -First 1
+                if ($oclAsset) { $picked = @($oclAsset) }
+            } elseif ($cand -eq "vulkan") {
+                $vkAsset = $rel.assets | Where-Object { $_.name -match "^llama-.*-bin-win-vulkan-$arch\.zip$" } | Select-Object -First 1
+                if ($vkAsset) { $picked = @($vkAsset) }
+            } elseif ($cand -eq "cpu") {
+                $cpuAsset = $rel.assets | Where-Object { $_.name -match "^llama-.*-bin-win-cpu-$arch\.zip$" } | Select-Object -First 1
+                if ($cpuAsset) { $picked = @($cpuAsset) }
+            }
+            if ($picked.Count -gt 0) {
+                return [PSCustomObject]@{
+                    Tag     = $rel.tag_name
+                    Backend = $cand
+                    Assets  = $picked
+                }
+            }
+        }
+    }
+    return $null
+}
+
+# 1. Clone/update repo files into C:\Tools\llama-cpp
 $s = [char]47
 $repoUrl = "https:" + $s + $s + "github.com" + $s + "cortinovisleonardo-del" + $s + "local-ai-studio-stack.git"
 $tmp = Join-Path $env:TEMP ("strata-setup-" + (Get-Random))
@@ -10,39 +305,105 @@ git clone --depth 1 $repoUrl $tmp
 Copy-Item "$tmp\*" "$base\" -Recurse -Force
 Remove-Item $tmp -Recurse -Force
 
-# 2. Auto-download the latest llama-server.exe if missing: the CUDA build for NVIDIA GPUs, otherwise the CPU build
-if (-not (Test-Path "$base\llama-server.exe")) {
-    Write-Host "Fetching latest llama-server.exe release..." -ForegroundColor Cyan
+# 2. Scan this device and choose the best llama.cpp installation
+Write-Host "`n=== Scanning device ===" -ForegroundColor Cyan
+$profile = Get-DeviceProfile -TargetDir $base
+$targetBackend = if ($Backend -eq "auto") { $profile.selectedBackend } else { $Backend }
+$reason = if ($Backend -eq "auto") { $profile.reason } else { "Manually selected via -Backend $Backend" }
+$installedBackend = Get-InstalledBackend -Dir $base
+
+Write-Host ("OS      : {0} [{1}]" -f $profile.os, $profile.arch.ToUpper())
+Write-Host ("CPU     : {0} ({1} cores / {2} threads)" -f $profile.cpu, $profile.cores, $profile.threads)
+Write-Host ("RAM     : {0} GB | Disk free: {1} GB" -f $profile.ramGB, $profile.diskFreeGB)
+if ($profile.gpus.Count) {
+    foreach ($g in $profile.gpus) {
+        $vStr = if ($g.VramMB -gt 0) { "$([math]::Round($g.VramMB / 1024, 1)) GB VRAM" } else { "shared memory" }
+        $cStr = if ($g.CudaVersion) { " | CUDA $($g.CudaVersion)" } else { "" }
+        Write-Host ("GPU     : {0} ({1}{2})" -f $g.Name, $vStr, $cStr)
+    }
+} else {
+    Write-Host "GPU     : None detected (CPU mode)"
+}
+$runtimes = @()
+if ($profile.cudaVersion) { $runtimes += "CUDA $($profile.cudaVersion)" }
+if ($profile.hasRocm) { $runtimes += "ROCm/HIP" }
+if ($profile.hasSycl) { $runtimes += "SYCL/oneAPI" }
+if ($profile.hasVulkan) { $runtimes += "Vulkan" }
+Write-Host ("Runtimes: {0}" -f $(if ($runtimes.Count) { $runtimes -join ", " } else { "CPU only" }))
+Write-Host ("Chosen  : {0} ({1}) | Default context: {2}" -f $targetBackend.ToUpper(), $reason, $profile.recommendedCtx) -ForegroundColor Green
+
+$needsInstall = $ForceReinstall -or (-not $installedBackend) -or ($installedBackend -ne $targetBackend)
+$installedTag = $null
+$installedAssets = @()
+
+if (-not $needsInstall) {
+    Write-Host "[OK] Installed llama.cpp ($($installedBackend.ToUpper())) already matches this device." -ForegroundColor Green
+} else {
+    if ($installedBackend -and $installedBackend -ne $targetBackend) {
+        Write-Host "[i] Switching llama.cpp backend from $($installedBackend.ToUpper()) to $($targetBackend.ToUpper())..." -ForegroundColor Yellow
+        # Stop any active server using port 8080 so DLLs aren't locked
+        $conns = Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique
+        foreach ($p in $conns) { & taskkill.exe /f /t /pid $p 2>&1 | Out-Null }
+        Start-Sleep -Milliseconds 400
+    }
+    Write-Host "Fetching best llama.cpp Windows ($($profile.arch)) release for $($targetBackend.ToUpper())..." -ForegroundColor Cyan
     $apiHost = 'api' + '.github.com'
-    $apiUrl = 'https:' + $s + $s + $apiHost + $s + 'repos' + $s + 'ggml-org' + $s + 'llama.cpp' + $s + 'releases?per_page=1'
-    $rels = Invoke-RestMethod -Uri $apiUrl -Headers @{ "User-Agent" = "PowerShell" }
-    $assets = @()
-    $cuda = $null
-    if ((Get-Command nvidia-smi -ErrorAction SilentlyContinue) -and ((nvidia-smi | Out-String) -match 'CUDA[^:|]*Version:\s*(\d+\.\d+)')) {
-        # Newest CUDA build this driver supports
-        $driverCuda = [version]$Matches[1]
-        $cuda = $rels[0].assets | Where-Object { $_.name -match '^llama-.*-bin-win-cuda-(\d+\.\d+)-x64\.zip$' -and [version]$Matches[1] -le $driverCuda } |
-            Sort-Object { [version]($_.name -replace '^.*-cuda-(\d+\.\d+)-x64\.zip$', '$1') } | Select-Object -Last 1
-    }
-    if ($cuda) {
-        $cudaVer = $cuda.name -replace '^.*-cuda-(\d+\.\d+)-x64\.zip$', '$1'
-        $assets = @($cuda) + @($rels[0].assets | Where-Object { $_.name -eq "cudart-llama-bin-win-cuda-$cudaVer-x64.zip" })
-    } else {
-        $assets = @($rels[0].assets | Where-Object { $_.name -match "bin-win-cpu-x64\.zip$" } | Select-Object -First 1)
-    }
-    if ($assets.Count) {
-        foreach ($asset in $assets) {
+    $apiUrl = 'https:' + $s + $s + $apiHost + $s + 'repos' + $s + 'ggml-org' + $s + 'llama.cpp' + $s + 'releases?per_page=5'
+    $rels = @(Invoke-RestMethod -Uri $apiUrl -Headers @{ "User-Agent" = "PowerShell" })
+    $choice = Select-BestLlamaAssets -Releases $rels -WantBackend $targetBackend -Profile $profile
+    if ($choice -and $choice.Assets.Count) {
+        if ($choice.Backend -ne $targetBackend) {
+            Write-Host "[i] $($targetBackend.ToUpper()) build unavailable in release $($choice.Tag); using $($choice.Backend.ToUpper()) instead." -ForegroundColor Yellow
+            $targetBackend = $choice.Backend
+        }
+        # Remove old backend DLLs cleanly (never touch models\, webui\, presets\, or models.ini)
+        Get-ChildItem -Path $base -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^(ggml-(cuda|hip|rocm|sycl|vulkan|opencl).*|cudart64_.*|cublas(Lt)?64_.*)\.dll$' } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+
+        $installedTag = $choice.Tag
+        foreach ($asset in $choice.Assets) {
+            $installedAssets += $asset.name
             Write-Host "Downloading $($asset.name) ($([math]::Round($asset.size / 1MB)) MB)..." -ForegroundColor Cyan
             $zip = Join-Path $env:TEMP $asset.name
+            $stage = Join-Path $env:TEMP ("strata-llama-" + (Get-Random))
             Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip
-            Expand-Archive -Path $zip -DestinationPath $base -Force
-            Remove-Item $zip -Force
+            Expand-Archive -Path $zip -DestinationPath $stage -Force
+            $nestedExe = Get-ChildItem -Path $stage -Filter "llama-server.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            $srcDir = if ($nestedExe) { $nestedExe.DirectoryName } else { $stage }
+            Copy-Item "$srcDir\*" "$base\" -Recurse -Force
+            Remove-Item $zip, $stage -Recurse -Force -ErrorAction SilentlyContinue
         }
-        Write-Host "Installed llama-server.exe to $base" -ForegroundColor Green
+        Write-Host "[OK] Installed llama.cpp $($choice.Tag) ($($targetBackend.ToUpper())) to $base" -ForegroundColor Green
     } else {
-        Write-Host "[!] Could not find a llama.cpp Windows build automatically." -ForegroundColor Yellow
+        Write-Host "[!] Could not find a matching llama.cpp Windows ($($profile.arch)) build automatically." -ForegroundColor Yellow
     }
 }
+
+# Save device profile so start-llama.ps1, studio.py, and the Models tab reuse the scan
+$savedProfile = [ordered]@{
+    arch            = $profile.arch
+    os              = $profile.os
+    cpu             = $profile.cpu
+    cores           = $profile.cores
+    threads         = $profile.threads
+    ramGB           = $profile.ramGB
+    diskFreeGB      = $profile.diskFreeGB
+    primaryGpu      = $profile.primaryGpu
+    primaryVramMB   = $profile.primaryVramMB
+    cudaVersion     = $profile.cudaVersion
+    hasVulkan       = $profile.hasVulkan
+    hasRocm         = $profile.hasRocm
+    hasSycl         = $profile.hasSycl
+    selectedBackend = $targetBackend
+    reason          = $reason
+    recommendedCtx  = $profile.recommendedCtx
+    llamaTag        = $installedTag
+    assets          = $installedAssets
+    scannedAt       = (Get-Date).ToUniversalTime().ToString("o")
+}
+$utf8NoBom = New-Object System.Text.UTF8Encoding $false
+[System.IO.File]::WriteAllText("$base\device-profile.json", ($savedProfile | ConvertTo-Json -Depth 4), $utf8NoBom)
 
 # 3. Auto-download portable aria2c.exe if missing (for fast Hugging Face downloads)
 if (-not (Test-Path "$base\aria2c.exe") -and -not (Get-Command aria2c -ErrorAction SilentlyContinue)) {
@@ -180,5 +541,4 @@ if ($env:Path -notlike "*$base*") {
     $env:Path += ";$base"
 }
 
-Write-Host "`n[OK] STRATA setup complete! Open a new terminal and run 'hf-get <url>' or 'code-llm -chat'." -ForegroundColor Green
-
+Write-Host "`n[OK] STRATA setup complete ($($targetBackend.ToUpper()) build)! Open a new terminal and run 'hf-get <url>' or 'code-llm -chat'." -ForegroundColor Green

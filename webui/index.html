@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="strata-ui-version" content="2026-12-21.4" />
+  <meta name="strata-ui-version" content="2026-12-21.5" />
   <script>
     (() => {
       const cur = document.querySelector('meta[name="strata-ui-version"]')?.content || "";
@@ -326,7 +326,7 @@
       <div>
         <label title="Show what the model thinks before it answers">Show thinking <input id="think" type="checkbox" checked></label>
         <label title="Low is focused, high is inventive">Creativity <span id="temp-val">0.7</span><input id="temp" type="range" min="0" max="2" step="0.1" value="0.7"></label>
-        <label title="Longest reply, in tokens">Length <span id="max-val">2048</span><input id="max" type="range" min="256" max="8192" step="256" value="2048"></label>
+        <label title="Upper limit for a reply, in tokens. The model stops naturally when done and does not need to reach this limit.">Max reply <span id="max-val">2048</span><input id="max" type="range" min="256" max="8192" step="256" value="2048"></label>
         <button id="ctx-btn" title="Amplify or change the context window">Context 8k</button>
       </div>
     </header>
@@ -436,7 +436,7 @@
         <label class="field">Instructions<textarea id="e-prompt" rows="8" placeholder="You are {{char}}. Who they are, how they talk, what they want."></textarea><small>{{char}} becomes their name, {{user}} becomes yours.</small></label>
         <label class="field">Starter messages<textarea id="e-starters" rows="3" placeholder="One per line, up to six"></textarea></label>
         <div class="field">Libraries they can read<div id="e-libs" style="display:flex;flex-direction:column;gap:6px"></div></div>
-        <details class="more"><summary>Reply settings</summary><div class="two"><label class="field">Creativity<input id="e-temp" type="number" min="0" max="2" step="0.05"><small>Low is focused, high is inventive.</small></label><label class="field">Longest reply, in tokens<input id="e-max" type="number" min="64" max="8192"></label></div></details>
+        <details class="more"><summary>Reply settings</summary><div class="two"><label class="field">Creativity<input id="e-temp" type="number" min="0" max="2" step="0.05"><small>Low is focused, high is inventive.</small></label><label class="field">Max reply, in tokens<input id="e-max" type="number" min="64" max="8192"><small>Upper limit only — the model stops naturally when finished.</small></label></div></details>
       </div>
     </div>
     <div class="e-foot"><button type="button" id="e-delete" class="quiet danger">Delete</button><button type="button" id="e-copy" class="quiet">Duplicate</button><span class="gap"></span><button type="button" id="e-cancel">Cancel</button><button class="main-btn">Save character</button></div>
@@ -651,7 +651,7 @@
             const choice = data.choices?.[0], delta = choice?.delta || {};
             if (delta.reasoning_content) m.reasoning = (m.reasoning || "") + delta.reasoning_content;
             if (delta.content) m.content += delta.content;
-            if (choice?.finish_reason === "length") m.note = "Stopped at the length limit. Raise Length to get longer replies.";
+            if (choice?.finish_reason === "length") m.note = "Reached the max reply limit. Raise Max reply if you want longer answers.";
             if (antiRepeatOn() && Strata.detectRepetitionLoop) {
               if (m.reasoning && m.reasoning.length >= 120 && m.reasoning.length - lastCheckR >= 40) {
                 lastCheckR = m.reasoning.length;

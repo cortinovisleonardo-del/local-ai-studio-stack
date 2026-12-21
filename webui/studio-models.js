@@ -374,7 +374,7 @@
         ["Library", s.library || 0, "#38bdf8"],
         ["Chat history", (s.history || 0) + (s.images || 0), "#2ee59d"],
         ["Draft", s.draft || 0, "#f472b6"],
-        ["Reply reserve", s.reserve || 0, "#fbbf24"],
+        ["Max reply headroom", s.reserve || 0, "#fbbf24"],
         ["Free", s.free || 0, "#181c24"]
       ];
       bar.innerHTML = parts.filter(([, v]) => v > 0).map(([lbl, v, c]) => `<i style="width:${(v / total * 100).toFixed(2)}%;background:${c}" title="${lbl}: ${v.toLocaleString()} tok"></i>`).join("");

@@ -540,7 +540,10 @@
     const draftCompact = compactFiller(draftText || "");
     const rawLastUser = draftCompact || cleanedMsgs.findLast(m => m.role === "user")?.content || "";
 
-    const replyReserve = Math.min(Math.max(64, maxTokens || 512), Math.floor(ctx * 0.5));
+    // maxTokens is an upper ceiling, not a target length: keep modest guaranteed headroom
+    // instead of carving up to 50% out of history/libraries. safeMaxTokens still allows the
+    // model to generate up to the full chosen cap whenever free context remains.
+    const replyReserve = Math.min(Math.max(64, maxTokens || 512), Math.max(512, Math.floor(ctx * 0.15)), 2048);
     const margin = Math.max(192, Math.floor(ctx * 0.04));
     const picTokens = (opts.picCount || 0) * IMG_TOKENS;
     const defaultPromptBudget = Math.max(128, ctx - replyReserve - margin - picTokens);

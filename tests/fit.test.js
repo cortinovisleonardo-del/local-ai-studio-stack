@@ -1,5 +1,5 @@
 // node tests/fit.test.js
-const assert = require("node:assert"), { fitTag, groupFiles, bestFile, recommendInstall } = require("../webui/studio-models.js");
+const assert = require("node:assert"), { fitTag, groupFiles, bestFile, recommendInstall, parseParams, matchingVersions, matchesModelFilter } = require("../webui/studio-models.js");
 const GB = 2 ** 30, cpu = { vram: 8 * GB, ram: 15.6 * GB, gpuEngine: false }, gpu = { ...cpu, gpuEngine: true }, none = { vram: 0, ram: 16 * GB, gpuEngine: false };
 const t = (gb, hw) => fitTag(gb * GB, hw);
 assert.deepEqual([4, 7, 9.6, 14, 40].map(g => t(g, cpu)), ["GPU_READY", "CPU", "TIGHT", "NEEDS_GPU", "TOO_BIG"]);
@@ -34,4 +34,20 @@ assert.equal(recommendInstall({ arch: "arm64", ram: 16 * GB, diskFree: 50 * GB, 
 assert.equal(recommendInstall({ arch: "x64", ram: 16 * GB, diskFree: 50 * GB, hasVulkan: true, gpus: [{ name: "Microsoft Basic Display Adapter", vram: 0 }] }).backend, "cpu");
 assert.equal(recommendInstall({ arch: "x64", ram: 32 * GB, diskFree: 50 * GB, hasVulkan: true, gpus: [{ name: "NVIDIA GeForce RTX 4090", vram: 24 * GB, cudaVersion: "12.8" }] }).recommendedCtx, 32768);
 assert.equal(recommendInstall({ arch: "x64", ram: 8 * GB, diskFree: 50 * GB, hasVulkan: false, gpus: [] }).recommendedCtx, 4096);
+
+// parameter parsing and model size/param filtering
+assert.equal(parseParams({ id: "org/Huihui-Qwen4-35B-A3B-GGUF", gguf: { total: 19.1e9 } }).billions, 19.1);
+assert.equal(parseParams({ id: "SC117/Qwen4-35B-A3B-abliterated-UD-GGUF" }).billions, 35);
+assert.equal(parseParams({ id: "bartowski/Qwen2.5-Coder-1.5B-Instruct-GGUF" }).billions, 1.5);
+assert.equal(parseParams({ id: "org/Mixtral-8x7B-Instruct-GGUF" }).billions, 56);
+assert.equal(parseParams({ id: "org/SmolLM-360M-GGUF" }).billions, 0.36);
+assert.equal(parseParams({ id: "org/Huihui-Qwythos-9B-Claude-Mythos-5-1M-abliterated" }).billions, 9);
+assert.equal(parseParams({ id: "org/NoParams-4bit-Q4_K_M-1M-GGUF" }), null);
+
+const sampleGroups = [{ name: "q2", size: 6 * GB }, { name: "q4", size: 12 * GB }, { name: "q8", size: 24 * GB }];
+assert.deepEqual(matchingVersions(sampleGroups, 5, 15).map(x => x.name), ["q2", "q4"]);
+assert.equal(matchesModelFilter({ id: "org/Model-14B-GGUF" }, sampleGroups, { sizeMinGB: 10, sizeMaxGB: 15, paramMinB: 8, paramMaxB: 16 }), true);
+assert.equal(matchesModelFilter({ id: "org/Model-14B-GGUF" }, sampleGroups, { sizeMinGB: 30, sizeMaxGB: null }), false);
+assert.equal(matchesModelFilter({ id: "org/Model-70B-GGUF" }, sampleGroups, { paramMinB: 3, paramMaxB: 8 }), false);
+assert.equal(matchesModelFilter({ id: "org/Unknown-GGUF" }, sampleGroups, { paramMinB: 3, paramMaxB: 8 }), false);
 console.log("fit tests ok");

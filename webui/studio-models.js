@@ -125,7 +125,56 @@
     const recommendedCtx = ctxFor(useGpu, primaryGpu?.vramGB || 0);
     return { backend, arch, label, reason, warn, recommendedCtx, gpu: primaryGpu?.name || null };
   }
-  if (typeof document === "undefined") { module.exports = { fitTag, groupFiles, bestFile, recommendInstall }; return; }
+  // Extract parameter count from HF gguf metadata, falling back to repo name tokens (e.g. 35B, 1.5B, 8x7B, 500M).
+  function parseParams(m) {
+    const rawTotal = Number(m?.gguf?.total);
+    if (Number.isFinite(rawTotal) && rawTotal >= 1e8 && rawTotal <= 5e12) {
+      return { count: rawTotal, billions: rawTotal / 1e9, inferred: false };
+    }
+    const id = String(m?.id || "").split("/").pop() || "";
+    const moe = id.match(/(?:^|[-_.\s])(\d{1,2})x(\d+(?:\.\d+)?)[bB](?![a-zA-Z0-9])/);
+    if (moe) {
+      const b = Number(moe[1]) * Number(moe[2]);
+      if (b >= 0.1 && b <= 2000) return { count: Math.round(b * 1e9), billions: b, inferred: true };
+    }
+    const bMatch = id.match(/(?:^|[-_.\s])(\d+(?:\.\d+)?)[bB](?![a-zA-Z0-9])/);
+    if (bMatch) {
+      const b = Number(bMatch[1]);
+      if (b >= 0.1 && b <= 2000) return { count: Math.round(b * 1e9), billions: b, inferred: true };
+    }
+    const mMatch = id.match(/(?:^|[-_.\s])(\d+(?:\.\d+)?)[mM](?![a-zA-Z0-9])/);
+    if (mMatch) {
+      const mv = Number(mMatch[1]);
+      if (mv >= 100 && mv < 1000) return { count: Math.round(mv * 1e6), billions: mv / 1000, inferred: true };
+    }
+    return null;
+  }
+  function inNumericRange(val, min, max) {
+    if (min == null && max == null) return true;
+    if (val == null || !Number.isFinite(val)) return false;
+    if (min != null && val < min) return false;
+    if (max != null && val > max) return false;
+    return true;
+  }
+  function matchingVersions(groups, sizeMinGB, sizeMaxGB) {
+    if (!Array.isArray(groups)) return null;
+    if (sizeMinGB == null && sizeMaxGB == null) return groups;
+    const GB = 2 ** 30;
+    return groups.filter(g => inNumericRange(g.size / GB, sizeMinGB, sizeMaxGB));
+  }
+  function matchesModelFilter(m, groups, opts = {}) {
+    const { sizeMinGB = null, sizeMaxGB = null, paramMinB = null, paramMaxB = null } = opts;
+    if (paramMinB != null || paramMaxB != null) {
+      const info = parseParams(m);
+      if (!info || !inNumericRange(info.billions, paramMinB, paramMaxB)) return false;
+    }
+    if (sizeMinGB != null || sizeMaxGB != null) {
+      if (!groups) return false;
+      return matchingVersions(groups, sizeMinGB, sizeMaxGB).length > 0;
+    }
+    return true;
+  }
+  if (typeof document === "undefined") { module.exports = { fitTag, groupFiles, bestFile, recommendInstall, parseParams, matchingVersions, matchesModelFilter }; return; }
 
   const el = id => document.getElementById(id), HELPER = location.port === "8080" ? `http://${location.hostname}:8081` : "";
   const normalizeServerUrl = raw => {
@@ -549,23 +598,73 @@
       }));
     } catch (e) { if (my === token) el("m-msg").textContent = "Search failed: " + e.message; }
   }
-  const repoTag = m => { const g = trees.get(m.id), b = g && bestFile(g, hw); return b ? fitTag(b.size, hw) : "UNKNOWN"; };
+  const parseBound = v => { const s = String(v ?? "").trim(); if (!s) return null; const n = Number(s); return Number.isFinite(n) && n >= 0 ? n : null; };
+  const readRangeFilter = () => {
+    const sp = el("m-size-preset")?.value || "", pp = el("m-param-preset")?.value || "";
+    const pair = (preset, minId, maxId) => {
+      if (preset === "custom") return [parseBound(el(minId)?.value), parseBound(el(maxId)?.value)];
+      if (!preset) return [null, null];
+      const [lo, hi] = preset.split("-");
+      return [lo ? Number(lo) : null, hi ? Number(hi) : null];
+    };
+    const [sizeMinGB, sizeMaxGB] = pair(sp, "m-size-min", "m-size-max");
+    const [paramMinB, paramMaxB] = pair(pp, "m-param-min", "m-param-max");
+    return { sizeMinGB, sizeMaxGB, paramMinB, paramMaxB, hasSize: sizeMinGB != null || sizeMaxGB != null, hasParam: paramMinB != null || paramMaxB != null };
+  };
+  const syncRangeUI = () => {
+    if (el("m-size-custom")) el("m-size-custom").hidden = el("m-size-preset")?.value !== "custom";
+    if (el("m-param-custom")) el("m-param-custom").hidden = el("m-param-preset")?.value !== "custom";
+  };
+  const repoTag = (m, rf) => {
+    const g = trees.get(m.id);
+    if (!g) return "UNKNOWN";
+    const pool = rf?.hasSize ? matchingVersions(g, rf.sizeMinGB, rf.sizeMaxGB) : g;
+    const b = bestFile(pool.length ? pool : g, hw);
+    return b ? fitTag(b.size, hw) : "UNKNOWN";
+  };
   function renderRepos() {
+    const rf = readRangeFilter();
+    const anyRange = rf.hasSize || rf.hasParam;
+    const clearBtn = el("m-clear-filters");
+    if (clearBtn) clearBtn.hidden = !(anyRange || filter.size);
+
     const ready = repos.filter(m => trees.has(m.id)), count = {};
-    ready.forEach(m => { const t = repoTag(m); count[t] = (count[t] || 0) + 1; });
+    const eligible = ready.filter(m => matchesModelFilter(m, trees.get(m.id), rf));
+    eligible.forEach(m => { const t = repoTag(m, rf); count[t] = (count[t] || 0) + 1; });
     el("m-filters").innerHTML = ORDER.filter(k => count[k]).map(k =>
       `<button class="chip" data-tag="${k}" aria-pressed="${filter.has(k)}" style="--c:${TAGS[k].color}" title="${esc(TAGS[k].tip)}">${TAGS[k].label} ${count[k]}</button>`).join("");
-    const shown = repos.filter(m => !filter.size || (trees.has(m.id) && filter.has(repoTag(m))));
-    el("m-msg").textContent = ready.length < repos.length ? `Checking sizes ${ready.length}/${repos.length}…` : repos.length ? `${shown.length} of ${repos.length} models` : "No GGUF models found.";
+    const shown = repos.filter(m => {
+      const g = trees.get(m.id);
+      if (rf.hasParam && !matchesModelFilter(m, g, { paramMinB: rf.paramMinB, paramMaxB: rf.paramMaxB })) return false;
+      if (rf.hasSize && (!g || !matchesModelFilter(m, g, { sizeMinGB: rf.sizeMinGB, sizeMaxGB: rf.sizeMaxGB }))) return false;
+      if (filter.size && (!g || !filter.has(repoTag(m, rf)))) return false;
+      return true;
+    });
+    const filterSuffix = anyRange || filter.size ? " matching filters" : "";
+    el("m-msg").textContent = ready.length < repos.length
+      ? `Checking sizes ${ready.length}/${repos.length}…${shown.length !== repos.length ? ` (${shown.length} shown)` : ""}`
+      : repos.length ? `${shown.length} of ${repos.length} models${filterSuffix}` : "No GGUF models found.";
     el("m-more").hidden = !next;
     el("m-list").innerHTML = shown.map(m => {
-      const groups = trees.get(m.id), best = groups && bestFile(groups, hw), [org, ...n] = m.id.split("/");
+      const groups = trees.get(m.id);
+      const matched = rf.hasSize && groups ? matchingVersions(groups, rf.sizeMinGB, rf.sizeMaxGB) : groups;
+      const best = matched?.length ? bestFile(matched, hw) : (groups && bestFile(groups, hw));
+      const tag = repoTag(m, rf);
+      const pInfo = parseParams(m);
+      const showParams = pInfo && (!best || !pInfo.count || pInfo.inferred || best.size * 8 / pInfo.count < 34);
+      const paramText = showParams ? `${pInfo.inferred ? "~" : ""}${compact(pInfo.count)} params · ` : "";
+      const [org, ...n] = m.id.split("/");
       const badges = [m.gated && note("LOGIN NEEDED", "#fb923c"), /image/.test(m.pipeline_tag || "") && note("VISION MODEL"), /moe/i.test(m.gguf?.architecture || "") && note("MoE")].filter(Boolean).join("");
-      return `<article class="card"><div class="row"><div class="grow"><b>${esc(n.join("/"))}</b> <span class="dim">${esc(org)}</span></div>${groups ? tagHTML(repoTag(m)) : `<span class="dim">checking…</span>`}</div>
-        <div class="row dim"><span class="grow">${m.gguf?.total && (!best || best.size * 8 / m.gguf.total < 34) ? compact(m.gguf.total) + " params · " : ""}${compact(m.downloads)} downloads · ${compact(m.likes)} likes · ${esc((m.lastModified || "").slice(0, 10))}</span>${badges}</div>
-        ${best ? fileRow(m, best, repoTag(m) === "TOO_BIG" ? "Smallest version" : "Best for this PC") : ""}
-        ${groups?.length > 1 ? `<button class="link" data-open="${esc(m.id)}">${open.has(m.id) ? "Hide versions" : `All ${groups.length} versions`}</button>` : ""}
-        ${open.has(m.id) && groups ? groups.map(g => fileRow(m, g)).join("") : ""}
+      const bestLabel = rf.hasSize ? "Best match" : (tag === "TOO_BIG" ? "Smallest version" : "Best for this PC");
+      const ordered = groups && rf.hasSize ? [...matched, ...groups.filter(g => !matched.includes(g))] : groups;
+      const allLabel = rf.hasSize && matched && groups && matched.length < groups.length
+        ? `All ${groups.length} versions (${matched.length} in size range)`
+        : `All ${groups?.length || 0} versions`;
+      return `<article class="card"><div class="row"><div class="grow"><b>${esc(n.join("/"))}</b> <span class="dim">${esc(org)}</span></div>${groups ? tagHTML(tag) : `<span class="dim">checking…</span>`}</div>
+        <div class="row dim"><span class="grow">${paramText}${compact(m.downloads)} downloads · ${compact(m.likes)} likes · ${esc((m.lastModified || "").slice(0, 10))}</span>${badges}</div>
+        ${best ? fileRow(m, best, bestLabel) : ""}
+        ${groups?.length > 1 ? `<button class="link" data-open="${esc(m.id)}">${open.has(m.id) ? "Hide versions" : allLabel}</button>` : ""}
+        ${open.has(m.id) && ordered ? ordered.map(g => fileRow(m, g)).join("") : ""}
         <a class="dim" href="https://huggingface.co/${esc(m.id)}" target="_blank" rel="noopener">Open on Hugging Face</a></article>`;
     }).join("");
   }
@@ -587,6 +686,24 @@
     catch (err) { el("m-msg").textContent = "Download not started: " + err.message; e.target.disabled = false; }
   };
   el("m-filters").onclick = e => { const t = e.target.dataset.tag; if (t) { filter.has(t) ? filter.delete(t) : filter.add(t); renderRepos(); } };
+  for (const id of ["m-size-preset", "m-param-preset"]) {
+    const node = el(id);
+    if (node) node.onchange = () => { syncRangeUI(); renderRepos(); };
+  }
+  for (const id of ["m-size-min", "m-size-max", "m-param-min", "m-param-max"]) {
+    const node = el(id);
+    if (node) node.oninput = () => renderRepos();
+  }
+  el("m-clear-filters")?.addEventListener("click", () => {
+    filter.clear();
+    for (const id of ["m-size-preset", "m-param-preset", "m-size-min", "m-size-max", "m-param-min", "m-param-max"]) {
+      const node = el(id);
+      if (node) node.value = "";
+    }
+    syncRangeUI();
+    renderRepos();
+  });
+  syncRangeUI();
   el("m-form").onsubmit = e => { e.preventDefault(); search(); };
   el("m-sort").onchange = () => search();
   el("m-more").onclick = () => search(true);

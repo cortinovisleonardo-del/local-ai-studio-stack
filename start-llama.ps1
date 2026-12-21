@@ -523,7 +523,7 @@ if (-not $online) {
 }
 
 $helperPid = $null
-Write-Host "[OK] Server online at http://localhost:$port ($($mode.ToUpper()) MODE) — stays running after you close this window or tab." -ForegroundColor Green
+Write-Host "[OK] Server online at http://localhost:$port ($($mode.ToUpper()) MODE) - stays running after you close this window or tab." -ForegroundColor Green
 Write-Host "     Stop anytime with: code-llm -stop | Status: code-llm -status | Restart: code-llm -restart" -ForegroundColor DarkGray
 if ($mode -eq "chat") {
     $helperPid = Start-HelperDaemon

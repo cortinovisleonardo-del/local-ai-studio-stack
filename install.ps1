@@ -182,7 +182,7 @@ function Get-DeviceProfile {
             $reason = "AMD GPU ($($amdGpu.Name)) with ROCm/HIP runtime detected"
         } elseif ($hasVulkan) {
             $selected = "vulkan"
-            $reason = "AMD GPU ($($amdGpu.Name)) detected — Vulkan works out of the box with no extra SDK"
+            $reason = "AMD GPU ($($amdGpu.Name)) detected - Vulkan works out of the box with no extra SDK"
         } else {
             $selected = "cpu"
             $reason = "AMD GPU ($($amdGpu.Name)) found, but Vulkan/ROCm runtime was missing"
@@ -193,7 +193,7 @@ function Get-DeviceProfile {
             $reason = "Intel GPU ($($intelGpu.Name)) with oneAPI/SYCL runtime detected"
         } elseif ($hasVulkan) {
             $selected = "vulkan"
-            $reason = "Intel GPU ($($intelGpu.Name)) detected — Vulkan works out of the box"
+            $reason = "Intel GPU ($($intelGpu.Name)) detected - Vulkan works out of the box"
         } else {
             $selected = "cpu"
             $reason = "Intel GPU ($($intelGpu.Name)) found, but Vulkan/oneAPI runtime was missing"

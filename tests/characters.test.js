@@ -1,5 +1,5 @@
 // node tests/characters.test.js
-const assert = require("node:assert"), { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, formatFileRef, parseFileRefs, resolveLibraryRefs, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta, thinkCapFor, applyThinkingMode } = require("../webui/studio-extensions.js");
+const assert = require("node:assert"), { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, formatFileRef, parseFileRefs, resolveLibraryRefs, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta, thinkCapFor, applyThinkingMode, isRoleplayCategory, cleanExampleMessages, formatExampleMessages, buildLoreLibrary, computeCharacterTokens } = require("../webui/studio-extensions.js");
 
 // a character card hidden in a PNG, with non-English text
 const card = { spec: "chara_card_v2", data: { name: "Åsa", description: "{{char}} è una pilota.", personality: "calm", scenario: "", first_mes: "Ciao {{user}} ☕", mes_example: "", system_prompt: "", creator_notes: "<b>A pilot</b>\nmore", alternate_greetings: ["Hey"] } };
@@ -209,5 +209,48 @@ assert.equal(fullRes.mode, "full");
 assert.equal(fullRes.softCap, Infinity);
 assert.deepEqual(fullRes.extraBody, {});
 assert.deepEqual(fullRes.messages, origMsgs);
+
+// roleplay helpers: category detection, lore & exampleMessages sanitization, virtual lore matching, token summary
+assert.equal(isRoleplayCategory("Roleplay"), true);
+assert.equal(isRoleplayCategory("  roleplay "), true);
+assert.equal(isRoleplayCategory("Companions"), false);
+
+const rpChar = clean({
+  name: "Lyra",
+  category: "Roleplay",
+  tagline: "Starship archivist with a locked memory vault",
+  prompt: "You are {{char}}, calm and observant.",
+  lore: "The Obsidian Spire orbits a dying violet star.\n\nLyra secretly forged the navigation charter in 2194.",
+  greeting: "*She adjusts her spectacles.*",
+  altGreetings: ["*Rain taps the viewport.*", "   "],
+  exampleMessages: [
+    { role: "user", text: "Who is {{char}}?" },
+    { role: "weird", text: "I keep what others forget, {{user}}." },
+    { role: "char", text: "   " }
+  ]
+});
+assert.equal(rpChar.altGreetings.length, 1);
+assert.deepEqual(rpChar.exampleMessages, [
+  { role: "user", text: "Who is {{char}}?" },
+  { role: "char", text: "I keep what others forget, {{user}}." }
+]);
+const exText = formatExampleMessages(rpChar.exampleMessages, "Lyra", "Alex");
+assert.ok(exText.includes("Alex: Who is Lyra?") && exText.includes("Lyra: I keep what others forget, Alex."));
+
+const loreLib = buildLoreLibrary({
+  ...rpChar,
+  lore: "The Obsidian Spire orbits a dying violet star and houses forgotten astrolabes.\n\n" +
+    "Harbour customs require every courier to stamp their manifesto in brass ink. ".repeat(15) + "Lyra secretly forged the navigation charter in 2194."
+}, "Lyra", "Alex");
+assert.ok(loreLib && loreLib.name === "Lyra Lore");
+const loreHit = retrieve([loreLib], "tell me about the Obsidian Spire", 260);
+assert.ok(loreHit.includes("Lyra Lore/lore.md") && loreHit.includes("Obsidian Spire") && !loreHit.includes("2194"));
+assert.equal(buildLoreLibrary({ name: "Empty", lore: "   " }, "Empty", "Alex"), null);
+
+const tokStats = computeCharacterTokens(rpChar);
+assert.ok(tokStats.perField.instructions > 0 && tokStats.perField.lore > 0);
+assert.equal(tokStats.permanent, tokStats.perField.name + tokStats.perField.instructions + tokStats.perField.exampleMessages.reduce((a, b) => a + b, 0));
+assert.equal(tokStats.nonPermanent, tokStats.perField.lore + tokStats.perField.greeting + tokStats.perField.altGreetings.reduce((a, b) => a + b, 0));
+assert.equal(tokStats.total, tokStats.permanent + tokStats.nonPermanent);
 
 console.log("character tests ok");

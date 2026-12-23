@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="strata-ui-version" content="2026-12-21.8" />
+  <meta name="strata-ui-version" content="2026-12-23.1" />
   <script>
     (() => {
       const cur = document.querySelector('meta[name="strata-ui-version"]')?.content || "";
@@ -275,6 +275,42 @@
     .two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
     .e-foot { display: flex; gap: 8px; padding: 14px 22px; border-top: 1px solid var(--line); } .e-foot .gap { flex: 1; }
     details.more summary { cursor: pointer; color: var(--muted); } details.more > div { display: flex; flex-direction: column; gap: 14px; padding-top: 14px; }
+    .field-head { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; }
+    .field-head label { font-weight: 600; font-size: 13px; cursor: pointer; }
+    .tok-count { margin-left: auto; font: 500 11.5px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .cat-combo { position: relative; display: flex; align-items: center; }
+    .cat-combo input { width: 100%; padding-right: 34px; }
+    .cat-toggle { position: absolute; right: 4px; top: 50%; translate: 0 -50%; width: 26px; height: 26px; padding: 0; border: 0; background: transparent; color: var(--muted); border-radius: 6px; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; }
+    .cat-toggle:hover:not(:disabled) { color: var(--text); background: var(--raise); }
+    .cat-menu { position: absolute; top: calc(100% + 5px); left: 0; right: 0; z-index: 40; max-height: 228px; overflow-y: auto; background: var(--panel); border: 1px solid #354052; border-radius: 10px; padding: 4px; box-shadow: 0 14px 34px #000000b8; display: flex; flex-direction: column; gap: 2px; }
+    .cat-opt { display: flex; align-items: center; gap: 8px; width: 100%; border: 1px solid transparent; background: transparent; color: var(--text); text-align: left; padding: 7px 10px; border-radius: 7px; font-size: 13.5px; cursor: pointer; }
+    .cat-opt:hover, .cat-opt.active { background: var(--raise); border-color: #354052; }
+    .cat-opt[aria-selected="true"] { color: var(--mint); background: #2ee59d14; border-color: #2ee59d40; font-weight: 600; }
+    .cat-opt .cat-tag { margin-left: auto; font: 500 10.5px var(--mono); color: var(--mint); background: #2ee59d18; border: 1px solid #2ee59d3a; border-radius: 999px; padding: 1px 7px; }
+    .cat-opt.cat-create { color: var(--muted); font-size: 12.5px; }
+    #e-roleplay { background: var(--bg); border: 1px solid #2ee59d38; border-radius: 12px; padding: 15px; display: flex; flex-direction: column; gap: 15px; animation: rpIn .16s ease-out; }
+    @keyframes rpIn { from { opacity: 0; translate: 0 -4px; } to { opacity: 1; translate: 0 0; } }
+    .rp-title-row { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+    .rp-title-row b { font: 650 14px var(--display); color: var(--mint); letter-spacing: .01em; }
+    .rp-head { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; }
+    .rp-head .tok-count { margin-left: auto; }
+    .rp-list { display: flex; flex-direction: column; gap: 9px; }
+    .rp-card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .rp-card-head { display: flex; align-items: center; gap: 8px; }
+    .rp-card-head select { padding: 4px 8px; font-size: 12.5px; background: var(--raise); border-color: #2c3340; border-radius: 7px; }
+    .rp-card textarea { width: 100%; font-size: 13.5px; min-height: 68px; }
+    .rp-add { padding: 2px 9px; font-size: 12px; border-radius: 999px; background: var(--raise); border-color: #2f3847; color: var(--text); }
+    .rp-add:hover:not(:disabled) { border-color: var(--mint); color: var(--mint); }
+    .icon-btn { width: 24px; height: 24px; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 15px; line-height: 1; background: var(--raise); border: 1px solid var(--line); color: var(--muted); }
+    .icon-btn:hover:not(:disabled) { border-color: #f8717166; color: #f87171; background: #f8717114; }
+    .rp-empty { color: var(--muted); font-size: 12.5px; padding: 4px 2px; }
+    #e-tok-summary { background: var(--raise); border: 1px solid var(--line); border-radius: 12px; padding: 13px 15px; display: flex; flex-direction: column; gap: 6px; }
+    #e-tok-summary .sum-title { font: 600 13px var(--display); color: var(--text); margin-bottom: 2px; }
+    #e-tok-summary .sum-row { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; color: var(--muted); }
+    #e-tok-summary .sum-row b { font: 500 12.5px var(--mono); color: var(--text); font-variant-numeric: tabular-nums; }
+    #e-tok-summary .sum-row.sum-total { border-top: 1px solid var(--line); padding-top: 6px; margin-top: 2px; color: var(--text); font-weight: 600; }
+    #e-tok-summary .sum-row.sum-total b { color: var(--mint); font-weight: 600; }
+    #e-tok-warn { font-size: 12px; color: #fbbf24; margin-top: 2px; }
     #e-cheatsheet { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px; margin-top: 2px; font-size: 12.5px; }
     #e-cheatsheet summary { cursor: pointer; color: var(--muted); font-weight: 500; user-select: none; }
     #e-cheatsheet summary:hover { color: var(--text); }
@@ -484,10 +520,33 @@
         <div class="idea field">Start from an idea
           <div class="row"><textarea id="e-idea" rows="2" aria-label="Describe the character" placeholder="A retired astronaut who now fixes clocks and is afraid of silence"></textarea><button type="button" id="e-write">Write it for me</button></div>
           <span id="e-status" class="dim" role="status"></span></div>
-        <div class="two"><label class="field">Name<input id="e-name" type="text" required maxlength="80"></label><label class="field">Category<input id="e-category" type="text" list="e-cats" maxlength="30"><datalist id="e-cats"></datalist></label></div>
-        <label class="field">Tagline<input id="e-tagline" type="text" maxlength="200" placeholder="One line shown on their card"></label>
-        <label class="field">Greeting<textarea id="e-greeting" rows="4" placeholder="Their first message. Put actions between *asterisks*."></textarea></label>
-        <label class="field">Instructions<textarea id="e-prompt" rows="8" placeholder="You are {{char}}. Use @file or /Library/file to point to library files."></textarea><small>{{char}} = their name · {{user}} = yours · type <code>@</code> or <code>/</code> to pick a library file.</small></label>
+        <div class="two">
+          <div class="field">
+            <div class="field-head"><label for="e-name">Name</label><span class="tok-count" id="e-tok-name">0 tokens</span></div>
+            <input id="e-name" type="text" required maxlength="80">
+          </div>
+          <div class="field">
+            <div class="field-head"><label for="e-category">Category</label></div>
+            <div class="cat-combo" id="e-cat-combo">
+              <input id="e-category" type="text" maxlength="30" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="e-cat-menu" placeholder="Choose or type…">
+              <button type="button" id="e-cat-toggle" class="cat-toggle" aria-label="Show categories" tabindex="-1">▾</button>
+              <div id="e-cat-menu" class="cat-menu" role="listbox" hidden></div>
+            </div>
+          </div>
+        </div>
+        <div class="field">
+          <div class="field-head"><label for="e-tagline">Tagline</label><span class="tok-count" id="e-tok-tagline">0 tokens · card only</span></div>
+          <input id="e-tagline" type="text" maxlength="200" placeholder="One line shown on their card (does not affect replies)">
+        </div>
+        <div class="field">
+          <div class="field-head"><label for="e-greeting">Greeting</label><span class="tok-count" id="e-tok-greeting">0 tokens</span></div>
+          <textarea id="e-greeting" rows="4" placeholder="Their first message. Put actions between *asterisks*."></textarea>
+        </div>
+        <div class="field">
+          <div class="field-head"><label for="e-prompt">Instructions</label><span class="tok-count" id="e-tok-prompt">0 tokens</span></div>
+          <textarea id="e-prompt" rows="8" placeholder="You are {{char}}. Use @file or /Library/file to point to library files."></textarea>
+          <small>{{char}} = their name · {{user}} = yours · type <code>@</code> or <code>/</code> to pick a library file.</small>
+        </div>
         <details id="e-cheatsheet"><summary>Cheat sheet: placeholders &amp; library references</summary>
           <div class="cheat-grid">
             <code data-insert="{{char}}" title="Click to insert into Instructions">{{char}}</code><span>Replaced with this character's name.</span>
@@ -499,8 +558,31 @@
           </div>
           <div class="cheat-note">Click any tag above to insert it into Instructions. <code>@</code> and <code>/</code> also work directly in the chat box.</div>
         </details>
+        <section id="e-roleplay" hidden>
+          <div class="rp-title-row"><b>Roleplay</b><span class="dim">Lore, alternate greetings, and message examples. Saved if you switch categories.</span></div>
+          <div class="field">
+            <div class="field-head"><label for="e-lore">Lore</label><span class="tok-count" id="e-tok-lore">0 tokens · non-permanent</span></div>
+            <textarea id="e-lore" rows="5" placeholder="Additional character lore, story, background information about the world, scenario, etc."></textarea>
+            <small>Non-permanent tokens: STRATA automatically matches relevant paragraphs during chat instead of spending context every turn.</small>
+          </div>
+          <div class="field">
+            <div class="rp-head"><span>Alt. Greetings</span><button type="button" id="e-alt-add" class="rp-add" title="Add alternate greeting">+ Add</button><span class="tok-count" id="e-tok-alt">0 tokens</span></div>
+            <div id="e-alt-list" class="rp-list"></div>
+          </div>
+          <div class="field">
+            <div class="rp-head"><span>Message Examples</span><button type="button" id="e-ex-add" class="rp-add" title="Add example message">+ Add Message</button><span class="tok-count" id="e-tok-ex">0 tokens</span></div>
+            <div id="e-ex-list" class="rp-list"></div>
+          </div>
+        </section>
         <label class="field">Starter messages<textarea id="e-starters" rows="3" placeholder="One per line, up to six"></textarea></label>
         <div class="field">Libraries they can read<div id="e-libs" style="display:flex;flex-direction:column;gap:6px"></div></div>
+        <div id="e-tok-summary" aria-label="Token Summary">
+          <div class="sum-title">Token Summary</div>
+          <div class="sum-row"><span>Permanent (Name, Instructions, Examples)</span><b id="e-sum-perm">0 Tokens</b></div>
+          <div class="sum-row"><span>Non-permanent (Lore, Greetings)</span><b id="e-sum-nonperm">0 Tokens</b></div>
+          <div class="sum-row sum-total"><span>Total</span><b id="e-sum-total">0 Tokens</b></div>
+          <div id="e-tok-warn" hidden></div>
+        </div>
         <details class="more"><summary>Reply settings</summary><div class="two"><label class="field">Creativity<input id="e-temp" type="number" min="0" max="2" step="0.05"><small>Low is focused, high is inventive.</small></label><label class="field">Max reply, in tokens<input id="e-max" type="number" min="64" max="8192"><small>Upper limit only — the model stops naturally when finished.</small></label></div></details>
       </div>
     </div>

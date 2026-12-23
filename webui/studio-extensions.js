@@ -1,6 +1,6 @@
 // STRATA: characters, knowledge libraries and the status bar.
 (() => {
-  const CATEGORIES = ["Assistants", "Adventure", "Companions", "Learning", "Writing"];
+  const CATEGORIES = ["Roleplay", "Companions", "Assistants", "Adventure", "Learning", "Writing"];
   const BUILTIN = [
     { id: "default", name: "Assistant", category: "Assistants", hue: 158, temp: 0.7, max: 2048, prompt: "", tagline: "A plain assistant with no character. Good for everyday questions.", greeting: "", starters: [] },
     { id: "coder", name: "Coder Pro", category: "Assistants", hue: 205, temp: 0.2, max: 4096, prompt: "You are a senior software architect. Write clean, production-ready code with zero fluff.", tagline: "Senior engineer. Clean code, no filler.", greeting: "What are we building or fixing? Paste the code or the error and tell me what should happen.", starters: ["Review this function for bugs", "Write a Python script that renames files by date", "Explain this error message"] },
@@ -38,12 +38,36 @@
   const num = (v, d, lo, hi) => Number.isFinite(+v) && v !== "" && v != null ? Math.min(hi, Math.max(lo, +v)) : d;
   const IMAGE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 
+  const isRoleplayCategory = cat => String(cat || "").trim().toLowerCase() === "roleplay";
+  function cleanExampleMessages(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter(x => x && typeof x === "object" && typeof x.text === "string" && x.text.trim())
+      .slice(0, 20)
+      .map(x => ({ role: x.role === "user" ? "user" : "char", text: x.text.slice(0, 2000) }));
+  }
+  function formatExampleMessages(examples, charName, userName) {
+    const rows = cleanExampleMessages(examples);
+    if (!rows.length) return "";
+    const ch = charName || "Character", u = userName || "User";
+    return "Example dialogue:\n" + rows.map(ex => `${ex.role === "user" ? u : ch}: ${fill(ex.text.trim(), ch, u)}`).join("\n\n");
+  }
+  function buildLoreLibrary(p, charName, userName) {
+    const loreText = typeof p?.lore === "string" ? p.lore.trim() : "";
+    if (!loreText) return null;
+    const ch = charName || p.name || "Character", u = userName || "the user";
+    return {
+      name: `${ch} Lore`,
+      files: [{ name: "lore.md", isImage: false, text: fill(loreText, ch, u) }]
+    };
+  }
+
   // Everything that enters the store passes here: imports are files from strangers.
   function clean(p) {
     const text = (v, n) => typeof v === "string" ? v.slice(0, n) : "", list = (v, n) => (Array.isArray(v) ? v : []).filter(x => typeof x === "string" && x.trim()).map(x => x.slice(0, n));
     return { id: text(p.id, 60) || "p_" + Date.now() + Math.random().toString(36).slice(2, 7), name: text(p.name, 80).trim() || "Unnamed", tagline: text(p.tagline, 200), category: text(p.category, 30).trim() || "Assistants",
-      hue: num(p.hue, [...text(p.name, 80)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7), 0, 360), avatar: IMAGE.test(p.avatar || "") ? p.avatar : "", prompt: text(p.prompt, 60000), greeting: text(p.greeting, 8000),
-      altGreetings: list(p.altGreetings, 8000).slice(0, 20), starters: list(p.starters, 200).slice(0, 6), libs: list(p.libs, 60), temp: num(p.temp, 0.7, 0, 2), max: num(p.max, 2048, 64, 8192) };
+      hue: num(p.hue, [...text(p.name, 80)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7), 0, 360), avatar: IMAGE.test(p.avatar || "") ? p.avatar : "", prompt: text(p.prompt, 60000), lore: text(p.lore, 40000), greeting: text(p.greeting, 8000),
+      altGreetings: list(p.altGreetings, 8000).slice(0, 20), exampleMessages: cleanExampleMessages(p.exampleMessages), starters: list(p.starters, 200).slice(0, 6), libs: list(p.libs, 60), temp: num(p.temp, 0.7, 0, 2), max: num(p.max, 2048, 64, 8192) };
   }
   // Character cards (the V1, V2 and V3 formats used by SillyTavern, Chub and others): JSON, or hidden inside a PNG.
   function fromCard(card) {
@@ -495,8 +519,30 @@
     }
     return { mode: norm, messages: out, extraBody, softCap: thinkCapFor(norm) };
   }
+  function computeCharacterTokens(p = {}) {
+    const tok = s => estimateTokens(typeof s === "string" ? s.trim() : "");
+    const name = tok(p.name);
+    const tagline = tok(p.tagline);
+    const greeting = tok(p.greeting);
+    const instructions = tok(p.prompt);
+    const lore = tok(p.lore);
+    const altGreetings = (Array.isArray(p.altGreetings) ? p.altGreetings : []).map(tok);
+    const exampleMessages = (Array.isArray(p.exampleMessages) ? p.exampleMessages : []).map(ex => tok(ex?.text));
+    const altTotal = altGreetings.reduce((a, b) => a + b, 0);
+    const exTotal = exampleMessages.reduce((a, b) => a + b, 0);
+    const permanent = name + instructions + exTotal;
+    const nonPermanent = lore + greeting + altTotal;
+    const total = permanent + nonPermanent;
+    return {
+      perField: { name, tagline, greeting, instructions, lore, altGreetings, exampleMessages },
+      permanent,
+      nonPermanent,
+      lore,
+      total
+    };
+  }
   if (typeof document === "undefined") {
-    module.exports = { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, formatFileRef, parseFileRefs, resolveLibraryRefs, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta, thinkCapFor, applyThinkingMode };
+    module.exports = { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, formatFileRef, parseFileRefs, resolveLibraryRefs, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta, thinkCapFor, applyThinkingMode, isRoleplayCategory, cleanExampleMessages, formatExampleMessages, buildLoreLibrary, computeCharacterTokens };
     return;
   }
 
@@ -678,18 +724,19 @@
     const promptBudget = opts.maxPromptTokens ? Math.max(128, Math.min(defaultPromptBudget, Math.floor(opts.maxPromptTokens) - picTokens)) : defaultPromptBudget;
 
     const charPrompt = compactFiller(fill(p.prompt, p.name, me.name));
+    const exBlock = compactFiller(formatExampleMessages(p.exampleMessages, p.name, me.name));
     const userAbout = (me.name || me.about) ? compactFiller(`About the user: ${[me.name && `their name is ${me.name}.`, me.about].filter(Boolean).join(" ")}`) : "";
     const openingRaw = chat?.messages?.[0]?.greeting ? compactFiller(chat.messages[0].content) : "";
     const openingBlock = openingRaw ? `You already opened this conversation with:\n"""\n${openingRaw}\n"""` : "";
 
-    let instructions = joinParts(charPrompt, userAbout, openingBlock);
+    let instructions = joinParts(charPrompt, exBlock, userAbout, openingBlock);
     let summaryText = compactFiller(chat?.summary || "");
     const summaryHeader = "Earlier conversation summary:\n";
     let trimmedNote = "";
 
     const minMsgReserve = Math.min(Math.max(256, countTok(rawLastUser) + MSG_OVERHEAD + 64), Math.floor(promptBudget * 0.45));
     const maxSysTokens = Math.max(128, promptBudget - minMsgReserve - MSG_OVERHEAD);
-    if (instructions && countTok(instructions) > maxSysTokens) instructions = joinParts(charPrompt, userAbout);
+    if (instructions && countTok(instructions) > maxSysTokens) instructions = joinParts(charPrompt, exBlock, userAbout);
     if (instructions && countTok(instructions) > maxSysTokens) {
       instructions = fitTextToTokens(instructions, maxSysTokens, countTok, "\n\n[...instructions trimmed to fit model context...]\n\n");
       trimmedNote = `Character instructions were trimmed to fit this model's ${compactTok(ctx)} token context.`;
@@ -741,8 +788,10 @@
     }
     let notes = "", duplicatesSaved = 0, dedupedCount = 0;
     const recentUserTexts = cleanedMsgs.filter(m => m.role === "user").slice(-2).map(m => m.content);
+    const loreLib = buildLoreLibrary(p, p.name, me.name);
+    const searchLibs = loreLib ? [loreLib, ...libs] : libs;
     const refHits = libs.length ? resolveLibraryRefs(libs, [p.prompt, charPrompt, rawLastUser, ...recentUserTexts]) : { pinned: [], unmatched: [] };
-    if (libs.length && notesTokenBudget > 64) {
+    if (searchLibs.length && notesTokenBudget > 64) {
       const targetNotesTok = Math.max(0, notesTokenBudget - countTok(NOTES_OPEN + NOTES_CLOSE) - 8);
       const blocks = [];
       let usedNotesTok = 0;
@@ -768,23 +817,23 @@
       const remNotesTok = Math.max(0, targetNotesTok - usedNotesTok);
       if (remNotesTok > 64) {
         const maxNotesChars = Math.max(200, Math.floor((remNotesTok / scale) * (cal.charsPerTok || 3.1)));
-        const hit = retrieveDeduped(libs, rawLastUser, maxNotesChars + 1, seenHashes);
+        const hit = retrieveDeduped(searchLibs, rawLastUser, maxNotesChars + 1, seenHashes);
         dedupedCount = hit.dedupedCount;
         duplicatesSaved = Math.ceil(estimateTokens("x".repeat(hit.savedChars)) * scale);
         if (hit.text) {
           const wasCut = hit.text.length > maxNotesChars;
-          let autoNotes = wasCut ? retrieveDeduped(libs, rawLastUser, maxNotesChars, seenHashes).text : hit.text;
+          let autoNotes = wasCut ? retrieveDeduped(searchLibs, rawLastUser, maxNotesChars, seenHashes).text : hit.text;
           autoNotes = compactFiller(autoNotes);
           if (autoNotes && countTok(autoNotes) > remNotesTok) {
             autoNotes = fitTextToTokens(autoNotes, remNotesTok, countTok, "\n\n[...library excerpt trimmed...]\n\n");
           }
           if (autoNotes) blocks.push(autoNotes);
-          if (wasCut && !refHits.pinned.length) trimmedNote ||= `Attached libraries were trimmed to fit this model's ${compactTok(ctx)} token context.`;
+          if (wasCut && !refHits.pinned.length) trimmedNote ||= `${loreLib && !libs.length ? "Character lore was" : "Attached libraries and lore were"} trimmed to fit this model's ${compactTok(ctx)} token context.`;
         }
       }
       notes = blocks.join("").trim();
-    } else if (libs.length && notesTokenBudget <= 64) {
-      trimmedNote ||= `Attached libraries were skipped to fit this model's ${compactTok(ctx)} token context.`;
+    } else if (searchLibs.length && notesTokenBudget <= 64) {
+      trimmedNote ||= `${loreLib && !libs.length ? "Character lore was" : "Attached libraries and lore were"} skipped to fit this model's ${compactTok(ctx)} token context.`;
     }
 
     const finalSystem = joinParts(instructions, newSummary && summaryHeader + newSummary);
@@ -1082,6 +1131,7 @@
     rememberModelCtx, clearModelCtx, recordCalibration, resetCalibration, getCalibration,
     saveSlot, restoreSlot, getSlotCacheInfo, clearSlotCache, clearChunkCache, shutdownStudio,
     thinkCapFor, applyThinkingMode,
+    isRoleplayCategory, cleanExampleMessages, formatExampleMessages, buildLoreLibrary, computeCharacterTokens,
     parseContextError, estimateTokens, compactFiller, isExcludedTurn, detectRepetitionLoop,
     formatFileRef, parseFileRefs, resolveLibraryRefs, highlightChatRefs: (escaped, chat) => highlightRefsInEscaped(escaped, usedLibs(get(chat?.persona || "default"))),
     sliders, toast, usedLibs, edit: id => edit(get(id)), list: () => people, me: () => me
@@ -1149,41 +1199,254 @@
   $("me-form").onsubmit = () => { me = { name: $("me-name").value.trim().slice(0, 60), about: $("me-about").value.trim().slice(0, 1000) }; localStorage.setItem("strata_me", JSON.stringify(me)); changed(); toast("Saved"); };
 
   // ---------- character editor ----------
-  let draft = null, writing = null;
-  const F = { name: "e-name", tagline: "e-tagline", greeting: "e-greeting", prompt: "e-prompt", category: "e-category" };
+  let draft = null, writing = null, catIdx = -1, catOpen = false, catFilter = "";
+  const F = { name: "e-name", tagline: "e-tagline", greeting: "e-greeting", prompt: "e-prompt", lore: "e-lore", category: "e-category" };
+  const fmtTok = (n, suffix = "") => `${n.toLocaleString()} ${n === 1 ? "token" : "tokens"}${suffix}`;
+  const fmtTokCap = n => `${n.toLocaleString()} ${n === 1 ? "Token" : "Tokens"}`;
+
+  function allCategoryOptions() {
+    const out = [], seen = new Set();
+    for (const c of [...CATEGORIES, ...people.map(x => x.category)]) {
+      const name = String(c || "").trim();
+      const key = name.toLowerCase();
+      if (name && !seen.has(key)) { seen.add(key); out.push(name); }
+    }
+    return out;
+  }
+  function renderCatMenu(filter = "") {
+    const menu = $("e-cat-menu"), q = filter.trim().toLowerCase(), cur = $("e-category").value.trim().toLowerCase();
+    const opts = allCategoryOptions().filter(c => !q || c.toLowerCase().includes(q));
+    const exactMatch = opts.some(c => c.toLowerCase() === q);
+    const rows = opts.map((c, i) => {
+      const sel = c.toLowerCase() === cur, isRp = isRoleplayCategory(c);
+      return `<button type="button" class="cat-opt${i === catIdx ? " active" : ""}" role="option" data-cat="${esc(c)}" aria-selected="${sel}"><span>${esc(c)}</span>${isRp ? `<span class="cat-tag">Lore &amp; RP</span>` : ""}</button>`;
+    });
+    if (q && !exactMatch) {
+      const cleanName = filter.trim().slice(0, 30);
+      rows.push(`<button type="button" class="cat-opt cat-create${opts.length === catIdx ? " active" : ""}" role="option" data-cat="${esc(cleanName)}" aria-selected="false">Use “${esc(cleanName)}”</button>`);
+    }
+    menu.innerHTML = rows.join("") || `<div class="rp-empty" style="padding:7px 10px">Type a custom category name.</div>`;
+  }
+  function openCatMenu(filter = "") {
+    catOpen = true; catIdx = -1; catFilter = filter;
+    renderCatMenu(catFilter);
+    $("e-cat-menu").hidden = false;
+    $("e-category").setAttribute("aria-expanded", "true");
+  }
+  function closeCatMenu() {
+    catOpen = false; catIdx = -1;
+    $("e-cat-menu").hidden = true;
+    $("e-category").setAttribute("aria-expanded", "false");
+  }
+  function pickCategory(name) {
+    $("e-category").value = name.slice(0, 30);
+    draft.category = $("e-category").value;
+    closeCatMenu();
+    syncRoleplayVisibility();
+    updateTokenCounts();
+  }
+  function syncRoleplayVisibility() {
+    if (!draft) return;
+    $("e-roleplay").hidden = !isRoleplayCategory(draft.category);
+  }
+  function renderAltList() {
+    const list = $("e-alt-list"), alts = draft.altGreetings || [];
+    if (!alts.length) {
+      list.innerHTML = `<div class="rp-empty">No alternate greetings yet. Click <b>+ Add</b> to create opening scenes you can swipe between in chat.</div>`;
+      return;
+    }
+    list.innerHTML = alts.map((g, i) => `
+      <div class="rp-card" data-alt-i="${i}">
+        <div class="rp-card-head">
+          <span class="dim">Alt. Greeting ${i + 1}</span>
+          <span class="tok-count" data-alt-tok="${i}">0 tokens</span>
+          <button type="button" class="icon-btn" data-alt-del="${i}" aria-label="Remove alternate greeting ${i + 1}" title="Remove">−</button>
+        </div>
+        <textarea rows="3" data-alt-text="${i}" placeholder="Another opening message users can swap to…">${esc(g)}</textarea>
+      </div>`).join("");
+  }
+  function renderExList() {
+    const list = $("e-ex-list"), exs = draft.exampleMessages || [];
+    if (!exs.length) {
+      list.innerHTML = `<div class="rp-empty">No message examples yet. Click <b>+ Add Message</b> to show how {{char}} speaks and reacts.</div>`;
+      return;
+    }
+    list.innerHTML = exs.map((ex, i) => `
+      <div class="rp-card" data-ex-i="${i}">
+        <div class="rp-card-head">
+          <select data-ex-role="${i}" aria-label="Speaker for example message ${i + 1}">
+            <option value="char"${ex.role !== "user" ? " selected" : ""}>Character</option>
+            <option value="user"${ex.role === "user" ? " selected" : ""}>User</option>
+          </select>
+          <span class="tok-count" data-ex-tok="${i}">0 tokens</span>
+          <button type="button" class="icon-btn" data-ex-del="${i}" aria-label="Remove example message ${i + 1}" title="Remove">−</button>
+        </div>
+        <textarea rows="2" data-ex-text="${i}" placeholder="Enter ${ex.role === "user" ? "user" : "character"} message example…">${esc(ex.text)}</textarea>
+      </div>`).join("");
+  }
+  function updateTokenCounts() {
+    if (!draft) return;
+    const stats = computeCharacterTokens(draft);
+    $("e-tok-name").textContent = fmtTok(stats.perField.name);
+    $("e-tok-tagline").textContent = fmtTok(stats.perField.tagline, " · card only");
+    $("e-tok-greeting").textContent = fmtTok(stats.perField.greeting);
+    $("e-tok-prompt").textContent = fmtTok(stats.perField.instructions);
+    $("e-tok-lore").textContent = fmtTok(stats.perField.lore, " · non-permanent");
+    stats.perField.altGreetings.forEach((n, i) => {
+      const el = $("e-alt-list").querySelector(`[data-alt-tok="${i}"]`);
+      if (el) el.textContent = fmtTok(n);
+    });
+    stats.perField.exampleMessages.forEach((n, i) => {
+      const el = $("e-ex-list").querySelector(`[data-ex-tok="${i}"]`);
+      if (el) el.textContent = fmtTok(n);
+    });
+    $("e-tok-alt").textContent = fmtTok(stats.perField.altGreetings.reduce((a, b) => a + b, 0));
+    $("e-tok-ex").textContent = fmtTok(stats.perField.exampleMessages.reduce((a, b) => a + b, 0));
+    $("e-sum-perm").textContent = fmtTokCap(stats.permanent);
+    $("e-sum-nonperm").textContent = fmtTokCap(stats.nonPermanent);
+    $("e-sum-total").textContent = fmtTokCap(stats.total);
+    const ctx = knownCtx.get(ctxKey()) || modelCtx() || 8192;
+    const warn = $("e-tok-warn");
+    if (stats.permanent > Math.floor(ctx * 0.65)) {
+      warn.hidden = false;
+      warn.textContent = `Permanent tokens use ${Math.round(stats.permanent / ctx * 100)}% of the active ${compactTok(ctx)} context. Consider moving background details into Lore.`;
+    } else {
+      warn.hidden = true;
+    }
+  }
+
   function edit(p) {
     draft = p ? structuredClone(p) : { ...clean({ category: "Companions", temp: 0.8, max: 2048, hue: Math.floor(Math.random() * 360) }), name: "", isNew: true };
+    draft.lore = typeof draft.lore === "string" ? draft.lore : "";
+    draft.altGreetings = Array.isArray(draft.altGreetings) ? draft.altGreetings.slice() : [];
+    draft.exampleMessages = Array.isArray(draft.exampleMessages) ? draft.exampleMessages.map(x => ({ role: x?.role === "user" ? "user" : "char", text: String(x?.text || "") })) : [];
     $("e-title").textContent = p ? `Edit ${p.name}` : "Create a character";
-    $("e-cats").innerHTML = [...new Set([...CATEGORIES, ...people.map(x => x.category)])].map(c => `<option value="${esc(c)}">`).join("");
     $("e-libs").innerHTML = libraries.length ? libraries.map(l => `<label class="check"><input type="checkbox" value="${esc(l.id)}" ${draft.libs.includes(l.id) ? "checked" : ""}> ${esc(l.name)}</label>`).join("") : `<span class="dim">No libraries yet. Add one on the Libraries page.</span>`;
     $("e-delete").hidden = !p || p.id === "default"; $("e-copy").hidden = !p; $("e-idea").value = ""; $("e-status").textContent = "";
+    closeCatMenu();
     show(); $("e-box").showModal(); (p ? $("e-name") : $("e-idea")).focus();
     setTimeout(() => typeof refreshAllRefMirrors === "function" && refreshAllRefMirrors(), 20);
   }
   function show() { // draft to form
-    for (const k in F) $(F[k]).value = draft[k];
-    $("e-starters").value = draft.starters.join("\n"); $("e-hue").value = draft.hue; $("e-temp").value = draft.temp; $("e-max").value = draft.max; preview();
+    for (const k in F) $(F[k]).value = draft[k] ?? "";
+    $("e-starters").value = draft.starters.join("\n"); $("e-hue").value = draft.hue; $("e-temp").value = draft.temp; $("e-max").value = draft.max;
+    renderAltList();
+    renderExList();
+    syncRoleplayVisibility();
+    preview();
+    updateTokenCounts();
   }
   function read() { // form to draft
     for (const k in F) draft[k] = $(F[k]).value;
+    const altInputs = $("e-alt-list").querySelectorAll("[data-alt-text]");
+    draft.altGreetings = [...altInputs].map(el => el.value);
+    const exCards = $("e-ex-list").querySelectorAll("[data-ex-i]");
+    draft.exampleMessages = [...exCards].map(card => ({
+      role: card.querySelector("[data-ex-role]")?.value === "user" ? "user" : "char",
+      text: card.querySelector("[data-ex-text]")?.value || ""
+    }));
     Object.assign(draft, { starters: $("e-starters").value.split("\n").map(x => x.trim()).filter(Boolean), hue: +$("e-hue").value, temp: $("e-temp").value, max: $("e-max").value, libs: [...$("e-libs").querySelectorAll("input:checked")].map(x => x.value) });
   }
   function preview() {
     $("e-photo-off").hidden = !draft.avatar; $("e-hue-row").hidden = !!draft.avatar;
     $("e-preview").innerHTML = `${face(draft)}<div class="who"><b>${esc(draft.name || "Name")}</b><span>${esc(fill(draft.tagline || "One line about them", draft.name, me.name))}</span></div>`;
   }
-  $("e-form").oninput = e => { if (e.target.id !== "e-idea" && e.target.type !== "file") { read(); preview(); } };
+
+  $("e-cat-toggle").addEventListener("mousedown", e => {
+    e.preventDefault();
+    if (catOpen) closeCatMenu(); else { $("e-category").focus(); openCatMenu(""); }
+  });
+  $("e-category").addEventListener("focus", () => openCatMenu(""));
+  $("e-category").addEventListener("input", () => {
+    openCatMenu($("e-category").value);
+    syncRoleplayVisibility();
+  });
+  $("e-category").addEventListener("keydown", e => {
+    const items = [...$("e-cat-menu").querySelectorAll(".cat-opt")];
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (!catOpen) return openCatMenu("");
+      if (items.length) { catIdx = (catIdx + 1) % items.length; renderCatMenu(catFilter); $("e-cat-menu").querySelector(".cat-opt.active")?.scrollIntoView({ block: "nearest" }); }
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!catOpen) return openCatMenu("");
+      if (items.length) { catIdx = (catIdx - 1 + items.length) % items.length; renderCatMenu(catFilter); $("e-cat-menu").querySelector(".cat-opt.active")?.scrollIntoView({ block: "nearest" }); }
+    } else if (e.key === "Enter" && catOpen) {
+      e.preventDefault();
+      const target = items[catIdx] || (items.length === 1 ? items[0] : null);
+      if (target) pickCategory(target.dataset.cat);
+      else closeCatMenu();
+    } else if (e.key === "Escape" && catOpen) {
+      e.preventDefault(); e.stopPropagation(); closeCatMenu();
+    }
+  });
+  $("e-cat-menu").addEventListener("mousedown", e => {
+    const btn = e.target.closest(".cat-opt");
+    if (!btn) return;
+    e.preventDefault();
+    pickCategory(btn.dataset.cat);
+  });
+  $("e-box").addEventListener("mousedown", e => {
+    if (catOpen && !$("e-cat-combo").contains(e.target)) closeCatMenu();
+  });
+
+  $("e-alt-add").onclick = () => {
+    read();
+    if (draft.altGreetings.length >= 20) return toast("Up to 20 alternate greetings per character.");
+    draft.altGreetings.push("");
+    renderAltList();
+    updateTokenCounts();
+    const ta = $("e-alt-list").querySelector(`[data-alt-text="${draft.altGreetings.length - 1}"]`);
+    ta?.focus();
+  };
+  $("e-alt-list").onclick = e => {
+    const del = e.target.closest("[data-alt-del]");
+    if (!del) return;
+    read();
+    draft.altGreetings.splice(+del.dataset.altDel, 1);
+    renderAltList();
+    updateTokenCounts();
+  };
+  $("e-ex-add").onclick = () => {
+    read();
+    if (draft.exampleMessages.length >= 20) return toast("Up to 20 example messages per character.");
+    const lastRole = draft.exampleMessages[draft.exampleMessages.length - 1]?.role;
+    draft.exampleMessages.push({ role: lastRole === "char" ? "user" : "char", text: "" });
+    renderExList();
+    updateTokenCounts();
+    const ta = $("e-ex-list").querySelector(`[data-ex-text="${draft.exampleMessages.length - 1}"]`);
+    ta?.focus();
+  };
+  $("e-ex-list").onclick = e => {
+    const del = e.target.closest("[data-ex-del]");
+    if (!del) return;
+    read();
+    draft.exampleMessages.splice(+del.dataset.exDel, 1);
+    renderExList();
+    updateTokenCounts();
+  };
+  $("e-ex-list").onchange = e => {
+    const sel = e.target.closest("[data-ex-role]");
+    if (!sel) return;
+    read();
+    const card = sel.closest("[data-ex-i]");
+    const ta = card?.querySelector("[data-ex-text]");
+    if (ta) ta.placeholder = `Enter ${sel.value === "user" ? "user" : "character"} message example…`;
+    updateTokenCounts();
+  };
+
+  $("e-form").oninput = e => { if (e.target.id !== "e-idea" && e.target.type !== "file") { read(); syncRoleplayVisibility(); preview(); updateTokenCounts(); } };
   $("e-photo").onchange = async e => { const f = e.target.files[0]; e.target.value = ""; if (f) try { draft.avatar = await picture(f); preview(); } catch (err) { $("e-status").textContent = err.message; } };
   $("e-photo-off").onclick = () => { draft.avatar = ""; preview(); };
   $("e-form").onsubmit = e => {
-    e.preventDefault(); read(); const isNew = draft.isNew, p = clean(draft);
+    e.preventDefault(); closeCatMenu(); read(); const isNew = draft.isNew, p = clean(draft);
     if (isNew) people.push(p); else people[people.findIndex(x => x.id === p.id)] = p;
     savePeople(); $("e-box").close(); changed(); toast(isNew ? `${p.name} is ready to chat` : "Changes saved");
   };
   $("e-cancel").onclick = () => $("e-box").close();
   $("e-copy").onclick = () => { read(); draft = { ...clean({ ...draft, id: "", name: draft.name + " copy" }), isNew: true }; $("e-title").textContent = "Create a character"; $("e-delete").hidden = $("e-copy").hidden = true; show(); };
   $("e-delete").onclick = () => { if (!confirm(`Delete ${draft.name}? Your chats with them stay, but the character can't be restored.`)) return; people = people.filter(p => p.id !== draft.id); savePeople(); $("e-box").close(); changed(); };
-  $("e-box").addEventListener("close", () => { writing?.abort(); hideRefPopup(); });
+  $("e-box").addEventListener("close", () => { writing?.abort(); hideRefPopup(); closeCatMenu(); });
 
   // ---------- @ and / library file picker + cheat sheet ----------
   let refPopup = null, refTarget = null, refState = { start: 0, end: 0, trigger: "@", items: [], idx: 0 };

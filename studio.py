@@ -777,6 +777,9 @@ comfy_state = {
     "detected_port": None,
     "last_scan": None,
     "last_scan_at": 0.0,
+    "tag_cache_path": "",
+    "tag_cache_mtime": 0.0,
+    "tag_cache": [],
 }
 
 
@@ -840,6 +843,31 @@ def parse_extra_model_paths(yaml_path, base_dir=""):
     return out
 
 
+def _find_embedded_python(parent_dir):
+    """Support both modern 'python_embedded' and legacy misspelled 'python_embeded'."""
+    if not parent_dir:
+        return ""
+    for folder in ("python_embedded", "python_embeded"):
+        py = os.path.join(parent_dir, folder, "python.exe")
+        if os.path.isfile(py):
+            return py
+    return ""
+
+
+def _extract_port_from_bat(bat_path):
+    try:
+        with open(bat_path, "r", encoding="utf-8", errors="replace") as f:
+            txt = f.read(8192)
+        m = re.search(r"--port(?:=|\s+)(\d{2,5})", txt)
+        if m:
+            p = int(m[1])
+            if 1 <= p <= 65535:
+                return p
+    except OSError:
+        pass
+    return None
+
+
 def _looks_like_comfy_dir(path):
     """Return True if path looks like a valid ComfyUI install root."""
     if not path or not os.path.isdir(path):
@@ -851,9 +879,23 @@ def _looks_like_comfy_dir(path):
         return True
     if os.path.isfile(os.path.join(path, "resources", "ComfyUI", "main.py")):
         return True
-    if os.path.isdir(os.path.join(path, "ComfyUI")) and os.path.isfile(os.path.join(path, "ComfyUI", "main.py")):
-        return False  # Parent portable wrapper; caller inspects child ComfyUI/
+    if os.path.isfile(os.path.join(path, "ComfyUI", "main.py")):
+        return False  # Parent portable wrapper; caller resolves child ComfyUI/
     return False
+
+
+def _resolve_comfy_inner_dir(raw_dir):
+    """Accept either inner ComfyUI/ root, Desktop app root, or outer ComfyUI_windows_portable wrapper."""
+    install_dir = os.path.normpath(str(raw_dir or "").strip())
+    if not install_dir or not os.path.isdir(install_dir):
+        return ""
+    if os.path.isfile(os.path.join(install_dir, "main.py")) and os.path.isfile(os.path.join(install_dir, "nodes.py")):
+        return install_dir
+    for sub in (os.path.join("resources", "ComfyUI"), "ComfyUI"):
+        cand = os.path.join(install_dir, sub)
+        if os.path.isfile(os.path.join(cand, "main.py")):
+            return cand
+    return install_dir
 
 
 def _detect_comfy_variant(install_dir):
@@ -863,30 +905,97 @@ def _detect_comfy_variant(install_dir):
         return "stability-matrix"
     if "pinokio" in norm:
         return "pinokio"
-    if os.path.isfile(os.path.join(parent, "python_embeded", "python.exe")) or "comfyui_windows_portable" in norm:
+    if _find_embedded_python(parent) or "comfyui_windows_portable" in norm:
         return "portable"
     if "@comfyorgcomfyui-electron" in norm or os.path.isfile(os.path.join(install_dir, "ComfyUI.exe")):
         return "desktop"
     return "source"
 
 
-def _detect_comfy_launcher(install_dir, variant):
+def _detect_comfy_launchers(install_dir, variant):
+    """Discover all allow-listed launchers inside install_dir (or portable parent)."""
+    launchers = []
+    seen_ids = set()
     parent = os.path.dirname(os.path.normpath(install_dir))
+    parent_real = os.path.realpath(parent)
+    install_real = os.path.realpath(install_dir)
+
+    def add(item):
+        if item["id"] in seen_ids:
+            return
+        seen_ids.add(item["id"])
+        launchers.append(item)
+
     if variant == "portable":
-        emb_py = os.path.join(parent, "python_embeded", "python.exe")
-        if os.path.isfile(emb_py):
-            return {"kind": "python", "exe": emb_py, "cwd": parent, "script": os.path.join(install_dir, "main.py"), "embedded": True}
-        for bat in ("run_nvidia_gpu.bat", "run_amd_gpu.bat", "run_cpu.bat"):
-            bp = os.path.join(parent, bat)
-            if os.path.isfile(bp):
-                return {"kind": "bat", "exe": bp, "cwd": parent, "script": "", "embedded": False}
+        # Prefer run_nvidia_gpu.bat first, then fast fp16, then other run_*.bat files
+        preferred = [
+            "run_nvidia_gpu.bat",
+            "run_nvidia_gpu_fast_fp16_accumulation.bat",
+            "run_amd_gpu.bat",
+            "run_cpu.bat",
+        ]
+        bat_names = []
+        try:
+            for fn in os.listdir(parent):
+                low = fn.lower()
+                if low.endswith(".bat") and low.startswith("run_") and len(fn) <= 120:
+                    bat_names.append(fn)
+        except OSError:
+            pass
+        ordered = [b for b in preferred if any(x.lower() == b for x in bat_names)]
+        ordered += sorted([x for x in bat_names if x.lower() not in preferred], key=str.lower)
+        for fn in ordered[:10]:
+            bp = os.path.join(parent, fn)
+            rbp = os.path.realpath(bp)
+            if os.path.isfile(rbp) and rbp.startswith(parent_real + os.sep):
+                pretty = fn
+                if fn.lower() == "run_nvidia_gpu.bat":
+                    pretty = "run_nvidia_gpu.bat (Recommended)"
+                add({
+                    "id": f"bat:{fn}",
+                    "label": pretty,
+                    "filename": fn,
+                    "kind": "bat",
+                    "exe": rbp,
+                    "cwd": parent_real,
+                    "script": "",
+                    "embedded": False,
+                    "portHint": _extract_port_from_bat(rbp),
+                })
+        emb_py = _find_embedded_python(parent)
+        if emb_py and os.path.isfile(os.path.join(install_dir, "main.py")):
+            emb_folder = os.path.basename(os.path.dirname(emb_py))
+            add({
+                "id": "py:embedded",
+                "label": f"{emb_folder}\\python.exe (Direct)",
+                "filename": f"{emb_folder}\\python.exe",
+                "kind": "python",
+                "exe": os.path.realpath(emb_py),
+                "cwd": parent_real,
+                "script": os.path.join(install_real, "main.py"),
+                "embedded": True,
+                "portHint": None,
+            })
+
     if variant == "desktop":
         for exe in (
             os.path.join(install_dir, "ComfyUI.exe"),
             os.path.join(parent, "ComfyUI.exe"),
         ):
             if os.path.isfile(exe):
-                return {"kind": "exe", "exe": exe, "cwd": os.path.dirname(exe), "script": "", "embedded": False}
+                rexe = os.path.realpath(exe)
+                add({
+                    "id": "exe:desktop",
+                    "label": os.path.basename(rexe),
+                    "filename": os.path.basename(rexe),
+                    "kind": "exe",
+                    "exe": rexe,
+                    "cwd": os.path.dirname(rexe),
+                    "script": "",
+                    "embedded": False,
+                    "portHint": None,
+                })
+
     for rel in (
         os.path.join("venv", "Scripts", "python.exe"),
         os.path.join(".venv", "Scripts", "python.exe"),
@@ -895,12 +1004,147 @@ def _detect_comfy_launcher(install_dir, variant):
     ):
         vp = os.path.join(install_dir, rel)
         if os.path.isfile(vp):
-            return {"kind": "python", "exe": vp, "cwd": install_dir, "script": os.path.join(install_dir, "main.py"), "embedded": False}
+            rvp = os.path.realpath(vp)
+            add({
+                "id": f"py:{rel.replace(os.sep, '/')}",
+                "label": f"{rel} (Venv)",
+                "filename": rel,
+                "kind": "python",
+                "exe": rvp,
+                "cwd": install_real,
+                "script": os.path.join(install_real, "main.py"),
+                "embedded": False,
+                "portHint": None,
+            })
+
     if os.path.isfile(os.path.join(install_dir, "main.py")):
         py = shutil.which("python") or shutil.which("python3") or ""
         if py:
-            return {"kind": "python", "exe": py, "cwd": install_dir, "script": os.path.join(install_dir, "main.py"), "embedded": False}
-    return None
+            add({
+                "id": "py:system",
+                "label": "System Python (Direct)",
+                "filename": os.path.basename(py),
+                "kind": "python",
+                "exe": py,
+                "cwd": install_real,
+                "script": os.path.join(install_real, "main.py"),
+                "embedded": False,
+                "portHint": None,
+            })
+    return launchers
+
+
+def _detect_comfy_launcher(install_dir, variant, launcher_id=""):
+    launchers = _detect_comfy_launchers(install_dir, variant)
+    if not launchers:
+        return None
+    if launcher_id:
+        match = next((x for x in launchers if x["id"] == launcher_id), None)
+        if match:
+            return match
+    return launchers[0]
+
+
+def _find_danbooru_tag_file(install_dir):
+    parent = os.path.dirname(os.path.normpath(install_dir))
+    for base in (parent, install_dir):
+        if not base or not os.path.isdir(base):
+            continue
+        for fn in ("danbooru_tags.txt", "danbooru.csv", "tags.txt"):
+            cand = os.path.join(base, fn)
+            if os.path.isfile(cand):
+                return cand
+        try:
+            for fn in os.listdir(base):
+                low = fn.lower()
+                if "danbooru" in low and low.endswith((".txt", ".csv")):
+                    cand = os.path.join(base, fn)
+                    if os.path.isfile(cand):
+                        return cand
+        except OSError:
+            pass
+    return ""
+
+
+def _load_tag_index(tag_path):
+    """Parse local danbooru_tags.txt safely with bounded memory (max 16 MB / 120k tags)."""
+    if not tag_path or not os.path.isfile(tag_path):
+        return []
+    try:
+        st = os.stat(tag_path)
+    except OSError:
+        return []
+    with comfy_lock:
+        if comfy_state["tag_cache_path"] == tag_path and comfy_state["tag_cache_mtime"] == st.st_mtime and comfy_state["tag_cache"]:
+            return comfy_state["tag_cache"]
+    tags = []
+    seen = set()
+    bytes_read = 0
+    try:
+        with open(tag_path, "r", encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                bytes_read += len(raw)
+                if bytes_read > 16 * 1024 * 1024 or len(tags) >= 120000:
+                    break
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                tag = line
+                count = 0
+                if "," in line:
+                    parts = [p.strip() for p in line.split(",")]
+                    tag = parts[0]
+                    for p in parts[1:]:
+                        if p.isdigit():
+                            count = int(p)
+                            break
+                elif "\t" in line:
+                    parts = line.split("\t")
+                    tag = parts[0].strip()
+                    if len(parts) > 1 and parts[1].strip().isdigit():
+                        count = int(parts[1].strip())
+                else:
+                    m = re.match(r"^(\S+)\s+(\d+)$", line)
+                    if m:
+                        tag, count = m[1], int(m[2])
+                tag = tag.strip().lower()
+                if not tag or len(tag) > 100 or tag in seen:
+                    continue
+                seen.add(tag)
+                tags.append((tag, count))
+    except OSError:
+        return []
+    tags.sort(key=lambda x: (-x[1], x[0]))
+    with comfy_lock:
+        comfy_state["tag_cache_path"] = tag_path
+        comfy_state["tag_cache_mtime"] = st.st_mtime
+        comfy_state["tag_cache"] = tags
+    return tags
+
+
+def search_danbooru_tags(query, limit=20):
+    disc = discover_comfyui(force=False)
+    tag_file = disc.get("tagFile") or ""
+    if not tag_file:
+        return {"tagFile": "", "total": 0, "items": []}
+    tags = _load_tag_index(tag_file)
+    q = str(query or "").strip().lower().replace(" ", "_")
+    lim = max(1, min(40, int(limit or 20)))
+    if not q:
+        return {"tagFile": tag_file, "total": len(tags), "items": [{"tag": t, "count": c} for t, c in tags[:lim]]}
+    q_space = q.replace("_", " ")
+    prefix = []
+    substr = []
+    for t, c in tags:
+        t_space = t.replace("_", " ")
+        if t.startswith(q) or t_space.startswith(q_space):
+            prefix.append({"tag": t, "count": c})
+            if len(prefix) >= lim:
+                break
+        elif len(substr) < lim and (q in t or q_space in t_space):
+            substr.append({"tag": t, "count": c})
+    items = (prefix + substr)[:lim]
+    return {"tagFile": tag_file, "total": len(tags), "items": items}
 
 
 def _count_subfolder_models(models_dir, extra_dirs):
@@ -935,12 +1179,11 @@ def _count_subfolder_models(models_dir, extra_dirs):
 
 
 def _describe_comfy_install(raw_dir, port_hint=None):
-    install_dir = os.path.normpath(raw_dir)
-    if os.path.isfile(os.path.join(install_dir, "resources", "ComfyUI", "main.py")) and not os.path.isfile(os.path.join(install_dir, "main.py")):
-        install_dir = os.path.join(install_dir, "resources", "ComfyUI")
+    install_dir = _resolve_comfy_inner_dir(raw_dir)
     if not _looks_like_comfy_dir(install_dir):
         return None
     variant = _detect_comfy_variant(install_dir)
+    parent_dir = os.path.dirname(os.path.normpath(install_dir)) if variant == "portable" else install_dir
     models_dir = os.path.join(install_dir, "models")
     if not os.path.isdir(models_dir):
         # ComfyUI Desktop commonly keeps user models in Documents/ComfyUI/models
@@ -948,10 +1191,14 @@ def _describe_comfy_install(raw_dir, port_hint=None):
         models_dir = alt_models if os.path.isdir(alt_models) else models_dir
     extra_yaml = os.path.join(install_dir, "extra_model_paths.yaml")
     extra_dirs = parse_extra_model_paths(extra_yaml, install_dir) if os.path.isfile(extra_yaml) else {}
-    launcher = _detect_comfy_launcher(install_dir, variant)
+    launchers = _detect_comfy_launchers(install_dir, variant)
+    default_launcher = launchers[0] if launchers else None
+    effective_port_hint = port_hint or (default_launcher.get("portHint") if default_launcher else None)
     subfolders = _count_subfolder_models(models_dir, extra_dirs)
+    tag_file = _find_danbooru_tag_file(install_dir)
     return {
         "installDir": install_dir,
+        "wrapperDir": parent_dir,
         "variant": variant,
         "modelsDir": models_dir if os.path.isdir(models_dir) else "",
         "extraModelPathsFile": extra_yaml if os.path.isfile(extra_yaml) else "",
@@ -959,10 +1206,15 @@ def _describe_comfy_install(raw_dir, port_hint=None):
         "subfolders": subfolders,
         "totalModels": sum(v["count"] for v in subfolders.values()),
         "totalBytes": sum(v["bytes"] for v in subfolders.values()),
-        "hasLauncher": bool(launcher),
-        "launcherKind": launcher["kind"] if launcher else "",
-        "launcherExe": launcher["exe"] if launcher else "",
-        "portHint": port_hint,
+        "hasLauncher": bool(default_launcher),
+        "launcherKind": default_launcher["kind"] if default_launcher else "",
+        "launcherExe": default_launcher["exe"] if default_launcher else "",
+        "launchers": [
+            {"id": l["id"], "label": l["label"], "filename": l["filename"], "kind": l["kind"], "portHint": l["portHint"]}
+            for l in launchers
+        ],
+        "tagFile": tag_file,
+        "portHint": effective_port_hint,
     }
 
 
@@ -1053,6 +1305,42 @@ def _check_comfy_http(port=None, timeout=1.5):
     return None
 
 
+def _known_windows_folders():
+    """Return real Desktop/Documents/Downloads paths including localized & OneDrive-redirected folders."""
+    home = os.path.expanduser("~")
+    folders = []
+    seen = set()
+
+    def add(p):
+        if p and os.path.isdir(p):
+            k = os.path.normpath(p).lower()
+            if k not in seen:
+                seen.add(k)
+                folders.append(os.path.normpath(p))
+
+    if os.name == "nt":
+        try:
+            ps = (
+                "@{desktop=[Environment]::GetFolderPath('Desktop');"
+                "docs=[Environment]::GetFolderPath('MyDocuments')} | ConvertTo-Json -Compress"
+            )
+            raw = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=4, creationflags=NOWIN).stdout.strip()
+            if raw:
+                data = json.loads(raw)
+                add(data.get("desktop"))
+                add(data.get("docs"))
+        except Exception:
+            pass
+    for env_k in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        od = os.environ.get(env_k, "")
+        if od:
+            for sub in ("Desktop", "Documents", "Documenti", "Downloads", "Download"):
+                add(os.path.join(od, sub))
+    for sub in ("Desktop", "Documents", "Documenti", "Downloads", "Download"):
+        add(os.path.join(home, sub))
+    return folders
+
+
 def _candidate_comfy_dirs():
     seen = set()
     out = []
@@ -1076,14 +1364,23 @@ def _candidate_comfy_dirs():
     home = os.path.expanduser("~")
     local_app = os.environ.get("LOCALAPPDATA", "")
     app_data = os.environ.get("APPDATA", "")
+    for kf in _known_windows_folders():
+        add(os.path.join(kf, "ComfyUI"))
+        add(os.path.join(kf, "ComfyUI_windows_portable", "ComfyUI"))
+        add(os.path.join(kf, "ComfyUI_windows_portable"))
+        try:
+            for entry in os.listdir(kf):
+                if "comfy" in entry.lower():
+                    p = os.path.join(kf, entry)
+                    if os.path.isdir(p):
+                        add(p)
+                        add(os.path.join(p, "ComfyUI"))
+        except OSError:
+            pass
     direct = [
         os.path.join(home, "ComfyUI"),
-        os.path.join(home, "Documents", "ComfyUI"),
-        os.path.join(home, "Desktop", "ComfyUI"),
-        os.path.join(home, "Downloads", "ComfyUI"),
         os.path.join(home, "ComfyUI_windows_portable", "ComfyUI"),
-        os.path.join(home, "Downloads", "ComfyUI_windows_portable", "ComfyUI"),
-        os.path.join(home, "Desktop", "ComfyUI_windows_portable", "ComfyUI"),
+        os.path.join(home, "ComfyUI_windows_portable"),
         os.path.join(home, "pinokio", "api", "comfyui.git", "app"),
         os.path.join(local_app, "Programs", "@comfyorgcomfyui-electron") if local_app else "",
         os.path.join(local_app, "ComfyUI") if local_app else "",
@@ -1164,7 +1461,8 @@ def discover_comfyui(force=False):
     cfg = _load_config()
     port = int(cfg.get("comfyPort") or detected_port or A.comfy_port or 8188)
     selected = None
-    wanted = os.path.realpath(cfg["comfyInstallDir"]).lower() if cfg.get("comfyInstallDir") and os.path.isdir(cfg["comfyInstallDir"]) else ""
+    wanted_raw = _resolve_comfy_inner_dir(cfg["comfyInstallDir"]) if cfg.get("comfyInstallDir") else ""
+    wanted = os.path.realpath(wanted_raw).lower() if wanted_raw and os.path.isdir(wanted_raw) else ""
     if wanted:
         selected = next((x for x in installs if os.path.realpath(x["installDir"]).lower() == wanted), None)
     if not selected and installs:
@@ -1178,6 +1476,15 @@ def discover_comfyui(force=False):
                 cur["comfyModelsDir"] = selected["modelsDir"]
             _save_config(cur)
 
+    launchers = selected.get("launchers", []) if selected else []
+    saved_lid = str(cfg.get("comfyLauncherId") or "")
+    active_lid = saved_lid if any(l["id"] == saved_lid for l in launchers) else (launchers[0]["id"] if launchers else "")
+    if not cfg.get("comfyPort") and selected and selected.get("portHint"):
+        port = int(selected["portHint"])
+
+    models_dir = cfg.get("comfyModelsDir") or (selected.get("modelsDir") if selected else "") or ""
+    extra_dirs = selected.get("extraModelDirs", {}) if selected else {}
+    offline_by_cat = _scan_offline_by_category(models_dir, extra_dirs) if models_dir or extra_dirs else {}
     running = _check_comfy_http(port, timeout=1.2) is not None
     result = {
         "installed": bool(selected),
@@ -1186,9 +1493,14 @@ def discover_comfyui(force=False):
         "url": _comfy_base_url(port),
         "selected": selected,
         "installs": installs,
-        "modelsDir": (cfg.get("comfyModelsDir") or (selected.get("modelsDir") if selected else "") or ""),
-        "extraModelDirs": selected.get("extraModelDirs", {}) if selected else {},
+        "launchers": launchers,
+        "launcherId": active_lid,
+        "extraArgs": str(cfg.get("comfyExtraArgs") or ""),
+        "tagFile": selected.get("tagFile", "") if selected else "",
+        "modelsDir": models_dir,
+        "extraModelDirs": extra_dirs,
         "subfolders": selected.get("subfolders", {}) if selected else {},
+        "offlineModels": offline_by_cat,
         "startedByStrata": bool(comfy_state["started_by_strata"]),
         "autoStartComfy": bool(cfg.get("autoStartComfy", False)),
     }
@@ -1282,7 +1594,92 @@ def delete_comfy_model(target_path):
     return {"ok": True, "deleted": target_path}
 
 
-def start_comfyui(wait_secs=18):
+def _scan_offline_by_category(models_dir, extra_dirs):
+    """Build ComfyUI-compatible relative model name lists straight from disk (no running ComfyUI needed)."""
+    by_cat = {sub: [] for sub in COMFY_SUBFOLDERS}
+    for sub in COMFY_SUBFOLDERS:
+        seen = set()
+        roots = []
+        primary = os.path.join(models_dir, sub) if models_dir else ""
+        if primary and os.path.isdir(primary):
+            roots.append(primary)
+        for ex in (extra_dirs or {}).get(sub, []):
+            if os.path.isdir(ex):
+                roots.append(ex)
+        for r in roots:
+            try:
+                for dirpath, _ds, files in os.walk(r):
+                    for fn in files:
+                        ext = os.path.splitext(fn)[1].lower()
+                        if ext not in MODEL_EXTS:
+                            continue
+                        fp = os.path.normpath(os.path.join(dirpath, fn))
+                        rel = os.path.relpath(fp, r).replace("\\", "/")
+                        key = rel.lower()
+                        if key not in seen:
+                            seen.add(key)
+                            by_cat[sub].append(rel)
+            except OSError:
+                pass
+        by_cat[sub].sort(key=str.lower)
+    return by_cat
+
+
+def _comfy_log_tail(max_lines=140):
+    n = max(10, min(400, int(max_lines or 140)))
+    if not os.path.isfile(COMFY_LOG):
+        return {"lines": [], "text": "", "exists": False}
+    try:
+        sz = os.path.getsize(COMFY_LOG)
+        with open(COMFY_LOG, "rb") as f:
+            if sz > 65536:
+                f.seek(-65536, os.SEEK_END)
+            raw = f.read().decode("utf-8", errors="replace")
+        lines = raw.splitlines()[-n:]
+        return {"lines": lines, "text": "\n".join(lines), "exists": True, "size": sz}
+    except OSError as e:
+        return {"lines": [], "text": str(e), "exists": False}
+
+
+def _comfy_upload_image(body):
+    import base64
+    data_url = str(body.get("dataUrl") or "").strip()
+    m = re.match(r"^data:image/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$", data_url, re.IGNORECASE)
+    if not m:
+        raise ValueError("Upload must be a PNG, JPEG, or WebP image data URL")
+    img_ext = m[1].lower()
+    if img_ext == "jpg":
+        img_ext = "jpeg"
+    raw = base64.b64decode(re.sub(r"\s+", "", m[2]), validate=False)
+    if not raw or len(raw) > 20 * 1024 * 1024:
+        raise ValueError("Image must be non-empty and under 20 MB")
+    raw_name = os.path.basename(str(body.get("filename") or f"slm_{uuid.uuid4().hex[:8]}.{img_ext}").strip())
+    clean_name = re.sub(r"[^A-Za-z0-9._-]", "_", raw_name)[:100]
+    if not clean_name.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+        clean_name += ".png"
+    overwrite = "true" if body.get("overwrite", True) else "false"
+    boundary = "----SLM" + uuid.uuid4().hex
+    parts = [
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\n{overwrite}\r\n".encode("utf-8"),
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"type\"\r\n\r\ninput\r\n".encode("utf-8"),
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{clean_name}\"\r\nContent-Type: image/{img_ext}\r\n\r\n".encode("utf-8"),
+        raw,
+        f"\r\n--{boundary}--\r\n".encode("utf-8"),
+    ]
+    payload = b"".join(parts)
+    req = Request(
+        _comfy_base_url() + "/upload/image",
+        data=payload,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "Content-Length": str(len(payload))},
+        method="POST",
+    )
+    with urlopen(req, timeout=20) as resp:
+        res = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+    return {"ok": True, "name": res.get("name") or clean_name, "subfolder": res.get("subfolder") or "", "type": res.get("type") or "input"}
+
+
+def start_comfyui(wait_secs=25, launcher_id="", extra_args=""):
+    import shlex
     disc = discover_comfyui(force=False)
     port = disc.get("port") or 8188
     if _check_comfy_http(port, timeout=1.0) is not None:
@@ -1290,38 +1687,56 @@ def start_comfyui(wait_secs=18):
     sel = disc.get("selected")
     if not sel:
         raise ValueError("ComfyUI was not found on this PC. Click Rescan PC or set your ComfyUI folder.")
-    launcher = _detect_comfy_launcher(sel["installDir"], sel["variant"])
+    cfg = _load_config()
+    chosen_id = str(launcher_id or cfg.get("comfyLauncherId") or "")
+    launcher = _detect_comfy_launcher(sel["installDir"], sel["variant"], chosen_id)
     if not launcher:
         raise ValueError(f"Could not find a Python or launcher executable inside {sel['installDir']}")
+    if launcher.get("portHint") and not cfg.get("comfyPort"):
+        port = int(launcher["portHint"])
+        comfy_state["detected_port"] = port
     if launcher["kind"] == "python":
         cmd = [launcher["exe"]]
         if launcher.get("embedded"):
             cmd.append("-s")
         cmd.extend([launcher["script"], "--listen", "127.0.0.1", "--port", str(port)])
+        raw_extra = str(extra_args if extra_args != "" else cfg.get("comfyExtraArgs") or "").strip()
+        if raw_extra and len(raw_extra) <= 400 and "\x00" not in raw_extra:
+            cmd.extend(shlex.split(raw_extra, posix=(os.name != "nt")))
     elif launcher["kind"] == "bat":
         cmd = ["cmd.exe", "/c", launcher["exe"]]
     else:
         cmd = [launcher["exe"]]
     flags = NOWIN if os.name == "nt" else 0
+    env = dict(os.environ)
+    env["PYTHONUNBUFFERED"] = "1"
     log_fp = open(COMFY_LOG, "a", encoding="utf-8", errors="replace")
     try:
-        log_fp.write(f"\n--- STRATA starting ComfyUI ({time.strftime('%Y-%m-%d %H:%M:%S')}) ---\n")
+        log_fp.write(f"\n--- SL Multitasker starting ComfyUI via {launcher['label']} ({time.strftime('%Y-%m-%d %H:%M:%S')}) ---\n")
         log_fp.flush()
-        proc = subprocess.Popen(cmd, cwd=launcher["cwd"], stdout=log_fp, stderr=subprocess.STDOUT, creationflags=flags)
+        proc = subprocess.Popen(
+            cmd,
+            cwd=launcher["cwd"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log_fp,
+            stderr=subprocess.STDOUT,
+            creationflags=flags,
+        )
     finally:
         log_fp.close()
     with comfy_lock:
         comfy_state["proc"] = proc
         comfy_state["started_by_strata"] = True
         comfy_state["last_scan_at"] = 0.0
-    deadline = time.monotonic() + max(1, min(60, int(wait_secs)))
+    deadline = time.monotonic() + max(1, min(60, int(wait_secs or 25)))
     while time.monotonic() < deadline:
         if proc.poll() is not None:
-            raise RuntimeError(f"ComfyUI exited early (code {proc.returncode}). Check comfy.log for details.")
+            raise RuntimeError(f"ComfyUI exited early (code {proc.returncode}). Open Startup Log for details.")
         if _check_comfy_http(port, timeout=1.0) is not None:
-            return {"ok": True, "started": True, "startedByStrata": True, "url": _comfy_base_url(port), "pid": proc.pid}
+            return {"ok": True, "started": True, "startedByStrata": True, "launcherId": launcher["id"], "url": _comfy_base_url(port), "pid": proc.pid}
         time.sleep(0.8)
-    return {"ok": True, "starting": True, "startedByStrata": True, "url": _comfy_base_url(port), "pid": proc.pid}
+    return {"ok": True, "starting": True, "startedByStrata": True, "launcherId": launcher["id"], "url": _comfy_base_url(port), "pid": proc.pid}
 
 
 def stop_comfyui():
@@ -1332,7 +1747,7 @@ def stop_comfyui():
         comfy_state["started_by_strata"] = False
         comfy_state["last_scan_at"] = 0.0
     if not owned or proc is None:
-        return {"ok": True, "stopped": False, "reason": "ComfyUI was not started by STRATA"}
+        return {"ok": True, "stopped": False, "reason": "ComfyUI was not started by SL Multitasker"}
     try:
         if os.name == "nt":
             subprocess.run(["taskkill.exe", "/f", "/t", "/pid", str(proc.pid)],
@@ -1369,6 +1784,8 @@ def _comfy_json(method, path, payload=None, timeout=10):
 
 
 def comfy_status():
+    disc = discover_comfyui(force=False)
+    off = disc.get("offlineModels") or {}
     port = _effective_comfy_port()
     base = _comfy_base_url(port)
     out = {
@@ -1377,16 +1794,26 @@ def comfy_status():
         "port": port,
         "queueRunning": 0,
         "queuePending": 0,
+        "queueItems": {"running": [], "pending": []},
         "vramFree": 0,
         "vramTotal": 0,
-        "checkpoints": [],
+        "checkpoints": list(off.get("checkpoints") or []),
+        "loras": list(off.get("loras") or []),
+        "vaes": list(off.get("vae") or []),
+        "controlnets": list(off.get("controlnet") or []),
+        "upscaleModels": list(off.get("upscale_models") or []),
+        "embeddings": list(off.get("embeddings") or []),
+        "clipModels": list(off.get("text_encoders") or []) + [x for x in (off.get("clip") or []) if x not in (off.get("text_encoders") or [])],
+        "unetModels": list(off.get("diffusion_models") or []) + [x for x in (off.get("unet") or []) if x not in (off.get("diffusion_models") or [])],
         "samplers": [],
         "schedulers": [],
+        "offline": True,
         "startedByStrata": bool(comfy_state["started_by_strata"]),
     }
     try:
         st = _comfy_json("GET", "/system_stats", timeout=2)
         out["reachable"] = True
+        out["offline"] = False
         devs = st.get("devices") or []
         if devs:
             out["vramFree"] = int(devs[0].get("vram_free") or 0)
@@ -1395,19 +1822,33 @@ def comfy_status():
         return out
     try:
         q = _comfy_json("GET", "/queue", timeout=2)
-        out["queueRunning"] = len(q.get("queue_running") or [])
-        out["queuePending"] = len(q.get("queue_pending") or [])
+        qr = q.get("queue_running") or []
+        qp = q.get("queue_pending") or []
+        out["queueRunning"] = len(qr)
+        out["queuePending"] = len(qp)
+        out["queueItems"] = {
+            "running": [{"number": it[0], "promptId": str(it[1])} for it in qr if isinstance(it, list) and len(it) >= 2],
+            "pending": [{"number": it[0], "promptId": str(it[1])} for it in qp if isinstance(it, list) and len(it) >= 2],
+        }
     except Exception:
         pass
+    node_map = (
+        ("CheckpointLoaderSimple", "ckpt_name", "checkpoints"),
+        ("LoraLoader", "lora_name", "loras"),
+        ("VAELoader", "vae_name", "vaes"),
+        ("ControlNetLoader", "control_net_name", "controlnets"),
+        ("UpscaleModelLoader", "model_name", "upscaleModels"),
+    )
+    for node_cls, field, key in node_map:
+        try:
+            oi = _comfy_json("GET", f"/object_info/{node_cls}", timeout=2.5)
+            vals = oi.get(node_cls, {}).get("input", {}).get("required", {}).get(field, [[]])[0]
+            if isinstance(vals, list) and vals:
+                out[key] = vals
+        except Exception:
+            pass
     try:
-        ck = _comfy_json("GET", "/object_info/CheckpointLoaderSimple", timeout=3)
-        ck_list = ck.get("CheckpointLoaderSimple", {}).get("input", {}).get("required", {}).get("ckpt_name", [[]])[0]
-        if isinstance(ck_list, list):
-            out["checkpoints"] = ck_list
-    except Exception:
-        pass
-    try:
-        ks = _comfy_json("GET", "/object_info/KSampler", timeout=3)
+        ks = _comfy_json("GET", "/object_info/KSampler", timeout=2.5)
         req_in = ks.get("KSampler", {}).get("input", {}).get("required", {})
         samplers = req_in.get("sampler_name", [[]])[0]
         schedulers = req_in.get("scheduler", [[]])[0]
@@ -2047,6 +2488,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, scan_comfy_models())
             if route == "/comfy/history":
                 return self.reply(200, comfy_history((qs.get("id", [""])[0] or "").strip()))
+            if route == "/comfy/log":
+                lines = int((qs.get("lines", ["140"])[0] or "140"))
+                return self.reply(200, _comfy_log_tail(lines))
+            if route == "/comfy/tags":
+                q = qs.get("q", [""])[0] or ""
+                lim = int((qs.get("limit", ["20"])[0] or "20"))
+                return self.reply(200, search_danbooru_tags(q, lim))
             if route == "/sources/config":
                 cfg = _load_config()
                 disc = discover_comfyui(force=False)
@@ -2054,6 +2502,9 @@ class Handler(BaseHTTPRequestHandler):
                     "comfyInstallDir": cfg.get("comfyInstallDir") or (disc.get("selected") or {}).get("installDir", ""),
                     "comfyModelsDir": disc.get("modelsDir", ""),
                     "comfyPort": disc.get("port", 8188),
+                    "comfyLauncherId": disc.get("launcherId", ""),
+                    "comfyExtraArgs": disc.get("extraArgs", ""),
+                    "launchers": disc.get("launchers", []),
                     "autoStartComfy": bool(cfg.get("autoStartComfy", False)),
                     "subfolders": disc.get("subfolders", {}),
                     "extraModelDirs": disc.get("extraModelDirs", {}),
@@ -2093,7 +2544,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed() or self.headers.get("Content-Type") != "application/json":
             return self.reply(403, {"error": "forbidden"})
         try:
-            raw_len = min(int(self.headers.get("Content-Length", 0)), 2 << 20)
+            max_body = (30 << 20) if self.path == "/comfy/upload" else (2 << 20)
+            raw_len = min(int(self.headers.get("Content-Length", 0)), max_body)
             body = json.loads(self.rfile.read(raw_len))
             if self.path == "/download":
                 repo, files, size = check(body)
@@ -2155,13 +2607,26 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/slot-cache/clear":
                 return self.reply(200, slot_cache_clear())
             if self.path == "/comfy/start":
-                return self.reply(200, start_comfyui(wait_secs=body.get("waitSecs", 18)))
+                return self.reply(200, start_comfyui(
+                    wait_secs=body.get("waitSecs", 25),
+                    launcher_id=body.get("launcherId", ""),
+                    extra_args=body.get("extraArgs", ""),
+                ))
             if self.path == "/comfy/stop":
                 return self.reply(200, stop_comfyui())
             if self.path == "/comfy/generate":
                 return self.reply(200, comfy_generate(body))
+            if self.path == "/comfy/upload":
+                return self.reply(200, _comfy_upload_image(body))
             if self.path == "/comfy/interrupt":
                 _comfy_json("POST", "/interrupt", {}, timeout=5)
+                return self.reply(200, {"ok": True})
+            if self.path == "/comfy/queue/delete":
+                del_ids = [str(x) for x in (body.get("delete") or []) if re.fullmatch(r"[A-Za-z0-9_-]{6,80}", str(x))]
+                if body.get("clear"):
+                    _comfy_json("POST", "/queue", {"clear": True}, timeout=5)
+                elif del_ids:
+                    _comfy_json("POST", "/queue", {"delete": del_ids}, timeout=5)
                 return self.reply(200, {"ok": True})
             if self.path == "/comfy/free":
                 _comfy_json("POST", "/free", {"unload_models": True, "free_memory": True}, timeout=10)
@@ -2175,7 +2640,7 @@ class Handler(BaseHTTPRequestHandler):
                         v = str(body.get("comfyInstallDir") or "").strip()
                         if v and not os.path.isdir(v):
                             raise ValueError("Selected ComfyUI folder does not exist")
-                        cfg["comfyInstallDir"] = v
+                        cfg["comfyInstallDir"] = _resolve_comfy_inner_dir(v) if v else ""
                     if "comfyModelsDir" in body:
                         v = str(body.get("comfyModelsDir") or "").strip()
                         if v and not os.path.isdir(v):
@@ -2186,6 +2651,16 @@ class Handler(BaseHTTPRequestHandler):
                         if not (1 <= p <= 65535):
                             raise ValueError("Port must be between 1 and 65535")
                         cfg["comfyPort"] = p
+                    if "comfyLauncherId" in body:
+                        lid = str(body.get("comfyLauncherId") or "").strip()
+                        if lid and not re.fullmatch(r"(bat|py|exe):[A-Za-z0-9._/\\ -]{1,120}", lid):
+                            raise ValueError("Invalid launcher selection")
+                        cfg["comfyLauncherId"] = lid
+                    if "comfyExtraArgs" in body:
+                        ea = str(body.get("comfyExtraArgs") or "").strip()
+                        if len(ea) > 400 or "\x00" in ea:
+                            raise ValueError("Invalid extra launch arguments")
+                        cfg["comfyExtraArgs"] = ea
                     if "autoStartComfy" in body:
                         cfg["autoStartComfy"] = bool(body.get("autoStartComfy"))
                     for tk in ("civitaiKey", "hfToken", "githubToken"):
@@ -2204,6 +2679,9 @@ class Handler(BaseHTTPRequestHandler):
                     "comfyInstallDir": cfg.get("comfyInstallDir") or (disc.get("selected") or {}).get("installDir", ""),
                     "comfyModelsDir": disc.get("modelsDir", ""),
                     "comfyPort": disc.get("port", 8188),
+                    "comfyLauncherId": disc.get("launcherId", ""),
+                    "comfyExtraArgs": disc.get("extraArgs", ""),
+                    "launchers": disc.get("launchers", []),
                     "autoStartComfy": bool(cfg.get("autoStartComfy", False)),
                     "hasCivitaiKey": bool(_get_token("civitaiKey")),
                     "hasHfToken": bool(_get_token("hfToken")),

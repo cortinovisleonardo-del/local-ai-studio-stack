@@ -61,13 +61,36 @@ function Find-ComfyUI {
             elseif ($_.ExecutablePath -and $_.ExecutablePath -match 'comfy') { $candidates.Add((Split-Path -Parent $_.ExecutablePath)) }
         }
     } catch {}
+    $known = New-Object System.Collections.Generic.List[string]
+    try {
+        $d = [Environment]::GetFolderPath("Desktop"); if ($d) { $known.Add($d) }
+        $doc = [Environment]::GetFolderPath("MyDocuments"); if ($doc) { $known.Add($doc) }
+    } catch {}
+    foreach ($odEnv in @($env:OneDrive, $env:OneDriveConsumer, $env:OneDriveCommercial)) {
+        if ($odEnv) {
+            foreach ($s in @("Desktop", "Documents", "Documenti", "Downloads", "Download")) {
+                $p = Join-Path $odEnv $s
+                if (Test-Path $p) { $known.Add($p) }
+            }
+        }
+    }
+    foreach ($s in @("Desktop", "Documents", "Documenti", "Downloads", "Download")) {
+        $p = Join-Path $env:USERPROFILE $s
+        if (Test-Path $p) { $known.Add($p) }
+    }
+    foreach ($kf in ($known | Select-Object -Unique)) {
+        $candidates.Add((Join-Path $kf "ComfyUI"))
+        $candidates.Add((Join-Path $kf "ComfyUI_windows_portable"))
+        $candidates.Add((Join-Path $kf "ComfyUI_windows_portable\ComfyUI"))
+        Get-ChildItem -Path $kf -Directory -Filter "*comfy*" -ErrorAction SilentlyContinue | ForEach-Object {
+            $candidates.Add($_.FullName)
+            $candidates.Add((Join-Path $_.FullName "ComfyUI"))
+        }
+    }
     $direct = @(
         (Join-Path $env:USERPROFILE "ComfyUI"),
-        (Join-Path $env:USERPROFILE "Documents\ComfyUI"),
-        (Join-Path $env:USERPROFILE "Desktop\ComfyUI"),
-        (Join-Path $env:USERPROFILE "Downloads\ComfyUI"),
+        (Join-Path $env:USERPROFILE "ComfyUI_windows_portable"),
         (Join-Path $env:USERPROFILE "ComfyUI_windows_portable\ComfyUI"),
-        (Join-Path $env:USERPROFILE "Downloads\ComfyUI_windows_portable\ComfyUI"),
         (Join-Path $env:USERPROFILE "pinokio\api\comfyui.git\app"),
         (Join-Path $env:LOCALAPPDATA "Programs\@comfyorgcomfyui-electron"),
         (Join-Path $env:APPDATA "StabilityMatrix\Packages\ComfyUI"),
@@ -77,11 +100,13 @@ function Find-ComfyUI {
     Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue | ForEach-Object {
         $root = $_.Root
         $candidates.Add((Join-Path $root "ComfyUI"))
+        $candidates.Add((Join-Path $root "ComfyUI_windows_portable"))
         $candidates.Add((Join-Path $root "ComfyUI_windows_portable\ComfyUI"))
         foreach ($parent in @("AI", "Apps", "Tools", "Dev", "Models", "StabilityMatrix", "Pinokio")) {
             $sub = Join-Path $root $parent
             if (Test-Path $sub) {
                 $candidates.Add((Join-Path $sub "ComfyUI"))
+                $candidates.Add((Join-Path $sub "ComfyUI_windows_portable"))
                 $candidates.Add((Join-Path $sub "ComfyUI_windows_portable\ComfyUI"))
                 $candidates.Add((Join-Path $sub "Data\Packages\ComfyUI"))
                 $candidates.Add((Join-Path $sub "Packages\ComfyUI"))
@@ -93,8 +118,16 @@ function Find-ComfyUI {
         $real = $c
         if ((Test-Path (Join-Path $c "resources\ComfyUI\main.py")) -and -not (Test-Path (Join-Path $c "main.py"))) {
             $real = Join-Path $c "resources\ComfyUI"
+        } elseif ((Test-Path (Join-Path $c "ComfyUI\main.py")) -and -not (Test-Path (Join-Path $c "main.py"))) {
+            $real = Join-Path $c "ComfyUI"
         }
         if ((Test-Path (Join-Path $real "main.py")) -and (Test-Path (Join-Path $real "nodes.py"))) {
+            $parentDir = Split-Path -Parent $real
+            $gpuBat = Join-Path $parentDir "run_nvidia_gpu.bat"
+            if (Test-Path $gpuBat) {
+                $batTxt = Get-Content $gpuBat -Raw -ErrorAction SilentlyContinue
+                if ($batTxt -match '--port(?:=|\s+)(\d{2,5})') { $script:discoveredComfyPort = [int]$Matches[1] }
+            }
             $script:discoveredComfyDir = $real
             return $real
         }
@@ -319,7 +352,7 @@ foreach ($root in $agentRoots) {
 $comfyPath = Find-ComfyUI
 if ($comfyPath) {
     $comfyUp = [bool](Get-NetTCPConnection -LocalPort $script:discoveredComfyPort -State Listen -ErrorAction SilentlyContinue)
-    $comfyStatus = if ($comfyUp) { "running on port $($script:discoveredComfyPort)" } else { "ready to start from STRATA" }
+    $comfyStatus = if ($comfyUp) { "running on port $($script:discoveredComfyPort)" } else { "ready to start from SL Multitasker" }
     Write-Host "[OK] Found ComfyUI at $comfyPath ($comfyStatus)" -ForegroundColor DarkCyan
 }
 

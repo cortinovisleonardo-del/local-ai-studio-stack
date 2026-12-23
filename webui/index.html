@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="strata-ui-version" content="2026-12-23.5" />
+  <meta name="strata-ui-version" content="2026-12-23.6" />
   <script>
     (() => {
       const cur = document.querySelector('meta[name="strata-ui-version"]')?.content || "";
@@ -401,34 +401,100 @@
     /* ComfyUI Images tab & multi-source downloader */
     #cm-status-bar { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 8px; }
     .cm-status-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+    .cm-status-line select { padding: 4px 8px; font-size: 12px; max-width: 280px; }
+    .cm-status-line button { padding: 4px 10px; font-size: 12px; }
     .cm-offline-note { font-size: 12.5px; color: #fbbf24; }
-    .cm-layout { display: grid; grid-template-columns: minmax(290px, 380px) 1fr; gap: 16px; align-items: start; }
-    .cm-controls { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-    .cm-controls label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--dim); }
-    .cm-controls label.cm-check { flex-direction: row; align-items: center; gap: 8px; color: var(--ink); cursor: pointer; }
+    .cm-mode-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+    .cm-hints { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .cm-hints:empty { display: none; }
+    .cm-layout { display: grid; grid-template-columns: minmax(300px, 392px) 1fr; gap: 16px; align-items: start; }
+    .cm-controls { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+    .cm-controls label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+    .cm-controls label.cm-check { flex-direction: row; align-items: center; gap: 8px; color: var(--text); cursor: pointer; font-size: 12.5px; }
+    .cm-controls .cm-row-val { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .cm-controls .cm-row-val span { color: var(--text); font-variant-numeric: tabular-nums; font-family: var(--mono); font-size: 11.5px; }
     .cm-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .cm-grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .cm-sec { border: 1px solid var(--line); border-radius: 8px; background: var(--bg); padding: 0; overflow: hidden; }
+    .cm-sec > summary { list-style: none; cursor: pointer; padding: 8px 10px; font-size: 12.5px; font-weight: 600; color: var(--text); display: flex; align-items: center; justify-content: space-between; gap: 8px; user-select: none; transition: background .15s; }
+    .cm-sec > summary::-webkit-details-marker { display: none; }
+    .cm-sec > summary::after { content: "▸"; color: var(--muted); font-size: 11px; transition: transform .15s; }
+    .cm-sec[open] > summary::after { transform: rotate(90deg); color: var(--mint); }
+    .cm-sec > summary:hover { background: var(--raise); }
+    .cm-sec-body { padding: 10px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; background: var(--panel); }
+    .cm-lora-list { display: flex; flex-direction: column; gap: 6px; }
+    .cm-lora-row { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 7px 8px; display: flex; flex-direction: column; gap: 5px; }
+    .cm-lora-row .row { gap: 6px; flex-wrap: nowrap; font-size: 12px; }
+    .cm-lora-row .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cm-lora-row input[type=range] { flex: 1; min-width: 0; }
+    #cm-i2i-canvas { width: 100%; max-height: 280px; object-fit: contain; background: #07090c repeating-conic-gradient(#12161d 0% 25%, #0c0f14 0% 50%) 0 0 / 16px 16px; border: 1px solid var(--line); border-radius: 8px; cursor: crosshair; touch-action: none; display: block; }
     .cm-seg { display: inline-flex; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 2px; gap: 2px; }
-    .cm-seg button { background: transparent; border: 0; color: var(--dim); padding: 5px 11px; border-radius: 6px; font-size: 12.5px; cursor: pointer; }
-    .cm-seg button[aria-pressed="true"] { background: var(--raise); color: var(--mint); }
+    .cm-seg button { background: transparent; border: 0; color: var(--muted); padding: 5px 11px; border-radius: 6px; font-size: 12.5px; cursor: pointer; transition: background .15s, color .15s; }
+    .cm-seg button:hover:not(:disabled) { color: var(--text); background: var(--raise); }
+    .cm-seg button[aria-pressed="true"] { background: var(--raise); color: var(--mint); font-weight: 600; }
     .cm-chips { display: flex; flex-wrap: wrap; gap: 5px; }
     .cm-chips .chipbtn { font-size: 11.5px; padding: 3px 8px; }
+    #cm-prog-bar { width: 100%; height: 6px; accent-color: var(--mint); border-radius: 4px; }
+    /* Interactive visual Node Graph */
+    #cm-graph-wrap { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 14px; display: flex; flex-direction: column; overflow: hidden; }
+    .cm-ng-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 8px 10px; border-bottom: 1px solid var(--line); background: #0e1116; }
+    .cm-ng-bar button, .cm-ng-bar select { font-size: 12px; padding: 4px 9px; }
+    #cm-graph-stage { position: relative; width: 100%; height: 560px; overflow: hidden; background: #080a0e; }
+    .ng-viewport { position: relative; width: 100%; height: 100%; overflow: hidden; cursor: grab; background-image: radial-gradient(#1f2633 1px, transparent 1px); background-size: 24px 24px; user-select: none; }
+    .ng-viewport:active { cursor: grabbing; }
+    .ng-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+    .ng-wires { position: absolute; left: 0; top: 0; width: 4000px; height: 3000px; pointer-events: none; overflow: visible; }
+    .ng-wire { fill: none; stroke-width: 2.5; stroke-linecap: round; opacity: .88; pointer-events: stroke; cursor: pointer; transition: stroke-width .12s, opacity .12s; }
+    .ng-wire:hover { stroke-width: 4.5; opacity: 1; }
+    .ng-nodes { position: relative; width: 4000px; height: 3000px; }
+    .ng-node { position: absolute; min-width: 224px; max-width: 268px; background: #141820; border: 1px solid #2b3240; border-radius: 8px; color: var(--text); font-size: 12px; }
+    .ng-node:hover { border-color: #3e485c; }
+    .ng-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; background: #1a1f29; border-bottom: 1px solid #262d3a; border-radius: 7px 7px 0 0; cursor: move; }
+    .ng-title { font-weight: 600; font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ng-id { font: 10.5px var(--mono); color: var(--muted); }
+    .ng-del { background: none; border: 0; color: var(--muted); padding: 0 4px; font-size: 14px; line-height: 1; cursor: pointer; border-radius: 4px; }
+    .ng-del:hover { color: #f87171; background: #f871711a; }
+    .ng-body { padding: 7px 8px; display: flex; flex-direction: column; gap: 6px; }
+    .ng-ins, .ng-outs { display: flex; flex-direction: column; gap: 4px; }
+    .ng-in-row { display: flex; align-items: center; gap: 6px; min-height: 20px; }
+    .ng-out-row { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-height: 20px; }
+    .ng-lbl { font: 11px var(--mono); color: var(--muted); flex-shrink: 0; }
+    .ng-sock { width: 11px; height: 11px; border-radius: 50%; border: 2px solid #0b0d10; flex: none; cursor: crosshair; transition: transform .12s, box-shadow .12s; }
+    .ng-sock:hover { transform: scale(1.28); }
+    .ng-sock.compat { transform: scale(1.32); box-shadow: 0 0 0 3px #2ee59d66; }
+    .ng-w { flex: 1; min-width: 0; background: #0b0d10; border: 1px solid #262d3a; border-radius: 5px; color: var(--text); font: 11px var(--mono); padding: 3px 5px; }
+    textarea.ng-w { min-height: 48px; resize: vertical; line-height: 1.35; }
+    /* Log drawer & live queue */
+    #cm-log-drawer { background: #080a0e; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 12px; overflow: hidden; }
+    .cm-log-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 12px; }
+    #cm-log-out { margin: 0; padding: 10px 12px; max-height: 220px; overflow: auto; font: 11.5px/1.45 var(--mono); color: #cbd5e1; white-space: pre-wrap; overflow-wrap: anywhere; }
     .cm-output { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-    #cm-preview { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; min-height: 280px; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 10px; }
+    #cm-preview { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-height: 280px; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 10px; }
     #cm-preview img { max-width: 100%; max-height: 520px; border-radius: 8px; display: block; }
+    #cm-queue-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+    #cm-queue-body { display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow-y: auto; }
+    .cm-q-item { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+    .cm-q-item button { padding: 2px 8px; font-size: 11.5px; }
     #cm-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
     .cm-card { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
     .cm-card img { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; cursor: zoom-in; background: var(--bg); }
     .cm-card figcaption { padding: 8px; display: flex; flex-direction: column; gap: 5px; }
-    .cm-cap { font-size: 12px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .cm-meta { font-size: 11px; color: var(--dim); font-family: ui-monospace, monospace; }
+    .cm-cap { font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cm-meta { font-size: 11px; color: var(--muted); font-family: var(--mono); font-variant-numeric: tabular-nums; }
     .cm-card .row button { padding: 3px 7px; font-size: 11.5px; }
     .cm-empty { grid-column: 1 / -1; padding: 18px; text-align: center; }
     .cm-img-bubble { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; max-width: 440px; }
     .cm-img-bubble img { width: 100%; border-radius: 10px; border: 1px solid var(--line); cursor: zoom-in; background: var(--bg); }
-    .cm-img-wait { padding: 24px 16px; border: 1px dashed var(--line); border-radius: 10px; color: var(--dim); font-size: 13px; text-align: center; }
-    #cm-lightbox { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 14px; padding: 14px; max-width: min(92vw, 960px); }
+    .cm-img-wait { padding: 24px 16px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); font-size: 13px; text-align: center; }
+    /* Danbooru tag autocomplete popup */
+    #cm-tag-pop { position: fixed; z-index: 40; max-height: 220px; overflow-y: auto; background: #141820; border: 1px solid #30394a; border-radius: 8px; padding: 4px; display: flex; flex-direction: column; gap: 2px; box-shadow: 0 12px 30px #000a; }
+    .cm-tag-opt { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; text-align: left; background: none; border: 1px solid transparent; border-radius: 6px; padding: 5px 8px; font-size: 12.5px; color: var(--text); }
+    .cm-tag-opt:hover, .cm-tag-opt.active { background: #2ee59d1c; border-color: #2ee59d55; color: var(--mint); }
+    #cm-lightbox { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 14px; max-width: min(92vw, 960px); }
     #cm-lightbox img { max-width: 100%; max-height: 78vh; border-radius: 8px; display: block; margin: 0 auto 8px; }
-    #cm-portrait-box, #cm-chat-box, #src-cfg-box { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 14px; padding: 18px; width: min(92vw, 520px); }
+    #cm-portrait-box, #cm-chat-box, #src-cfg-box, #cm-meta-box { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 18px; width: min(92vw, 560px); }
+    #cm-meta-body { max-height: 50vh; overflow: auto; margin: 10px 0; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; }
+    #cm-meta-body pre { background: #080a0e; border: 1px solid var(--line); border-radius: 7px; padding: 8px; font: 11.5px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
     #cm-portrait-list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow-y: auto; margin: 10px 0; }
     .cm-pick-char { display: flex; align-items: center; gap: 10px; width: 100%; justify-content: flex-start; padding: 7px 10px; }
     #src-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; align-items: center; }
@@ -615,20 +681,56 @@
       <div id="l-body"></div>
     </div>
     <div id="view-images" class="view page" hidden>
-      <div class="row"><h1 class="grow">Images</h1><span class="dim">Local ComfyUI studio</span></div>
+      <div class="row"><h1 class="grow">Images</h1><span class="dim">Local ComfyUI studio · drag a PNG anywhere here to inspect metadata</span></div>
       <div id="cm-status-bar"></div>
+      <div id="cm-log-drawer" hidden>
+        <div class="cm-log-head">
+          <strong class="grow">ComfyUI console log</strong>
+          <button type="button" id="cm-log-refresh" class="quiet">Refresh</button>
+          <button type="button" id="cm-log-close" class="quiet">Close</button>
+        </div>
+        <pre id="cm-log-out">Waiting for log output…</pre>
+      </div>
+      <div class="cm-mode-bar">
+        <div id="cm-mode" class="cm-seg" role="group" aria-label="Workflow mode">
+          <button type="button" data-mode="simple" aria-pressed="true">Studio</button>
+          <button type="button" data-mode="graph" aria-pressed="false">Node Graph</button>
+          <button type="button" data-mode="json" aria-pressed="false">Workflow JSON</button>
+        </div>
+        <label class="filebtn" style="padding:5px 10px"><input id="cm-png-file" class="sr" type="file" accept="image/png">Load PNG metadata</label>
+        <span class="grow"></span>
+        <div class="cm-hints">
+          <span id="cm-offline-hint"></span>
+          <span id="cm-tag-hint"></span>
+        </div>
+      </div>
+      <div id="cm-graph-wrap" hidden>
+        <div class="cm-ng-bar">
+          <select id="cm-ng-add" aria-label="Add node"></select>
+          <button type="button" id="cm-ng-sync" title="Build node graph from Studio controls">Sync from Studio</button>
+          <button type="button" id="cm-ng-layout" title="Auto-arrange nodes left to right">Auto-layout</button>
+          <button type="button" id="cm-ng-zoom-in" class="quiet" title="Zoom in">+</button>
+          <button type="button" id="cm-ng-zoom-out" class="quiet" title="Zoom out">−</button>
+          <button type="button" id="cm-ng-reset" class="quiet" title="Reset view">Reset</button>
+          <span class="grow"></span>
+          <button type="button" id="cm-ng-export" title="Copy graph workflow into JSON editor">Export JSON</button>
+        </div>
+        <div id="cm-graph-stage"></div>
+      </div>
       <div class="cm-layout">
         <div class="cm-controls">
-          <div class="row">
-            <div id="cm-mode" class="cm-seg" role="group" aria-label="Workflow mode">
-              <button type="button" data-mode="simple" aria-pressed="true">Simple</button>
-              <button type="button" data-mode="json" aria-pressed="false">Workflow JSON</button>
-            </div>
-          </div>
-          <label>Prompt<textarea id="cm-prompt" rows="4" placeholder="Describe the image you want… (Ctrl+Enter to generate)"></textarea></label>
+          <label>Prompt<textarea id="cm-prompt" rows="4" placeholder="Describe the image… (type tags for autocomplete, Ctrl+Enter to generate)"></textarea></label>
           <label>Negative prompt<textarea id="cm-negative" rows="2" placeholder="Things to avoid…"></textarea></label>
           <div id="cm-simple-fields" style="display:flex;flex-direction:column;gap:8px">
-            <label>Checkpoint<select id="cm-ckpt"><option value="">Checking ComfyUI…</option></select></label>
+            <label>Checkpoint<select id="cm-ckpt"><option value="">Scanning local models…</option></select></label>
+            <div class="cm-grid2">
+              <label>VAE<select id="cm-vae"><option value="">Use checkpoint VAE</option></select></label>
+              <label>Batch count<input id="cm-batch" type="number" min="1" max="16" value="1"></label>
+            </div>
+            <label>
+              <span class="cm-row-val"><span>CLIP skip</span><span id="cm-clip-skip-val">1</span></span>
+              <input id="cm-clip-skip" type="range" min="1" max="12" step="1" value="1">
+            </label>
             <div id="cm-aspects" class="cm-chips"></div>
             <div class="cm-grid2">
               <label>Width<input id="cm-width" type="number" min="64" max="4096" step="64" value="1024"></label>
@@ -646,6 +748,62 @@
               <label class="grow">Seed<input id="cm-seed" type="number" min="0" placeholder="Random"></label>
               <button type="button" id="cm-seed-rand" class="quiet" style="margin-top:16px">Random</button>
             </div>
+            <details class="cm-sec" open>
+              <summary>LoRA stack</summary>
+              <div class="cm-sec-body">
+                <select id="cm-lora-add-select" aria-label="Add LoRA"><option value="">+ Add LoRA…</option></select>
+                <div id="cm-lora-list" class="cm-lora-list"></div>
+              </div>
+            </details>
+            <details id="cm-i2i-details" class="cm-sec">
+              <summary>Img2img &amp; inpaint mask</summary>
+              <div class="cm-sec-body">
+                <label class="cm-check"><input id="cm-i2i-enable" type="checkbox">Enable img2img / inpaint</label>
+                <div class="row" style="gap:6px">
+                  <label class="filebtn" style="padding:4px 9px;font-size:12px"><input id="cm-i2i-file" class="sr" type="file" accept="image/png,image/jpeg,image/webp">Upload image</label>
+                  <button type="button" id="cm-i2i-clear-img" class="quiet" style="font-size:12px">Clear</button>
+                  <span id="cm-i2i-info" class="dim mono" style="font-size:11px">No image</span>
+                </div>
+                <canvas id="cm-i2i-canvas" width="512" height="512"></canvas>
+                <div class="row" style="gap:6px">
+                  <button type="button" data-mask-mode="draw" aria-pressed="true" style="font-size:11.5px;padding:3px 8px">Paint</button>
+                  <button type="button" data-mask-mode="erase" aria-pressed="false" style="font-size:11.5px;padding:3px 8px">Erase</button>
+                  <button type="button" id="cm-i2i-invert-mask" class="quiet" style="font-size:11.5px">Invert</button>
+                  <button type="button" id="cm-i2i-clear-mask" class="quiet" style="font-size:11.5px">Clear mask</button>
+                </div>
+                <label>Brush size<input id="cm-i2i-brush" type="range" min="4" max="120" value="32"></label>
+                <div class="cm-grid2">
+                  <label>
+                    <span class="cm-row-val"><span>Denoise</span><span id="cm-denoise-val">0.72</span></span>
+                    <input id="cm-denoise" type="range" min="0.05" max="1" step="0.01" value="0.72">
+                  </label>
+                  <label>Mask grow (px)<input id="cm-mask-grow" type="number" min="0" max="64" value="6"></label>
+                </div>
+              </div>
+            </details>
+            <details class="cm-sec">
+              <summary>ControlNet</summary>
+              <div class="cm-sec-body">
+                <label class="cm-check"><input id="cm-cn-enable" type="checkbox">Enable ControlNet</label>
+                <label>Model<select id="cm-cn-model"><option value="">No ControlNet models found</option></select></label>
+                <div class="row" style="gap:6px">
+                  <label class="filebtn" style="padding:4px 9px;font-size:12px"><input id="cm-cn-file" class="sr" type="file" accept="image/png,image/jpeg,image/webp">Upload guide</label>
+                  <span id="cm-cn-img-state" class="dim mono" style="font-size:11px">No guide image</span>
+                </div>
+                <div class="cm-grid3">
+                  <label>Strength<input id="cm-cn-str" type="number" min="0" max="2" step="0.05" value="0.8"></label>
+                  <label>Start<input id="cm-cn-start" type="number" min="0" max="1" step="0.05" value="0"></label>
+                  <label>End<input id="cm-cn-end" type="number" min="0" max="1" step="0.05" value="1"></label>
+                </div>
+              </div>
+            </details>
+            <details class="cm-sec">
+              <summary>Upscale</summary>
+              <div class="cm-sec-body">
+                <label class="cm-check"><input id="cm-up-enable" type="checkbox">Upscale output with model</label>
+                <label>Upscale model<select id="cm-up-model"><option value="">No upscale models found</option></select></label>
+              </div>
+            </details>
           </div>
           <div id="cm-json-fields" hidden style="display:flex;flex-direction:column;gap:8px">
             <div class="row">
@@ -654,7 +812,7 @@
               <button type="button" id="cm-preset-del" class="quiet">Delete</button>
             </div>
             <label class="filebtn" style="padding:5px 10px;align-self:flex-start"><input id="cm-json-file" class="sr" type="file" accept=".json">Import API JSON</label>
-            <textarea id="cm-json-text" class="mono" rows="8" placeholder="Paste ComfyUI API-format workflow JSON here…"></textarea>
+            <textarea id="cm-json-text" class="mono" rows="10" placeholder="Paste ComfyUI API-format workflow JSON here…"></textarea>
             <div id="cm-placeholders" class="cm-chips">
               <button type="button" class="chipbtn" data-ph="{{prompt}}">{{prompt}}</button>
               <button type="button" class="chipbtn" data-ph="{{negative}}">{{negative}}</button>
@@ -671,10 +829,18 @@
             <button type="button" id="cm-gen" class="main-btn grow">Generate</button>
             <button type="button" id="cm-stop-job" hidden>Stop</button>
           </div>
+          <progress id="cm-prog-bar" value="0" max="100" hidden></progress>
           <div id="cm-job-status" class="dim" role="status"></div>
         </div>
         <div class="cm-output">
           <div id="cm-preview"><span class="dim">Your generated image will appear here.</span></div>
+          <div id="cm-queue-panel">
+            <div class="row">
+              <strong class="grow" style="font-size:13px">Queue</strong>
+              <button type="button" id="cm-queue-clear" class="quiet" style="font-size:12px">Clear pending</button>
+            </div>
+            <div id="cm-queue-body"><div class="dim" style="font-size:12px">Queue is empty.</div></div>
+          </div>
           <h2>Recent gallery</h2>
           <div id="cm-gallery"></div>
         </div>
@@ -1576,7 +1742,7 @@
         if (window.caches?.keys) await Promise.all((await caches.keys()).map(k => caches.delete(k))).catch(() => {});
         if (navigator.serviceWorker?.getRegistrations) await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.unregister())).catch(() => {});
         try { sessionStorage.removeItem("strata_ui_reloaded"); } catch {}
-        await Promise.all(["index.html", "studio-extensions.js", "studio-models.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
+        await Promise.all(["index.html", "studio-extensions.js", "studio-models.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
       } finally {
         const u = new URL(location.href);
         u.searchParams.set("v", String(Date.now()));
@@ -1679,8 +1845,18 @@
       <div class="row" style="justify-content:flex-end"><button type="button" id="cd-cmd-cancel" class="quiet">Cancel</button><button type="button" id="cd-cmd-run" class="main-btn">Run command</button></div>
     </div>
   </dialog>
+  <dialog id="cm-meta-box" aria-label="PNG metadata inspector">
+    <h3>Image metadata</h3>
+    <div id="cm-meta-body"></div>
+    <div class="row" style="gap:6px;justify-content:flex-end">
+      <button type="button" id="cm-meta-close" class="quiet">Close</button>
+      <button type="button" id="cm-meta-load-graph">Open in Node Graph</button>
+      <button type="button" id="cm-meta-load-studio" class="main-btn">Load in Studio</button>
+    </div>
+  </dialog>
+  <div id="cm-tag-pop" hidden role="listbox" aria-label="Tag suggestions"></div>
   <script>
-    for (const file of ["studio-extensions.js", "studio-models.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js"]) {
+    for (const file of ["studio-extensions.js", "studio-models.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js"]) {
       const ext = document.createElement("script");
       ext.src = file + "?t=" + Date.now();
       ext.async = false; // keep this order

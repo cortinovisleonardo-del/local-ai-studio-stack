@@ -333,9 +333,14 @@ app.get("/comfy/discover", (_req, res) => {
     running: false,
     installs: [],
     selected: null,
+    launchers: [],
+    launcherId: "",
+    extraArgs: "",
+    tagFile: "",
     modelsDir: "",
     extraModelDirs: {},
     subfolders: {},
+    offlineModels: {},
     port: 8188,
     startedByStrata: false,
     unsupported: true,
@@ -347,12 +352,21 @@ app.get("/comfy/status", (_req, res) => {
   setNoStore(res);
   return res.json({
     reachable: false,
+    offline: true,
     url: "http://127.0.0.1:8188",
     queueRunning: 0,
     queuePending: 0,
+    queueItems: { running: [], pending: [] },
     vramFree: 0,
     vramTotal: 0,
     checkpoints: [],
+    loras: [],
+    vaes: [],
+    controlnets: [],
+    upscaleModels: [],
+    embeddings: [],
+    clipModels: [],
+    unetModels: [],
     samplers: [],
     schedulers: [],
     startedByStrata: false,
@@ -365,7 +379,17 @@ app.get("/comfy/models", (_req, res) => {
   return res.json({ modelsDir: "", items: [], totalBytes: 0, unsupported: true });
 });
 
-app.post(["/comfy/start", "/comfy/stop", "/comfy/generate", "/comfy/interrupt", "/comfy/free", "/comfy/models/delete"], (_req, res) => {
+app.get("/comfy/log", (_req, res) => {
+  setNoStore(res);
+  return res.json({ lines: [], text: "", exists: false, unsupported: true });
+});
+
+app.get("/comfy/tags", (_req, res) => {
+  setNoStore(res);
+  return res.json({ tagFile: "", total: 0, items: [], unsupported: true });
+});
+
+app.post(["/comfy/start", "/comfy/stop", "/comfy/generate", "/comfy/upload", "/comfy/interrupt", "/comfy/queue/delete", "/comfy/free", "/comfy/models/delete"], (_req, res) => {
   setNoStore(res);
   return res.status(501).json({
     ok: false,
@@ -389,6 +413,9 @@ app.get("/sources/config", (_req, res) => {
     comfyInstallDir: "",
     comfyModelsDir: "",
     comfyPort: 8188,
+    comfyLauncherId: "",
+    comfyExtraArgs: "",
+    launchers: [],
     autoStartComfy: false,
     subfolders: {},
     hasCivitaiKey: false,

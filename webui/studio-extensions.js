@@ -61,6 +61,23 @@
       files: [{ name: "lore.md", isImage: false, text: fill(loreText, ch, u) }]
     };
   }
+  function resolveUserLook(persona, globalMe = {}, override = null) {
+    const gName = typeof globalMe?.name === "string" ? globalMe.name.trim() : "";
+    const gAbout = typeof globalMe?.about === "string" ? globalMe.about.trim() : "";
+    if (!isRoleplayCategory(persona?.category) || !override || typeof override !== "object") {
+      return { name: gName, about: gAbout, custom: false, hasName: false, hasAbout: false };
+    }
+    const oName = typeof override.name === "string" ? override.name.trim().slice(0, 60) : "";
+    const oAbout = typeof override.about === "string" ? override.about.trim().slice(0, 1200) : "";
+    const hasName = Boolean(oName), hasAbout = Boolean(oAbout);
+    return {
+      name: oName || gName,
+      about: oAbout || gAbout,
+      custom: hasName || hasAbout,
+      hasName,
+      hasAbout
+    };
+  }
 
   // Everything that enters the store passes here: imports are files from strangers.
   function clean(p) {
@@ -542,7 +559,7 @@
     };
   }
   if (typeof document === "undefined") {
-    module.exports = { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, formatFileRef, parseFileRefs, resolveLibraryRefs, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta, thinkCapFor, applyThinkingMode, isRoleplayCategory, cleanExampleMessages, formatExampleMessages, buildLoreLibrary, computeCharacterTokens };
+    module.exports = { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, formatFileRef, parseFileRefs, resolveLibraryRefs, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta, thinkCapFor, applyThinkingMode, isRoleplayCategory, cleanExampleMessages, formatExampleMessages, buildLoreLibrary, computeCharacterTokens, resolveUserLook };
     return;
   }
 
@@ -562,6 +579,8 @@
     return new Promise((done, fail) => { const t = db.transaction("kv", "readwrite"); t.objectStore("kv").put(value, key); t.oncomplete = done; t.onerror = t.onabort = () => fail(t.error); });
   }
   let people = BUILTIN.map(clean), libraries = [], activeLibs = load("studio_active_libs", []), me = load("strata_me", { name: "", about: "" });
+  let userLooks = load("strata_user_looks", {});
+  if (!userLooks || typeof userLooks !== "object" || Array.isArray(userLooks)) userLooks = {};
   let pinnedChars = load("strata_pinned_chars", []), pinnedLibs = load("strata_pinned_libs", []);
   const changed = () => { renderPeople(); renderLibs(); window.dispatchEvent(new Event("strata-characters")); };
   const guard = p => p.catch(e => toast("Could not save: " + (e?.message || "storage is full")));
@@ -569,6 +588,21 @@
   const saveActive = () => localStorage.setItem("studio_active_libs", JSON.stringify(activeLibs));
   const savePinnedChars = () => localStorage.setItem("strata_pinned_chars", JSON.stringify(pinnedChars));
   const savePinnedLibs = () => localStorage.setItem("strata_pinned_libs", JSON.stringify(pinnedLibs));
+  const saveUserLooks = () => { try { localStorage.setItem("strata_user_looks", JSON.stringify(userLooks)); } catch { toast("Could not save your look: storage is full"); } };
+  const getUserLook = id => {
+    const raw = id && userLooks[id];
+    return raw && typeof raw === "object" ? { name: String(raw.name || ""), about: String(raw.about || "") } : { name: "", about: "" };
+  };
+  const setUserLook = (id, look) => {
+    if (!id) return;
+    const name = String(look?.name || "").trim().slice(0, 60);
+    const about = String(look?.about || "").trim().slice(0, 1200);
+    if (!name && !about) delete userLooks[id];
+    else userLooks[id] = { name, about };
+    saveUserLooks();
+    window.dispatchEvent(new Event("strata-user-look"));
+  };
+  const effectiveUser = persona => resolveUserLook(persona, me, getUserLook(persona?.id));
   const estTokens = n => Math.ceil((n || 0) / 3);
   const compactTok = n => n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(n);
   const libChars = l => l.files.reduce((n, f) => n + (f.isImage ? 0 : f.text.length), 0);
@@ -723,9 +757,11 @@
     const defaultPromptBudget = Math.max(128, ctx - replyReserve - margin - picTokens);
     const promptBudget = opts.maxPromptTokens ? Math.max(128, Math.min(defaultPromptBudget, Math.floor(opts.maxPromptTokens) - picTokens)) : defaultPromptBudget;
 
-    const charPrompt = compactFiller(fill(p.prompt, p.name, me.name));
-    const exBlock = compactFiller(formatExampleMessages(p.exampleMessages, p.name, me.name));
-    const userAbout = (me.name || me.about) ? compactFiller(`About the user: ${[me.name && `their name is ${me.name}.`, me.about].filter(Boolean).join(" ")}`) : "";
+    const eff = effectiveUser(p);
+    const charPrompt = compactFiller(fill(p.prompt, p.name, eff.name));
+    const exBlock = compactFiller(formatExampleMessages(p.exampleMessages, p.name, eff.name));
+    const userAboutLabel = eff.custom ? "About the user in this roleplay" : "About the user";
+    const userAbout = (eff.name || eff.about) ? compactFiller(`${userAboutLabel}: ${[eff.name && `their name is ${eff.name}.`, eff.about].filter(Boolean).join(" ")}`) : "";
     const openingRaw = chat?.messages?.[0]?.greeting ? compactFiller(chat.messages[0].content) : "";
     const openingBlock = openingRaw ? `You already opened this conversation with:\n"""\n${openingRaw}\n"""` : "";
 
@@ -788,7 +824,7 @@
     }
     let notes = "", duplicatesSaved = 0, dedupedCount = 0;
     const recentUserTexts = cleanedMsgs.filter(m => m.role === "user").slice(-2).map(m => m.content);
-    const loreLib = buildLoreLibrary(p, p.name, me.name);
+    const loreLib = buildLoreLibrary(p, p.name, eff.name);
     const searchLibs = loreLib ? [loreLib, ...libs] : libs;
     const refHits = libs.length ? resolveLibraryRefs(libs, [p.prompt, charPrompt, rawLastUser, ...recentUserTexts]) : { pinned: [], unmatched: [] };
     if (searchLibs.length && notesTokenBudget > 64) {
@@ -897,7 +933,11 @@
     finally { clearTimeout(t); }
   };
   let saveSlotTimer = 0;
-  const slotMetaFor = chat => buildSlotMeta(activeModel, chat?.id, fill(get(chat?.persona || "default").prompt, get(chat?.persona || "default").name, me.name));
+  const slotMetaFor = chat => {
+    const p = get(chat?.persona || "default"), eff = effectiveUser(p);
+    const stable = [fill(p.prompt, p.name, eff.name), eff.custom ? `${eff.name}\n${eff.about}` : ""].filter(Boolean).join("\n\n");
+    return buildSlotMeta(activeModel, chat?.id, stable);
+  };
   async function saveSlot(chat, immediate = false) {
     if (!chat || !activeModel || !chat.id) return null;
     const run = async () => {
@@ -1132,6 +1172,7 @@
     saveSlot, restoreSlot, getSlotCacheInfo, clearSlotCache, clearChunkCache, shutdownStudio,
     thinkCapFor, applyThinkingMode,
     isRoleplayCategory, cleanExampleMessages, formatExampleMessages, buildLoreLibrary, computeCharacterTokens,
+    resolveUserLook, getUserLook, setUserLook, effectiveUser,
     parseContextError, estimateTokens, compactFiller, isExcludedTurn, detectRepetitionLoop,
     formatFileRef, parseFileRefs, resolveLibraryRefs, highlightChatRefs: (escaped, chat) => highlightRefsInEscaped(escaped, usedLibs(get(chat?.persona || "default"))),
     sliders, toast, usedLibs, edit: id => edit(get(id)), list: () => people, me: () => me

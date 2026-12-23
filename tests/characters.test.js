@@ -1,5 +1,5 @@
 // node tests/characters.test.js
-const assert = require("node:assert"), { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, formatFileRef, parseFileRefs, resolveLibraryRefs, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta, thinkCapFor, applyThinkingMode, isRoleplayCategory, cleanExampleMessages, formatExampleMessages, buildLoreLibrary, computeCharacterTokens } = require("../webui/studio-extensions.js");
+const assert = require("node:assert"), { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, formatFileRef, parseFileRefs, resolveLibraryRefs, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta, thinkCapFor, applyThinkingMode, isRoleplayCategory, cleanExampleMessages, formatExampleMessages, buildLoreLibrary, computeCharacterTokens, resolveUserLook } = require("../webui/studio-extensions.js");
 
 // a character card hidden in a PNG, with non-English text
 const card = { spec: "chara_card_v2", data: { name: "Åsa", description: "{{char}} è una pilota.", personality: "calm", scenario: "", first_mes: "Ciao {{user}} ☕", mes_example: "", system_prompt: "", creator_notes: "<b>A pilot</b>\nmore", alternate_greetings: ["Hey"] } };
@@ -252,5 +252,24 @@ assert.ok(tokStats.perField.instructions > 0 && tokStats.perField.lore > 0);
 assert.equal(tokStats.permanent, tokStats.perField.name + tokStats.perField.instructions + tokStats.perField.exampleMessages.reduce((a, b) => a + b, 0));
 assert.equal(tokStats.nonPermanent, tokStats.perField.lore + tokStats.perField.greeting + tokStats.perField.altGreetings.reduce((a, b) => a + b, 0));
 assert.equal(tokStats.total, tokStats.permanent + tokStats.nonPermanent);
+
+// per-character roleplay user look overrides apply strictly to Roleplay characters
+const globalMe = { name: "Leo", about: "Software engineer" };
+assert.deepEqual(
+  resolveUserLook({ category: "Assistants" }, globalMe, { name: "Sir Leo", about: "Silver armor" }),
+  { name: "Leo", about: "Software engineer", custom: false, hasName: false, hasAbout: false }
+);
+assert.deepEqual(
+  resolveUserLook({ category: "Roleplay" }, globalMe, { name: "  ", about: "Silver hair, dark cloak" }),
+  { name: "Leo", about: "Silver hair, dark cloak", custom: true, hasName: false, hasAbout: true }
+);
+assert.deepEqual(
+  resolveUserLook({ category: "roleplay" }, globalMe, { name: "Kael", about: "Cybernetic arm" }),
+  { name: "Kael", about: "Cybernetic arm", custom: true, hasName: true, hasAbout: true }
+);
+assert.deepEqual(
+  resolveUserLook({ category: "Roleplay" }, globalMe, { name: "", about: "   " }),
+  { name: "Leo", about: "Software engineer", custom: false, hasName: false, hasAbout: false }
+);
 
 console.log("character tests ok");

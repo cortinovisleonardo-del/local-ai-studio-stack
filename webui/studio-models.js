@@ -232,6 +232,7 @@
     document.querySelectorAll("#views button").forEach(b => b.setAttribute("aria-selected", b.dataset.view === view));
     if (view === "models") openModels();
     if (view === "usage") { sampleSoon(); drawUsage(); }
+    window.dispatchEvent(new CustomEvent("strata-view", { detail: view }));
   }
   const visible = v => !el("view-" + v).hidden && !document.hidden;
   document.querySelectorAll("#views button").forEach(b => b.onclick = () => show(b.dataset.view));
@@ -456,7 +457,7 @@
           return;
         }
         if (cleanTarget && window.strataServerCtx && window.strataServerCtx < cleanTarget) {
-          ctxStatus.textContent = `Model reloaded, but the server is still locked at ${fmtCtx(window.strataServerCtx)} (it may have been started with -c ${window.strataServerCtx}). Restart STRATA to apply ${label}.`;
+          ctxStatus.textContent = `Model reloaded, but the server is still locked at ${fmtCtx(window.strataServerCtx)} (it may have been started with -c ${window.strataServerCtx}). Restart SL Multitasker to apply ${label}.`;
           return;
         }
         ctxStatus.textContent = cleanTarget ? `Applied ${fmtCtx(window.strataModelCtx)} context.` : "Reset to server default.";
@@ -748,27 +749,47 @@
   async function pollDownloads() {
     clearTimeout(timer);
     try { jobs = await helper("/downloads"); } catch { if (jobs.some(j => j.state === "downloading")) timer = setTimeout(pollDownloads, 3000); return; }
+    const srcLabel = s => s === "civitai" ? "Civitai" : s === "github" ? "GitHub" : "HF";
     el("m-jobs").innerHTML = jobs.filter(j => j.state !== "cancelled").map(j => {
-      const pc = Math.min(100, Math.floor(100 * (j.done || 0) / Math.max(1, j.size || 1)));
+      const pc = j.size ? Math.min(100, Math.floor(100 * (j.done || 0) / Math.max(1, j.size || 1))) : 0;
+      const badge = j.source ? note(srcLabel(j.source), j.source === "civitai" ? "#f472b6" : j.source === "github" ? "#a78bfa" : "#38bdf8") : "";
+      const dest = j.subfolder && j.subfolder !== "strata" ? `<span class="dim"> → ${esc(j.subfolder)}</span>` : "";
       const label = j.state === "downloading"
         ? (j.speed === "verifying"
             ? `Verifying ${pc}% of ${size(j.size)}${j.eta ? " · " + esc(j.eta) + " left" : ""}`
-            : (!j.speed && pc === 0 ? `Starting download (${size(j.size)})…` : `${pc}% of ${size(j.size)}${j.speed ? " · " + esc(j.speed) + "/s" : ""}${j.eta ? " · " + esc(j.eta) + " left" : ""}`))
-        : j.state === "done" ? "Downloaded" : "Failed: " + esc(j.error);
-      return `<div class="job"><div class="row"><span class="grow">${esc(j.names[0])}</span><span class="dim">${label}</span>
+            : (!j.speed && pc === 0 ? `Starting download${j.size ? ` (${size(j.size)})` : ""}…` : `${j.size ? pc + "% of " + size(j.size) : size(j.done || 0)}${j.speed ? " · " + esc(j.speed) + "/s" : ""}${j.eta ? " · " + esc(j.eta) + " left" : ""}`))
+        : j.state === "done" ? (j.subfolder && j.subfolder !== "strata" ? `Saved to ${esc(j.subfolder)}` : "Downloaded") : "Failed: " + esc(j.error);
+      return `<div class="job"><div class="row"><span class="grow">${badge} ${esc(j.names[0])}${dest}</span><span class="dim">${label}</span>
         ${j.state === "downloading" ? `<button data-cancel="${esc(j.id)}">Cancel</button>` : ""}</div>${j.state === "downloading" ? `<progress max="100" value="${pc}"></progress>` : ""}</div>`;
     }).join("");
     const fresh = jobs.filter(j => j.state === "done" && !finished.has(j.id));
     if (fresh.length) {
       fresh.forEach(j => finished.add(j.id));
-      if (router) await api(apiUrl("/models?reload=1")).catch(() => {});
-      await refreshLocal(); await loadInfo();
+      if (fresh.some(j => !j.subfolder || j.subfolder === "strata")) {
+        if (router) await api(apiUrl("/models?reload=1")).catch(() => {});
+        await refreshLocal(); await loadInfo();
+      }
+      window.dispatchEvent(new CustomEvent("strata-downloads-done", { detail: fresh }));
     }
     const now = jobs.map(j => j.id + j.state).join();
     if (now !== pollDownloads.seen) { pollDownloads.seen = now; renderRepos(); }
     if (jobs.some(j => j.state === "downloading")) timer = setTimeout(pollDownloads, 1000);
   }
   el("m-jobs").onclick = async e => { if (e.target.dataset.cancel) { await helper("/cancel", { id: e.target.dataset.cancel }).catch(() => {}); pollDownloads(); } };
+  window.StrataModels = {
+    show, helper, api, apiUrl, refreshLocal, loadInfo, pollDownloads,
+    getHw: () => hw,
+    getActiveModel: () => activeModel,
+    isRouter: () => router,
+    unloadActiveModel: async () => {
+      if (!activeModel || !router) return false;
+      const target = activeModel;
+      await api(apiUrl("/models/unload"), { model: target });
+      await refreshLocal();
+      return true;
+    },
+    HELPER,
+  };
 
   // ---------- PC usage tab ----------
   const KEEP = 120, hist = [];

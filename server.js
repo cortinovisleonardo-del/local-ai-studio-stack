@@ -321,7 +321,130 @@ app.post("/shutdown", (_req, res) => {
   setNoStore(res);
   return res.status(501).json({
     unsupported: true,
-    error: "Safe shutdown requires the local STRATA helper (studio.py) or running code-llm -stop."
+    error: "Safe shutdown requires the local SL Multitasker helper (studio.py) or running code-llm -stop."
+  });
+});
+
+// ---------- ComfyUI & multi-source model stubs (local helper studio.py only) ----------
+app.get("/comfy/discover", (_req, res) => {
+  setNoStore(res);
+  return res.json({
+    installed: false,
+    running: false,
+    installs: [],
+    selected: null,
+    modelsDir: "",
+    extraModelDirs: {},
+    subfolders: {},
+    port: 8188,
+    startedByStrata: false,
+    unsupported: true,
+    error: "ComfyUI PC scanning requires the local Windows helper (studio.py)."
+  });
+});
+
+app.get("/comfy/status", (_req, res) => {
+  setNoStore(res);
+  return res.json({
+    reachable: false,
+    url: "http://127.0.0.1:8188",
+    queueRunning: 0,
+    queuePending: 0,
+    vramFree: 0,
+    vramTotal: 0,
+    checkpoints: [],
+    samplers: [],
+    schedulers: [],
+    startedByStrata: false,
+    unsupported: true
+  });
+});
+
+app.get("/comfy/models", (_req, res) => {
+  setNoStore(res);
+  return res.json({ modelsDir: "", items: [], totalBytes: 0, unsupported: true });
+});
+
+app.post(["/comfy/start", "/comfy/stop", "/comfy/generate", "/comfy/interrupt", "/comfy/free", "/comfy/models/delete"], (_req, res) => {
+  setNoStore(res);
+  return res.status(501).json({
+    ok: false,
+    unsupported: true,
+    error: "ComfyUI control requires the local Windows helper (studio.py)."
+  });
+});
+
+app.get(["/comfy/history", "/comfy/view"], (_req, res) => {
+  setNoStore(res);
+  return res.status(501).json({
+    ok: false,
+    unsupported: true,
+    error: "ComfyUI output access requires the local Windows helper (studio.py)."
+  });
+});
+
+app.get("/sources/config", (_req, res) => {
+  setNoStore(res);
+  return res.json({
+    comfyInstallDir: "",
+    comfyModelsDir: "",
+    comfyPort: 8188,
+    autoStartComfy: false,
+    subfolders: {},
+    hasCivitaiKey: false,
+    hasHfToken: false,
+    hasGithubToken: false,
+    unsupported: true
+  });
+});
+
+app.post(["/sources/config", "/download/ext"], (_req, res) => {
+  setNoStore(res);
+  return res.status(501).json({
+    ok: false,
+    unsupported: true,
+    error: "Multi-source model config and downloads require the local Windows helper (studio.py)."
+  });
+});
+
+app.get(["/sources/search", "/sources/detail"], (_req, res) => {
+  setNoStore(res);
+  return res.status(501).json({
+    ok: false,
+    unsupported: true,
+    error: "Multi-source model search requires the local SL Multitasker helper (studio.py)."
+  });
+});
+
+// ---------- Coding workspace stubs (local helper studio.py only) ----------
+app.get("/code/workspace", (_req, res) => {
+  setNoStore(res);
+  return res.json({
+    root: "",
+    name: "",
+    recent: [],
+    scripts: {},
+    isGit: false,
+    unsupported: true,
+    error: "Local folder access requires the local SL Multitasker helper (studio.py)."
+  });
+});
+
+app.get(["/code/tree", "/code/search", "/code/file", "/code/git/status", "/code/git/diff", "/code/exec/poll"], (_req, res) => {
+  setNoStore(res);
+  return res.status(501).json({
+    ok: false,
+    unsupported: true,
+    error: "Local coding workspace tools require the local SL Multitasker helper (studio.py)."
+  });
+});
+
+app.post(["/code/workspace", "/code/file", "/code/file/delete", "/code/mkdir", "/code/git/action", "/code/exec/start", "/code/exec/stop"], (_req, res) => {
+  setNoStore(res);
+  return res.status(501).json({
+    ok: false,
+    unsupported: true,
+    error: "Local coding workspace tools require the local SL Multitasker helper (studio.py)."
   });
 });
 
@@ -346,12 +469,12 @@ app.use((err, _req, res, _next) => {
   if (err && err.type === "entity.parse.failed") {
     return res.status(400).json({ error: "Invalid JSON body" });
   }
-  console.error("[STRATA] Server error:", err?.message || err);
+  console.error("[SL Multitasker] Server error:", err?.message || err);
   res.status(500).json({ error: "Internal server error" });
 });
 
 app.listen(PORT, HOST, () => {
-  console.log(`STRATA server listening on http://${HOST}:${PORT}`);
+  console.log(`SL Multitasker server listening on http://${HOST}:${PORT}`);
   if (hasLlamaServer) {
     console.log(`Proxying model API requests to ${LLAMA_SERVER_URL}`);
   }

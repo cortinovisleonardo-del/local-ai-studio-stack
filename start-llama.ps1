@@ -48,10 +48,67 @@ function Start-DetachedProcess {
     return $p.Id
 }
 
+$script:discoveredComfyDir = ""
+$script:discoveredComfyPort = 8188
+
+function Find-ComfyUI {
+    $candidates = New-Object System.Collections.Generic.List[string]
+    try {
+        Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'ComfyUI' } | ForEach-Object {
+            $cl = [string]$_.CommandLine
+            if ($cl -match '--port(?:=|\s+)(\d{2,5})') { $script:discoveredComfyPort = [int]$Matches[1] }
+            if ($cl -match '(["'']?)([A-Za-z]:\\[^"'']*?ComfyUI)\\main\.py\1') { $candidates.Add($Matches[2]) }
+            elseif ($_.ExecutablePath -and $_.ExecutablePath -match 'comfy') { $candidates.Add((Split-Path -Parent $_.ExecutablePath)) }
+        }
+    } catch {}
+    $direct = @(
+        (Join-Path $env:USERPROFILE "ComfyUI"),
+        (Join-Path $env:USERPROFILE "Documents\ComfyUI"),
+        (Join-Path $env:USERPROFILE "Desktop\ComfyUI"),
+        (Join-Path $env:USERPROFILE "Downloads\ComfyUI"),
+        (Join-Path $env:USERPROFILE "ComfyUI_windows_portable\ComfyUI"),
+        (Join-Path $env:USERPROFILE "Downloads\ComfyUI_windows_portable\ComfyUI"),
+        (Join-Path $env:USERPROFILE "pinokio\api\comfyui.git\app"),
+        (Join-Path $env:LOCALAPPDATA "Programs\@comfyorgcomfyui-electron"),
+        (Join-Path $env:APPDATA "StabilityMatrix\Packages\ComfyUI"),
+        (Join-Path $env:APPDATA "StabilityMatrix\Data\Packages\ComfyUI")
+    )
+    foreach ($p in $direct) { if ($p) { $candidates.Add($p) } }
+    Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue | ForEach-Object {
+        $root = $_.Root
+        $candidates.Add((Join-Path $root "ComfyUI"))
+        $candidates.Add((Join-Path $root "ComfyUI_windows_portable\ComfyUI"))
+        foreach ($parent in @("AI", "Apps", "Tools", "Dev", "Models", "StabilityMatrix", "Pinokio")) {
+            $sub = Join-Path $root $parent
+            if (Test-Path $sub) {
+                $candidates.Add((Join-Path $sub "ComfyUI"))
+                $candidates.Add((Join-Path $sub "ComfyUI_windows_portable\ComfyUI"))
+                $candidates.Add((Join-Path $sub "Data\Packages\ComfyUI"))
+                $candidates.Add((Join-Path $sub "Packages\ComfyUI"))
+            }
+        }
+    }
+    foreach ($c in $candidates) {
+        if (-not $c -or -not (Test-Path $c)) { continue }
+        $real = $c
+        if ((Test-Path (Join-Path $c "resources\ComfyUI\main.py")) -and -not (Test-Path (Join-Path $c "main.py"))) {
+            $real = Join-Path $c "resources\ComfyUI"
+        }
+        if ((Test-Path (Join-Path $real "main.py")) -and (Test-Path (Join-Path $real "nodes.py"))) {
+            $script:discoveredComfyDir = $real
+            return $real
+        }
+    }
+    return ""
+}
+
 function Start-HelperDaemon {
     $py = (Get-Command python -ErrorAction SilentlyContinue).Source
     if ($py -and $py -notlike "*\WindowsApps\*") {
         $args = "`"$llamaDir\studio.py`" --port $helperPort --ui-port $port"
+        if ($script:discoveredComfyDir) {
+            $args += " --comfy-dir `"$($script:discoveredComfyDir)`" --comfy-port $($script:discoveredComfyPort)"
+        }
         return Start-DetachedProcess -FilePath $py -Arguments $args -WorkingDirectory $llamaDir
     }
     Write-Host "[!] Python not found: model downloads, fit tags, slot cache and PC usage will be off." -ForegroundColor Yellow
@@ -256,6 +313,14 @@ foreach ($root in $agentRoots) {
             }
         }
     }
+}
+
+# 4. Discover ComfyUI (optional - does not wake it automatically at startup)
+$comfyPath = Find-ComfyUI
+if ($comfyPath) {
+    $comfyUp = [bool](Get-NetTCPConnection -LocalPort $script:discoveredComfyPort -State Listen -ErrorAction SilentlyContinue)
+    $comfyStatus = if ($comfyUp) { "running on port $($script:discoveredComfyPort)" } else { "ready to start from STRATA" }
+    Write-Host "[OK] Found ComfyUI at $comfyPath ($comfyStatus)" -ForegroundColor DarkCyan
 }
 
 if ($models.Count -eq 0 -and $mode -ne "chat") {

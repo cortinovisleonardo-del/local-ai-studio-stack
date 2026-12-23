@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="strata-ui-version" content="2026-12-23.2" />
+  <meta name="strata-ui-version" content="2026-12-23.5" />
   <script>
     (() => {
       const cur = document.querySelector('meta[name="strata-ui-version"]')?.content || "";
@@ -27,10 +27,10 @@
         .catch(() => {});
     })();
   </script>
-  <title>STRATA</title>
-  <meta name="description" content="Find models that fit your PC, chat with them in the browser, and manage characters and knowledge libraries." />
-  <meta property="og:title" content="STRATA" />
-  <meta property="og:description" content="Find models that fit your PC, chat with them in the browser, and manage characters and knowledge libraries." />
+  <title>SL Multitasker</title>
+  <meta name="description" content="Find models that fit your PC, chat with them in the browser, manage characters and knowledge libraries, generate images with ComfyUI, and code in local projects." />
+  <meta property="og:title" content="SL Multitasker" />
+  <meta property="og:description" content="Find models that fit your PC, chat with them in the browser, manage characters and knowledge libraries, generate images with ComfyUI, and code in local projects." />
   <style>
     :root { color-scheme: dark; --bg: #0b0d10; --panel: #111419; --raise: #181c24; --line: #222730; --text: #e2e8f0; --muted: #94a3b8; --mint: #2ee59d; --hue: 158;
       --mono: "Cascadia Code", Consolas, monospace; --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
@@ -165,11 +165,24 @@
     #profile .old button { text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0 -9px; }
     .rp-look-card { background: var(--panel); border: 1px solid #2ee59d3a; border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
     .rp-look-head { display: flex; align-items: center; gap: 6px; font: 600 12.5px var(--display); color: var(--mint); }
-    .rp-look-head small { margin-left: auto; font: 500 10.5px var(--mono); color: var(--mint); background: #2ee59d18; border: 1px solid #2ee59d3a; border-radius: 999px; padding: 1px 7px; }
+    .rp-look-head span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rp-look-head small { margin-left: auto; font: 500 10.5px var(--mono); color: var(--mint); background: #2ee59d18; border: 1px solid #2ee59d3a; border-radius: 999px; padding: 1px 7px; flex: none; }
+    .rp-look-head small.def { color: var(--muted); background: var(--raise); border-color: var(--line); }
+    .rp-look-head .rp-expand { flex: none; padding: 1px 6px; font-size: 12px; line-height: 1.3; color: var(--muted); background: transparent; border-color: transparent; }
+    .rp-look-head .rp-expand:hover { color: var(--text); background: var(--raise); border-color: var(--line); }
     .rp-look-card input, .rp-look-card textarea { width: 100%; font-size: 12.5px; padding: 7px 9px; }
-    .rp-look-card textarea { min-height: 76px; resize: vertical; }
+    .rp-look-card textarea { min-height: 76px; max-height: 220px; field-sizing: content; resize: vertical; }
+    .rp-look-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; font: 11px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+    .rp-look-meta .dirty { color: #fbbf24; }
+    .rp-look-def { font-size: 11.5px; color: var(--muted); line-height: 1.35; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
     .rp-look-card .row button { font-size: 12px; padding: 4px 10px; }
     #rp-look-btn.has-custom { color: var(--mint); }
+    #rp-look-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+    #rp-look-chips code { background: var(--raise); border: 1px solid var(--line); color: var(--mint); border-radius: 5px; padding: 2px 7px; font: 11.5px var(--mono); cursor: pointer; }
+    #rp-look-chips code:hover { border-color: var(--mint); }
+    #rp-look-about { min-height: 104px; max-height: 260px; field-sizing: content; }
+    #rp-look-preview { background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 8px 11px; font-size: 12px; color: var(--muted); line-height: 1.4; }
+    #rp-look-preview b { color: var(--text); font-weight: 600; }
 
     /* pages */
     .page { overflow-y: auto; padding: 24px; gap: 14px; }
@@ -232,7 +245,7 @@
     dialog { margin: auto; background: var(--panel); color: var(--text); border: 1px solid #2c3340; border-radius: 18px; padding: 0; width: min(880px, 94vw); max-height: 90vh; }
     dialog::backdrop { background: #05070ad0; }
     dialog h1 { font: 650 22px var(--display); }
-    #me-box, #srv-box, #ctx-box, #stop-box, #rp-look-box { width: min(460px, 94vw); } #me-form, #srv-form, #ctx-form, #stop-form, #rp-look-form { padding: 22px; display: flex; flex-direction: column; gap: 14px; }
+    #me-box, #srv-box, #ctx-box, #stop-box { width: min(460px, 94vw); } #rp-look-box { width: min(560px, 94vw); } #me-form, #srv-form, #ctx-form, #stop-form, #rp-look-form { padding: 22px; display: flex; flex-direction: column; gap: 13px; }
     #srv-status, #ctx-status, #stop-status { min-height: 18px; }
     #stop-list { margin-left: 18px; display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 13px; }
     #stop-confirm { background: #dc2626; border-color: #ef4444; color: #fff; font-weight: 600; }
@@ -385,6 +398,150 @@
       #c-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; }
       .e-cols, .two { grid-template-columns: 1fr; } .e-side { position: static; } #e-preview { width: 150px; margin: auto; }
     }
+    /* ComfyUI Images tab & multi-source downloader */
+    #cm-status-bar { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 8px; }
+    .cm-status-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+    .cm-offline-note { font-size: 12.5px; color: #fbbf24; }
+    .cm-layout { display: grid; grid-template-columns: minmax(290px, 380px) 1fr; gap: 16px; align-items: start; }
+    .cm-controls { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+    .cm-controls label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--dim); }
+    .cm-controls label.cm-check { flex-direction: row; align-items: center; gap: 8px; color: var(--ink); cursor: pointer; }
+    .cm-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .cm-seg { display: inline-flex; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 2px; gap: 2px; }
+    .cm-seg button { background: transparent; border: 0; color: var(--dim); padding: 5px 11px; border-radius: 6px; font-size: 12.5px; cursor: pointer; }
+    .cm-seg button[aria-pressed="true"] { background: var(--raise); color: var(--mint); }
+    .cm-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+    .cm-chips .chipbtn { font-size: 11.5px; padding: 3px 8px; }
+    .cm-output { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+    #cm-preview { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; min-height: 280px; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 10px; }
+    #cm-preview img { max-width: 100%; max-height: 520px; border-radius: 8px; display: block; }
+    #cm-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+    .cm-card { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
+    .cm-card img { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; cursor: zoom-in; background: var(--bg); }
+    .cm-card figcaption { padding: 8px; display: flex; flex-direction: column; gap: 5px; }
+    .cm-cap { font-size: 12px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cm-meta { font-size: 11px; color: var(--dim); font-family: ui-monospace, monospace; }
+    .cm-card .row button { padding: 3px 7px; font-size: 11.5px; }
+    .cm-empty { grid-column: 1 / -1; padding: 18px; text-align: center; }
+    .cm-img-bubble { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; max-width: 440px; }
+    .cm-img-bubble img { width: 100%; border-radius: 10px; border: 1px solid var(--line); cursor: zoom-in; background: var(--bg); }
+    .cm-img-wait { padding: 24px 16px; border: 1px dashed var(--line); border-radius: 10px; color: var(--dim); font-size: 13px; text-align: center; }
+    #cm-lightbox { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 14px; padding: 14px; max-width: min(92vw, 960px); }
+    #cm-lightbox img { max-width: 100%; max-height: 78vh; border-radius: 8px; display: block; margin: 0 auto 8px; }
+    #cm-portrait-box, #cm-chat-box, #src-cfg-box { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 14px; padding: 18px; width: min(92vw, 520px); }
+    #cm-portrait-list { display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow-y: auto; margin: 10px 0; }
+    .cm-pick-char { display: flex; align-items: center; gap: 10px; width: 100%; justify-content: flex-start; padding: 7px 10px; }
+    #src-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; align-items: center; }
+    #src-tabs button[aria-pressed="true"] { border-color: var(--mint); color: var(--mint); background: var(--raise); }
+    .src-card-head { display: flex; gap: 12px; align-items: flex-start; }
+    .src-thumb { width: 88px; height: 112px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); flex-shrink: 0; background: var(--bg); transition: filter .15s; }
+    .src-thumb.nsfw-blur { filter: blur(14px); }
+    .src-thumb.nsfw-blur:hover { filter: none; }
+    .src-desc { font-size: 12.5px; margin-top: 4px; }
+    .src-triggers { gap: 5px; margin-top: 6px; flex-wrap: wrap; font-size: 11.5px; }
+    .src-triggers .mono { background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 2px 6px; }
+    .src-dest { max-width: 150px; font-size: 12px; padding: 4px 6px; }
+    .src-file { flex-wrap: wrap; gap: 6px; }
+    .inv-list { display: flex; flex-direction: column; gap: 4px; max-height: 320px; overflow-y: auto; margin-top: 8px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    /* Coding workspace */
+    #view-coding { overflow: hidden; background: var(--bg); }
+    #cd-topbar { display: flex; align-items: center; gap: 8px; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--line); flex: none; flex-wrap: wrap; }
+    #cd-ws-label { font: 12.5px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #cd-topbar button { font-size: 12.5px; padding: 4px 10px; }
+    #cd-shell { flex: 1; min-height: 0; display: grid; grid-template-columns: 248px minmax(0, 1fr) 340px; }
+    #cd-rail { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+    #cd-rail-tabs { display: flex; gap: 2px; padding: 6px 8px; border-bottom: 1px solid var(--line); flex: none; }
+    #cd-rail-tabs button { flex: 1; background: none; border: 1px solid transparent; color: var(--muted); padding: 4px 6px; font-size: 12px; border-radius: 6px; }
+    #cd-rail-tabs button[aria-pressed="true"] { background: var(--raise); border-color: var(--line); color: var(--mint); font-weight: 600; }
+    #cd-rail-tools { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--line); flex: none; }
+    #cd-file-filter { flex: 1; min-width: 0; padding: 4px 8px; font-size: 12px; border-radius: 6px; }
+    #cd-rail-tools button { padding: 3px 7px; font-size: 12px; line-height: 1.2; }
+    #cd-rail-body { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 0; }
+    .cd-tree-dir { font: 12px var(--mono); color: var(--muted); padding: 4px 8px; user-select: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cd-tree-row { display: flex; align-items: center; gap: 3px; padding-right: 6px; }
+    .cd-tree-row:hover { background: var(--raise); }
+    .cd-tree-row.active { background: #2ee59d18; }
+    .cd-tree-file { flex: 1; min-width: 0; background: none; border: 0; text-align: left; padding: 4px 4px; font: 12.5px var(--mono); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 4px; }
+    .cd-tree-row.active .cd-tree-file { color: var(--mint); font-weight: 600; }
+    .cd-tree-file:hover { background: none !important; }
+    .cd-pin { background: none; border: 0; color: var(--muted); padding: 2px 5px; font: 11px var(--mono); opacity: .45; border-radius: 4px; }
+    .cd-pin:hover, .cd-pin.on { opacity: 1; color: var(--mint); background: #2ee59d18 !important; }
+    .cd-git-dot { font: 600 10.5px var(--mono); color: #fbbf24; flex: none; padding: 0 3px; }
+    .cd-hit { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 6px 8px; }
+    .cd-hit b { font: 11.5px var(--mono); color: var(--mint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cd-hit small { font: 11.5px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cd-git-sec { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+    .cd-git-sec > .row { font-size: 12px; color: var(--muted); }
+    .cd-git-row { display: flex; align-items: center; gap: 3px; font-size: 12px; }
+    .cd-git-path { flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 3px 4px; font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cd-git-row button.quiet { padding: 2px 6px; font-size: 12px; }
+
+    #cd-center { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
+    #cd-tabbar { display: flex; align-items: center; gap: 6px; background: var(--panel); border-bottom: 1px solid var(--line); padding: 4px 8px; flex: none; }
+    #cd-tabs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 3px; overflow-x: auto; }
+    .cd-tab { display: inline-flex; align-items: center; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; flex: none; }
+    .cd-tab.active { border-color: #2ee59d66; background: #2ee59d14; }
+    .cd-tab-open { background: none; border: 0; padding: 4px 8px; font: 12px var(--mono); color: var(--muted); border-radius: 0; }
+    .cd-tab.active .cd-tab-open { color: var(--mint); font-weight: 600; }
+    .cd-tab-x { background: none; border: 0; padding: 4px 6px; font-size: 13px; color: var(--muted); border-radius: 0; }
+    .cd-tab-x:hover { color: #f87171; }
+    .cd-dirty { color: #fbbf24; margin-left: 5px; font-size: 10px; }
+    #cd-center-tabs button { font-size: 12px; padding: 3px 9px; }
+    #cd-tabbar .cd-act-btn { font-size: 12px; padding: 3px 9px; }
+
+    #cd-code-wrap { flex: 1; min-height: 0; display: flex; background: #08090c; overflow: hidden; }
+    #cd-gutter { width: 48px; flex: none; overflow: hidden; text-align: right; padding: 12px 8px 12px 4px; background: #0b0d11; border-right: 1px solid var(--line); color: #526075; font: 13px/1.55 var(--mono); white-space: pre; user-select: none; }
+    #cd-editor { flex: 1; min-width: 0; border: 0; border-radius: 0; resize: none; background: transparent; color: var(--text); padding: 12px 14px; font: 13px/1.55 var(--mono); tab-size: 2; white-space: pre; overflow: auto; outline: none; }
+    #cd-diff-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #08090c; overflow: hidden; }
+    #cd-diff-view-head { padding: 7px 12px; border-bottom: 1px solid var(--line); background: var(--panel); font: 12px var(--mono); color: var(--muted); flex: none; }
+    #cd-diff-view-body { flex: 1; min-height: 0; overflow: auto; font: 12.5px/1.5 var(--mono); white-space: pre; }
+    .df-ctx, .df-add, .df-del, .df-hunk, .df-meta { padding: 0 12px; min-width: max-content; }
+    .df-add { background: #14532d66; color: #86efac; }
+    .df-del { background: #7f1d1d66; color: #fca5a5; }
+    .df-hunk { background: #1e293b; color: #7dd3fc; }
+    .df-meta { color: var(--muted); font-weight: 600; }
+    #cd-preview-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #0d1015; overflow: hidden; }
+    #cd-preview-bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: 12px; flex: none; }
+    #cd-preview-stage { flex: 1; min-height: 0; display: flex; justify-content: center; overflow: auto; background: #0b0d10; padding: 8px; }
+    #cd-preview-frame { width: 100%; height: 100%; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+
+    #cd-ai { background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+    #cd-ai-head { padding: 8px 10px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; flex: none; }
+    #cd-ai-ctx { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+    #cd-ai-ctx .chipbtn { font-size: 11px; padding: 2px 7px; border-radius: 6px; background: var(--raise); border: 1px solid var(--line); color: var(--text); }
+    #cd-ai-quick { display: flex; flex-wrap: wrap; gap: 4px; }
+    #cd-ai-quick button { font-size: 11.5px; padding: 3px 8px; }
+    #cd-ai-log { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px; }
+    .cd-msg { display: flex; flex-direction: column; gap: 6px; font-size: 13px; line-height: 1.5; }
+    .cd-msg.user .cd-msg-text { align-self: flex-end; max-width: 92%; background: var(--raise); border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .cd-msg.assistant .cd-msg-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .cd-code-card { background: #08090c; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+    .cd-code-card .row { padding: 5px 8px; background: var(--raise); border-bottom: 1px solid var(--line); gap: 6px; flex-wrap: nowrap; }
+    .cd-code-card .row button { font-size: 11px; padding: 2px 7px; white-space: nowrap; }
+    .cd-code-card pre { margin: 0; padding: 8px 10px; overflow-x: auto; max-height: 260px; font-size: 12px; line-height: 1.45; white-space: pre; }
+    #cd-ai-form { display: flex; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--line); flex: none; }
+    #cd-ai-input { flex: 1; min-width: 0; min-height: 36px; max-height: 110px; padding: 7px 9px; font-size: 13px; }
+
+    #cd-term { height: 210px; flex: none; display: flex; flex-direction: column; background: #08090c; border-top: 1px solid var(--line); }
+    #cd-term-head { display: flex; align-items: center; gap: 8px; padding: 5px 10px; background: var(--panel); border-bottom: 1px solid var(--line); flex: none; flex-wrap: wrap; }
+    #cd-term-presets { display: flex; gap: 4px; flex-wrap: wrap; }
+    #cd-term-presets button { font-size: 11px; padding: 2px 7px; }
+    #cd-term-badge { font: 600 11.5px var(--mono); }
+    #cd-term-out { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 8px 12px; font: 12px/1.45 var(--mono); color: #cbd5e1; white-space: pre-wrap; overflow-wrap: anywhere; }
+    #cd-term-form { display: flex; gap: 6px; padding: 6px 10px; border-top: 1px solid var(--line); background: var(--panel); flex: none; }
+    #cd-term-cmd { flex: 1; min-width: 0; padding: 5px 9px; font: 12.5px var(--mono); }
+
+    #cd-ws-box { width: min(560px, 94vw); }
+    #cd-diff-box { width: min(820px, 95vw); }
+    #cd-cmd-box { width: min(560px, 94vw); }
+    #cd-ws-form, #cd-diff-form, #cd-cmd-form { padding: 18px; display: flex; flex-direction: column; gap: 11px; }
+    #cd-diff-body { max-height: 55vh; overflow: auto; background: #08090c; border: 1px solid var(--line); border-radius: 8px; font: 12.5px/1.5 var(--mono); white-space: pre; }
+    #cd-cmd-text { background: #08090c; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font: 13px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--mint); }
+    #cd-cmd-risk { background: #451a0366; border: 1px solid #f59e0b88; color: #fbbf24; border-radius: 8px; padding: 8px 10px; font-size: 12.5px; }
+
+    @media (max-width: 1120px) { #cd-shell { grid-template-columns: 220px minmax(0, 1fr); } #cd-ai { position: fixed; inset: 28px 0 0 auto; width: min(360px, 92vw); z-index: 12; box-shadow: -8px 0 28px #0009; } }
+    @media (max-width: 860px) { .cm-layout { grid-template-columns: 1fr; } #cd-shell { grid-template-columns: 1fr; } #cd-rail { max-height: 220px; border-right: 0; border-bottom: 1px solid var(--line); } }
     @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
   </style>
 </head>
@@ -396,6 +553,8 @@
       <button role="tab" data-view="chat" aria-selected="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H10l-5 4v-4H4z"/></svg>Chat</button>
       <button role="tab" data-view="characters" aria-selected="false"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.5-4 3-6 6.500-6s6 2 6.500 6M16 4.800a3.500 3.500 0 0 1 0 6.400M18 14.500c2 .8 3.200 2.600 3.500 5.500"/></svg>Characters</button>
       <button role="tab" data-view="libraries" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M5 4h4v16H5zM9 4h4v16H9zM14.500 5l3.800-1 4 15-3.800 1z"/></svg>Libraries</button>
+      <button role="tab" data-view="images" aria-selected="false"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M3 17l5-5 4 4 3-3 6 6"/></svg>Images</button>
+      <button role="tab" data-view="coding" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14"/></svg>Coding</button>
       <button role="tab" data-view="models" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M12 3l8 4.500v9L12 21l-8-4.500v-9zM4 7.500l8 4.500 8-4.500M12 12v9"/></svg>Models</button>
       <button role="tab" data-view="usage" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M3 13h4l3-8 4 14 3-6h4"/></svg>PC usage</button>
     </nav>
@@ -437,6 +596,7 @@
               <button id="who" class="chipbtn" title="Choose a character"></button>
               <details class="pop"><summary class="chipbtn" id="lib-count">Libraries</summary><div id="lib-menu"></div></details>
               <button type="button" id="rp-look-btn" class="chipbtn" title="Customize how you look for this roleplay character" hidden>Your look</button>
+              <button type="button" id="comfy-chat-btn" class="chipbtn" title="Generate an inline image with ComfyUI (or type /imagine ...)">Image</button>
               <button id="send">Send</button>
             </div>
           </div>
@@ -454,12 +614,173 @@
       <div id="l-bar" class="row" hidden><input id="l-q" type="text" class="grow" placeholder="Search libraries or file text" aria-label="Search libraries" style="max-width:320px"><div id="l-cats" class="row"></div></div>
       <div id="l-body"></div>
     </div>
+    <div id="view-images" class="view page" hidden>
+      <div class="row"><h1 class="grow">Images</h1><span class="dim">Local ComfyUI studio</span></div>
+      <div id="cm-status-bar"></div>
+      <div class="cm-layout">
+        <div class="cm-controls">
+          <div class="row">
+            <div id="cm-mode" class="cm-seg" role="group" aria-label="Workflow mode">
+              <button type="button" data-mode="simple" aria-pressed="true">Simple</button>
+              <button type="button" data-mode="json" aria-pressed="false">Workflow JSON</button>
+            </div>
+          </div>
+          <label>Prompt<textarea id="cm-prompt" rows="4" placeholder="Describe the image you want… (Ctrl+Enter to generate)"></textarea></label>
+          <label>Negative prompt<textarea id="cm-negative" rows="2" placeholder="Things to avoid…"></textarea></label>
+          <div id="cm-simple-fields" style="display:flex;flex-direction:column;gap:8px">
+            <label>Checkpoint<select id="cm-ckpt"><option value="">Checking ComfyUI…</option></select></label>
+            <div id="cm-aspects" class="cm-chips"></div>
+            <div class="cm-grid2">
+              <label>Width<input id="cm-width" type="number" min="64" max="4096" step="64" value="1024"></label>
+              <label>Height<input id="cm-height" type="number" min="64" max="4096" step="64" value="1024"></label>
+            </div>
+            <div class="cm-grid2">
+              <label>Steps<input id="cm-steps" type="number" min="1" max="150" value="24"></label>
+              <label>CFG<input id="cm-cfg" type="number" min="0.1" max="30" step="0.5" value="7"></label>
+            </div>
+            <div class="cm-grid2">
+              <label>Sampler<select id="cm-sampler"></select></label>
+              <label>Scheduler<select id="cm-scheduler"></select></label>
+            </div>
+            <div class="row">
+              <label class="grow">Seed<input id="cm-seed" type="number" min="0" placeholder="Random"></label>
+              <button type="button" id="cm-seed-rand" class="quiet" style="margin-top:16px">Random</button>
+            </div>
+          </div>
+          <div id="cm-json-fields" hidden style="display:flex;flex-direction:column;gap:8px">
+            <div class="row">
+              <select id="cm-preset-select" class="grow" aria-label="Saved workflow presets"></select>
+              <button type="button" id="cm-preset-save" class="quiet">Save</button>
+              <button type="button" id="cm-preset-del" class="quiet">Delete</button>
+            </div>
+            <label class="filebtn" style="padding:5px 10px;align-self:flex-start"><input id="cm-json-file" class="sr" type="file" accept=".json">Import API JSON</label>
+            <textarea id="cm-json-text" class="mono" rows="8" placeholder="Paste ComfyUI API-format workflow JSON here…"></textarea>
+            <div id="cm-placeholders" class="cm-chips">
+              <button type="button" class="chipbtn" data-ph="{{prompt}}">{{prompt}}</button>
+              <button type="button" class="chipbtn" data-ph="{{negative}}">{{negative}}</button>
+              <button type="button" class="chipbtn" data-ph="{{seed}}">{{seed}}</button>
+              <button type="button" class="chipbtn" data-ph="{{width}}">{{width}}</button>
+              <button type="button" class="chipbtn" data-ph="{{height}}">{{height}}</button>
+              <button type="button" class="chipbtn" data-ph="{{steps}}">{{steps}}</button>
+              <button type="button" class="chipbtn" data-ph="{{cfg}}">{{cfg}}</button>
+            </div>
+          </div>
+          <label class="cm-check"><input id="cm-unload-llm" type="checkbox">Unload LLM before generating (saves VRAM)</label>
+          <label class="cm-check"><input id="cm-autostart" type="checkbox">Auto-start ComfyUI when generating</label>
+          <div class="row">
+            <button type="button" id="cm-gen" class="main-btn grow">Generate</button>
+            <button type="button" id="cm-stop-job" hidden>Stop</button>
+          </div>
+          <div id="cm-job-status" class="dim" role="status"></div>
+        </div>
+        <div class="cm-output">
+          <div id="cm-preview"><span class="dim">Your generated image will appear here.</span></div>
+          <h2>Recent gallery</h2>
+          <div id="cm-gallery"></div>
+        </div>
+      </div>
+    </div>
+    <div id="view-coding" class="view" hidden>
+      <div id="cd-topbar">
+        <button type="button" id="cd-open-ws" class="main-btn">Open Folder</button>
+        <span id="cd-ws-label" class="grow">No project folder open</span>
+        <button type="button" id="cd-refresh" class="quiet" title="Refresh files and Git status">Refresh</button>
+        <button type="button" id="cd-toggle-term" title="Toggle terminal drawer">Terminal</button>
+        <button type="button" id="cd-toggle-ai" title="Toggle AI coding chat">AI Chat</button>
+      </div>
+      <div id="cd-shell">
+        <aside id="cd-rail" aria-label="Workspace explorer">
+          <div id="cd-rail-tabs" role="tablist">
+            <button type="button" data-rail="files" aria-pressed="true">Files</button>
+            <button type="button" data-rail="search" aria-pressed="false">Search</button>
+            <button type="button" data-rail="git" aria-pressed="false">Git</button>
+          </div>
+          <div id="cd-rail-tools">
+            <input id="cd-file-filter" type="text" placeholder="Filter files…" aria-label="Filter files">
+            <button type="button" id="cd-new-file" class="quiet" title="New file">+F</button>
+            <button type="button" id="cd-new-dir" class="quiet" title="New folder">+D</button>
+          </div>
+          <div id="cd-rail-body"></div>
+        </aside>
+        <section id="cd-center" aria-label="Code editor">
+          <div id="cd-tabbar">
+            <div id="cd-tabs"></div>
+            <div id="cd-center-tabs" class="cm-seg" role="group" aria-label="Editor view">
+              <button type="button" data-center="code" aria-pressed="true">Code</button>
+              <button type="button" data-center="diff" aria-pressed="false">Diff</button>
+              <button type="button" data-center="preview" aria-pressed="false">Preview</button>
+            </div>
+            <button type="button" id="cd-save-btn" class="main-btn cd-act-btn" disabled>Save</button>
+            <button type="button" id="cd-del-btn" class="quiet danger cd-act-btn" title="Delete active file" disabled>Delete</button>
+          </div>
+          <div id="cd-code-wrap">
+            <div id="cd-gutter" aria-hidden="true">1</div>
+            <textarea id="cd-editor" spellcheck="false" autocomplete="off" aria-label="File editor" placeholder="Open a file from the left panel to edit…"></textarea>
+          </div>
+          <div id="cd-diff-wrap" hidden>
+            <div id="cd-diff-view-head">Diff view</div>
+            <div id="cd-diff-view-body"></div>
+          </div>
+          <div id="cd-preview-wrap" hidden>
+            <div id="cd-preview-bar">
+              <span class="dim grow">Sandboxed preview (HTML / CSS / JS)</span>
+              <button type="button" id="cd-preview-mob" class="quiet">Mobile</button>
+              <button type="button" id="cd-preview-reload" class="quiet">Reload</button>
+            </div>
+            <div id="cd-preview-stage">
+              <iframe id="cd-preview-frame" sandbox="allow-scripts" title="Live HTML/JS preview"></iframe>
+            </div>
+          </div>
+        </section>
+        <aside id="cd-ai" aria-label="AI coding chat">
+          <div id="cd-ai-head">
+            <div class="row" style="flex-wrap:nowrap"><b class="grow" style="font-size:13px">AI Coding Chat</b></div>
+            <div id="cd-ai-ctx"></div>
+            <div id="cd-ai-quick">
+              <button type="button" data-quick="explain">Explain</button>
+              <button type="button" data-quick="fix">Fix bug</button>
+              <button type="button" data-quick="refactor">Refactor</button>
+              <button type="button" data-quick="tests">Tests</button>
+              <button type="button" data-quick="review">Review diff</button>
+            </div>
+          </div>
+          <div id="cd-ai-log"></div>
+          <form id="cd-ai-form">
+            <textarea id="cd-ai-input" rows="2" placeholder="Ask about this file or request a diff…"></textarea>
+            <button type="submit" id="cd-ai-send" class="main-btn">Send</button>
+          </form>
+        </aside>
+      </div>
+      <section id="cd-term" aria-label="Terminal command runner">
+        <div id="cd-term-head">
+          <b style="font-size:12px">Terminal</b>
+          <div id="cd-term-presets"></div>
+          <span class="grow"></span>
+          <span id="cd-term-badge"></span>
+          <button type="button" id="cd-term-stop" class="quiet danger" hidden>Stop</button>
+          <button type="button" id="cd-term-clear" class="quiet">Clear</button>
+        </div>
+        <pre id="cd-term-out"></pre>
+        <form id="cd-term-form">
+          <input id="cd-term-cmd" type="text" placeholder="Enter a command (confirm prompt appears before running)…" aria-label="Terminal command">
+          <button type="submit">Run…</button>
+        </form>
+      </section>
+    </div>
     <div id="view-models" class="view page" hidden>
       <div id="m-hw"></div>
-      <h2>On this PC</h2>
+      <div class="row"><h2 class="grow" style="margin-bottom:0">On this PC (LLMs)</h2><button type="button" id="cfg-open-btn" class="quiet">Sources &amp; Folders</button></div>
       <div id="m-local"></div>
+      <h2 style="margin-top:16px">ComfyUI models on this PC</h2>
+      <div id="m-comfy-local"></div>
       <div id="m-jobs"></div>
-      <h2>Find models online</h2>
+      <h2 style="margin-top:16px">Find models online</h2>
+      <div id="src-tabs" role="group" aria-label="Model source">
+        <button type="button" class="chipbtn" data-src="hf-gguf" aria-pressed="true">Hugging Face · LLMs</button>
+        <button type="button" class="chipbtn" data-src="hf-image" aria-pressed="false">Hugging Face · Image</button>
+        <button type="button" class="chipbtn" data-src="civitai" aria-pressed="false">civitai.red</button>
+        <button type="button" class="chipbtn" data-src="github" aria-pressed="false">GitHub</button>
+      </div>
       <form id="m-form" class="row">
         <input id="m-q" type="text" class="grow" placeholder="Search Hugging Face, e.g. qwen coder" aria-label="Search models">
         <select id="m-sort" aria-label="Sort by"><option value="trendingScore">Trending</option><option value="downloads">Most downloaded</option><option value="likes">Most liked</option><option value="lastModified">Newest</option></select>
@@ -506,6 +827,28 @@
       <div id="m-msg" class="dim" role="status"></div>
       <div id="m-list"></div>
       <button id="m-more" hidden>Load more</button>
+      <div id="src-panel" hidden>
+        <form id="src-form" class="row">
+          <input id="src-q" type="text" class="grow" placeholder="Search models…" aria-label="Search external models">
+          <button>Search</button>
+        </form>
+        <div id="src-civitai-opts" class="row" hidden style="margin-top:8px;flex-wrap:wrap;gap:8px">
+          <select id="src-civ-type" aria-label="Model type">
+            <option>All</option><option>Checkpoint</option><option>LORA</option><option>VAE</option><option>Controlnet</option><option>Upscaler</option><option>TextualInversion</option>
+          </select>
+          <select id="src-civ-base" aria-label="Base model">
+            <option>All</option><option>SDXL 1.0</option><option>Flux.1 D</option><option>Pony</option><option>Illustrious</option><option>SD 1.5</option>
+          </select>
+          <select id="src-civ-sort" aria-label="Sort by">
+            <option>Most Downloaded</option><option>Highest Rated</option><option>Newest</option>
+          </select>
+          <label class="cm-check" style="font-size:12.5px"><input id="src-civ-nsfw" type="checkbox" checked>Include 18+</label>
+          <label class="cm-check" style="font-size:12.5px"><input id="src-blur-toggle" type="checkbox" checked>Blur 18+ thumbs</label>
+        </div>
+        <div id="src-msg" class="dim" role="status" style="margin:8px 0"></div>
+        <div id="src-list"></div>
+        <button id="src-more" hidden>Load more</button>
+      </div>
     </div>
     <div id="view-usage" class="view page" hidden>
       <div id="u-msg" class="dim"></div>
@@ -571,7 +914,7 @@
           <div class="field">
             <div class="field-head"><label for="e-lore">Lore</label><span class="tok-count" id="e-tok-lore">0 tokens · non-permanent</span></div>
             <textarea id="e-lore" rows="5" placeholder="Additional character lore, story, background information about the world, scenario, etc."></textarea>
-            <small>Non-permanent tokens: STRATA automatically matches relevant paragraphs during chat instead of spending context every turn.</small>
+            <small>Non-permanent tokens: SL Multitasker automatically matches relevant paragraphs during chat instead of spending context every turn.</small>
           </div>
           <div class="field">
             <div class="rp-head"><span>Alt. Greetings</span><button type="button" id="e-alt-add" class="rp-add" title="Add alternate greeting">+ Add</button><span class="tok-count" id="e-tok-alt">0 tokens</span></div>
@@ -603,14 +946,35 @@
     <div class="row" style="justify-content:flex-end"><button type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="main-btn">Save</button></div>
   </form></dialog>
   <dialog id="rp-look-box" aria-labelledby="rp-look-title"><form id="rp-look-form">
-    <h1 id="rp-look-title">Your look</h1>
+    <div class="row" style="flex-wrap:nowrap">
+      <h1 id="rp-look-title" class="grow">Your look</h1>
+      <button type="button" id="rp-look-copy-def" class="quiet" title="Copy your default About you text into these fields so you can tweak it">Copy default</button>
+    </div>
     <span class="dim" id="rp-look-sub">Customize how you look and who you are for this roleplay character. Leave a field blank to use your default About you profile.</span>
-    <label class="field">Name for this roleplay<input id="rp-look-name" type="text" maxlength="60"></label>
-    <label class="field">Appearance &amp; details<textarea id="rp-look-about" rows="4" maxlength="1200" placeholder="Hair, eyes, outfit, build, voice, or role for this story…"></textarea></label>
-    <div class="row" style="flex-wrap:nowrap"><button type="button" id="rp-look-reset" class="quiet">Use default</button><span class="spacer"></span><button type="button" id="rp-look-cancel">Cancel</button><button class="main-btn">Save</button></div>
+    <div class="field">
+      <div class="field-head"><label for="rp-look-name">Name for this roleplay</label><span class="tok-count" id="rp-tok-name">0 tokens</span></div>
+      <input id="rp-look-name" type="text" maxlength="60">
+    </div>
+    <div class="field">
+      <div class="field-head"><label for="rp-look-about">Appearance &amp; details</label><span class="tok-count" id="rp-tok-about">0 tokens</span></div>
+      <textarea id="rp-look-about" rows="4" maxlength="1200" placeholder="Hair, eyes, outfit, build, voice, or role for this story… Type @ or / to link a library file."></textarea>
+      <div id="rp-look-chips" title="Click a tag to insert it into Appearance &amp; details">
+        <code data-insert="Hair:">Hair</code>
+        <code data-insert="Eyes:">Eyes</code>
+        <code data-insert="Outfit:">Outfit</code>
+        <code data-insert="Build:">Build</code>
+        <code data-insert="Voice:">Voice</code>
+        <code data-insert="Role:">Role</code>
+        <code data-insert="{{char}}">{{char}}</code>
+        <code data-insert="@">@file</code>
+        <code data-insert="/">/Library</code>
+      </div>
+    </div>
+    <div id="rp-look-preview"></div>
+    <div class="row" style="flex-wrap:nowrap"><button type="button" id="rp-look-reset" class="quiet danger">Use default</button><span class="spacer"></span><button type="button" id="rp-look-cancel">Cancel</button><button type="submit" id="rp-look-save" class="main-btn">Save</button></div>
   </form></dialog>
   <dialog id="srv-box" aria-labelledby="srv-title"><form id="srv-form">
-    <h1 id="srv-title">Model server</h1><span class="dim">Point STRATA to any OpenAI-compatible or llama.cpp server (for example Ollama or LM Studio). Leave blank to use the default server.</span>
+    <h1 id="srv-title">Model server</h1><span class="dim">Point SL Multitasker to any OpenAI-compatible or llama.cpp server (for example Ollama or LM Studio). Leave blank to use the default server.</span>
     <label class="field">Server URL<input id="srv-url" type="text" placeholder="http://localhost:8080 or http://localhost:11434/v1" maxlength="300"><small>Stored only in this browser. Make sure the target server allows browser CORS requests. For authenticated servers, configure LLAMA_SERVER_URL on the backend instead.</small></label>
     <span id="srv-status" class="dim" role="status"></span>
     <div class="row" style="flex-wrap:nowrap"><button type="button" id="srv-reset" class="quiet">Use default</button><span class="spacer"></span><button type="button" id="srv-test">Test</button><button type="button" id="srv-cancel">Cancel</button><button class="main-btn">Save</button></div>
@@ -650,7 +1014,7 @@
     <div class="row" style="flex-wrap:nowrap"><button type="button" id="ctx-reset" class="quiet">Reset to Auto</button><span class="spacer"></span><button type="button" id="ctx-cancel">Cancel</button><button type="submit" id="ctx-apply" class="main-btn">Apply</button></div>
   </form></dialog>
   <dialog id="stop-box" aria-labelledby="stop-title"><form id="stop-form">
-    <h1 id="stop-title">Shut down STRATA?</h1>
+    <h1 id="stop-title">Shut down SL Multitasker?</h1>
     <span class="dim">This safely closes every background process so nothing stays open in RAM or VRAM:</span>
     <ul id="stop-list">
       <li>Saves the active KV-cache slot (best effort)</li>
@@ -662,9 +1026,9 @@
   </form></dialog>
   <div id="stopped-screen" hidden>
     <div id="stopped-card">
-      <h1>STRATA is shut down</h1>
+      <h1>SL Multitasker is shut down</h1>
       <p id="stopped-detail" class="dim">All background processes have been stopped safely. You can close this tab.</p>
-      <p class="dim">To start STRATA again later, run:</p>
+      <p class="dim">To start SL Multitasker again later, run:</p>
       <div><code>code-llm -chat</code></div>
     </div>
   </div>
@@ -695,6 +1059,12 @@
       return out.replace(/\u0001(\d+)\u0001/g, (_, i) => kept[i]);
     }
     function msgHTML(m, live) {
+      if (m.comfyImage) {
+        if (m.comfyImage.pending) return `<div class="cm-img-bubble"><div class="cm-img-wait">${esc(m.comfyImage.status || "Generating image…")}</div></div>`;
+        if (m.comfyImage.error) return `<div class="cm-img-bubble"><div class="note-warn">${esc(m.comfyImage.error)}</div></div>`;
+        const url = window.StrataComfy?.viewUrl?.(m.comfyImage) || "";
+        return `<div class="cm-img-bubble">${url ? `<img src="${esc(url)}" alt="${esc(m.comfyImage.prompt || "Generated image")}" data-do="img-zoom">` : ""}<div class="dim" style="font-size:12px">${esc(m.comfyImage.prompt || "")}</div></div>`;
+      }
       const noteCls = m.note && /thinking cap/i.test(m.note) ? "note-warn" : "dim";
       const openAttr = live === "open" || (live && !m.content && live !== "collapsed") ? "open" : "";
       return (m.reasoning ? `<details class="think" ${openAttr}><summary>Thinking</summary>${formatText(m.reasoning)}</details>` : "") +
@@ -721,8 +1091,14 @@
     }
     function tools(m, i, last) {
       if (m === writing) return "";
+      if (m.comfyImage) {
+        if (m.comfyImage.pending) return "";
+        if (m.comfyImage.error) return `<div class="tools"><button class="quiet" data-do="img-regen">Try again</button></div>`;
+        return `<div class="tools"><button class="quiet" data-do="img-dl">Download</button><button class="quiet" data-do="img-regen">Regenerate</button><button class="quiet" data-do="img-open">Open in Images</button></div>`;
+      }
       const n = m.alts?.length || 0, swipe = n > 1 && last ? `<button class="quiet" data-do="prev" aria-label="Previous version" ${m.alt ? "" : "disabled"}>‹</button>${m.alt + 1} of ${n}<button class="quiet" data-do="next" aria-label="Next version" ${m.alt < n - 1 ? "" : "disabled"}>›</button>` : "";
-      return `<div class="tools">${swipe}${m.role === "assistant" && last && !m.greeting ? `<button class="quiet" data-do="again">Try again</button>` : ""}${m.role === "user" ? `<button class="quiet" data-do="edit">Edit</button>` : ""}<button class="quiet" data-do="copy">Copy</button></div>`;
+      const imagineBtn = m.role === "assistant" && !m.greeting ? `<button class="quiet" data-do="imagine-scene" title="Generate an inline ComfyUI image for this reply">Imagine scene</button>` : "";
+      return `<div class="tools">${swipe}${m.role === "assistant" && last && !m.greeting ? `<button class="quiet" data-do="again">Try again</button>` : ""}${imagineBtn}${m.role === "user" ? `<button class="quiet" data-do="edit">Edit</button>` : ""}<button class="quiet" data-do="copy">Copy</button></div>`;
     }
     function bubble(c, m, i) {
       const p = who(c), user = m.role === "user";
@@ -753,13 +1129,21 @@
         const old = chats.filter(x => x.persona === p.id && x.id !== activeId && started(x)).slice(0, 6);
         const savedLook = isRp && Strata.getUserLook ? Strata.getUserLook(p.id) : { name: "", about: "" };
         const globalMe = Strata.me ? Strata.me() : { name: "", about: "" };
+        const lookTok = isRp && Strata.estimateTokens ? Strata.estimateTokens([savedLook.name, savedLook.about].filter(Boolean).join(" ")) : 0;
+        const defSummary = [globalMe.name, globalMe.about].filter(Boolean).join(" — ");
         const lookCard = isRp ? `
-          <form class="rp-look-card" data-rp-look-form="${esc(p.id)}">
-            <div class="rp-look-head"><span>Your look for ${esc(p.name)}</span>${eff.custom ? `<small>Custom</small>` : ""}</div>
+          <form class="rp-look-card" data-rp-look-form="${esc(p.id)}" data-orig-name="${esc(savedLook.name)}" data-orig-about="${esc(savedLook.about)}">
+            <div class="rp-look-head">
+              <span>Your look</span>
+              <small class="${eff.custom ? "" : "def"}">${eff.custom ? "Custom" : "Default"}</small>
+              <button type="button" class="rp-expand" data-rp-expand="${esc(p.id)}" title="Open full look editor (with @file picker &amp; quick tags)" aria-label="Expand your look editor">⤢</button>
+            </div>
             <input type="text" data-rp-name maxlength="60" value="${esc(savedLook.name)}" placeholder="${esc(globalMe.name || "Your name (optional)")}" aria-label="Your name for ${esc(p.name)}">
-            <textarea rows="3" data-rp-about maxlength="1200" placeholder="${esc(globalMe.about ? "Override default look/details…" : "Hair, eyes, outfit, build, or role for this story…")}" aria-label="How you look for ${esc(p.name)}">${esc(savedLook.about)}</textarea>
+            <textarea rows="3" data-rp-about maxlength="1200" placeholder="${esc(globalMe.about ? "Override default look/details…" : "Hair, eyes, outfit, build, or role…")}" aria-label="How you look for ${esc(p.name)}">${esc(savedLook.about)}</textarea>
+            <div class="rp-look-meta"><span data-rp-tok>${lookTok} ${lookTok === 1 ? "token" : "tokens"}</span><span data-rp-state>Ctrl+Enter saves</span></div>
+            ${!eff.custom && defSummary ? `<div class="rp-look-def">Using default: ${esc(defSummary)}</div>` : ""}
             <div class="row">
-              <button type="submit" class="main-btn">Save look</button>
+              <button type="submit" class="main-btn" data-rp-save disabled>Saved</button>
               ${eff.custom ? `<button type="button" class="quiet" data-rp-reset="${esc(p.id)}">Reset</button>` : ""}
             </div>
           </form>` : "";
@@ -933,7 +1317,41 @@
       if (activeModel && !window.strataLoading && window.strataTelemetry.status !== "GENERATING") return true;
       Strata.toast(window.strataLoading ? "Wait for the model to load." : activeModel ? "Your model is busy. Try again in a moment." : "Choose a model at the top first."); return false;
     }
+    async function runInlineImage(promptText, sizeObj, existingMsg = null, insertAfter = -1) {
+      if (!promptText) { Strata.toast("Enter an image prompt first."); return false; }
+      if (!window.StrataComfy) { Strata.toast("ComfyUI module is still loading."); return false; }
+      if (!currentChat()) newChat();
+      const chat = currentChat();
+      const msg = existingMsg || { role: "assistant", content: "", comfyImage: { pending: true, prompt: promptText, status: "Preparing ComfyUI…" } };
+      if (!existingMsg) {
+        if (insertAfter >= 0) chat.messages.splice(insertAfter + 1, 0, msg);
+        else chat.messages.push(msg);
+      } else {
+        msg.comfyImage = { pending: true, prompt: promptText, status: "Preparing ComfyUI…" };
+      }
+      renderMessages();
+      try {
+        const im = await window.StrataComfy.runImageJob({
+          prompt: promptText,
+          size: sizeObj,
+          onStatus: st => { if (msg.comfyImage) { msg.comfyImage.status = st; renderMessages(); } },
+          onTick: s => { if (msg.comfyImage?.pending) { msg.comfyImage.status = `Generating image… ${s}s`; renderMessages(); } },
+        });
+        msg.comfyImage = im;
+        saveChats(); renderMessages();
+      } catch (err) {
+        msg.comfyImage = { error: err.message, prompt: promptText, width: sizeObj?.width, height: sizeObj?.height };
+        saveChats(); renderMessages();
+      }
+      return true;
+    }
     function say(text) {
+      const imgCmd = window.StrataComfy?.parseImagineCommand?.(text);
+      if (imgCmd) {
+        if (!imgCmd.prompt) { window.StrataComfy.openChatModal(""); return true; }
+        runInlineImage(imgCmd.prompt);
+        return true;
+      }
       if (!text || !ready()) return false;
       if (!currentChat()) newChat();
       const chat = currentChat(), m = { role: "assistant", content: "" };
@@ -945,12 +1363,25 @@
     function pick(m, i) { m.alt = i; delete m.reasoning; delete m.note; Object.assign(m, m.alts[i]); saveChats(); renderMessages(); }
 
     $("messages").onclick = e => {
+      const imgZoom = e.target.closest('img[data-do="img-zoom"]');
+      if (imgZoom) {
+        const box = imgZoom.closest(".msg"), m = currentChat()?.messages[+box.dataset.i];
+        if (m?.comfyImage) window.StrataComfy?.openLightbox?.(m.comfyImage);
+        return;
+      }
       const b = e.target.closest("button"); if (!b) return; const d = b.dataset, chat = currentChat();
       if (d.chat) return openChatWith(d.chat);
       if (d.say) return say(d.say);
       if (d.do === "code") return navigator.clipboard.writeText(b.nextElementSibling.textContent).then(() => Strata.toast("Copied"));
       const box = b.closest(".msg"), i = +box.dataset.i, m = chat.messages[i];
       if (d.do === "copy") navigator.clipboard.writeText(m.content).then(() => Strata.toast("Copied"));
+      else if (d.do === "img-dl" && m.comfyImage) window.StrataComfy?.downloadImage?.(m.comfyImage).catch(err => Strata.toast(err.message));
+      else if (d.do === "img-regen" && m.comfyImage) runInlineImage(m.comfyImage.prompt, m.comfyImage.width ? { width: m.comfyImage.width, height: m.comfyImage.height } : null, m);
+      else if (d.do === "img-open" && m.comfyImage) window.StrataComfy?.openInImages?.(m.comfyImage);
+      else if (d.do === "imagine-scene") {
+        const scene = window.StrataComfy?.extractScenePrompt?.(m.content) || m.content.slice(0, 220);
+        runInlineImage(scene, null, null, i);
+      }
       else if (d.do === "prev") pick(m, m.alt - 1);
       else if (d.do === "next") pick(m, m.alt + 1);
       else if (d.do === "again") { if (!ready()) return; m.alts ||= [version(m)]; m.alt = m.alts.push({}) - 1; m.content = ""; delete m.reasoning; delete m.note; delete m.stopped; generate(chat, m); }
@@ -969,13 +1400,78 @@
       chats = chats.filter(x => x !== c); if (activeId === c.id) activeId = chats[0]?.id || null;
       saveChats(); if (activeId) render(); else newChat();
     };
+    const fmtLookTok = n => `${n.toLocaleString()} ${n === 1 ? "token" : "tokens"}`;
+    let rpModalOrig = { name: "", about: "" };
+    const syncRpModal = () => {
+      const p = who(currentChat()), g = Strata.me();
+      const name = $("rp-look-name").value.trim(), about = $("rp-look-about").value.trim();
+      const nTok = Strata.estimateTokens ? Strata.estimateTokens(name) : 0;
+      const aTok = Strata.estimateTokens ? Strata.estimateTokens(about) : 0;
+      $("rp-tok-name").textContent = fmtLookTok(nTok);
+      $("rp-tok-about").textContent = fmtLookTok(aTok);
+      const effName = name || g.name || "you", effAbout = about || g.about;
+      $("rp-look-preview").innerHTML = effAbout || (name || g.name)
+        ? `<b>${esc(p.name)} sees:</b> ${esc(effName)}${effAbout ? ` — ${esc(effAbout.length > 160 ? effAbout.slice(0, 160) + "…" : effAbout)}` : ""}`
+        : `<b>${esc(p.name)} sees:</b> no profile details yet (leave blank or describe yourself above).`;
+      const dirty = $("rp-look-name").value !== rpModalOrig.name || $("rp-look-about").value !== rpModalOrig.about;
+      const saveBtn = $("rp-look-save");
+      saveBtn.disabled = !dirty;
+      saveBtn.textContent = dirty ? "Save look" : "Saved";
+      $("rp-look-reset").hidden = !name && !about && !rpModalOrig.name && !rpModalOrig.about;
+    };
+    const openRpLookModal = (prefill = null) => {
+      const p = who(currentChat());
+      if (!Strata.isRoleplayCategory?.(p.category)) return;
+      const saved = Strata.getUserLook(p.id), g = Strata.me();
+      rpModalOrig = { name: saved.name, about: saved.about };
+      $("rp-look-title").textContent = `Your look for ${p.name}`;
+      $("rp-look-name").value = prefill ? prefill.name : saved.name;
+      $("rp-look-name").placeholder = g.name || "Your name (optional)";
+      $("rp-look-about").value = prefill ? prefill.about : saved.about;
+      $("rp-look-about").placeholder = g.about ? "Override default look/details… Type @ or / to link a library file." : "Hair, eyes, outfit, build, voice, or role for this story… Type @ or / to link a library file.";
+      $("rp-look-copy-def").hidden = !g.name && !g.about;
+      $("rp-look-box").showModal();
+      syncRpModal();
+      setTimeout(() => Strata.refreshRefMirrors?.(), 20);
+      $("rp-look-about").focus();
+    };
+    const syncRpCard = form => {
+      if (!form) return;
+      const nameVal = form.querySelector("[data-rp-name]")?.value || "";
+      const aboutVal = form.querySelector("[data-rp-about]")?.value || "";
+      const tok = Strata.estimateTokens ? Strata.estimateTokens([nameVal.trim(), aboutVal.trim()].filter(Boolean).join(" ")) : 0;
+      const tokEl = form.querySelector("[data-rp-tok]");
+      if (tokEl) tokEl.textContent = fmtLookTok(tok);
+      const dirty = nameVal !== (form.dataset.origName || "") || aboutVal !== (form.dataset.origAbout || "");
+      const st = form.querySelector("[data-rp-state]");
+      if (st) { st.textContent = dirty ? "Unsaved changes" : "Ctrl+Enter saves"; st.classList.toggle("dirty", dirty); }
+      const saveBtn = form.querySelector("[data-rp-save]");
+      if (saveBtn) { saveBtn.disabled = !dirty; saveBtn.textContent = dirty ? "Save look" : "Saved"; }
+    };
     $("profile").onclick = e => {
       const d = e.target.dataset;
       if (d.new) { newChat(d.new); $("prompt").focus(); }
       else if (d.edit) Strata.edit(d.edit);
       else if (d.id) openChat(d.id);
+      else if (d.rpExpand) {
+        const form = e.target.closest("[data-rp-look-form]");
+        openRpLookModal(form ? {
+          name: form.querySelector("[data-rp-name]")?.value || "",
+          about: form.querySelector("[data-rp-about]")?.value || ""
+        } : null);
+      }
       else if (d.rpReset) { Strata.setUserLook?.(d.rpReset, { name: "", about: "" }); Strata.toast?.("Reset to your default profile."); }
     };
+    $("profile").addEventListener("input", e => {
+      const form = e.target.closest("[data-rp-look-form]");
+      if (form) syncRpCard(form);
+    });
+    $("profile").addEventListener("keydown", e => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        const form = e.target.closest("[data-rp-look-form]");
+        if (form) { e.preventDefault(); form.requestSubmit(); }
+      }
+    });
     $("profile").addEventListener("submit", e => {
       const form = e.target.closest("[data-rp-look-form]");
       if (!form) return;
@@ -987,17 +1483,18 @@
       });
       Strata.toast?.("Saved your look for this character.");
     });
-    $("rp-look-btn").onclick = () => {
-      const p = who(currentChat());
-      if (!Strata.isRoleplayCategory?.(p.category)) return;
-      const saved = Strata.getUserLook(p.id), g = Strata.me();
-      $("rp-look-title").textContent = `Your look for ${p.name}`;
-      $("rp-look-name").value = saved.name;
-      $("rp-look-name").placeholder = g.name || "Your name (optional)";
-      $("rp-look-about").value = saved.about;
-      $("rp-look-about").placeholder = g.about ? "Override default look/details…" : "Hair, eyes, outfit, build, voice, or role for this story…";
-      $("rp-look-reset").hidden = !saved.name && !saved.about;
-      $("rp-look-box").showModal();
+    $("rp-look-btn").onclick = () => openRpLookModal();
+    $("rp-look-name").addEventListener("input", syncRpModal);
+    $("rp-look-about").addEventListener("input", syncRpModal);
+    $("rp-look-form").addEventListener("keydown", e => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); $("rp-look-form").requestSubmit(); }
+    });
+    $("rp-look-copy-def").onclick = () => {
+      const g = Strata.me();
+      $("rp-look-name").value = g.name || "";
+      $("rp-look-about").value = g.about || "";
+      $("rp-look-about").dispatchEvent(new Event("input", { bubbles: true }));
+      syncRpModal();
       $("rp-look-about").focus();
     };
     $("rp-look-cancel").onclick = () => $("rp-look-box").close();
@@ -1059,7 +1556,7 @@
       btn.disabled = false;
       btn.textContent = "Try again";
       st.className = "warn";
-      st.textContent = `${res.error || "Could not stop STRATA automatically."} You can also run code-llm -stop in PowerShell.`;
+      st.textContent = `${res.error || "Could not stop SL Multitasker automatically."} You can also run code-llm -stop in PowerShell.`;
     };
     $("ctx-antirepeat").checked = localStorage.getItem("strata_antirepeat") !== "off";
     $("ctx-antirepeat").onchange = e => localStorage.setItem("strata_antirepeat", e.target.checked ? "on" : "off");
@@ -1079,18 +1576,111 @@
         if (window.caches?.keys) await Promise.all((await caches.keys()).map(k => caches.delete(k))).catch(() => {});
         if (navigator.serviceWorker?.getRegistrations) await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.unregister())).catch(() => {});
         try { sessionStorage.removeItem("strata_ui_reloaded"); } catch {}
-        await Promise.all(["index.html", "studio-extensions.js", "studio-models.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
+        await Promise.all(["index.html", "studio-extensions.js", "studio-models.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
       } finally {
         const u = new URL(location.href);
         u.searchParams.set("v", String(Date.now()));
         location.replace(u.toString());
       }
     };
+    $("comfy-chat-btn")?.addEventListener("click", () => window.StrataComfy?.openChatModal?.(""));
+    $("cm-chat-form")?.addEventListener("submit", e => {
+      e.preventDefault();
+      const promptText = $("cm-chat-prompt").value.trim();
+      const [w, h] = ($("cm-chat-size").value || "1024x1024").split("x").map(Number);
+      $("cm-chat-box").close();
+      if (promptText) runInlineImage(promptText, { width: w || 1024, height: h || 1024 });
+    });
+    $("cm-chat-cancel")?.addEventListener("click", () => $("cm-chat-box").close());
     // Characters were loaded or changed: draw the page again, but leave an open message editor alone.
     window.addEventListener("strata-characters", () => { if (!currentChat()) newChat(); else if (!$("messages").querySelector("textarea")) render(); });
+    window.addEventListener("strata-people", () => { if (!$("messages").querySelector("textarea")) render(); });
   </script>
+  <dialog id="cm-lightbox" aria-label="Image preview">
+    <img id="cm-lb-img" alt="">
+    <div class="row"><span id="cm-lb-cap" class="dim grow"></span><button type="button" id="cm-lb-close">Close</button></div>
+  </dialog>
+  <dialog id="cm-portrait-box" aria-label="Use image as character portrait">
+    <h3>Set as character portrait</h3>
+    <div id="cm-portrait-list"></div>
+    <div class="row"><button type="button" id="cm-portrait-close">Cancel</button></div>
+  </dialog>
+  <dialog id="cm-chat-box" aria-label="Generate inline image">
+    <form id="cm-chat-form" style="display:flex;flex-direction:column;gap:10px">
+      <h3>Generate image in chat</h3>
+      <textarea id="cm-chat-prompt" rows="3" placeholder="Describe the scene to generate with ComfyUI…"></textarea>
+      <div class="row">
+        <select id="cm-chat-size" aria-label="Image size">
+          <option value="512x512">512×512</option>
+          <option value="768x1024">768×1024</option>
+          <option value="1024x768">1024×768</option>
+          <option value="1024x1024" selected>1024×1024</option>
+          <option value="832x1216">832×1216</option>
+          <option value="1216x832">1216×832</option>
+        </select>
+        <span class="grow"></span>
+        <button type="button" id="cm-chat-cancel" class="quiet">Cancel</button>
+        <button type="submit" class="main-btn">Generate</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="src-cfg-box" aria-label="ComfyUI and model source settings">
+    <form id="cfg-form" style="display:flex;flex-direction:column;gap:10px">
+      <div class="row"><h3 class="grow" style="margin:0">Sources &amp; Folders</h3><button type="button" id="cfg-rescan" class="quiet">Rescan PC</button></div>
+      <label>ComfyUI install folder<input id="cfg-comfy-dir" type="text" class="mono" placeholder="Auto-detected on scan…"></label>
+      <label>ComfyUI models folder<input id="cfg-comfy-models" type="text" class="mono" placeholder="Auto-detected models/ folder…"></label>
+      <div class="cm-grid2">
+        <label>ComfyUI port<input id="cfg-comfy-port" type="number" min="1" max="65535" value="8188"></label>
+        <label class="cm-check" style="margin-top:18px"><input id="cfg-autostart" type="checkbox">Auto-start ComfyUI</label>
+      </div>
+      <div id="cfg-extra-dirs" style="font-size:11.5px"></div>
+      <hr style="border:0;border-top:1px solid var(--line);margin:4px 0">
+      <div class="dim" style="font-size:12px">Optional API keys (stored locally on this PC in <code>studio-config.json</code>, never sent to the browser after saving):</div>
+      <div class="row">
+        <label class="grow">Civitai API Key <span id="cfg-civitai-state" class="dim"></span><input id="cfg-civitai-key" type="password" placeholder="Paste key to update…"></label>
+        <button type="button" id="cfg-clear-civitai" class="quiet" style="margin-top:16px">Clear</button>
+      </div>
+      <div class="row">
+        <label class="grow">Hugging Face Token <span id="cfg-hf-state" class="dim"></span><input id="cfg-hf-key" type="password" placeholder="Paste token to update…"></label>
+        <button type="button" id="cfg-clear-hf" class="quiet" style="margin-top:16px">Clear</button>
+      </div>
+      <div class="row">
+        <label class="grow">GitHub Token <span id="cfg-gh-state" class="dim"></span><input id="cfg-gh-key" type="password" placeholder="Paste token to update…"></label>
+        <button type="button" id="cfg-clear-gh" class="quiet" style="margin-top:16px">Clear</button>
+      </div>
+      <div id="cfg-status" class="note-warn"></div>
+      <div class="row"><span class="grow"></span><button type="button" id="cfg-close" class="quiet">Close</button><button type="submit" class="main-btn">Save</button></div>
+    </form>
+  </dialog>
+  <dialog id="cd-ws-box" aria-labelledby="cd-ws-title">
+    <form id="cd-ws-form">
+      <h1 id="cd-ws-title">Open project folder</h1>
+      <span class="dim">File access, Git actions, and terminal commands stay inside this folder.</span>
+      <label class="field">Recent folders<select id="cd-ws-recent"></select></label>
+      <label class="field">Folder path<input id="cd-ws-input" type="text" class="mono" placeholder="e.g. C:\Users\you\projects\my-app" required></label>
+      <div id="cd-ws-err" class="note-warn" role="alert"></div>
+      <div class="row" style="justify-content:flex-end"><button type="button" id="cd-ws-cancel" class="quiet">Cancel</button><button type="submit" class="main-btn">Open</button></div>
+    </form>
+  </dialog>
+  <dialog id="cd-diff-box" aria-labelledby="cd-diff-title">
+    <div id="cd-diff-form">
+      <h1 id="cd-diff-title">Confirm file changes</h1>
+      <span id="cd-diff-stats" class="dim mono"></span>
+      <div id="cd-diff-body"></div>
+      <div class="row" style="justify-content:flex-end"><button type="button" id="cd-diff-cancel" class="quiet">Cancel</button><button type="button" id="cd-diff-apply" class="main-btn">Apply changes</button></div>
+    </div>
+  </dialog>
+  <dialog id="cd-cmd-box" aria-labelledby="cd-cmd-title">
+    <div id="cd-cmd-form">
+      <h1 id="cd-cmd-title">Run terminal command?</h1>
+      <span class="dim">Working directory: <code id="cd-cmd-cwd" class="mono"></code></span>
+      <pre id="cd-cmd-text"></pre>
+      <div id="cd-cmd-risk" hidden></div>
+      <div class="row" style="justify-content:flex-end"><button type="button" id="cd-cmd-cancel" class="quiet">Cancel</button><button type="button" id="cd-cmd-run" class="main-btn">Run command</button></div>
+    </div>
+  </dialog>
   <script>
-    for (const file of ["studio-extensions.js", "studio-models.js"]) {
+    for (const file of ["studio-extensions.js", "studio-models.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js"]) {
       const ext = document.createElement("script");
       ext.src = file + "?t=" + Date.now();
       ext.async = false; // keep this order

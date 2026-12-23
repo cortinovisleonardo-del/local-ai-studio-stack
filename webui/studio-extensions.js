@@ -164,7 +164,7 @@
     }).join("");
   }
   function isExcludedTurn(m) {
-    if (!m || !m.content || m.greeting) return true;
+    if (!m || m.comfyImage || !m.content || m.greeting) return true;
     if (m.stopped) return true;
     if (m.role === "assistant" && (m.note === "Stopped." || String(m.note || "").startsWith("Error:"))) return true;
     return false;
@@ -173,7 +173,7 @@
     const kept = [];
     let skippedStopped = 0;
     for (const m of messages || []) {
-      if (m?.greeting || !m?.content) continue;
+      if (m?.greeting || m?.comfyImage || !m?.content) continue;
       if (isExcludedTurn(m)) { skippedStopped++; continue; }
       kept.push({ role: m.role, content: typeof m.content === "string" ? m.content : String(m.content) });
     }
@@ -826,7 +826,7 @@
     const recentUserTexts = cleanedMsgs.filter(m => m.role === "user").slice(-2).map(m => m.content);
     const loreLib = buildLoreLibrary(p, p.name, eff.name);
     const searchLibs = loreLib ? [loreLib, ...libs] : libs;
-    const refHits = libs.length ? resolveLibraryRefs(libs, [p.prompt, charPrompt, rawLastUser, ...recentUserTexts]) : { pinned: [], unmatched: [] };
+    const refHits = libs.length ? resolveLibraryRefs(libs, [p.prompt, charPrompt, p.lore || "", eff.about || "", rawLastUser, ...recentUserTexts]) : { pinned: [], unmatched: [] };
     if (searchLibs.length && notesTokenBudget > 64) {
       const targetNotesTok = Math.max(0, notesTokenBudget - countTok(NOTES_OPEN + NOTES_CLOSE) - 8);
       const blocks = [];
@@ -973,7 +973,7 @@
       });
       const data = await r.json().catch(() => null);
       if (r.status === 501 || data?.unsupported) {
-        return { ok: false, status: r.status, unsupported: true, error: data?.error || "Safe shutdown requires the local STRATA helper (studio.py) or running code-llm -stop." };
+        return { ok: false, status: r.status, unsupported: true, error: data?.error || "Safe shutdown requires the local SL Multitasker helper (studio.py) or running code-llm -stop." };
       }
       if (!r.ok) {
         return { ok: false, status: r.status, error: data?.error || `HTTP ${r.status}` };
@@ -1175,6 +1175,21 @@
     resolveUserLook, getUserLook, setUserLook, effectiveUser,
     parseContextError, estimateTokens, compactFiller, isExcludedTurn, detectRepetitionLoop,
     formatFileRef, parseFileRefs, resolveLibraryRefs, highlightChatRefs: (escaped, chat) => highlightRefsInEscaped(escaped, usedLibs(get(chat?.persona || "default"))),
+    refreshRefMirrors: () => refreshAllRefMirrors(),
+    setCharacterAvatar: async (id, blobOrUrl) => {
+      const target = people.find(x => x.id === id);
+      if (!target || target.id === "default") throw new Error("Choose a custom character first.");
+      let dataUrl = "";
+      if (typeof blobOrUrl === "string" && IMAGE.test(blobOrUrl)) {
+        dataUrl = blobOrUrl;
+      } else {
+        dataUrl = await picture(blobOrUrl);
+      }
+      target.avatar = dataUrl;
+      savePeople();
+      window.dispatchEvent(new Event("strata-people"));
+      return true;
+    },
     sliders, toast, usedLibs, edit: id => edit(get(id)), list: () => people, me: () => me
   };
 
@@ -1207,7 +1222,7 @@
   };
   function bar() {
     const on = telemetry.status === "GENERATING";
-    ($("hud-info") || $("hud")).innerHTML = `<b>≡ STRATA</b><span class="${on ? "live" : ""}">● ${on ? "Generating" : "Idle"}</span><span>${esc(telemetry.tokPerSec)} tok/s</span><span>${telemetry.tokens} tokens</span>`;
+    ($("hud-info") || $("hud")).innerHTML = `<b>≡ SL Multitasker</b><span class="${on ? "live" : ""}">● ${on ? "Generating" : "Idle"}</span><span>${esc(telemetry.tokPerSec)} tok/s</span><span>${telemetry.tokens} tokens</span>`;
   }
   window.addEventListener("strata-tick", bar); bar();
 
@@ -1512,7 +1527,7 @@
   const hideRefPopup = () => { if (refPopup) refPopup.hidden = true; refTarget = null; refState.items = []; };
   const getLibsForTarget = ta => {
     if (!ta) return [];
-    if (ta.id === "e-prompt") {
+    if (ta.id === "e-prompt" || ta.id === "e-lore") {
       const checked = new Set([...$("e-libs").querySelectorAll("input:checked")].map(x => x.value));
       return libraries.filter(l => activeLibs.includes(l.id) || checked.has(l.id));
     }
@@ -1712,7 +1727,27 @@
     attachHighlightMirror(ta);
   };
   attachRefPicker($("e-prompt"));
+  attachRefPicker($("e-lore"));
+  attachRefPicker($("rp-look-about"));
   attachRefPicker($("prompt"));
+  $("rp-look-box")?.addEventListener("close", hideRefPopup);
+  $("rp-look-chips")?.addEventListener("click", e => {
+    const code = e.target.closest("code[data-insert]");
+    if (!code) return;
+    const ta = $("rp-look-about"), tok = code.dataset.insert;
+    const start = ta.selectionStart ?? ta.value.length, end = ta.selectionEnd ?? ta.value.length;
+    const isLineTag = tok.endsWith(":");
+    const padBefore = isLineTag
+      ? (start > 0 && ta.value[start - 1] !== "\n" ? "\n" : "")
+      : (start > 0 && !/\s/.test(ta.value[start - 1]) ? " " : "");
+    const text = padBefore + tok + (isLineTag ? " " : "");
+    ta.value = ta.value.slice(0, start) + text + ta.value.slice(end);
+    const pos = start + text.length;
+    ta.focus();
+    ta.setSelectionRange(pos, pos);
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    if (tok === "@" || tok === "/") updateRefPopup(ta);
+  });
   $("e-libs")?.addEventListener("change", refreshAllRefMirrors);
   window.addEventListener("strata-change", refreshAllRefMirrors);
   $("e-cheatsheet")?.addEventListener("click", e => {
@@ -1743,7 +1778,7 @@
       const text = d.choices?.[0]?.message?.content || ""; let c;
       try { c = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)); } catch { throw new Error("The model's draft was incomplete. Try again."); }
       if (draft === target) {
-        read(); draft = { ...clean({ ...draft, name: c.name, tagline: c.tagline, prompt: c.instructions, greeting: c.greeting, starters: c.starters, altGreetings: [] }), isNew: draft.isNew };
+        read(); draft = { ...clean({ ...draft, name: c.name, tagline: c.tagline, prompt: c.instructions, greeting: c.greeting, starters: c.starters }), isNew: draft.isNew };
         show(); $("e-status").textContent = "Draft ready. Change anything you like, then save.";
       }
     } catch (e) { $("e-status").textContent = e.name === "AbortError" ? "Stopped." : e.message; }
@@ -1823,7 +1858,7 @@
       const totalTok = estTokens(libChars(l));
       $("l-body").innerHTML = `<button class="quiet" data-back>Back to libraries</button><div class="row"><input id="l-name" type="text" class="title grow" value="${esc(l.name)}" aria-label="Library name" maxlength="100">${everywhere(l)}</div>
         <span class="dim">${files(l)} · ~${compactTok(totalTok)} tokens total</span>` +
-        (totalTok > ctx ? `<div class="warn">This library (~${compactTok(totalTok)} tokens) is larger than the current model's ${compactTok(ctx)} token context. Relevant sections are retrieved automatically, and STRATA will warn you before sending if a reply may exceed context.</div>` : "") +
+        (totalTok > ctx ? `<div class="warn">This library (~${compactTok(totalTok)} tokens) is larger than the current model's ${compactTok(ctx)} token context. Relevant sections are retrieved automatically, and SL Multitasker will warn you before sending if a reply may exceed context.</div>` : "") +
         `<label class="drop"><input type="file" multiple class="sr" data-add><b>Drop files here, or click to choose</b><span>Text, code, Markdown, CSV, JSON or pictures</span></label>` +
         (l.files.length ? `<input id="l-f-q" type="text" placeholder="Search files or text inside this library" aria-label="Search files or text" value="${esc(fileQuery)}">` : "") +
         `<div id="l-files" class="files"></div>

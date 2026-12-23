@@ -2,22 +2,27 @@
 
 Listens on 127.0.0.1 and only answers the STRATA page (Host + Origin checks), so other sites can't start downloads.
 """
-import argparse, ctypes, glob, hashlib, json, os, re, shutil, socket, subprocess, threading, time, uuid, winreg
+import argparse, ctypes, glob, hashlib, ipaddress, json, os, re, shutil, socket, subprocess, threading, time, uuid, winreg
 from ctypes import wintypes as W
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, quote, urlencode, urlparse
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--base", default=os.path.dirname(os.path.abspath(__file__)))
 ap.add_argument("--port", type=int, default=8081)
 ap.add_argument("--ui-port", type=int, default=8080)
 ap.add_argument("--slot-cap-gb", type=float, default=4.0)
+ap.add_argument("--comfy-dir", default="", help="Optional pre-discovered ComfyUI directory")
+ap.add_argument("--comfy-port", type=int, default=8188, help="Default local ComfyUI port")
 ap.add_argument("--watchdog", action="store_true", help="Exit automatically when ui-port closes")
 A = ap.parse_args()
 MODELS = os.path.join(A.base, "models")
 INI = os.path.join(A.base, "models.ini")
 PROFILE = os.path.join(A.base, "device-profile.json")
+CONFIG_PATH = os.path.join(A.base, "studio-config.json")
+COMFY_LOG = os.path.join(A.base, "comfy.log")
 SLOTS_DIR = os.path.join(A.base, "cache", "slots")
 SLOTS_INDEX = os.path.join(SLOTS_DIR, "index.json")
 SLOT_CAP_BYTES = max(256 * 2**20, int(A.slot_cap_gb * 2**30))
@@ -674,6 +679,18 @@ def shutdown_all(save_cache=True):
         except Exception as e:
             saved_slot = {"ok": False, "error": str(e)}
 
+    stopped_comfy = False
+    try:
+        if comfy_state.get("started_by_strata") and comfy_state.get("proc") is not None:
+            res = stop_comfyui()
+            stopped_comfy = bool(res.get("stopped"))
+    except Exception:
+        pass
+    try:
+        code_exec_stop()
+    except Exception:
+        pass
+
     def _teardown():
         time.sleep(0.25)
         _kill_ui_port_pids()
@@ -688,7 +705,1257 @@ def shutdown_all(save_cache=True):
         os._exit(0)
 
     threading.Thread(target=_teardown, daemon=True).start()
-    return {"ok": True, "stopping": True, "savedSlot": saved_slot, "cancelledDownloads": cancelled}
+    return {"ok": True, "stopping": True, "savedSlot": saved_slot, "cancelledDownloads": cancelled, "stoppedComfy": stopped_comfy}
+
+
+# ---------- local config (never returns raw API keys) ----------
+config_lock = threading.Lock()
+COMFY_SUBFOLDERS = (
+    "checkpoints", "loras", "vae", "controlnet",
+    "upscale_models", "text_encoders", "clip",
+    "embeddings", "diffusion_models", "unet",
+)
+MODEL_EXTS = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".onnx", ".sft")
+PICKLE_EXTS = (".ckpt", ".pt", ".pth", ".bin")
+
+
+def _load_config():
+    try:
+        if os.path.isfile(CONFIG_PATH):
+            with open(CONFIG_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+                return data if isinstance(data, dict) else {}
+    except Exception:
+        pass
+    return {}
+
+
+def _save_config(cfg):
+    tmp = CONFIG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, CONFIG_PATH)
+
+
+def _get_token(name):
+    env_map = {
+        "civitaiKey": "CIVITAI_API_KEY",
+        "hfToken": "HF_TOKEN",
+        "githubToken": "GITHUB_TOKEN",
+    }
+    cfg = _load_config()
+    val = str(cfg.get(name) or "").strip()
+    if val:
+        return val
+    env_name = env_map.get(name, "")
+    return str(os.environ.get(env_name) or "").strip() if env_name else ""
+
+
+def _effective_comfy_port():
+    cfg = _load_config()
+    p = cfg.get("comfyPort") or comfy_state.get("detected_port") or A.comfy_port or 8188
+    try:
+        p = int(p)
+        return p if 1 <= p <= 65535 else 8188
+    except (TypeError, ValueError):
+        return 8188
+
+
+def _comfy_base_url(port=None):
+    return f"http://127.0.0.1:{int(port or _effective_comfy_port())}"
+
+
+# ---------- ComfyUI discovery, extra_model_paths.yaml & lifecycle ----------
+comfy_lock = threading.Lock()
+comfy_state = {
+    "proc": None,
+    "started_by_strata": False,
+    "detected_port": None,
+    "last_scan": None,
+    "last_scan_at": 0.0,
+}
+
+
+def parse_extra_model_paths(yaml_path, base_dir=""):
+    """Lightweight stdlib parser for ComfyUI's extra_model_paths.yaml."""
+    out = {}
+    if not yaml_path or not os.path.isfile(yaml_path):
+        return out
+    try:
+        with open(yaml_path, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return out
+    section = None
+    sec_base = ""
+    raw_entries = []
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if "#" in stripped:
+            # Strip inline comments outside quotes
+            q = None
+            for idx, ch in enumerate(stripped):
+                if ch in ("'", '"') and (idx == 0 or stripped[idx - 1] != "\\"):
+                    q = None if q == ch else (ch if q is None else q)
+                elif ch == "#" and q is None:
+                    stripped = stripped[:idx].strip()
+                    break
+        if not stripped or ":" not in stripped:
+            continue
+        indent = len(raw) - len(raw.lstrip(" \t"))
+        key, val = stripped.split(":", 1)
+        key = key.strip().strip("\"'")
+        val = val.strip().strip("\"'")
+        if indent == 0 and not val:
+            if section and raw_entries:
+                for k, v in raw_entries:
+                    if k in COMFY_SUBFOLDERS:
+                        for part in [p.strip() for p in re.split(r"[\r\n|]+", v) if p.strip()]:
+                            full = part if os.path.isabs(part) else os.path.normpath(os.path.join(sec_base or base_dir, part))
+                            out.setdefault(k, [])
+                            if full not in out[k]:
+                                out[k].append(full)
+            section = key
+            sec_base = ""
+            raw_entries = []
+        elif section:
+            if key == "base_path" and val:
+                sec_base = val if os.path.isabs(val) else os.path.normpath(os.path.join(base_dir, val))
+            elif val:
+                raw_entries.append((key, val))
+    if section and raw_entries:
+        for k, v in raw_entries:
+            if k in COMFY_SUBFOLDERS:
+                for part in [p.strip() for p in re.split(r"[\r\n|]+", v) if p.strip()]:
+                    full = part if os.path.isabs(part) else os.path.normpath(os.path.join(sec_base or base_dir, part))
+                    out.setdefault(k, [])
+                    if full not in out[k]:
+                        out[k].append(full)
+    return out
+
+
+def _looks_like_comfy_dir(path):
+    """Return True if path looks like a valid ComfyUI install root."""
+    if not path or not os.path.isdir(path):
+        return False
+    has_main = os.path.isfile(os.path.join(path, "main.py"))
+    has_nodes = os.path.isfile(os.path.join(path, "nodes.py"))
+    has_models = os.path.isdir(os.path.join(path, "models"))
+    if has_main and has_nodes and has_models:
+        return True
+    if os.path.isfile(os.path.join(path, "resources", "ComfyUI", "main.py")):
+        return True
+    if os.path.isdir(os.path.join(path, "ComfyUI")) and os.path.isfile(os.path.join(path, "ComfyUI", "main.py")):
+        return False  # Parent portable wrapper; caller inspects child ComfyUI/
+    return False
+
+
+def _detect_comfy_variant(install_dir):
+    norm = install_dir.replace("\\", "/").lower()
+    parent = os.path.dirname(os.path.normpath(install_dir))
+    if "stabilitymatrix" in norm:
+        return "stability-matrix"
+    if "pinokio" in norm:
+        return "pinokio"
+    if os.path.isfile(os.path.join(parent, "python_embeded", "python.exe")) or "comfyui_windows_portable" in norm:
+        return "portable"
+    if "@comfyorgcomfyui-electron" in norm or os.path.isfile(os.path.join(install_dir, "ComfyUI.exe")):
+        return "desktop"
+    return "source"
+
+
+def _detect_comfy_launcher(install_dir, variant):
+    parent = os.path.dirname(os.path.normpath(install_dir))
+    if variant == "portable":
+        emb_py = os.path.join(parent, "python_embeded", "python.exe")
+        if os.path.isfile(emb_py):
+            return {"kind": "python", "exe": emb_py, "cwd": parent, "script": os.path.join(install_dir, "main.py"), "embedded": True}
+        for bat in ("run_nvidia_gpu.bat", "run_amd_gpu.bat", "run_cpu.bat"):
+            bp = os.path.join(parent, bat)
+            if os.path.isfile(bp):
+                return {"kind": "bat", "exe": bp, "cwd": parent, "script": "", "embedded": False}
+    if variant == "desktop":
+        for exe in (
+            os.path.join(install_dir, "ComfyUI.exe"),
+            os.path.join(parent, "ComfyUI.exe"),
+        ):
+            if os.path.isfile(exe):
+                return {"kind": "exe", "exe": exe, "cwd": os.path.dirname(exe), "script": "", "embedded": False}
+    for rel in (
+        os.path.join("venv", "Scripts", "python.exe"),
+        os.path.join(".venv", "Scripts", "python.exe"),
+        os.path.join("venv", "bin", "python"),
+        os.path.join(".venv", "bin", "python"),
+    ):
+        vp = os.path.join(install_dir, rel)
+        if os.path.isfile(vp):
+            return {"kind": "python", "exe": vp, "cwd": install_dir, "script": os.path.join(install_dir, "main.py"), "embedded": False}
+    if os.path.isfile(os.path.join(install_dir, "main.py")):
+        py = shutil.which("python") or shutil.which("python3") or ""
+        if py:
+            return {"kind": "python", "exe": py, "cwd": install_dir, "script": os.path.join(install_dir, "main.py"), "embedded": False}
+    return None
+
+
+def _count_subfolder_models(models_dir, extra_dirs):
+    counts = {}
+    for sub in COMFY_SUBFOLDERS:
+        seen = set()
+        total_bytes = 0
+        roots = []
+        primary = os.path.join(models_dir, sub) if models_dir else ""
+        if primary and os.path.isdir(primary):
+            roots.append(primary)
+        for ex in extra_dirs.get(sub, []):
+            if os.path.isdir(ex):
+                roots.append(ex)
+        for r in roots:
+            try:
+                for dirpath, _dirs, files in os.walk(r):
+                    for fn in files:
+                        if fn.lower().endswith(MODEL_EXTS):
+                            fp = os.path.normpath(os.path.join(dirpath, fn))
+                            if fp not in seen:
+                                seen.add(fp)
+                                try:
+                                    total_bytes += os.path.getsize(fp)
+                                except OSError:
+                                    pass
+            except OSError:
+                pass
+        if seen:
+            counts[sub] = {"count": len(seen), "bytes": total_bytes}
+    return counts
+
+
+def _describe_comfy_install(raw_dir, port_hint=None):
+    install_dir = os.path.normpath(raw_dir)
+    if os.path.isfile(os.path.join(install_dir, "resources", "ComfyUI", "main.py")) and not os.path.isfile(os.path.join(install_dir, "main.py")):
+        install_dir = os.path.join(install_dir, "resources", "ComfyUI")
+    if not _looks_like_comfy_dir(install_dir):
+        return None
+    variant = _detect_comfy_variant(install_dir)
+    models_dir = os.path.join(install_dir, "models")
+    if not os.path.isdir(models_dir):
+        # ComfyUI Desktop commonly keeps user models in Documents/ComfyUI/models
+        alt_models = os.path.join(os.path.expanduser("~"), "Documents", "ComfyUI", "models")
+        models_dir = alt_models if os.path.isdir(alt_models) else models_dir
+    extra_yaml = os.path.join(install_dir, "extra_model_paths.yaml")
+    extra_dirs = parse_extra_model_paths(extra_yaml, install_dir) if os.path.isfile(extra_yaml) else {}
+    launcher = _detect_comfy_launcher(install_dir, variant)
+    subfolders = _count_subfolder_models(models_dir, extra_dirs)
+    return {
+        "installDir": install_dir,
+        "variant": variant,
+        "modelsDir": models_dir if os.path.isdir(models_dir) else "",
+        "extraModelPathsFile": extra_yaml if os.path.isfile(extra_yaml) else "",
+        "extraModelDirs": extra_dirs,
+        "subfolders": subfolders,
+        "totalModels": sum(v["count"] for v in subfolders.values()),
+        "totalBytes": sum(v["bytes"] for v in subfolders.values()),
+        "hasLauncher": bool(launcher),
+        "launcherKind": launcher["kind"] if launcher else "",
+        "launcherExe": launcher["exe"] if launcher else "",
+        "portHint": port_hint,
+    }
+
+
+def _scan_running_comfy():
+    """Inspect active processes for ComfyUI main.py / executable and any --port flag."""
+    found = []
+    if os.name == "nt":
+        try:
+            cmd = [
+                "powershell", "-NoProfile", "-Command",
+                "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'ComfyUI' -or $_.CommandLine -match 'main\\.py' } | Select-Object ProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress",
+            ]
+            raw = subprocess.run(cmd, capture_output=True, text=True, timeout=6, creationflags=NOWIN).stdout.strip()
+            if raw:
+                items = json.loads(raw)
+                if isinstance(items, dict):
+                    items = [items]
+                for item in items:
+                    cl = str(item.get("CommandLine") or "")
+                    if "comfyui" not in cl.lower() and not re.search(r"comfyui[/\\]main\.py", cl, re.IGNORECASE):
+                        continue
+                    port_m = re.search(r"--port(?:=|\s+)(\d{2,5})", cl)
+                    port_hint = int(port_m[1]) if port_m else None
+                    m = re.search(r'(["\']?)([A-Za-z]:\\[^"\']*?ComfyUI)\\main\.py\1', cl, re.IGNORECASE)
+                    if m:
+                        found.append((m[2], port_hint))
+                    elif item.get("ExecutablePath") and "comfy" in str(item["ExecutablePath"]).lower():
+                        found.append((os.path.dirname(item["ExecutablePath"]), port_hint))
+        except Exception:
+            pass
+    return found
+
+
+def _fixed_drives():
+    if os.name != "nt":
+        return ["/"]
+    drives = []
+    try:
+        mask = ctypes.windll.kernel32.GetLogicalDrives()
+        for i in range(26):
+            if mask & (1 << i):
+                letter = chr(ord("A") + i)
+                root = f"{letter}:\\"
+                if os.path.isdir(root):
+                    drives.append(root)
+    except Exception:
+        for letter in ("C", "D", "E", "F"):
+            root = f"{letter}:\\"
+            if os.path.isdir(root):
+                drives.append(root)
+    return drives
+
+
+def _scan_windows_shortcuts():
+    paths = []
+    if os.name != "nt":
+        return paths
+    try:
+        ps = (
+            "$ws=New-Object -ComObject WScript.Shell; "
+            "$roots=@([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs')); "
+            "$out=@(); foreach($r in $roots){ if(Test-Path $r){ "
+            "Get-ChildItem $r -Recurse -Filter '*comfy*.lnk' -ErrorAction SilentlyContinue | ForEach-Object { "
+            "try { $t=$ws.CreateShortcut($_.FullName).TargetPath; if($t){$out+=$t} } catch {} } } }; "
+            "$out | ConvertTo-Json -Compress"
+        )
+        raw = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=6, creationflags=NOWIN).stdout.strip()
+        if raw:
+            items = json.loads(raw)
+            if isinstance(items, str):
+                items = [items]
+            for t in items:
+                if t and os.path.exists(t):
+                    paths.append(os.path.dirname(t))
+    except Exception:
+        pass
+    return paths
+
+
+def _check_comfy_http(port=None, timeout=1.5):
+    url = _comfy_base_url(port) + "/system_stats"
+    try:
+        with urlopen(Request(url), timeout=timeout) as resp:
+            if resp.status == 200:
+                return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+    except Exception:
+        pass
+    return None
+
+
+def _candidate_comfy_dirs():
+    seen = set()
+    out = []
+
+    def add(p, port_hint=None):
+        if not p:
+            return
+        np = os.path.normpath(p)
+        key = np.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append((np, port_hint))
+
+    cfg = _load_config()
+    if cfg.get("comfyInstallDir"):
+        add(cfg["comfyInstallDir"], cfg.get("comfyPort"))
+    if A.comfy_dir:
+        add(A.comfy_dir, A.comfy_port)
+    for rp, ph in _scan_running_comfy():
+        add(rp, ph)
+    home = os.path.expanduser("~")
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    app_data = os.environ.get("APPDATA", "")
+    direct = [
+        os.path.join(home, "ComfyUI"),
+        os.path.join(home, "Documents", "ComfyUI"),
+        os.path.join(home, "Desktop", "ComfyUI"),
+        os.path.join(home, "Downloads", "ComfyUI"),
+        os.path.join(home, "ComfyUI_windows_portable", "ComfyUI"),
+        os.path.join(home, "Downloads", "ComfyUI_windows_portable", "ComfyUI"),
+        os.path.join(home, "Desktop", "ComfyUI_windows_portable", "ComfyUI"),
+        os.path.join(home, "pinokio", "api", "comfyui.git", "app"),
+        os.path.join(local_app, "Programs", "@comfyorgcomfyui-electron") if local_app else "",
+        os.path.join(local_app, "ComfyUI") if local_app else "",
+        os.path.join(app_data, "ComfyUI") if app_data else "",
+        os.path.join(app_data, "StabilityMatrix", "Packages", "ComfyUI") if app_data else "",
+        os.path.join(app_data, "StabilityMatrix", "Data", "Packages", "ComfyUI") if app_data else "",
+    ]
+    for p in direct:
+        add(p)
+    for sp in _scan_windows_shortcuts():
+        add(sp)
+        add(os.path.join(sp, "ComfyUI"))
+    # Bounded depth <= 2 scan across fixed drive roots & common AI folders
+    skip = {"windows", "program files", "program files (x86)", "programdata", "$recycle.bin", "system volume information", "recovery", "perflogs", "node_modules", ".git"}
+    common_parents = ("ai", "apps", "tools", "dev", "ml", "sd", "image", "images", "models", "stabilitymatrix", "pinokio", "users", "games", "projects")
+    for drive in _fixed_drives():
+        add(os.path.join(drive, "ComfyUI"))
+        add(os.path.join(drive, "ComfyUI_windows_portable", "ComfyUI"))
+        try:
+            for name in os.listdir(drive):
+                low = name.lower()
+                if low in skip:
+                    continue
+                p1 = os.path.join(drive, name)
+                if not os.path.isdir(p1):
+                    continue
+                if "comfy" in low:
+                    add(p1)
+                    add(os.path.join(p1, "ComfyUI"))
+                if low in common_parents or "comfy" in low or "stability" in low:
+                    try:
+                        for sub in os.listdir(p1):
+                            sl = sub.lower()
+                            p2 = os.path.join(p1, sub)
+                            if not os.path.isdir(p2):
+                                continue
+                            if "comfy" in sl:
+                                add(p2)
+                                add(os.path.join(p2, "ComfyUI"))
+                            if sl == "packages" or sl == "data":
+                                add(os.path.join(p2, "ComfyUI"))
+                                add(os.path.join(p2, "Packages", "ComfyUI"))
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return out
+
+
+def discover_comfyui(force=False):
+    """Scan PC for ComfyUI installs (cached ~30s unless force=True)."""
+    with comfy_lock:
+        now = time.monotonic()
+        if not force and comfy_state["last_scan"] and (now - comfy_state["last_scan_at"] < 30):
+            cached = dict(comfy_state["last_scan"])
+            cached["running"] = _check_comfy_http(cached.get("port")) is not None
+            cached["startedByStrata"] = bool(comfy_state["started_by_strata"])
+            return cached
+
+    installs = []
+    seen_real = set()
+    detected_port = None
+    for cand, ph in _candidate_comfy_dirs():
+        if ph and not detected_port:
+            detected_port = ph
+        info_obj = _describe_comfy_install(cand, ph)
+        if not info_obj:
+            continue
+        rp = os.path.realpath(info_obj["installDir"]).lower()
+        if rp in seen_real:
+            continue
+        seen_real.add(rp)
+        installs.append(info_obj)
+
+    if detected_port:
+        comfy_state["detected_port"] = detected_port
+
+    cfg = _load_config()
+    port = int(cfg.get("comfyPort") or detected_port or A.comfy_port or 8188)
+    selected = None
+    wanted = os.path.realpath(cfg["comfyInstallDir"]).lower() if cfg.get("comfyInstallDir") and os.path.isdir(cfg["comfyInstallDir"]) else ""
+    if wanted:
+        selected = next((x for x in installs if os.path.realpath(x["installDir"]).lower() == wanted), None)
+    if not selected and installs:
+        selected = installs[0]
+        # Auto-persist first discovered install so future calls are instant
+        with config_lock:
+            cur = _load_config()
+            if not cur.get("comfyInstallDir"):
+                cur["comfyInstallDir"] = selected["installDir"]
+            if not cur.get("comfyModelsDir") and selected.get("modelsDir"):
+                cur["comfyModelsDir"] = selected["modelsDir"]
+            _save_config(cur)
+
+    running = _check_comfy_http(port, timeout=1.2) is not None
+    result = {
+        "installed": bool(selected),
+        "running": running,
+        "port": port,
+        "url": _comfy_base_url(port),
+        "selected": selected,
+        "installs": installs,
+        "modelsDir": (cfg.get("comfyModelsDir") or (selected.get("modelsDir") if selected else "") or ""),
+        "extraModelDirs": selected.get("extraModelDirs", {}) if selected else {},
+        "subfolders": selected.get("subfolders", {}) if selected else {},
+        "startedByStrata": bool(comfy_state["started_by_strata"]),
+        "autoStartComfy": bool(cfg.get("autoStartComfy", False)),
+    }
+    with comfy_lock:
+        comfy_state["last_scan"] = result
+        comfy_state["last_scan_at"] = time.monotonic()
+    return result
+
+
+def _allowed_comfy_model_roots():
+    disc = discover_comfyui(force=False)
+    roots = {}
+    base_models = disc.get("modelsDir") or ""
+    if base_models and os.path.isdir(base_models):
+        for sub in COMFY_SUBFOLDERS:
+            roots.setdefault(sub, []).append(os.path.normpath(os.path.join(base_models, sub)))
+    for sub, dirs in (disc.get("extraModelDirs") or {}).items():
+        if sub in COMFY_SUBFOLDERS:
+            for d in dirs:
+                nd = os.path.normpath(d)
+                roots.setdefault(sub, [])
+                if nd not in roots[sub]:
+                    roots[sub].append(nd)
+    return base_models, roots
+
+
+def scan_comfy_models():
+    base_models, roots = _allowed_comfy_model_roots()
+    items = []
+    seen = set()
+    total = 0
+    for sub, dirs in roots.items():
+        for d in dirs:
+            if not os.path.isdir(d):
+                continue
+            try:
+                for dirpath, _ds, files in os.walk(d):
+                    for fn in files:
+                        ext = os.path.splitext(fn)[1].lower()
+                        if ext not in MODEL_EXTS:
+                            continue
+                        fp = os.path.normpath(os.path.join(dirpath, fn))
+                        rp = os.path.realpath(fp)
+                        if rp in seen:
+                            continue
+                        seen.add(rp)
+                        try:
+                            sz = os.path.getsize(fp)
+                        except OSError:
+                            sz = 0
+                        total += sz
+                        items.append({
+                            "name": fn,
+                            "relPath": os.path.relpath(fp, d).replace("\\", "/"),
+                            "path": fp,
+                            "subfolder": sub,
+                            "size": sz,
+                            "ext": ext,
+                            "pickle": ext in PICKLE_EXTS,
+                            "isExtra": bool(base_models and not rp.startswith(os.path.realpath(base_models) + os.sep)),
+                        })
+            except OSError:
+                pass
+    items.sort(key=lambda x: (x["subfolder"], x["name"].lower()))
+    return {"modelsDir": base_models, "items": items, "totalBytes": total, "count": len(items)}
+
+
+def delete_comfy_model(target_path):
+    if not isinstance(target_path, str) or not target_path.strip():
+        raise ValueError("Missing model file path")
+    rp = os.path.realpath(target_path)
+    if not os.path.isfile(rp):
+        raise ValueError("Model file does not exist")
+    if os.path.splitext(rp)[1].lower() not in MODEL_EXTS:
+        raise ValueError("Refusing to delete non-model file type")
+    _base, roots = _allowed_comfy_model_roots()
+    allowed = False
+    for dirs in roots.values():
+        for d in dirs:
+            rd = os.path.realpath(d)
+            if rp.startswith(rd + os.sep):
+                allowed = True
+                break
+        if allowed:
+            break
+    if not allowed:
+        raise ValueError("Target file is outside configured ComfyUI model folders")
+    os.remove(rp)
+    with comfy_lock:
+        comfy_state["last_scan_at"] = 0.0
+    return {"ok": True, "deleted": target_path}
+
+
+def start_comfyui(wait_secs=18):
+    disc = discover_comfyui(force=False)
+    port = disc.get("port") or 8188
+    if _check_comfy_http(port, timeout=1.0) is not None:
+        return {"ok": True, "alreadyRunning": True, "startedByStrata": bool(comfy_state["started_by_strata"]), "url": _comfy_base_url(port)}
+    sel = disc.get("selected")
+    if not sel:
+        raise ValueError("ComfyUI was not found on this PC. Click Rescan PC or set your ComfyUI folder.")
+    launcher = _detect_comfy_launcher(sel["installDir"], sel["variant"])
+    if not launcher:
+        raise ValueError(f"Could not find a Python or launcher executable inside {sel['installDir']}")
+    if launcher["kind"] == "python":
+        cmd = [launcher["exe"]]
+        if launcher.get("embedded"):
+            cmd.append("-s")
+        cmd.extend([launcher["script"], "--listen", "127.0.0.1", "--port", str(port)])
+    elif launcher["kind"] == "bat":
+        cmd = ["cmd.exe", "/c", launcher["exe"]]
+    else:
+        cmd = [launcher["exe"]]
+    flags = NOWIN if os.name == "nt" else 0
+    log_fp = open(COMFY_LOG, "a", encoding="utf-8", errors="replace")
+    try:
+        log_fp.write(f"\n--- STRATA starting ComfyUI ({time.strftime('%Y-%m-%d %H:%M:%S')}) ---\n")
+        log_fp.flush()
+        proc = subprocess.Popen(cmd, cwd=launcher["cwd"], stdout=log_fp, stderr=subprocess.STDOUT, creationflags=flags)
+    finally:
+        log_fp.close()
+    with comfy_lock:
+        comfy_state["proc"] = proc
+        comfy_state["started_by_strata"] = True
+        comfy_state["last_scan_at"] = 0.0
+    deadline = time.monotonic() + max(1, min(60, int(wait_secs)))
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"ComfyUI exited early (code {proc.returncode}). Check comfy.log for details.")
+        if _check_comfy_http(port, timeout=1.0) is not None:
+            return {"ok": True, "started": True, "startedByStrata": True, "url": _comfy_base_url(port), "pid": proc.pid}
+        time.sleep(0.8)
+    return {"ok": True, "starting": True, "startedByStrata": True, "url": _comfy_base_url(port), "pid": proc.pid}
+
+
+def stop_comfyui():
+    with comfy_lock:
+        proc = comfy_state.get("proc")
+        owned = comfy_state.get("started_by_strata")
+        comfy_state["proc"] = None
+        comfy_state["started_by_strata"] = False
+        comfy_state["last_scan_at"] = 0.0
+    if not owned or proc is None:
+        return {"ok": True, "stopped": False, "reason": "ComfyUI was not started by STRATA"}
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill.exe", "/f", "/t", "/pid", str(proc.pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NOWIN, timeout=5)
+        else:
+            proc.terminate()
+            proc.wait(timeout=5)
+    except Exception:
+        pass
+    return {"ok": True, "stopped": True}
+
+
+# ---------- ComfyUI HTTP proxy (loopback-only, allow-listed) ----------
+def _valid_comfy_part(val, allow_empty=False):
+    if val is None:
+        return allow_empty
+    s = str(val)
+    if not s:
+        return allow_empty
+    if len(s) > 260 or "\x00" in s or ".." in s or "/" in s or "\\" in s:
+        return False
+    return True
+
+
+def _comfy_json(method, path, payload=None, timeout=10):
+    if not path.startswith("/"):
+        raise ValueError("Invalid ComfyUI path")
+    url = _comfy_base_url() + path
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"Content-Type": "application/json"} if data is not None else {}
+    req = Request(url, data=data, headers=headers, method=method)
+    with urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+
+
+def comfy_status():
+    port = _effective_comfy_port()
+    base = _comfy_base_url(port)
+    out = {
+        "reachable": False,
+        "url": base,
+        "port": port,
+        "queueRunning": 0,
+        "queuePending": 0,
+        "vramFree": 0,
+        "vramTotal": 0,
+        "checkpoints": [],
+        "samplers": [],
+        "schedulers": [],
+        "startedByStrata": bool(comfy_state["started_by_strata"]),
+    }
+    try:
+        st = _comfy_json("GET", "/system_stats", timeout=2)
+        out["reachable"] = True
+        devs = st.get("devices") or []
+        if devs:
+            out["vramFree"] = int(devs[0].get("vram_free") or 0)
+            out["vramTotal"] = int(devs[0].get("vram_total") or 0)
+    except Exception:
+        return out
+    try:
+        q = _comfy_json("GET", "/queue", timeout=2)
+        out["queueRunning"] = len(q.get("queue_running") or [])
+        out["queuePending"] = len(q.get("queue_pending") or [])
+    except Exception:
+        pass
+    try:
+        ck = _comfy_json("GET", "/object_info/CheckpointLoaderSimple", timeout=3)
+        ck_list = ck.get("CheckpointLoaderSimple", {}).get("input", {}).get("required", {}).get("ckpt_name", [[]])[0]
+        if isinstance(ck_list, list):
+            out["checkpoints"] = ck_list
+    except Exception:
+        pass
+    try:
+        ks = _comfy_json("GET", "/object_info/KSampler", timeout=3)
+        req_in = ks.get("KSampler", {}).get("input", {}).get("required", {})
+        samplers = req_in.get("sampler_name", [[]])[0]
+        schedulers = req_in.get("scheduler", [[]])[0]
+        if isinstance(samplers, list):
+            out["samplers"] = samplers
+        if isinstance(schedulers, list):
+            out["schedulers"] = schedulers
+    except Exception:
+        pass
+    return out
+
+
+def comfy_generate(body):
+    workflow = body.get("prompt")
+    if not isinstance(workflow, dict) or not workflow:
+        raise ValueError("Missing ComfyUI workflow graph")
+    client_id = str(body.get("client_id") or ("strata-" + uuid.uuid4().hex[:10]))[:64]
+    res = _comfy_json("POST", "/prompt", {"prompt": workflow, "client_id": client_id}, timeout=15)
+    return {
+        "ok": True,
+        "promptId": res.get("prompt_id") or "",
+        "queueNumber": res.get("number"),
+        "nodeErrors": res.get("node_errors") or {},
+    }
+
+
+def comfy_history(prompt_id):
+    pid = str(prompt_id or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{6,80}", pid):
+        raise ValueError("Invalid prompt id")
+    data = _comfy_json("GET", f"/history/{quote(pid)}", timeout=8)
+    entry = data.get(pid)
+    if not entry:
+        return {"done": False, "images": [], "error": ""}
+    status = entry.get("status") or {}
+    if status.get("status_str") == "error":
+        msgs = status.get("messages") or []
+        return {"done": True, "images": [], "error": str(msgs[-1] if msgs else "ComfyUI generation failed")[:400]}
+    images = []
+    for node_out in (entry.get("outputs") or {}).values():
+        for im in (node_out.get("images") or []):
+            fn, sf, tp = im.get("filename", ""), im.get("subfolder", ""), im.get("type", "output")
+            if tp in ("output", "temp", "input") and _valid_comfy_part(fn, False) and _valid_comfy_part(sf, True):
+                images.append({"filename": fn, "subfolder": sf, "type": tp})
+    return {"done": bool(images or status.get("completed")), "images": images, "error": ""}
+
+
+# ---------- external source search & download (HF, civitai.red, GitHub) ----------
+EXT_ALLOWED_HOSTS = (
+    "huggingface.co",
+    "hf.co",
+    "civitai.red",
+    "civitai.com",
+    "api.github.com",
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+)
+EXT_CDN_SUFFIXES = (
+    ".hf.co",
+    ".huggingface.co",
+    ".githubusercontent.com",
+    ".r2.cloudflarestorage.com",
+    ".amazonaws.com",
+    ".civitai.com",
+    ".civitai.red",
+)
+
+
+def _is_public_host(host):
+    if not host:
+        return False
+    low = host.lower().strip("[]")
+    if low in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+        return False
+    try:
+        ip = ipaddress.ip_address(low)
+        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved)
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(low, 443, type=socket.SOCK_STREAM)
+        for fam, _tp, _pr, _cn, addr in infos[:4]:
+            ip = ipaddress.ip_address(addr[0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+                return False
+    except Exception:
+        return True  # Allow DNS failures to surface clearly from urlopen/aria2
+    return True
+
+
+def _is_allowed_ext_url(url, allow_cdn=False):
+    try:
+        p = urlparse(str(url or "").strip())
+    except Exception:
+        return False
+    if p.scheme != "https" or not p.hostname:
+        return False
+    host = p.hostname.lower()
+    if host in EXT_ALLOWED_HOSTS:
+        return _is_public_host(host)
+    if allow_cdn and any(host.endswith(suf) for suf in EXT_CDN_SUFFIXES):
+        return _is_public_host(host)
+    return False
+
+
+def _auth_header_for_url(url):
+    host = (urlparse(url).hostname or "").lower()
+    if host in ("huggingface.co", "hf.co") or host.endswith(".huggingface.co"):
+        tok = _get_token("hfToken")
+        return {"Authorization": f"Bearer {tok}"} if tok else {}
+    if host in ("civitai.red", "civitai.com"):
+        tok = _get_token("civitaiKey")
+        return {"Authorization": f"Bearer {tok}"} if tok else {}
+    if host in ("api.github.com", "github.com"):
+        tok = _get_token("githubToken")
+        return {"Authorization": f"Bearer {tok}"} if tok else {}
+    return {}
+
+
+class _SafeRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _is_allowed_ext_url(newurl, allow_cdn=True):
+            raise ValueError(f"Blocked redirect to untrusted host: {urlparse(newurl).hostname or 'unknown'}")
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        old_host = (urlparse(req.full_url).hostname or "").lower()
+        new_host = (urlparse(newurl).hostname or "").lower()
+        if old_host != new_host:
+            # Never forward API credentials to a different host / signed S3 bucket
+            for h in ("Authorization", "authorization"):
+                new_req.headers.pop(h, None)
+                new_req.unredirected_hdrs.pop(h, None)
+        return new_req
+
+
+_EXT_OPENER = build_opener(_SafeRedirectHandler())
+
+
+def _ext_get_json(url, timeout=12):
+    if not _is_allowed_ext_url(url, allow_cdn=False):
+        raise ValueError("Blocked external URL host")
+    headers = {"User-Agent": "STRATA/1.0", "Accept": "application/json"}
+    headers.update(_auth_header_for_url(url))
+    with _EXT_OPENER.open(Request(url, headers=headers), timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace") or "{}"), dict(resp.headers)
+
+
+def _civitai_fetch(path_and_qs, timeout=12):
+    """Try civitai.red first, fall back to civitai.com API if .red returns 404/network error."""
+    last_err = None
+    for domain in ("civitai.red", "civitai.com"):
+        url = f"https://{domain}{path_and_qs}"
+        try:
+            data, _hdrs = _ext_get_json(url, timeout=timeout)
+            return data, domain
+        except (HTTPError, URLError, ValueError, OSError) as e:
+            last_err = e
+            if isinstance(e, HTTPError) and e.code in (401, 403):
+                raise
+            continue
+    raise last_err or RuntimeError("Could not reach civitai.red or civitai.com")
+
+
+def _suggest_comfy_subfolder(model_type, filename=""):
+    mt = str(model_type or "").lower()
+    fn = str(filename or "").lower()
+    if mt in ("lora", "locon", "dora", "lycoris") or "lora" in fn:
+        return "loras"
+    if mt in ("vae",) or "vae" in fn:
+        return "vae"
+    if mt in ("controlnet", "t2i-adapter") or "controlnet" in fn:
+        return "controlnet"
+    if mt in ("upscaler", "esrgan") or "upscale" in fn or "esrgan" in fn:
+        return "upscale_models"
+    if mt in ("textualinversion", "embedding") or "embed" in fn:
+        return "embeddings"
+    if mt in ("text_encoder", "clip") or "t5xxl" in fn or "clip_" in fn:
+        return "text_encoders"
+    if mt in ("diffusion_model", "unet") or "unet" in fn:
+        return "diffusion_models"
+    if mt in ("checkpoint", "ckpt"):
+        return "checkpoints"
+    return "checkpoints"
+
+
+def _sources_search(qs):
+    source = (qs.get("source", ["hf"])[0] or "hf").lower()
+    q = (qs.get("q", [""])[0] or "").strip()[:160]
+    sort = (qs.get("sort", [""])[0] or "").strip()
+    limit = max(1, min(40, int(qs.get("limit", ["20"])[0] or 20)))
+
+    if source == "civitai":
+        params = {"limit": str(limit)}
+        if q:
+            params["query"] = q
+        mtype = (qs.get("type", [""])[0] or "").strip()
+        if mtype and mtype != "All":
+            params["types"] = mtype
+        base_m = (qs.get("baseModel", [""])[0] or "").strip()
+        if base_m and base_m != "All":
+            params["baseModels"] = base_m
+        params["sort"] = sort if sort in ("Highest Rated", "Most Downloaded", "Newest") else "Most Downloaded"
+        nsfw = (qs.get("nsfw", ["true"])[0] or "true").lower() in ("true", "1", "yes")
+        params["nsfw"] = "true" if nsfw else "false"
+        cursor = (qs.get("cursor", [""])[0] or "").strip()
+        if cursor:
+            params["cursor"] = cursor
+        data, domain = _civitai_fetch("/api/v1/models?" + urlencode(params))
+        items = []
+        for m in data.get("items") or []:
+            vers = m.get("modelVersions") or []
+            v0 = vers[0] if vers else {}
+            imgs = v0.get("images") or []
+            thumb = imgs[0].get("url", "") if imgs else ""
+            stats_obj = m.get("stats") or {}
+            items.append({
+                "id": str(m.get("id", "")),
+                "source": "civitai",
+                "title": m.get("name") or "",
+                "author": (m.get("creator") or {}).get("username") or "",
+                "type": m.get("type") or "",
+                "baseModel": v0.get("baseModel") or "",
+                "downloads": int(stats_obj.get("downloadCount") or 0),
+                "likes": int(stats_obj.get("thumbsUpCount") or stats_obj.get("favoriteCount") or 0),
+                "updated": str(v0.get("publishedAt") or v0.get("createdAt") or "")[:10],
+                "thumbnail": thumb,
+                "nsfw": bool(m.get("nsfw")),
+                "url": f"https://{domain}/models/{m.get('id', '')}",
+                "versionsCount": len(vers),
+                "triggerWords": list(v0.get("trainedWords") or [])[:12],
+                "subfolder": _suggest_comfy_subfolder(m.get("type")),
+            })
+        next_cursor = (data.get("metadata") or {}).get("nextCursor") or ""
+        return {"source": "civitai", "apiDomain": domain, "items": items, "next": str(next_cursor)}
+
+    if source == "github":
+        # Allow pasting owner/repo or https://github.com/owner/repo directly
+        gh_m = re.match(r"^(?:https?://github\.com/)?([\w.-]+/[\w.-]+?)(?:\.git|/.*)?$", q, re.IGNORECASE)
+        if gh_m and "/" in q:
+            repo = gh_m[1]
+            data, _hdrs = _ext_get_json(f"https://api.github.com/repos/{quote(repo, safe='/')}")
+            items = [{
+                "id": data.get("full_name") or repo,
+                "source": "github",
+                "title": data.get("name") or repo,
+                "author": (data.get("owner") or {}).get("login") or "",
+                "type": "GitHub Repo",
+                "baseModel": (data.get("license") or {}).get("spdx_id") or "",
+                "downloads": 0,
+                "likes": int(data.get("stargazers_count") or 0),
+                "updated": str(data.get("pushed_at") or "")[:10],
+                "thumbnail": "",
+                "nsfw": False,
+                "url": data.get("html_url") or f"https://github.com/{repo}",
+                "description": str(data.get("description") or "")[:240],
+                "subfolder": "checkpoints",
+            }]
+            return {"source": "github", "items": items, "next": ""}
+        gh_q = (q + " " if q else "") + "(safetensors OR gguf OR lora OR comfyui OR checkpoint)"
+        gh_sort = sort if sort in ("stars", "updated") else "stars"
+        params = {"q": gh_q.strip(), "sort": gh_sort, "order": "desc", "per_page": str(limit)}
+        data, _hdrs = _ext_get_json("https://api.github.com/search/repositories?" + urlencode(params))
+        items = []
+        for r in data.get("items") or []:
+            items.append({
+                "id": r.get("full_name") or "",
+                "source": "github",
+                "title": r.get("name") or "",
+                "author": (r.get("owner") or {}).get("login") or "",
+                "type": "GitHub Repo",
+                "baseModel": (r.get("license") or {}).get("spdx_id") or "",
+                "downloads": 0,
+                "likes": int(r.get("stargazers_count") or 0),
+                "updated": str(r.get("pushed_at") or "")[:10],
+                "thumbnail": "",
+                "nsfw": False,
+                "url": r.get("html_url") or "",
+                "description": str(r.get("description") or "")[:240],
+                "subfolder": "checkpoints",
+            })
+        return {"source": "github", "items": items, "next": ""}
+
+    # Default: Hugging Face (supports image/diffusers/safetensors models via mode=image)
+    hf_filter = (qs.get("filter", ["safetensors"])[0] or "safetensors").strip()
+    hf_sort = sort if sort in ("downloads", "likes", "lastModified", "trendingScore") else "downloads"
+    params = [("limit", str(limit)), ("sort", hf_sort), ("filter", hf_filter)]
+    if q:
+        params.append(("search", q))
+    for ex in ("downloads", "likes", "lastModified", "pipeline_tag", "gated"):
+        params.append(("expand[]", ex))
+    data, _hdrs = _ext_get_json(f"{HF}/api/models?" + urlencode(params))
+    items = []
+    for m in (data if isinstance(data, list) else []):
+        mid = m.get("id") or ""
+        parts = mid.split("/", 1)
+        items.append({
+            "id": mid,
+            "source": "hf",
+            "title": parts[1] if len(parts) > 1 else mid,
+            "author": parts[0] if len(parts) > 1 else "",
+            "type": m.get("pipeline_tag") or hf_filter,
+            "baseModel": "",
+            "downloads": int(m.get("downloads") or 0),
+            "likes": int(m.get("likes") or 0),
+            "updated": str(m.get("lastModified") or "")[:10],
+            "thumbnail": "",
+            "nsfw": False,
+            "gated": bool(m.get("gated")),
+            "url": f"{HF}/{mid}",
+            "subfolder": _suggest_comfy_subfolder(m.get("pipeline_tag"), mid),
+        })
+    return {"source": "hf", "items": items, "next": ""}
+
+
+def _sources_detail(qs):
+    source = (qs.get("source", ["hf"])[0] or "hf").lower()
+    item_id = (qs.get("id", [""])[0] or "").strip()
+    if not item_id:
+        raise ValueError("Missing model id")
+
+    if source == "civitai":
+        if not re.fullmatch(r"\d{1,12}", item_id):
+            raise ValueError("Invalid Civitai model id")
+        data, domain = _civitai_fetch(f"/api/v1/models/{item_id}")
+        mtype = data.get("type") or ""
+        files = []
+        for v in (data.get("modelVersions") or [])[:12]:
+            triggers = list(v.get("trainedWords") or [])[:20]
+            base_m = v.get("baseModel") or ""
+            for f in v.get("files") or []:
+                fname = os.path.basename(str(f.get("name") or ""))
+                ext = os.path.splitext(fname)[1].lower()
+                if ext not in MODEL_EXTS:
+                    continue
+                dl_url = str(f.get("downloadUrl") or f"https://{domain}/api/download/models/{v.get('id', '')}")
+                hashes = f.get("hashes") or {}
+                sha = str(hashes.get("SHA256") or "").lower()
+                files.append({
+                    "name": fname,
+                    "version": v.get("name") or "",
+                    "baseModel": base_m,
+                    "size": int(float(f.get("sizeKB") or 0) * 1024),
+                    "url": dl_url,
+                    "sha": sha if re.fullmatch(r"[0-9a-f]{64}", sha) else "",
+                    "ext": ext,
+                    "pickle": ext in PICKLE_EXTS,
+                    "triggerWords": triggers,
+                    "subfolder": _suggest_comfy_subfolder(mtype, fname),
+                })
+        return {"source": "civitai", "apiDomain": domain, "id": item_id, "title": data.get("name") or "", "type": mtype, "files": files}
+
+    if source == "github":
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", item_id):
+            raise ValueError("Invalid GitHub repository")
+        rels, _hdrs = _ext_get_json(f"https://api.github.com/repos/{quote(item_id, safe='/')}/releases?per_page=10")
+        files = []
+        for rel in (rels if isinstance(rels, list) else []):
+            tag = rel.get("tag_name") or ""
+            for a in rel.get("assets") or []:
+                fname = os.path.basename(str(a.get("name") or ""))
+                ext = os.path.splitext(fname)[1].lower()
+                if ext not in MODEL_EXTS:
+                    continue
+                files.append({
+                    "name": fname,
+                    "version": tag,
+                    "baseModel": "",
+                    "size": int(a.get("size") or 0),
+                    "url": str(a.get("browser_download_url") or ""),
+                    "sha": "",
+                    "ext": ext,
+                    "pickle": ext in PICKLE_EXTS,
+                    "triggerWords": [],
+                    "subfolder": "strata" if ext == ".gguf" else _suggest_comfy_subfolder("", fname),
+                })
+        return {"source": "github", "id": item_id, "title": item_id, "files": files}
+
+    # Hugging Face repo file tree
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", item_id):
+        raise ValueError("Invalid Hugging Face repository id")
+    tree, _hdrs = _ext_get_json(f"{HF}/api/models/{quote(item_id, safe='/')}/tree/main?recursive=true")
+    files = []
+    for f in (tree if isinstance(tree, list) else []):
+        fp = str(f.get("path") or "")
+        if not fp or ".." in fp.split("/"):
+            continue
+        fname = os.path.basename(fp)
+        ext = os.path.splitext(fname)[1].lower()
+        if ext not in MODEL_EXTS:
+            continue
+        sha = str((f.get("lfs") or {}).get("oid") or "").lower()
+        files.append({
+            "name": fname,
+            "path": fp,
+            "version": "main",
+            "baseModel": "",
+            "size": int(f.get("size") or 0),
+            "url": f"{HF}/{quote(item_id, safe='/')}/resolve/main/{quote(fp, safe='/')}",
+            "sha": sha if re.fullmatch(r"[0-9a-f]{64}", sha) else "",
+            "ext": ext,
+            "pickle": ext in PICKLE_EXTS,
+            "triggerWords": [],
+            "subfolder": "strata" if ext == ".gguf" else _suggest_comfy_subfolder("", fp),
+        })
+    return {"source": "hf", "id": item_id, "title": item_id, "files": files}
+
+
+def _resolve_ext_target(subfolder, filename):
+    clean_name = os.path.basename(str(filename or "")).strip()
+    if not clean_name or not re.fullmatch(r"[^\\/:*?\"<>|\x00-\x1f]+", clean_name):
+        raise ValueError("Invalid destination filename")
+    ext = os.path.splitext(clean_name)[1].lower()
+    if ext not in MODEL_EXTS:
+        raise ValueError(f"Unsupported model file type: {ext or 'unknown'}")
+    sf = str(subfolder or "").strip()
+    if sf == "strata" or (not sf and ext == ".gguf"):
+        os.makedirs(MODELS, exist_ok=True)
+        return MODELS, clean_name, "strata"
+    if sf not in COMFY_SUBFOLDERS:
+        raise ValueError(f"Invalid target subfolder: {sf}")
+    disc = discover_comfyui(force=False)
+    base_models = disc.get("modelsDir") or ""
+    if not base_models:
+        raise ValueError("ComfyUI models folder not found yet. Set it in Models → ComfyUI settings.")
+    target_dir = os.path.normpath(os.path.join(base_models, sf))
+    rb = os.path.realpath(base_models)
+    rt = os.path.realpath(target_dir)
+    if rt != rb and not rt.startswith(rb + os.sep):
+        raise ValueError("Destination folder escapes ComfyUI models directory")
+    os.makedirs(target_dir, exist_ok=True)
+    return target_dir, clean_name, sf
+
+
+def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, source, sf):
+    part_path = os.path.join(target_dir, filename + ".part")
+    final_path = os.path.join(target_dir, filename)
+    aria = shutil.which("aria2c", path=A.base + os.pathsep + os.environ["PATH"])
+    auth_hdrs = _auth_header_for_url(url)
+    try:
+        if job["state"] != "downloading":
+            return
+        code = 1
+        detail = ""
+        # Use Python safe-redirect opener directly for Civitai (token + S3 redirect handling) or when aria2c is missing
+        if aria and source != "civitai":
+            cmd = [aria, "-x8", "-s8", "-k1M", "-c", "--file-allocation=none",
+                   "--disable-ipv6=true", "--show-console-readout=false", "--summary-interval=1",
+                   "--download-result=hide", "--connect-timeout=15", "--timeout=30",
+                   "--max-tries=5", "--retry-wait=3", "--console-log-level=error",
+                   "--allow-overwrite=true", "--auto-file-renaming=false",
+                   "-d", target_dir, "-o", filename + ".part"]
+            for k, v in auth_hdrs.items():
+                cmd.append(f"--header={k}: {v}")
+            cmd.append(url)
+            p = job["proc"] = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                               encoding="utf-8", errors="replace", bufsize=1, creationflags=NOWIN)
+            tail = []
+            for raw_line in p.stdout:
+                for line in raw_line.split("\r"):
+                    s = line.strip()
+                    if not s:
+                        continue
+                    m = re.search(r"\((\d+)%\)(?:.*?DL:(\S+?))?(?:\s+ETA:(\S+?))?\]", s)
+                    if m and "Checksum" not in s:
+                        pct = int(m[1])
+                        job["done"] = fsize * pct // 100
+                        job["speed"] = m[2] or ""
+                        job["eta"] = m[3] or ""
+                    else:
+                        tail = (tail + [s])[-3:]
+            code = p.wait()
+            job["proc"] = None
+            detail = " | ".join(tail)[-260:]
+        if code:
+            if job["state"] != "downloading":
+                return
+            job["speed"], job["eta"] = "downloading", ""
+            headers = {"User-Agent": "STRATA/1.0"}
+            headers.update(auth_hdrs)
+            existing = os.path.getsize(part_path) if os.path.isfile(part_path) and not os.path.exists(part_path + ".aria2") else 0
+            if fsize > 0 and 0 < existing < fsize:
+                headers["Range"] = f"bytes={existing}-"
+            else:
+                for stale in (part_path, part_path + ".aria2"):
+                    if os.path.exists(stale):
+                        try:
+                            os.remove(stale)
+                        except OSError:
+                            pass
+                existing = 0
+            with _EXT_OPENER.open(Request(url, headers=headers), timeout=45) as resp:
+                status = getattr(resp, "status", 200)
+                cl = int(resp.headers.get("Content-Length") or 0)
+                if fsize <= 0 and cl > 0:
+                    fsize = cl
+                    job["size"] = cl
+                mode = "ab" if (existing > 0 and status == 206) else "wb"
+                cur = existing if mode == "ab" else 0
+                t0, last_ui = time.monotonic(), 0.0
+                with open(part_path, mode) as fp:
+                    while True:
+                        if job["state"] != "downloading":
+                            return
+                        chunk = resp.read(2 * 1024 * 1024)
+                        if not chunk:
+                            break
+                        fp.write(chunk)
+                        cur += len(chunk)
+                        now = time.monotonic()
+                        if now - last_ui >= 0.25 or (fsize and cur >= fsize):
+                            last_ui = now
+                            elapsed = max(0.001, now - t0)
+                            rate = max(1.0, (cur - (existing if mode == "ab" else 0)) / elapsed)
+                            mb_s = rate / (1024 * 1024)
+                            rem = max(0, (fsize - cur)) / rate if fsize else 0
+                            job["done"] = cur
+                            job["speed"] = f"{mb_s:.1f}MiB/s"
+                            job["eta"] = format_eta(rem) if rem >= 1 else ""
+        if expected_sha:
+            ok = verify_sha256(job, part_path, expected_sha, 0, max(1, os.path.getsize(part_path)))
+            if job["state"] != "downloading":
+                return
+            if not ok:
+                try:
+                    os.remove(part_path)
+                except OSError:
+                    pass
+                raise RuntimeError("SHA-256 integrity check failed. Try downloading again.")
+        os.replace(part_path, final_path)
+        job["done"] = os.path.getsize(final_path)
+        job["size"] = max(job["size"], job["done"])
+        if sf == "strata" and filename.lower().endswith(".gguf"):
+            job["model"] = register(final_path)
+        with comfy_lock:
+            comfy_state["last_scan_at"] = 0.0
+        job["state"] = "done"
+    except HTTPError as he:
+        if he.code in (401, 403):
+            msg = f"Access denied ({he.code}). Add an API key in Models → Sources & Folders if this model requires login."
+        elif he.code == 404:
+            msg = "File not found (404). It may have been moved or deleted."
+        else:
+            msg = f"HTTP error {he.code}: {he.reason}"
+        job["state"], job["error"] = "error", msg
+    except Exception as e:
+        job["state"], job["error"] = "error", str(e) + (f" ({detail})" if detail and str(e) not in detail else "")
 
 
 # ---------- http ----------
@@ -720,21 +1987,103 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _reply_bytes(self, code, data, content_type="application/octet-stream"):
+        self.send_response(code)
+        if self.headers.get("Origin") in ORIGINS:
+            self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Private-Network", "true")
+            self.send_header("Vary", "Origin")
+        self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", "private, max-age=300")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_OPTIONS(self):
         self.reply(204 if self.allowed() else 403)
 
     def do_GET(self):
-        if self.path == "/slot-cache" and (self.allowed() or self.is_local_cli()):
+        parsed = urlparse(self.path)
+        route = parsed.path
+        qs = parse_qs(parsed.query)
+        if route == "/slot-cache" and (self.allowed() or self.is_local_cli()):
             return self.reply(200, slot_cache_info())
+        if route == "/comfy/view":
+            # Image <img> tags don't send Origin header; validate Host strictly + path/type sanitization
+            if self.headers.get("Host") not in HOSTS:
+                return self.reply(403, {"error": "forbidden"})
+            fn = (qs.get("filename", [""])[0] or "").strip()
+            sf = (qs.get("subfolder", [""])[0] or "").strip()
+            tp = (qs.get("type", ["output"])[0] or "output").strip()
+            if tp not in ("output", "temp", "input") or not _valid_comfy_part(fn, False) or not _valid_comfy_part(sf, True):
+                return self.reply(400, {"error": "invalid image parameters"})
+            try:
+                view_qs = urlencode({"filename": fn, "subfolder": sf, "type": tp})
+                with urlopen(Request(_comfy_base_url() + "/view?" + view_qs), timeout=15) as resp:
+                    ctype = resp.headers.get("Content-Type") or "image/png"
+                    if not ctype.startswith("image/"):
+                        return self.reply(400, {"error": "unexpected content type"})
+                    return self._reply_bytes(200, resp.read(50 * 1024 * 1024), ctype)
+            except Exception as e:
+                return self.reply(404, {"error": str(e)})
         if not self.allowed():
             return self.reply(403, {"error": "forbidden"})
-        fn = {
-            "/stats": stats,
-            "/info": info,
-            "/downloads": lambda: [public(j) for j in jobs.values()],
-            "/slot-cache": slot_cache_info,
-        }.get(self.path)
-        self.reply(200, fn()) if fn else self.reply(404, {"error": "not found"})
+        try:
+            if route == "/stats":
+                return self.reply(200, stats())
+            if route == "/info":
+                return self.reply(200, info())
+            if route == "/downloads":
+                return self.reply(200, [public(j) for j in jobs.values()])
+            if route == "/slot-cache":
+                return self.reply(200, slot_cache_info())
+            if route == "/comfy/discover":
+                force = (qs.get("force", ["0"])[0] or "0") in ("1", "true", "yes")
+                return self.reply(200, discover_comfyui(force=force))
+            if route == "/comfy/status":
+                return self.reply(200, comfy_status())
+            if route == "/comfy/models":
+                return self.reply(200, scan_comfy_models())
+            if route == "/comfy/history":
+                return self.reply(200, comfy_history((qs.get("id", [""])[0] or "").strip()))
+            if route == "/sources/config":
+                cfg = _load_config()
+                disc = discover_comfyui(force=False)
+                return self.reply(200, {
+                    "comfyInstallDir": cfg.get("comfyInstallDir") or (disc.get("selected") or {}).get("installDir", ""),
+                    "comfyModelsDir": disc.get("modelsDir", ""),
+                    "comfyPort": disc.get("port", 8188),
+                    "autoStartComfy": bool(cfg.get("autoStartComfy", False)),
+                    "subfolders": disc.get("subfolders", {}),
+                    "extraModelDirs": disc.get("extraModelDirs", {}),
+                    "hasCivitaiKey": bool(_get_token("civitaiKey")),
+                    "hasHfToken": bool(_get_token("hfToken")),
+                    "hasGithubToken": bool(_get_token("githubToken")),
+                })
+            if route == "/sources/search":
+                return self.reply(200, _sources_search(qs))
+            if route == "/sources/detail":
+                return self.reply(200, _sources_detail(qs))
+            if route == "/code/workspace":
+                return self.reply(200, code_workspace_info())
+            if route == "/code/tree":
+                return self.reply(200, code_tree())
+            if route == "/code/search":
+                return self.reply(200, code_search((qs.get("q", [""])[0] or "")))
+            if route == "/code/file":
+                return self.reply(200, code_read_file((qs.get("path", [""])[0] or "")))
+            if route == "/code/git/status":
+                return self.reply(200, code_git_status())
+            if route == "/code/git/diff":
+                return self.reply(200, code_git_diff((qs.get("path", [""])[0] or ""), (qs.get("staged", ["0"])[0] or "0") in ("1", "true")))
+            if route == "/code/exec/poll":
+                return self.reply(200, code_exec_poll((qs.get("id", [""])[0] or "")))
+            return self.reply(404, {"error": "not found"})
+        except ValueError as e:
+            return self.reply(400, {"error": str(e)})
+        except Exception as e:
+            return self.reply(502, {"error": str(e)})
 
     def do_POST(self):
         if self.path == "/slot-cache/save-active" and self.is_local_cli():
@@ -744,14 +2093,51 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed() or self.headers.get("Content-Type") != "application/json":
             return self.reply(403, {"error": "forbidden"})
         try:
-            body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1 << 20)))
+            raw_len = min(int(self.headers.get("Content-Length", 0)), 2 << 20)
+            body = json.loads(self.rfile.read(raw_len))
             if self.path == "/download":
                 repo, files, size = check(body)
                 names = [f["path"].split("/")[-1] for f in files]
-                job = {"id": uuid.uuid4().hex, "repo": repo, "names": names, "size": size, "done": 0, "speed": "", "eta": "",
-                       "state": "downloading", "error": "", "model": ""}
+                job = {"id": uuid.uuid4().hex, "source": "hf", "subfolder": "strata", "repo": repo, "names": names, "size": size,
+                       "done": 0, "speed": "", "eta": "", "state": "downloading", "error": "", "model": ""}
                 jobs[job["id"]] = job
                 threading.Thread(target=download, args=(job, repo, files), daemon=True).start()
+                return self.reply(200, public(job))
+            if self.path == "/download/ext":
+                url = str(body.get("url") or "").strip()
+                if not _is_allowed_ext_url(url, allow_cdn=False):
+                    raise ValueError("Download URL host is not in the allow-list")
+                source = str(body.get("source") or "hf").lower()
+                if source not in ("hf", "civitai", "github"):
+                    raise ValueError("Invalid download source")
+                fsize = max(0, int(body.get("size") or 0))
+                sha = str(body.get("sha") or "").strip().lower()
+                if sha and not re.fullmatch(r"[0-9a-f]{64}", sha):
+                    raise ValueError("Invalid SHA-256 checksum")
+                target_dir, filename, sf = _resolve_ext_target(body.get("subfolder"), body.get("filename"))
+                if os.path.exists(os.path.join(target_dir, filename)):
+                    raise ValueError(f"{filename} is already installed in {sf}")
+                if any(j["state"] == "downloading" and filename in j["names"] for j in jobs.values()):
+                    raise ValueError(f"{filename} is already downloading")
+                if fsize > 0 and fsize + 512 * 2**20 > shutil.disk_usage(target_dir).free:
+                    raise ValueError("Not enough free disk space in destination drive")
+                job = {
+                    "id": uuid.uuid4().hex,
+                    "source": source,
+                    "subfolder": sf,
+                    "targetDir": target_dir,
+                    "repo": str(body.get("repo") or ""),
+                    "names": [filename],
+                    "size": fsize,
+                    "done": 0,
+                    "speed": "",
+                    "eta": "",
+                    "state": "downloading",
+                    "error": "",
+                    "model": "",
+                }
+                jobs[job["id"]] = job
+                threading.Thread(target=_download_ext_worker, args=(job, url, target_dir, filename, fsize, sha, source, sf), daemon=True).start()
                 return self.reply(200, public(job))
             if self.path == "/cancel":
                 job = jobs[body["id"]]
@@ -768,12 +2154,490 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, slot_cache_restore(body.get("model"), body.get("chat"), body.get("promptHash", "")))
             if self.path == "/slot-cache/clear":
                 return self.reply(200, slot_cache_clear())
+            if self.path == "/comfy/start":
+                return self.reply(200, start_comfyui(wait_secs=body.get("waitSecs", 18)))
+            if self.path == "/comfy/stop":
+                return self.reply(200, stop_comfyui())
+            if self.path == "/comfy/generate":
+                return self.reply(200, comfy_generate(body))
+            if self.path == "/comfy/interrupt":
+                _comfy_json("POST", "/interrupt", {}, timeout=5)
+                return self.reply(200, {"ok": True})
+            if self.path == "/comfy/free":
+                _comfy_json("POST", "/free", {"unload_models": True, "free_memory": True}, timeout=10)
+                return self.reply(200, {"ok": True})
+            if self.path == "/comfy/models/delete":
+                return self.reply(200, delete_comfy_model(body.get("path")))
+            if self.path == "/sources/config":
+                with config_lock:
+                    cfg = _load_config()
+                    if "comfyInstallDir" in body:
+                        v = str(body.get("comfyInstallDir") or "").strip()
+                        if v and not os.path.isdir(v):
+                            raise ValueError("Selected ComfyUI folder does not exist")
+                        cfg["comfyInstallDir"] = v
+                    if "comfyModelsDir" in body:
+                        v = str(body.get("comfyModelsDir") or "").strip()
+                        if v and not os.path.isdir(v):
+                            raise ValueError("Selected ComfyUI models folder does not exist")
+                        cfg["comfyModelsDir"] = v
+                    if "comfyPort" in body:
+                        p = int(body.get("comfyPort") or 8188)
+                        if not (1 <= p <= 65535):
+                            raise ValueError("Port must be between 1 and 65535")
+                        cfg["comfyPort"] = p
+                    if "autoStartComfy" in body:
+                        cfg["autoStartComfy"] = bool(body.get("autoStartComfy"))
+                    for tk in ("civitaiKey", "hfToken", "githubToken"):
+                        if tk in body:
+                            val = str(body.get(tk) or "").strip()
+                            if val:
+                                cfg[tk] = val[:400]
+                            else:
+                                cfg.pop(tk, None)
+                    _save_config(cfg)
+                with comfy_lock:
+                    comfy_state["last_scan_at"] = 0.0
+                disc = discover_comfyui(force=True)
+                return self.reply(200, {
+                    "ok": True,
+                    "comfyInstallDir": cfg.get("comfyInstallDir") or (disc.get("selected") or {}).get("installDir", ""),
+                    "comfyModelsDir": disc.get("modelsDir", ""),
+                    "comfyPort": disc.get("port", 8188),
+                    "autoStartComfy": bool(cfg.get("autoStartComfy", False)),
+                    "hasCivitaiKey": bool(_get_token("civitaiKey")),
+                    "hasHfToken": bool(_get_token("hfToken")),
+                    "hasGithubToken": bool(_get_token("githubToken")),
+                })
+            if self.path == "/code/workspace":
+                return self.reply(200, code_set_workspace(body.get("root", "")))
+            if self.path == "/code/file":
+                return self.reply(200, code_write_file(body.get("path", ""), body.get("content", "")))
+            if self.path == "/code/file/delete":
+                return self.reply(200, code_delete_file(body.get("path", "")))
+            if self.path == "/code/mkdir":
+                return self.reply(200, code_mkdir(body.get("path", "")))
+            if self.path == "/code/git/action":
+                return self.reply(200, code_git_action(body))
+            if self.path == "/code/exec/start":
+                return self.reply(200, code_exec_start(body.get("command", "")))
+            if self.path == "/code/exec/stop":
+                return self.reply(200, code_exec_stop(body.get("id", "")))
             if self.path == "/shutdown":
                 save_cache = body.get("saveCache", True) is not False if isinstance(body, dict) else True
                 return self.reply(200, shutdown_all(save_cache=save_cache))
             self.reply(404, {"error": "not found"})
         except (ValueError, KeyError, TypeError, AttributeError) as e:
             self.reply(400, {"error": str(e)})
+        except Exception as e:
+            self.reply(502, {"error": str(e)})
+
+
+# ---------- coding workspace (confined to selected project root) ----------
+CODE_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".next", ".cache", "target"}
+CODE_MAX_FILE_BYTES = 1024 * 1024
+CODE_MAX_TREE_FILES = 2000
+CODE_MAX_SEARCH_HITS = 200
+CODE_MAX_OUTPUT_CHARS = 200_000
+code_lock = threading.Lock()
+code_exec_jobs = {}
+
+
+def _code_root():
+    cfg = _load_config()
+    root = str(cfg.get("codingWorkspace") or "").strip()
+    if root and os.path.isdir(root):
+        return os.path.realpath(root)
+    return ""
+
+
+def _code_resolve(rel_path, allow_root=False):
+    root = _code_root()
+    if not root:
+        raise ValueError("No project folder selected. Click Open Folder first.")
+    raw = str(rel_path or "").replace("\\", "/").strip()
+    if "\x00" in raw:
+        raise ValueError("Invalid path")
+    if not raw or raw == ".":
+        if allow_root:
+            return root, ""
+        raise ValueError("Missing file path")
+    if os.path.isabs(raw) or re.match(r"^[A-Za-z]:", raw):
+        raise ValueError("Use a path relative to the workspace folder")
+    joined = os.path.normpath(os.path.join(root, raw))
+    rp = os.path.realpath(joined)
+    if rp != root and not rp.startswith(root + os.sep):
+        raise ValueError("Path escapes the selected project folder")
+    if rp == root and not allow_root:
+        raise ValueError("Cannot operate directly on the workspace root")
+    rel_clean = os.path.relpath(rp, root).replace("\\", "/")
+    return rp, rel_clean
+
+
+def _code_detect_scripts(root):
+    scripts = {}
+    if not root:
+        return scripts
+    pkg = os.path.join(root, "package.json")
+    if os.path.isfile(pkg):
+        try:
+            with open(pkg, encoding="utf-8", errors="replace") as f:
+                data = json.load(f)
+            raw = data.get("scripts") or {}
+            if isinstance(raw, dict):
+                for k, v in list(raw.items())[:12]:
+                    if isinstance(k, str) and isinstance(v, str) and re.fullmatch(r"[\w:-]{1,40}", k):
+                        scripts[f"npm run {k}"] = v[:80]
+        except Exception:
+            pass
+    if os.path.isfile(os.path.join(root, "pytest.ini")) or os.path.isdir(os.path.join(root, "tests")):
+        scripts.setdefault("pytest", "Run Python tests")
+    if os.path.isdir(os.path.join(root, ".git")):
+        scripts.setdefault("git status -s", "Quick Git status")
+    return scripts
+
+
+def code_workspace_info():
+    cfg = _load_config()
+    root = _code_root()
+    recent = [p for p in (cfg.get("codingRecent") or []) if isinstance(p, str) and os.path.isdir(p)][:10]
+    return {
+        "root": root,
+        "name": os.path.basename(root) if root else "",
+        "recent": recent,
+        "scripts": _code_detect_scripts(root),
+        "isGit": bool(root and os.path.isdir(os.path.join(root, ".git"))),
+    }
+
+
+def code_set_workspace(raw_root):
+    p = str(raw_root or "").strip().strip('"')
+    if not p:
+        raise ValueError("Enter a valid folder path")
+    if not os.path.isdir(p):
+        raise ValueError(f"Folder not found: {p}")
+    rp = os.path.realpath(p)
+    with config_lock:
+        cfg = _load_config()
+        cfg["codingWorkspace"] = rp
+        recent = [rp] + [x for x in (cfg.get("codingRecent") or []) if isinstance(x, str) and os.path.normcase(x) != os.path.normcase(rp) and os.path.isdir(x)]
+        cfg["codingRecent"] = recent[:10]
+        _save_config(cfg)
+    return code_workspace_info()
+
+
+def code_tree():
+    root = _code_root()
+    if not root:
+        return {"root": "", "entries": [], "truncated": False}
+    entries = []
+    truncated = False
+    for dirpath, dirs, files in os.walk(root):
+        dirs[:] = sorted([d for d in dirs if d not in CODE_SKIP_DIRS and not d.startswith(".git")], key=str.lower)
+        rel_dir = os.path.relpath(dirpath, root).replace("\\", "/")
+        if rel_dir != ".":
+            entries.append({"path": rel_dir, "type": "dir", "size": 0})
+            if len(entries) >= CODE_MAX_TREE_FILES:
+                truncated = True
+                break
+        for fn in sorted(files, key=str.lower):
+            fp = os.path.join(dirpath, fn)
+            rel_fp = os.path.relpath(fp, root).replace("\\", "/")
+            try:
+                sz = os.path.getsize(fp)
+            except OSError:
+                sz = 0
+            entries.append({"path": rel_fp, "type": "file", "size": sz})
+            if len(entries) >= CODE_MAX_TREE_FILES:
+                truncated = True
+                break
+        if truncated:
+            break
+    return {"root": root, "entries": entries, "truncated": truncated}
+
+
+def code_search(query):
+    root = _code_root()
+    q = str(query or "").strip()
+    if not root or len(q) < 2:
+        return {"hits": [], "truncated": False}
+    ql = q.lower()
+    hits = []
+    truncated = False
+    for dirpath, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in CODE_SKIP_DIRS]
+        for fn in files:
+            fp = os.path.join(dirpath, fn)
+            try:
+                if os.path.getsize(fp) > 512 * 1024:
+                    continue
+                with open(fp, "rb") as bf:
+                    raw = bf.read(512 * 1024)
+                if b"\x00" in raw[:4096]:
+                    continue
+                text = raw.decode("utf-8", errors="replace")
+            except OSError:
+                continue
+            if ql not in text.lower():
+                continue
+            rel_fp = os.path.relpath(fp, root).replace("\\", "/")
+            for ln, line in enumerate(text.splitlines(), 1):
+                if ql in line.lower():
+                    hits.append({"path": rel_fp, "line": ln, "text": line.strip()[:180]})
+                    if len(hits) >= CODE_MAX_SEARCH_HITS:
+                        truncated = True
+                        break
+            if truncated:
+                break
+        if truncated:
+            break
+    return {"hits": hits, "truncated": truncated}
+
+
+def code_read_file(rel_path):
+    fp, rel = _code_resolve(rel_path)
+    if not os.path.isfile(fp):
+        raise ValueError(f"File not found: {rel}")
+    sz = os.path.getsize(fp)
+    if sz > CODE_MAX_FILE_BYTES:
+        raise ValueError(f"File is too large to open in editor ({sz // 1024} KB; limit 1024 KB)")
+    with open(fp, "rb") as f:
+        raw = f.read()
+    if b"\x00" in raw[:4096]:
+        raise ValueError("Binary files cannot be edited as text")
+    return {"path": rel, "size": sz, "content": raw.decode("utf-8", errors="replace")}
+
+
+def code_write_file(rel_path, content):
+    fp, rel = _code_resolve(rel_path)
+    if not isinstance(content, str):
+        raise ValueError("File content must be text")
+    if len(content.encode("utf-8")) > CODE_MAX_FILE_BYTES * 2:
+        raise ValueError("File content exceeds 2 MB write limit")
+    os.makedirs(os.path.dirname(fp), exist_ok=True)
+    tmp = fp + ".sltmp"
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
+        f.write(content)
+    os.replace(tmp, fp)
+    return {"ok": True, "path": rel, "bytes": len(content.encode("utf-8"))}
+
+
+def code_delete_file(rel_path):
+    fp, rel = _code_resolve(rel_path)
+    if not os.path.exists(fp):
+        raise ValueError(f"Path not found: {rel}")
+    if os.path.isdir(fp):
+        shutil.rmtree(fp)
+    else:
+        os.remove(fp)
+    return {"ok": True, "deleted": rel}
+
+
+def code_mkdir(rel_path):
+    fp, rel = _code_resolve(rel_path)
+    os.makedirs(fp, exist_ok=True)
+    return {"ok": True, "path": rel}
+
+
+def _git_run(root, args, timeout=15):
+    flags = NOWIN if os.name == "nt" else 0
+    return subprocess.run(
+        ["git", *args],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        shell=False,
+        creationflags=flags,
+    )
+
+
+def _valid_branch_name(name):
+    s = str(name or "").strip()
+    if not s or s.startswith(("-", "/")) or s.endswith(("/", ".", ".lock")) or ".." in s or "//" in s or "@{" in s:
+        return False
+    return bool(re.fullmatch(r"[A-Za-z0-9._/-]{1,120}", s))
+
+
+def code_git_status():
+    root = _code_root()
+    if not root:
+        return {"isGit": False, "branch": "", "branches": [], "files": []}
+    if not os.path.isdir(os.path.join(root, ".git")):
+        return {"isGit": False, "branch": "", "branches": [], "files": []}
+    try:
+        st = _git_run(root, ["status", "--porcelain=v1", "-uall"])
+        br = _git_run(root, ["rev-parse", "--abbrev-ref", "HEAD"])
+        brs = _git_run(root, ["branch", "--format=%(refname:short)"])
+    except Exception as e:
+        return {"isGit": True, "error": str(e), "branch": "", "branches": [], "files": []}
+    files = []
+    for line in (st.stdout or "").splitlines():
+        if len(line) < 4:
+            continue
+        code = line[:2]
+        path = line[3:].strip().strip('"')
+        files.append({"code": code, "path": path, "staged": code[0] not in (" ", "?"), "unstaged": code[1] != " "})
+    branches = [b.strip() for b in (brs.stdout or "").splitlines() if b.strip()]
+    return {"isGit": True, "branch": (br.stdout or "").strip(), "branches": branches, "files": files}
+
+
+def code_git_diff(rel_path="", staged=False):
+    root = _code_root()
+    if not root or not os.path.isdir(os.path.join(root, ".git")):
+        return {"diff": ""}
+    args = ["diff"]
+    if staged:
+        args.append("--cached")
+    if rel_path:
+        _fp, rel = _code_resolve(rel_path)
+        args.extend(["--", rel])
+    r = _git_run(root, args)
+    return {"diff": (r.stdout or "")[:300_000], "error": (r.stderr or "").strip() if r.returncode != 0 else ""}
+
+
+def code_git_action(body):
+    root = _code_root()
+    if not root or not os.path.isdir(os.path.join(root, ".git")):
+        raise ValueError("Selected folder is not a Git repository")
+    action = str(body.get("action") or "").strip()
+    if action == "stage":
+        rel = body.get("path", "")
+        if rel == ".":
+            r = _git_run(root, ["add", "-A"])
+        else:
+            _fp, clean_rel = _code_resolve(rel)
+            r = _git_run(root, ["add", "--", clean_rel])
+    elif action == "unstage":
+        _fp, clean_rel = _code_resolve(body.get("path", ""))
+        r = _git_run(root, ["reset", "HEAD", "--", clean_rel])
+    elif action == "discard":
+        _fp, clean_rel = _code_resolve(body.get("path", ""))
+        r = _git_run(root, ["checkout", "--", clean_rel])
+    elif action == "commit":
+        msg = str(body.get("message") or "").strip()
+        if not msg:
+            raise ValueError("Enter a commit message")
+        r = _git_run(root, ["commit", "-m", msg[:500]])
+    elif action == "checkout":
+        branch = str(body.get("branch") or "").strip()
+        if not _valid_branch_name(branch):
+            raise ValueError("Invalid branch name")
+        create = bool(body.get("create"))
+        r = _git_run(root, ["checkout", "-b", branch] if create else ["checkout", branch])
+    else:
+        raise ValueError(f"Unknown git action: {action}")
+    if r.returncode != 0:
+        raise RuntimeError(((r.stderr or "") + " " + (r.stdout or "")).strip()[:400] or "Git command failed")
+    return {"ok": True, "output": (r.stdout or r.stderr or "").strip()[:1000], "status": code_git_status()}
+
+
+def _code_exec_worker(job, command, root):
+    flags = NOWIN if os.name == "nt" else 0
+    try:
+        p = subprocess.Popen(
+            command,
+            cwd=root,
+            shell=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            creationflags=flags,
+        )
+        with code_lock:
+            job["proc"] = p
+        for line in p.stdout:
+            with code_lock:
+                job["output"] += line
+                if len(job["output"]) > CODE_MAX_OUTPUT_CHARS:
+                    job["output"] = "… (earlier output truncated)\n" + job["output"][-CODE_MAX_OUTPUT_CHARS:]
+        rc = p.wait()
+        with code_lock:
+            if job["state"] == "running":
+                job["state"] = "done"
+            job["exitCode"] = rc
+            job["proc"] = None
+            job["endedAt"] = time.time()
+    except Exception as e:
+        with code_lock:
+            job["state"] = "error"
+            job["output"] += f"\n[error] {e}\n"
+            job["proc"] = None
+            job["endedAt"] = time.time()
+
+
+def code_exec_start(command):
+    root = _code_root()
+    if not root:
+        raise ValueError("Open a project folder first before running commands.")
+    cmd = str(command or "").strip()
+    if not cmd or len(cmd) > 2000 or "\x00" in cmd:
+        raise ValueError("Invalid command")
+    jid = uuid.uuid4().hex[:12]
+    job = {
+        "id": jid,
+        "command": cmd,
+        "cwd": root,
+        "state": "running",
+        "output": "",
+        "exitCode": None,
+        "startedAt": time.time(),
+        "endedAt": None,
+        "proc": None,
+    }
+    with code_lock:
+        # Keep only recent 10 exec jobs in memory
+        if len(code_exec_jobs) > 10:
+            oldest = sorted(code_exec_jobs.items(), key=lambda kv: kv[1]["startedAt"])[0][0]
+            if code_exec_jobs[oldest]["state"] != "running":
+                code_exec_jobs.pop(oldest, None)
+        code_exec_jobs[jid] = job
+    threading.Thread(target=_code_exec_worker, args=(job, cmd, root), daemon=True).start()
+    return {"ok": True, "id": jid, "state": "running", "cwd": root}
+
+
+def code_exec_poll(jid):
+    with code_lock:
+        j = code_exec_jobs.get(str(jid or ""))
+        if not j:
+            raise ValueError("Command job not found")
+        return {
+            "id": j["id"],
+            "command": j["command"],
+            "cwd": j["cwd"],
+            "state": j["state"],
+            "output": j["output"],
+            "exitCode": j["exitCode"],
+            "startedAt": j["startedAt"],
+            "endedAt": j["endedAt"],
+        }
+
+
+def code_exec_stop(jid=""):
+    stopped = 0
+    with code_lock:
+        targets = [code_exec_jobs[jid]] if jid and jid in code_exec_jobs else list(code_exec_jobs.values())
+    for j in targets:
+        p = j.get("proc")
+        if p is not None and j.get("state") == "running":
+            try:
+                if os.name == "nt":
+                    subprocess.run(["taskkill.exe", "/f", "/t", "/pid", str(p.pid)],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NOWIN, timeout=5)
+                else:
+                    p.terminate()
+                stopped += 1
+                with code_lock:
+                    j["state"] = "stopped"
+                    j["endedAt"] = time.time()
+            except Exception:
+                pass
+    return {"ok": True, "stopped": stopped}
 
 
 def watchdog():

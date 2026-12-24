@@ -91,6 +91,24 @@ assert.equal(isRiskyCommand("taskkill /f /im node.exe").risky, true);
 assert.throws(() => applyUnifiedPatch("hello\nworld", "not a diff"), /No unified diff hunks/);
 assert.throws(() => applyUnifiedPatch("alpha\nbeta\ngamma", "@@ -1,3 +1,3 @@\n alpha\n-WRONG\n+RIGHT\n gamma"), /did not match/);
 
+// applyUnifiedPatch: preserves --- and +++ lines inside hunk body (e.g. SQL comments / Markdown rules)
+{
+  const orig = ["# title", "old line", "-- keep", "tail"].join("\n");
+  const patch = [
+    "--- a/doc.md",
+    "+++ b/doc.md",
+    "@@ -1,4 +1,5 @@",
+    " # title",
+    "-old line",
+    "+new line",
+    "+---",
+    " -- keep",
+    " tail",
+  ].join("\n");
+  const out = applyUnifiedPatch(orig, patch);
+  assert.equal(out, ["# title", "new line", "---", "-- keep", "tail"].join("\n"));
+}
+
 // parseCodeBlocks
 {
   const md = [

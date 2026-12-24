@@ -432,7 +432,7 @@ function Read-InteractiveMenu {
         $wh = [Console]::WindowHeight
         if ($wh -gt 0) { $winHeight = $wh }
     } catch {}
-    $maxVisible = [Math]::Max(5, $winHeight - 8)
+    $maxVisible = [Math]::Max(5, $winHeight - 10)
     $viewCount = [Math]::Min($Items.Count, $maxVisible)
     $hasScroll = ($Items.Count -gt $viewCount)
     $sel = [Math]::Max(0, [Math]::Min($DefaultIndex, $Items.Count - 1))
@@ -727,8 +727,10 @@ function Start-DetachedProcess {
 
 $script:discoveredComfyDir = ""
 $script:discoveredComfyPort = 8188
+$script:comfyChecked = $false
 
 function Find-ComfyUI {
+    $script:comfyChecked = $true
     $candidates = New-Object System.Collections.Generic.List[string]
     try {
         Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'ComfyUI' } | ForEach-Object {
@@ -946,6 +948,7 @@ function Show-Banner {
     $ramGB = Get-TotalRamGB
     $hwTxt = if ($ramGB -gt 0) { "$backend $($script:G.Mid) $ramGB GB RAM" } else { $backend }
 
+    if (-not $script:comfyChecked) { Find-ComfyUI | Out-Null }
     $comfyUp = Test-ComfyOnline
     $comfySeg = if ($comfyUp) {
         New-Seg "ComfyUI :$($script:discoveredComfyPort)" "Mint" -Bold
@@ -1642,10 +1645,12 @@ function Invoke-BenchFlow {
     }
     Stop-Studio | Out-Null
     Start-Sleep -Milliseconds 300
-    Add-Type -AssemblyName System.Windows.Forms
-    if ([System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -eq "Offline") {
-        Write-StatusLine -Kind WARN -Message "On battery: GPU and CPU run slower. Plug in the charger for real results."
-    }
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        if ([System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -eq "Offline") {
+            Write-StatusLine -Kind WARN -Message "On battery: GPU and CPU run slower. Plug in the charger for real results."
+        }
+    } catch {}
     Write-Host ""
     Write-StatusLine -Kind INFO -Message "Benchmarking [$($Target.Label)] $($script:G.Dash) close other heavy apps first (pp = prompt, tg = generation t/s)."
     Write-Segs @((New-Seg "`n  GPU (what code-llm uses):" "Mint" -Bold))

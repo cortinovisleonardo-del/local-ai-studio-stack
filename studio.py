@@ -2,7 +2,7 @@
 
 Listens on 127.0.0.1 and only answers the SL Multitasker page (Host + Origin checks), so other sites can't start downloads.
 """
-import argparse, ctypes, glob, hashlib, ipaddress, json, os, re, shutil, socket, subprocess, threading, time, uuid, winreg
+import argparse, csv, ctypes, glob, hashlib, io, ipaddress, json, os, re, shutil, socket, subprocess, threading, time, uuid, winreg
 from ctypes import wintypes as W
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
@@ -23,12 +23,13 @@ INI = os.path.join(A.base, "models.ini")
 PROFILE = os.path.join(A.base, "device-profile.json")
 CONFIG_PATH = os.path.join(A.base, "studio-config.json")
 MODEL_META_CACHE_PATH = os.path.join(A.base, "model-meta-cache.json")
+TAGS_FALLBACK_FILE = os.path.join(A.base, "presets", "tags", "danbooru_tags.csv")
 COMFY_LOG = os.path.join(A.base, "comfy.log")
 SLOTS_DIR = os.path.join(A.base, "cache", "slots")
 SLOTS_INDEX = os.path.join(SLOTS_DIR, "index.json")
 SLOT_CAP_BYTES = max(256 * 2**20, int(A.slot_cap_gb * 2**30))
 HF = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
-NOWIN = subprocess.CREATE_NO_WINDOW
+NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 k32.CreateFileW.restype = W.HANDLE
 k32.CreateFileW.argtypes = [W.LPCWSTR, W.DWORD, W.DWORD, W.LPVOID, W.DWORD, W.DWORD, W.HANDLE]
@@ -73,10 +74,14 @@ def gpu():
     q = "name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw"
     try:
         out = subprocess.run(["nvidia-smi", f"--query-gpu={q}", "--format=csv,noheader,nounits"],
-                             capture_output=True, text=True, timeout=4, creationflags=NOWIN).stdout.splitlines()[0]
+                             capture_output=True, text=True, encoding="utf-8", errors="replace",
+                             timeout=4, creationflags=NOWIN).stdout.splitlines()[0]
     except (OSError, IndexError, subprocess.TimeoutExpired):
         return None
-    name, *nums = [x.strip() for x in out.split(",")]
+    parts = [x.strip() for x in out.split(",")]
+    if len(parts) < 6:
+        return None
+    name, *nums = parts[:6]
 
     def num(x):
         try:
@@ -88,8 +93,11 @@ def gpu():
 
 
 def cpu_name():
-    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
-        return winreg.QueryValueEx(k, "ProcessorNameString")[0].strip()
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+            return str(winreg.QueryValueEx(k, "ProcessorNameString")[0]).strip() or "Unknown CPU"
+    except OSError:
+        return "Unknown CPU"
 
 
 stat_lock, last, cached = threading.Lock(), (time.monotonic(), cpu_times(), disk_bytes()), None
@@ -132,7 +140,7 @@ def video_controllers():
             "powershell", "-NoProfile", "-Command",
             "Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM | ConvertTo-Json -Compress"
         ]
-        raw = subprocess.run(cmd, capture_output=True, text=True, timeout=6, creationflags=NOWIN).stdout.strip()
+        raw = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=6, creationflags=NOWIN).stdout.strip()
         if raw:
             items = json.loads(raw)
             if isinstance(items, dict):
@@ -192,7 +200,7 @@ def info():
 
 
 # ---------- downloads ----------
-jobs, ini_lock = {}, threading.Lock()
+jobs, jobs_lock, ini_lock = {}, threading.Lock(), threading.Lock()
 
 
 def register(path):
@@ -247,13 +255,12 @@ def check(body):
             raise ValueError("Invalid checksum")
         if os.path.exists(os.path.join(MODELS, base)):
             raise ValueError(f"{base} is already installed")
-        if any(j["state"] == "downloading" and base in j["names"] for j in jobs.values()):
-            raise ValueError(f"{base} is already downloading")
+        with jobs_lock:
+            if any(j["state"] == "downloading" and base in j["names"] for j in jobs.values()):
+                raise ValueError(f"{base} is already downloading")
     size = sum(int(f["size"]) for f in files)
     if size + 2 * 2**30 > shutil.disk_usage(A.base).free:
         raise ValueError("Not enough free disk space")
-    if not shutil.which("aria2c", path=A.base + os.pathsep + os.environ["PATH"]):
-        raise ValueError("aria2c was not found. Run install.ps1 again to get it")
     return repo, files, size
 
 
@@ -293,8 +300,9 @@ def verify_sha256(job, path, expected, base_done, file_size):
 def download_urllib(job, url, part_path, base_done, fsize):
     """Fallback streaming HTTPS downloader using Windows native socket stack & system proxy."""
     headers = {"User-Agent": "SL-Multitasker/1.0"}
-    if os.environ.get("HF_TOKEN"):
-        headers["Authorization"] = "Bearer " + os.environ["HF_TOKEN"].strip()
+    hf_tok = _get_token("hfToken")
+    if hf_tok:
+        headers["Authorization"] = "Bearer " + hf_tok
     existing = os.path.getsize(part_path) if os.path.isfile(part_path) and not os.path.exists(part_path + ".aria2") else 0
     if existing > 0 and existing < fsize:
         headers["Range"] = f"bytes={existing}-"
@@ -341,8 +349,9 @@ def _run_aria2(job, aria, url, part, done, fsize, conns=16):
            "--connect-timeout=15", "--timeout=30", "--max-tries=5", "--retry-wait=3",
            "--console-log-level=error", "--allow-overwrite=true", "--auto-file-renaming=false",
            "-d", MODELS, "-o", part]
-    if os.environ.get("HF_TOKEN"):
-        cmd.append("--header=Authorization: Bearer " + os.environ["HF_TOKEN"].strip())
+    hf_tok = _get_token("hfToken")
+    if hf_tok:
+        cmd.append("--header=Authorization: Bearer " + hf_tok)
     cmd.append(url)
     p = job["proc"] = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                        encoding="utf-8", errors="replace", bufsize=1, creationflags=NOWIN)
@@ -385,17 +394,20 @@ def download(job, repo, files):
             url = f"{HF}/{repo}/resolve/main/{quote(f['path'])}"
             if job["state"] != "downloading":
                 return
-            code, detail = _run_aria2(job, aria, url, part, done, fsize, conns=16)
-            if job["state"] != "downloading":
-                return
-            # Retry gently with fewer connections, then fall back to native Python HTTPS if aria2 hits network/socket issues
-            net_err = code in (1, 2, 6, 19) or bool(re.search(r"unreachable|socket|reset|refused|network problem", detail, re.IGNORECASE))
-            if code and net_err:
-                code, detail = _run_aria2(job, aria, url, part, done, fsize, conns=4)
+            code, detail = (1, "aria2c unavailable")
+            if aria:
+                code, detail = _run_aria2(job, aria, url, part, done, fsize, conns=16)
                 if job["state"] != "downloading":
                     return
+            # Retry gently with fewer connections, then fall back to native Python HTTPS if aria2 is missing or hits network issues
+            net_err = (not aria) or code in (1, 2, 6, 19) or bool(re.search(r"unreachable|socket|reset|refused|network problem", detail, re.IGNORECASE))
+            if code and net_err:
+                if aria:
+                    code, detail = _run_aria2(job, aria, url, part, done, fsize, conns=4)
+                    if job["state"] != "downloading":
+                        return
                 if code:
-                    job["speed"], job["eta"] = "fallback", ""
+                    job["speed"], job["eta"] = ("downloading" if not aria else "fallback"), ""
                     try:
                         ok = download_urllib(job, url, part_path, done, fsize)
                         if not ok or job["state"] != "downloading":
@@ -657,7 +669,9 @@ def shutdown_all(save_cache=True):
         shutdown_started = True
 
     cancelled = 0
-    for job in list(jobs.values()):
+    with jobs_lock:
+        active_jobs = list(jobs.values())
+    for job in active_jobs:
         if job.get("state") == "downloading":
             job["state"] = "cancelled"
             cancelled += 1
@@ -781,6 +795,9 @@ comfy_state = {
     "tag_cache_path": "",
     "tag_cache_mtime": 0.0,
     "tag_cache": [],
+    "tag_prefix2": {},
+    "tag_query_cache": {},
+    "tag_warming": False,
 }
 meta_cache_lock = threading.Lock()
 _VALID_FAMILIES = ("illustrious", "noobai", "pony", "sdxl", "flux", "sd3", "sd15", "other")
@@ -1049,106 +1066,705 @@ def _detect_comfy_launcher(install_dir, variant, launcher_id=""):
     return launchers[0]
 
 
-def _find_danbooru_tag_file(install_dir):
-    parent = os.path.dirname(os.path.normpath(install_dir))
-    for base in (parent, install_dir):
-        if not base or not os.path.isdir(base):
-            continue
-        for fn in ("danbooru_tags.txt", "danbooru.csv", "tags.txt"):
-            cand = os.path.join(base, fn)
-            if os.path.isfile(cand):
-                return cand
-        try:
-            for fn in os.listdir(base):
-                low = fn.lower()
-                if "danbooru" in low and low.endswith((".txt", ".csv")):
-                    cand = os.path.join(base, fn)
-                    if os.path.isfile(cand):
-                        return cand
-        except OSError:
-            pass
+VALID_TAG_CATS = (0, 1, 3, 4, 5)
+TAG_CAT_LABELS = {
+    "0": 0, "general": 0, "tag": 0,
+    "1": 1, "artist": 1, "creator": 1,
+    "3": 3, "copyright": 3, "series": 3, "parody": 3,
+    "4": 4, "character": 4, "char": 4,
+    "5": 5, "meta": 5, "quality": 5, "7": 5, "8": 5,
+}
+TAG_MAX_BYTES = 16 * 1024 * 1024
+TAG_MAX_ENTRIES = 120000
+TAG_ALLOWED_HOSTS = (
+    "huggingface.co",
+    "hf.co",
+    "raw.githubusercontent.com",
+    "gist.githubusercontent.com",
+    "github.com",
+    "danbooru.donmai.us",
+    "cdn.donmai.us",
+)
+TAG_CDN_SUFFIXES = (
+    ".hf.co",
+    ".huggingface.co",
+    ".githubusercontent.com",
+    ".donmai.us",
+)
+
+TAG_REMOTE_PRESETS = [
+    {
+        "id": "a1111_danbooru_csv",
+        "label": "Danbooru Selected Tags CSV (~120k tags)",
+        "url": "https://raw.githubusercontent.com/DominikDoom/a1111-sd-webui-tagcomplete/main/tags/danbooru.csv",
+        "note": "Standard DominikDoom tagcomplete CSV with categories and post counts",
+    },
+    {
+        "id": "a1111_e621_csv",
+        "label": "e621 Tags CSV (a1111-tagcomplete)",
+        "url": "https://raw.githubusercontent.com/DominikDoom/a1111-sd-webui-tagcomplete/main/tags/e621.csv",
+        "note": "Standard e621 CSV tag list from a1111-sd-webui-tagcomplete",
+    },
+]
+
+
+def _build_starter_pack_tags(spec):
+    out = []
+    for item in spec:
+        t, cat, cnt = item
+        out.append({"tag": t, "cat": int(cat), "count": int(cnt)})
+    return out
+
+
+TAG_STARTER_PACKS = [
+    {
+        "id": "danbooru_essentials",
+        "name": "Danbooru Essentials",
+        "description": "High-frequency characters, composition, lighting, outfits, backgrounds, and meta quality tags (~160 tags, zero network).",
+        "tags": _build_starter_pack_tags([
+            ("1girl", 0, 6268955), ("solo", 0, 5120000), ("long_hair", 0, 4180000), ("breasts", 0, 3910000),
+            ("looking_at_viewer", 0, 3620000), ("blush", 0, 3190000), ("smile", 0, 3100000), ("open_mouth", 0, 2750000),
+            ("short_hair", 0, 2540000), ("blue_eyes", 0, 2320000), ("blonde_hair", 0, 2190000), ("brown_hair", 0, 2150000),
+            ("black_hair", 0, 2080000), ("1boy", 0, 1980000), ("red_eyes", 0, 1790000), ("simple_background", 0, 1760000),
+            ("shirt", 0, 1730000), ("thighhighs", 0, 1680000), ("dress", 0, 1640000), ("white_background", 0, 1590000),
+            ("skirt", 0, 1540000), ("hair_ornament", 0, 1510000), ("glove", 0, 1490000), ("hat", 0, 1420000),
+            ("ribbon", 0, 1390000), ("brown_eyes", 0, 1340000), ("bow", 0, 1310000), ("school_uniform", 0, 1290000),
+            ("animal_ears", 0, 1260000), ("bangs", 0, 1240000), ("upper_body", 0, 1210000), ("sitting", 0, 1180000),
+            ("twintails", 0, 1140000), ("green_eyes", 0, 1110000), ("silver_hair", 0, 1080000), ("lying", 0, 1040000),
+            ("standing", 0, 1020000), ("outdoors", 0, 990000), ("sky", 0, 970000), ("cloud", 0, 940000),
+            ("purple_eyes", 0, 910000), ("hair_between_eyes", 0, 890000), ("closed_eyes", 0, 875000), ("sweat", 0, 860000),
+            ("tail", 0, 850000), ("jacket", 0, 840000), ("collarbone", 0, 825000), ("ponytail", 0, 810000),
+            ("white_hair", 0, 795000), ("choker", 0, 780000), ("flower", 0, 760000), ("red_hair", 0, 745000),
+            ("blue_hair", 0, 730000), ("yellow_eyes", 0, 715000), ("pink_hair", 0, 700000), ("glasses", 0, 685000),
+            ("night", 0, 670000), ("hoodie", 0, 655000), ("boots", 0, 640000), ("wings", 0, 625000),
+            ("cowboy_shot", 0, 610000), ("portrait", 0, 595000), ("full_body", 0, 580000), ("backlighting", 0, 565000),
+            ("depth_of_field", 0, 550000), ("cinematic_lighting", 0, 535000), ("dramatic_shadows", 0, 520000), ("moonlight", 0, 505000),
+            ("rain", 0, 490000), ("water", 0, 475000), ("forest", 0, 460000), ("city", 0, 445000),
+            ("window", 0, 430000), ("reflection", 0, 415000), ("sparkles", 0, 400000), ("floating_hair", 0, 390000),
+            ("wind", 0, 380000), ("sunset", 0, 370000), ("lantern", 0, 360000), ("sword", 0, 350000),
+            ("witch_hat", 0, 340000), ("cape", 0, 330000), ("armor", 0, 320000), ("katana", 0, 310000),
+            ("scarf", 0, 300000), ("earrings", 0, 290000), ("necklace", 0, 280000), ("halo", 0, 270000),
+            ("horns", 0, 260000), ("fang", 0, 250000), ("freckles", 0, 240000), ("tears", 0, 230000),
+            ("sleeping", 0, 220000), ("running", 0, 210000), ("jumping", 0, 200000), ("dutch_angle", 0, 195000),
+            ("from_above", 0, 190000), ("from_below", 0, 185000), ("from_behind", 0, 180000), ("close-up", 0, 175000),
+            ("masterpiece", 5, 2950000), ("best_quality", 5, 2650000), ("highres", 5, 4800000), ("absurdres", 5, 2400000),
+            ("amazing_quality", 5, 1100000), ("very_aesthetic", 5, 950000), ("newest", 5, 820000), ("lowres", 5, 1500000),
+            ("worst_quality", 5, 1400000), ("bad_anatomy", 5, 920000), ("bad_hands", 5, 880000), ("watermark", 5, 760000),
+            ("signature", 5, 680000), ("text", 5, 640000), ("blurry", 5, 590000), ("chromatic_aberration", 5, 310000),
+            ("touhou", 3, 980000), ("original", 3, 1850000), ("genshin_impact", 3, 620000), ("blue_archive", 3, 540000),
+            ("fate/grand_order", 3, 490000), ("honkai:_star_rail", 3, 410000), ("hololive", 3, 510000), ("pokemon", 3, 460000),
+            ("hatsune_miku", 4, 385000), ("hakurei_reimu", 4, 245000), ("kirisame_marisa", 4, 215000), ("artoria_pendragon", 4, 175000),
+            ("raiden_shogun", 4, 145000), ("furina_(genshin_impact)", 4, 130000), ("remilia_scarlet", 4, 128000), ("izayoi_sakuya", 4, 125000),
+            ("wlop", 1, 92000), ("ilya_kuvshinov", 1, 68000), ("kantoku", 1, 62000), ("mika_pikazo", 1, 58000),
+            ("ask_(askzy)", 1, 54000), ("loundraw", 1, 48000), ("cutesexyrobutts", 1, 74000), ("chihuri", 1, 42000),
+        ]),
+    },
+    {
+        "id": "pony_illustrious",
+        "name": "Pony / Illustrious Quality & Composition",
+        "description": "Curated Pony XL, Illustrious XL, and NoobAI quality triggers, camera angles, lighting, and negative tags (~120 tags).",
+        "tags": _build_starter_pack_tags([
+            ("score_9", 5, 3200000), ("score_8_up", 5, 3100000), ("score_7_up", 5, 3050000), ("score_6_up", 5, 2100000),
+            ("score_5_up", 5, 1600000), ("score_4_up", 5, 1200000), ("source_anime", 5, 1900000), ("source_cartoon", 5, 520000),
+            ("source_pony", 5, 480000), ("source_furry", 5, 410000), ("rating_safe", 5, 1450000), ("rating_questionable", 5, 620000),
+            ("masterpiece", 5, 3400000), ("best_quality", 5, 3100000), ("amazing_quality", 5, 2400000), ("very_aesthetic", 5, 2200000),
+            ("absurdres", 5, 2600000), ("highres", 5, 2900000), ("newest", 5, 1700000), ("recent", 5, 1300000),
+            ("worst_quality", 5, 2800000), ("low_quality", 5, 2500000), ("lowres", 5, 2400000), ("bad_anatomy", 5, 1900000),
+            ("bad_hands", 5, 1850000), ("missing_fingers", 5, 1350000), ("extra_digits", 5, 1250000), ("fewer_digits", 5, 1150000),
+            ("jpeg_artifacts", 5, 980000), ("signature", 5, 940000), ("watermark", 5, 930000), ("username", 5, 860000),
+            ("1girl", 0, 5800000), ("1boy", 0, 2100000), ("solo", 0, 4900000), ("2girls", 0, 1200000),
+            ("dynamic_angle", 0, 680000), ("dynamic_pose", 0, 640000), ("cinematic_composition", 0, 590000), ("dramatic_lighting", 0, 720000),
+            ("rim_lighting", 0, 610000), ("volumetric_lighting", 0, 540000), ("soft_lighting", 0, 520000), ("depth_of_field", 0, 780000),
+            ("bokeh", 0, 490000), ("lens_flare", 0, 340000), ("motion_blur", 0, 310000), ("foreshortening", 0, 360000),
+            ("looking_at_viewer", 0, 3400000), ("looking_away", 0, 640000), ("looking_back", 0, 620000), ("eye_contact", 0, 420000),
+            ("painterly", 0, 450000), ("anime_coloring", 0, 510000), ("cel_shading", 0, 440000), ("impasto", 0, 260000),
+            ("lineart", 0, 480000), ("sketch", 0, 410000), ("monochrome", 0, 530000), ("greyscale", 0, 490000),
+            ("vibrant_colors", 0, 430000), ("warm_lighting", 0, 390000), ("cool_lighting", 0, 370000), ("neon_lights", 0, 340000),
+            ("cyberpunk", 0, 320000), ("fantasy", 0, 470000), ("sci-fi", 0, 310000), ("steampunk", 0, 210000),
+            ("cherry_blossoms", 0, 390000), ("snow", 0, 350000), ("starry_sky", 0, 410000), ("golden_hour", 0, 380000),
+        ]),
+    },
+    {
+        "id": "e621_essentials",
+        "name": "e621 Essentials",
+        "description": "Popular e621 species, shading, environment, and style tags for furry/anthro models (~100 tags).",
+        "tags": _build_starter_pack_tags([
+            ("anthro", 0, 2650000), ("solo", 0, 2100000), ("female", 0, 1950000), ("male", 0, 1850000),
+            ("fur", 0, 1740000), ("clothed", 0, 1420000), ("clothing", 0, 1380000), ("hair", 0, 1310000),
+            ("looking_at_viewer", 0, 1290000), ("smile", 0, 1210000), ("mammal", 0, 2400000), ("canid", 0, 980000),
+            ("canine", 0, 960000), ("felid", 0, 740000), ("feline", 0, 720000), ("fox", 0, 690000),
+            ("wolf", 0, 650000), ("dragon", 0, 580000), ("scalie", 0, 540000), ("avian", 0, 320000),
+            ("feral", 0, 510000), ("tuft", 0, 490000), ("snout", 0, 470000), ("tail", 0, 1620000),
+            ("paws", 0, 620000), ("claws", 0, 590000), ("wings", 0, 480000), ("horns", 0, 460000),
+            ("fangs", 0, 440000), ("big_tail", 0, 390000), ("fluffy", 0, 380000), ("fluffy_tail", 0, 370000),
+            ("digital_media_(artwork)", 5, 1950000), ("hi_res", 5, 1820000), ("absurd_res", 5, 1120000), ("detailed_background", 0, 610000),
+            ("simple_background", 0, 890000), ("outside", 0, 670000), ("inside", 0, 580000), ("night", 0, 420000),
+            ("forest", 0, 360000), ("portrait", 0, 440000), ("half-length_portrait", 0, 350000), ("full-length_portrait", 0, 340000),
+            ("shaded", 0, 720000), ("soft_shading", 0, 410000), ("cel_shading", 0, 390000), ("eyeshine", 0, 280000),
+            ("ears_back", 0, 270000), ("inner_ear_fluff", 0, 330000), ("whiskers", 0, 310000), ("countershading", 0, 450000),
+            ("two_tone_fur", 0, 360000), ("markings", 0, 420000), ("stripes", 0, 340000), ("spots", 0, 310000),
+            ("pokemon_(species)", 3, 680000), ("digimon_(species)", 3, 190000), ("zootopia", 3, 145000), ("beastars", 3, 125000),
+            ("nick_wilde", 4, 98000), ("judy_hopps", 4, 94000), ("krystal", 4, 86000), ("lucario", 4, 142000),
+        ]),
+    },
+]
+
+
+def _normalize_tag_cat(raw_cat):
+    if raw_cat is None or raw_cat == "":
+        return 0
+    s = str(raw_cat).strip().lower()
+    if s in TAG_CAT_LABELS:
+        return TAG_CAT_LABELS[s]
+    try:
+        n = int(float(s))
+        if n in VALID_TAG_CATS:
+            return n
+        if n in (7, 8):
+            return 5
+    except (TypeError, ValueError):
+        pass
+    return 0
+
+
+def _normalize_tag_name(raw_tag):
+    t = str(raw_tag or "").strip().lower().replace(" ", "_")
+    t = re.sub(r"_{2,}", "_", t).strip(",")
+    if not t or len(t) > 100 or re.search(r"[\r\n\x00]", t):
+        return ""
+    return t
+
+
+def _find_danbooru_tag_file(install_dir=""):
+    candidates = []
+    if install_dir:
+        parent = os.path.dirname(os.path.normpath(install_dir))
+        for base in (parent, install_dir):
+            if not base or not os.path.isdir(base):
+                continue
+            for fn in ("danbooru_tags.csv", "danbooru_tags.txt", "danbooru.csv", "tags.csv", "tags.txt"):
+                candidates.append(os.path.join(base, fn))
+            try:
+                for fn in os.listdir(base):
+                    low = fn.lower()
+                    if "danbooru" in low and low.endswith((".csv", ".txt")):
+                        candidates.append(os.path.join(base, fn))
+            except OSError:
+                pass
+    candidates.extend([
+        TAGS_FALLBACK_FILE,
+        os.path.join(A.base, "presets", "tags", "danbooru_tags.txt"),
+        os.path.join(A.base, "danbooru_tags.csv"),
+        os.path.join(A.base, "danbooru_tags.txt"),
+    ])
+    for cand in candidates:
+        if cand and os.path.isfile(cand):
+            return cand
     return ""
 
 
+def _parse_tag_lines_iter(lines):
+    """Parse A1111 CSV (tag,cat,count[,aliases]), 2-col CSV, TSV, 'tag count', or plain tag lines."""
+    entries = {}
+    reader = csv.reader(lines)
+    for row_idx, row in enumerate(reader):
+        if len(entries) >= TAG_MAX_ENTRIES:
+            break
+        if not row:
+            continue
+        first = str(row[0] or "").strip()
+        if not first or first.startswith("#"):
+            continue
+        # Detect CSV header row
+        if row_idx == 0 and first.lower() in ("tag", "name", "tag_name") and (len(row) == 1 or not str(row[1]).strip().isdigit()):
+            continue
+        cat = 0
+        count = 0
+        tag_raw = first
+        if len(row) >= 3:
+            c2 = str(row[1]).strip()
+            c3 = str(row[2]).strip()
+            if c3.isdigit():
+                cat = _normalize_tag_cat(c2)
+                count = int(c3)
+            elif c2.isdigit():
+                count = int(c2)
+                cat = _normalize_tag_cat(c3)
+        elif len(row) == 2:
+            c2 = str(row[1]).strip()
+            if c2.isdigit():
+                count = int(c2)
+            else:
+                cat = _normalize_tag_cat(c2)
+        elif "\t" in first:
+            parts = first.split("\t")
+            tag_raw = parts[0].strip()
+            if len(parts) >= 3 and parts[2].strip().isdigit():
+                cat = _normalize_tag_cat(parts[1])
+                count = int(parts[2].strip())
+            elif len(parts) >= 2 and parts[1].strip().isdigit():
+                count = int(parts[1].strip())
+        else:
+            m = re.match(r"^(\S+)\s+(\d+)$", first)
+            if m:
+                tag_raw, count = m[1], int(m[2])
+        tag = _normalize_tag_name(tag_raw)
+        if not tag:
+            continue
+        prev = entries.get(tag)
+        if prev is None or count > prev[2] or (count == prev[2] and prev[3] == 0 and cat != 0):
+            entries[tag] = (tag, tag.replace("_", " "), max(0, count), cat)
+    tags = list(entries.values())
+    tags.sort(key=lambda x: (-x[2], x[0]))
+    return tags
+
+
+def _build_prefix2(tags):
+    prefix2 = {}
+    for entry in tags:
+        t, t_sp, _c, _cat = entry
+        if len(t) >= 2:
+            k1 = t[:2]
+            prefix2.setdefault(k1, []).append(entry)
+            k2 = t_sp[:2]
+            if k2 != k1:
+                prefix2.setdefault(k2, []).append(entry)
+    return prefix2
+
+
 def _load_tag_index(tag_path):
-    """Parse local danbooru_tags.txt safely with bounded memory (max 16 MB / 120k tags)."""
+    """Parse local danbooru tag CSV/TXT safely with bounded memory and 2-char prefix index."""
     if not tag_path or not os.path.isfile(tag_path):
-        return []
+        return [], {}
     try:
         st = os.stat(tag_path)
     except OSError:
-        return []
+        return [], {}
     with comfy_lock:
         if comfy_state["tag_cache_path"] == tag_path and comfy_state["tag_cache_mtime"] == st.st_mtime and comfy_state["tag_cache"]:
-            return comfy_state["tag_cache"]
-    tags = []
-    seen = set()
-    bytes_read = 0
+            return comfy_state["tag_cache"], comfy_state["tag_prefix2"]
     try:
         with open(tag_path, "r", encoding="utf-8", errors="replace") as f:
-            for raw in f:
-                bytes_read += len(raw)
-                if bytes_read > 16 * 1024 * 1024 or len(tags) >= 120000:
-                    break
-                line = raw.strip()
-                if not line or line.startswith("#"):
-                    continue
-                tag = line
-                count = 0
-                if "," in line:
-                    parts = [p.strip() for p in line.split(",")]
-                    tag = parts[0]
-                    for p in parts[1:]:
-                        if p.isdigit():
-                            count = int(p)
-                            break
-                elif "\t" in line:
-                    parts = line.split("\t")
-                    tag = parts[0].strip()
-                    if len(parts) > 1 and parts[1].strip().isdigit():
-                        count = int(parts[1].strip())
-                else:
-                    m = re.match(r"^(\S+)\s+(\d+)$", line)
-                    if m:
-                        tag, count = m[1], int(m[2])
-                tag = tag.strip().lower()
-                if not tag or len(tag) > 100 or tag in seen:
-                    continue
-                seen.add(tag)
-                tags.append((tag, count))
+            raw_text = f.read(TAG_MAX_BYTES)
     except OSError:
-        return []
-    tags.sort(key=lambda x: (-x[1], x[0]))
+        return [], {}
+    tags = _parse_tag_lines_iter(io.StringIO(raw_text))
+    prefix2 = _build_prefix2(tags)
     with comfy_lock:
         comfy_state["tag_cache_path"] = tag_path
         comfy_state["tag_cache_mtime"] = st.st_mtime
         comfy_state["tag_cache"] = tags
-    return tags
+        comfy_state["tag_prefix2"] = prefix2
+        comfy_state["tag_query_cache"] = {}
+        comfy_state["tag_warming"] = False
+    return tags, prefix2
 
 
-def search_danbooru_tags(query, limit=20):
-    disc = discover_comfyui(force=False)
-    tag_file = disc.get("tagFile") or ""
+def _ensure_tag_cache_warm(tag_path):
+    """Pre-parse and index tag file in the background so first keypress is instant."""
+    if not tag_path or not os.path.isfile(tag_path):
+        return
+    with comfy_lock:
+        if comfy_state["tag_cache_path"] == tag_path and comfy_state["tag_cache"]:
+            return
+        if comfy_state.get("tag_warming"):
+            return
+        comfy_state["tag_warming"] = True
+
+    def _warm():
+        try:
+            _load_tag_index(tag_path)
+        finally:
+            with comfy_lock:
+                comfy_state["tag_warming"] = False
+
+    threading.Thread(target=_warm, daemon=True).start()
+
+
+def _resolve_tag_file_fast():
+    """Return active tag dataset file path without blocking on slow disk scans."""
+    cfg = _load_config()
+    cfg_tag = str(cfg.get("tagDatasetFile") or "").strip()
+    if cfg_tag and os.path.isfile(cfg_tag):
+        return cfg_tag
+    with comfy_lock:
+        cached_path = comfy_state.get("tag_cache_path") or ""
+        if cached_path and os.path.isfile(cached_path):
+            return cached_path
+        last_scan = comfy_state.get("last_scan")
+        if last_scan:
+            tf = last_scan.get("tagFile") or ""
+            if tf and os.path.isfile(tf):
+                return tf
+    cfg_dir = str(cfg.get("comfyInstallDir") or A.comfy_dir or "").strip()
+    if cfg_dir and os.path.isdir(cfg_dir):
+        tf = _find_danbooru_tag_file(cfg_dir)
+        if tf:
+            return tf
+    if os.path.isfile(TAGS_FALLBACK_FILE):
+        return TAGS_FALLBACK_FILE
+    return discover_comfyui(force=False).get("tagFile") or ""
+
+
+def search_danbooru_tags(query, limit=20, cat=None):
+    tag_file = _resolve_tag_file_fast()
     if not tag_file:
         return {"tagFile": "", "total": 0, "items": []}
-    tags = _load_tag_index(tag_file)
+    tags, prefix2 = _load_tag_index(tag_file)
     q = str(query or "").strip().lower().replace(" ", "_")
     lim = max(1, min(40, int(limit or 20)))
+    cat_filter = None
+    if cat is not None and str(cat).strip() != "":
+        cat_filter = _normalize_tag_cat(cat)
+
+    def _ok_cat(c_val):
+        return cat_filter is None or c_val == cat_filter
+
     if not q:
-        return {"tagFile": tag_file, "total": len(tags), "items": [{"tag": t, "count": c} for t, c in tags[:lim]]}
+        out = []
+        for t, _sp, c, k in tags:
+            if _ok_cat(k):
+                out.append({"tag": t, "count": c, "cat": k})
+                if len(out) >= lim:
+                    break
+        return {"tagFile": tag_file, "total": len(tags), "items": out}
+
+    cache_key = (q, lim, cat_filter)
+    with comfy_lock:
+        cached_res = comfy_state["tag_query_cache"].get(cache_key)
+    if cached_res is not None:
+        return {"tagFile": tag_file, "total": len(tags), "items": cached_res}
+
     q_space = q.replace("_", " ")
     prefix = []
-    substr = []
-    for t, c in tags:
-        t_space = t.replace("_", " ")
-        if t.startswith(q) or t_space.startswith(q_space):
-            prefix.append({"tag": t, "count": c})
+    prefix_seen = set()
+
+    if len(q) >= 2 and prefix2:
+        buckets = [prefix2.get(q[:2], ())]
+        if q_space[:2] != q[:2]:
+            buckets.append(prefix2.get(q_space[:2], ()))
+        for bucket in buckets:
+            for t, t_sp, c, k in bucket:
+                if t in prefix_seen or not _ok_cat(k):
+                    continue
+                if t.startswith(q) or t_sp.startswith(q_space):
+                    prefix.append({"tag": t, "count": c, "cat": k})
+                    prefix_seen.add(t)
+                    if len(prefix) >= lim:
+                        break
             if len(prefix) >= lim:
                 break
-        elif len(substr) < lim and (q in t or q_space in t_space):
-            substr.append({"tag": t, "count": c})
-    items = (prefix + substr)[:lim]
+    else:
+        for t, t_sp, c, k in tags:
+            if not _ok_cat(k):
+                continue
+            if t.startswith(q) or t_sp.startswith(q_space):
+                prefix.append({"tag": t, "count": c, "cat": k})
+                prefix_seen.add(t)
+                if len(prefix) >= lim:
+                    break
+
+    if len(prefix) < lim:
+        need = lim - len(prefix)
+        substr = []
+        for t, t_sp, c, k in tags:
+            if not _ok_cat(k):
+                continue
+            if q in t or q_space in t_sp:
+                if t in prefix_seen:
+                    continue
+                substr.append({"tag": t, "count": c, "cat": k})
+                if len(substr) >= need:
+                    break
+        items = prefix + substr
+    else:
+        items = prefix
+
+    with comfy_lock:
+        qcache = comfy_state["tag_query_cache"]
+        if len(qcache) >= 512:
+            qcache.clear()
+        qcache[cache_key] = items
     return {"tagFile": tag_file, "total": len(tags), "items": items}
+
+
+def _category_counts(tags):
+    counts = {str(k): 0 for k in VALID_TAG_CATS}
+    for _t, _sp, _c, k in tags:
+        sk = str(k if k in VALID_TAG_CATS else 0)
+        counts[sk] = counts.get(sk, 0) + 1
+    return counts
+
+
+def get_tag_dataset_summary(query="", cat=None, min_count=0, limit=200, offset=0):
+    tag_file = _resolve_tag_file_fast()
+    if not tag_file:
+        return {
+            "tagFile": "",
+            "total": 0,
+            "filteredTotal": 0,
+            "categoryCounts": {str(k): 0 for k in VALID_TAG_CATS},
+            "items": [],
+        }
+    tags, _ = _load_tag_index(tag_file)
+    cat_counts = _category_counts(tags)
+    q = str(query or "").strip().lower().replace(" ", "_")
+    q_sp = q.replace("_", " ")
+    mc = max(0, int(min_count or 0))
+    lim = max(1, min(1000, int(limit or 200)))
+    off = max(0, int(offset or 0))
+    cat_set = None
+    if cat is not None and str(cat).strip() != "":
+        cat_set = {_normalize_tag_cat(x) for x in str(cat).split(",") if x.strip() != ""}
+
+    matched = []
+    for t, t_sp, c, k in tags:
+        if c < mc:
+            continue
+        if cat_set is not None and k not in cat_set:
+            continue
+        if q and (q not in t and q_sp not in t_sp):
+            continue
+        matched.append({"tag": t, "count": c, "cat": k})
+    return {
+        "tagFile": tag_file,
+        "total": len(tags),
+        "filteredTotal": len(matched),
+        "categoryCounts": cat_counts,
+        "items": matched[off:off + lim],
+    }
+
+
+def _is_allowed_tag_url(url, allow_cdn=False):
+    try:
+        p = urlparse(str(url or "").strip())
+    except Exception:
+        return False
+    if p.scheme != "https" or not p.hostname:
+        return False
+    host = p.hostname.lower()
+    if host in TAG_ALLOWED_HOSTS:
+        return _is_public_host(host)
+    if allow_cdn and any(host.endswith(suf) for suf in TAG_CDN_SUFFIXES):
+        return _is_public_host(host)
+    return False
+
+
+class _TagRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _is_allowed_tag_url(newurl, allow_cdn=True):
+            raise ValueError(f"Blocked redirect to untrusted host: {urlparse(newurl).hostname or 'unknown'}")
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        old_host = (urlparse(req.full_url).hostname or "").lower()
+        new_host = (urlparse(newurl).hostname or "").lower()
+        if old_host != new_host:
+            for h in ("Authorization", "authorization"):
+                new_req.headers.pop(h, None)
+                new_req.unredirected_hdrs.pop(h, None)
+        return new_req
+
+
+_TAG_OPENER = build_opener(_TagRedirectHandler())
+
+
+def _normalize_remote_tag_url(raw_url):
+    u = str(raw_url or "").strip()
+    m_gh = re.match(r"^https://github\.com/([^/]+/[^/]+)/blob/(.+)$", u, re.IGNORECASE)
+    if m_gh:
+        u = f"https://raw.githubusercontent.com/{m_gh[1]}/{m_gh[2]}"
+    m_hf = re.match(r"^https://(huggingface\.co|hf\.co)/([^/]+/[^/]+)/blob/(.+)$", u, re.IGNORECASE)
+    if m_hf:
+        u = f"https://{m_hf[1]}/{m_hf[2]}/resolve/{m_hf[3]}"
+    return u
+
+
+def sync_danbooru_tags_api(body):
+    raw_cats = body.get("categories")
+    if isinstance(raw_cats, list) and raw_cats:
+        cats = sorted({_normalize_tag_cat(c) for c in raw_cats})
+    else:
+        cats = [0, 1, 3, 4, 5]
+    min_count = max(0, int(body.get("minCount") or 100))
+    limit = max(20, min(2000, int(body.get("limit") or 500)))
+    search = str(body.get("search") or "").strip()[:80]
+    if not _is_allowed_tag_url("https://danbooru.donmai.us/tags.json"):
+        raise ValueError("Danbooru host failed network safety validation")
+    headers = {"User-Agent": "SL-Multitasker/1.0 (+local-desktop)", "Accept": "application/json"}
+    collected = {}
+    per_cat_limit = max(50, min(1000, limit))
+    for cat in cats:
+        pages = max(1, min(6, (per_cat_limit + 199) // 200))
+        cat_count = 0
+        for page in range(1, pages + 1):
+            params = [
+                ("search[order]", "count"),
+                ("search[category]", str(cat)),
+                ("search[hide_empty]", "true"),
+                ("limit", "200"),
+                ("page", str(page)),
+            ]
+            if search:
+                pat = search if "*" in search else f"*{search}*"
+                params.append(("search[name_matches]", pat))
+            url = "https://danbooru.donmai.us/tags.json?" + urlencode(params)
+            req = Request(url, headers=headers)
+            with _TAG_OPENER.open(req, timeout=15) as resp:
+                rows = json.loads(resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace") or "[]")
+            if not isinstance(rows, list) or not rows:
+                break
+            hit_below = False
+            for r in rows:
+                if not isinstance(r, dict):
+                    continue
+                cnt = int(r.get("post_count") or 0)
+                if cnt < min_count:
+                    hit_below = True
+                    continue
+                t = _normalize_tag_name(r.get("name"))
+                if not t:
+                    continue
+                c_val = _normalize_tag_cat(r.get("category", cat))
+                prev = collected.get(t)
+                if prev is None or cnt > prev["count"]:
+                    collected[t] = {"tag": t, "cat": c_val, "count": cnt}
+                    cat_count += 1
+            if hit_below or len(rows) < 200 or cat_count >= per_cat_limit:
+                break
+    items = sorted(collected.values(), key=lambda x: (-x["count"], x["tag"]))[:limit]
+    return {"ok": True, "fetched": len(items), "items": items}
+
+
+def fetch_remote_tag_dataset(body):
+    norm_url = _normalize_remote_tag_url(body.get("url"))
+    if not _is_allowed_tag_url(norm_url, allow_cdn=False):
+        raise ValueError("URL must be HTTPS on Hugging Face, GitHub, or Danbooru")
+    max_tags = max(50, min(TAG_MAX_ENTRIES, int(body.get("maxTags") or 50000)))
+    min_count = max(0, int(body.get("minCount") or 0))
+    headers = {"User-Agent": "SL-Multitasker/1.0", "Accept": "text/csv, text/plain, application/json"}
+    headers.update(_auth_header_for_url(norm_url))
+    with _TAG_OPENER.open(Request(norm_url, headers=headers), timeout=25) as resp:
+        raw = resp.read(TAG_MAX_BYTES).decode("utf-8", errors="replace")
+    stripped = raw.lstrip()
+    items = []
+    if stripped.startswith("["):
+        data = json.loads(stripped)
+        if isinstance(data, list):
+            for row in data:
+                if len(items) >= max_tags:
+                    break
+                if isinstance(row, dict):
+                    t = _normalize_tag_name(row.get("tag") or row.get("name"))
+                    cnt = int(row.get("count") or row.get("post_count") or 0)
+                    cat = _normalize_tag_cat(row.get("cat") if "cat" in row else row.get("category"))
+                    if t and cnt >= min_count:
+                        items.append({"tag": t, "cat": cat, "count": cnt})
+                elif isinstance(row, str):
+                    t = _normalize_tag_name(row)
+                    if t and min_count <= 0:
+                        items.append({"tag": t, "cat": 0, "count": 0})
+    else:
+        parsed = _parse_tag_lines_iter(io.StringIO(raw))
+        for t, _sp, cnt, cat in parsed:
+            if cnt < min_count:
+                continue
+            items.append({"tag": t, "cat": cat, "count": cnt})
+            if len(items) >= max_tags:
+                break
+    return {"ok": True, "url": norm_url, "fetched": len(items), "items": items}
+
+
+def _choose_tag_write_path():
+    cfg = _load_config()
+    cfg_tag = str(cfg.get("tagDatasetFile") or "").strip()
+    if cfg_tag and os.path.isdir(os.path.dirname(cfg_tag)):
+        return cfg_tag
+    existing = _resolve_tag_file_fast()
+    if existing and os.path.isfile(existing):
+        # Preserve writable active path
+        try:
+            if os.access(existing, os.W_OK):
+                return existing
+        except OSError:
+            pass
+    install_dir = str(cfg.get("comfyInstallDir") or A.comfy_dir or "").strip()
+    if install_dir and os.path.isdir(install_dir):
+        return os.path.join(_resolve_comfy_inner_dir(install_dir) or install_dir, "danbooru_tags.csv")
+    return TAGS_FALLBACK_FILE
+
+
+def save_tag_dataset(body):
+    mode = str(body.get("mode") or "replace").strip().lower()
+    if mode not in ("replace", "merge"):
+        mode = "replace"
+    raw_tags = body.get("tags")
+    if not isinstance(raw_tags, list):
+        raise ValueError("tags list is required")
+    merged = {}
+    if mode == "merge":
+        existing_file = _resolve_tag_file_fast()
+        if existing_file and os.path.isfile(existing_file):
+            cur_tags, _ = _load_tag_index(existing_file)
+            for t, _sp, cnt, cat in cur_tags:
+                merged[t] = (t, t.replace("_", " "), cnt, cat)
+    for row in raw_tags:
+        if len(merged) >= TAG_MAX_ENTRIES:
+            break
+        if isinstance(row, str):
+            t = _normalize_tag_name(row)
+            cnt, cat = 0, 0
+        elif isinstance(row, dict):
+            t = _normalize_tag_name(row.get("tag") or row.get("name"))
+            cnt = max(0, int(row.get("count") or 0))
+            cat = _normalize_tag_cat(row.get("cat") if "cat" in row else row.get("category"))
+        else:
+            continue
+        if not t:
+            continue
+        prev = merged.get(t)
+        if prev is None:
+            merged[t] = (t, t.replace("_", " "), cnt, cat)
+        else:
+            best_cnt = max(prev[2], cnt)
+            best_cat = cat if (cat != 0 and (prev[3] == 0 or mode == "replace")) else prev[3]
+            merged[t] = (t, t.replace("_", " "), best_cnt, best_cat)
+
+    tags = sorted(merged.values(), key=lambda x: (-x[2], x[0]))[:TAG_MAX_ENTRIES]
+    target_path = _choose_tag_write_path()
+    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+    tmp_path = target_path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        for t, _sp, cnt, cat in tags:
+            w.writerow([t, cat, cnt])
+    os.replace(tmp_path, target_path)
+
+    with config_lock:
+        cfg = _load_config()
+        cfg["tagDatasetFile"] = target_path
+        _save_config(cfg)
+
+    try:
+        mtime = os.stat(target_path).st_mtime
+    except OSError:
+        mtime = time.time()
+    prefix2 = _build_prefix2(tags)
+    with comfy_lock:
+        comfy_state["tag_cache_path"] = target_path
+        comfy_state["tag_cache_mtime"] = mtime
+        comfy_state["tag_cache"] = tags
+        comfy_state["tag_prefix2"] = prefix2
+        comfy_state["tag_query_cache"] = {}
+        comfy_state["tag_warming"] = False
+        if isinstance(comfy_state.get("last_scan"), dict):
+            comfy_state["last_scan"]["tagFile"] = target_path
+    return {
+        "ok": True,
+        "tagFile": target_path,
+        "total": len(tags),
+        "categoryCounts": _category_counts(tags),
+    }
 
 
 def _count_subfolder_models(models_dir, extra_dirs):
@@ -1231,7 +1847,7 @@ def _scan_running_comfy():
                 "powershell", "-NoProfile", "-Command",
                 "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'ComfyUI' -or $_.CommandLine -match 'main\\.py' } | Select-Object ProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress",
             ]
-            raw = subprocess.run(cmd, capture_output=True, text=True, timeout=6, creationflags=NOWIN).stdout.strip()
+            raw = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=6, creationflags=NOWIN).stdout.strip()
             if raw:
                 items = json.loads(raw)
                 if isinstance(items, dict):
@@ -1285,7 +1901,7 @@ def _scan_windows_shortcuts():
             "try { $t=$ws.CreateShortcut($_.FullName).TargetPath; if($t){$out+=$t} } catch {} } } }; "
             "$out | ConvertTo-Json -Compress"
         )
-        raw = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=6, creationflags=NOWIN).stdout.strip()
+        raw = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=6, creationflags=NOWIN).stdout.strip()
         if raw:
             items = json.loads(raw)
             if isinstance(items, str):
@@ -1299,7 +1915,14 @@ def _scan_windows_shortcuts():
 
 
 def _check_comfy_http(port=None, timeout=1.5):
-    url = _comfy_base_url(port) + "/system_stats"
+    p = int(port or _effective_comfy_port())
+    try:
+        # Fast TCP probe avoids multi-second Windows Winsock loopback retries on closed ports
+        with socket.create_connection(("127.0.0.1", p), timeout=min(0.25, float(timeout or 1.5))):
+            pass
+    except OSError:
+        return None
+    url = _comfy_base_url(p) + "/system_stats"
     try:
         with urlopen(Request(url), timeout=timeout) as resp:
             if resp.status == 200:
@@ -1328,7 +1951,7 @@ def _known_windows_folders():
                 "@{desktop=[Environment]::GetFolderPath('Desktop');"
                 "docs=[Environment]::GetFolderPath('MyDocuments')} | ConvertTo-Json -Compress"
             )
-            raw = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=4, creationflags=NOWIN).stdout.strip()
+            raw = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=4, creationflags=NOWIN).stdout.strip()
             if raw:
                 data = json.loads(raw)
                 add(data.get("desktop"))
@@ -1460,7 +2083,8 @@ def discover_comfyui(force=False):
         installs.append(info_obj)
 
     if detected_port:
-        comfy_state["detected_port"] = detected_port
+        with comfy_lock:
+            comfy_state["detected_port"] = detected_port
 
     cfg = _load_config()
     port = int(cfg.get("comfyPort") or detected_port or A.comfy_port or 8188)
@@ -1491,6 +2115,12 @@ def discover_comfyui(force=False):
     offline_by_cat = _scan_offline_by_category(models_dir, extra_dirs) if models_dir or extra_dirs else {}
     model_meta = _build_offline_model_meta(models_dir, extra_dirs, offline_by_cat) if offline_by_cat else {}
     running = _check_comfy_http(port, timeout=1.2) is not None
+    cfg_tag_file = str(cfg.get("tagDatasetFile") or "").strip()
+    tag_file = cfg_tag_file if (cfg_tag_file and os.path.isfile(cfg_tag_file)) else (selected.get("tagFile", "") if selected else "")
+    if not tag_file and os.path.isfile(TAGS_FALLBACK_FILE):
+        tag_file = TAGS_FALLBACK_FILE
+    if tag_file:
+        _ensure_tag_cache_warm(tag_file)
     result = {
         "installed": bool(selected),
         "running": running,
@@ -1501,7 +2131,7 @@ def discover_comfyui(force=False):
         "launchers": launchers,
         "launcherId": active_lid,
         "extraArgs": str(cfg.get("comfyExtraArgs") or ""),
-        "tagFile": selected.get("tagFile", "") if selected else "",
+        "tagFile": tag_file,
         "modelsDir": models_dir,
         "extraModelDirs": extra_dirs,
         "subfolders": selected.get("subfolders", {}) if selected else {},
@@ -1894,7 +2524,7 @@ def identify_model_via_civitai(category, rel_path):
     sha = h.hexdigest().upper()
     url = f"https://civitai.com/api/v1/model-versions/by-hash/{sha}"
     headers = {"User-Agent": "SL-Multitasker/1.0", "Accept": "application/json"}
-    api_key = _get_secret("civitaiApiKey", "CIVITAI_API_KEY")
+    api_key = _get_token("civitaiKey")
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     try:
@@ -1992,7 +2622,7 @@ def start_comfyui(wait_secs=25, launcher_id="", extra_args=""):
     disc = discover_comfyui(force=False)
     port = disc.get("port") or 8188
     if _check_comfy_http(port, timeout=1.0) is not None:
-        return {"ok": True, "alreadyRunning": True, "startedByStrata": bool(comfy_state["started_by_strata"]), "url": _comfy_base_url(port)}
+        return {"ok": True, "alreadyRunning": True, "startedBySL": bool(comfy_state["started_by_sl"]), "url": _comfy_base_url(port)}
     sel = disc.get("selected")
     if not sel:
         raise ValueError("ComfyUI was not found on this PC. Click Rescan PC or set your ComfyUI folder.")
@@ -2003,7 +2633,8 @@ def start_comfyui(wait_secs=25, launcher_id="", extra_args=""):
         raise ValueError(f"Could not find a Python or launcher executable inside {sel['installDir']}")
     if launcher.get("portHint") and not cfg.get("comfyPort"):
         port = int(launcher["portHint"])
-        comfy_state["detected_port"] = port
+        with comfy_lock:
+            comfy_state["detected_port"] = port
     if launcher["kind"] == "python":
         cmd = [launcher["exe"]]
         if launcher.get("embedded"):
@@ -2235,14 +2866,14 @@ def _is_public_host(host):
         return False
     try:
         ip = ipaddress.ip_address(low)
-        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved)
+        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
     except ValueError:
         pass
     try:
         infos = socket.getaddrinfo(low, 443, type=socket.SOCK_STREAM)
-        for fam, _tp, _pr, _cn, addr in infos[:4]:
-            ip = ipaddress.ip_address(addr[0])
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+        for _fam, _tp, _pr, _cn, addr in infos:
+            ip = ipaddress.ip_address(addr[0].split("%")[0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
                 return False
     except Exception:
         return True  # Allow DNS failures to surface clearly from urlopen/aria2
@@ -2785,7 +3416,9 @@ class Handler(BaseHTTPRequestHandler):
             if route == "/info":
                 return self.reply(200, info())
             if route == "/downloads":
-                return self.reply(200, [public(j) for j in jobs.values()])
+                with jobs_lock:
+                    snap = [public(j) for j in jobs.values()]
+                return self.reply(200, snap)
             if route == "/slot-cache":
                 return self.reply(200, slot_cache_info())
             if route == "/comfy/discover":
@@ -2803,7 +3436,17 @@ class Handler(BaseHTTPRequestHandler):
             if route == "/comfy/tags":
                 q = qs.get("q", [""])[0] or ""
                 lim = int((qs.get("limit", ["20"])[0] or "20"))
-                return self.reply(200, search_danbooru_tags(q, lim))
+                cat = qs.get("cat", [""])[0]
+                return self.reply(200, search_danbooru_tags(q, lim, cat=cat if cat != "" else None))
+            if route == "/comfy/tags/summary":
+                q = qs.get("q", [""])[0] or ""
+                cat = qs.get("cat", [""])[0]
+                mc = int((qs.get("minCount", ["0"])[0] or "0"))
+                lim = int((qs.get("limit", ["200"])[0] or "200"))
+                off = int((qs.get("offset", ["0"])[0] or "0"))
+                return self.reply(200, get_tag_dataset_summary(q, cat=cat if cat != "" else None, min_count=mc, limit=lim, offset=off))
+            if route == "/comfy/tags/packs":
+                return self.reply(200, {"packs": TAG_STARTER_PACKS, "remotePresets": TAG_REMOTE_PRESETS})
             if route == "/sources/config":
                 cfg = _load_config()
                 disc = discover_comfyui(force=False)
@@ -2846,25 +3489,32 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(502, {"error": str(e)})
 
     def do_POST(self):
-        if self.path == "/slot-cache/save-active" and self.is_local_cli():
+        route = urlparse(self.path).path
+        if route == "/slot-cache/save-active" and self.is_local_cli():
             if last_active_slot["model"] and last_active_slot["chat"]:
                 return self.reply(200, slot_cache_save(last_active_slot["model"], last_active_slot["chat"], last_active_slot["promptHash"]))
             return self.reply(200, {"ok": False, "reason": "no active slot"})
-        if not self.allowed() or self.headers.get("Content-Type") != "application/json":
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if not self.allowed() or ctype != "application/json":
             return self.reply(403, {"error": "forbidden"})
         try:
-            max_body = (30 << 20) if self.path == "/comfy/upload" else (2 << 20)
-            raw_len = min(int(self.headers.get("Content-Length", 0)), max_body)
-            body = json.loads(self.rfile.read(raw_len))
-            if self.path == "/download":
+            max_body = (30 << 20) if route in ("/comfy/upload", "/comfy/tags/save") else (2 << 20)
+            try:
+                clen = max(0, int(self.headers.get("Content-Length") or 0))
+            except ValueError:
+                clen = 0
+            raw_len = min(clen, max_body)
+            body = json.loads((self.rfile.read(raw_len) if raw_len else b"{}") or b"{}")
+            if route == "/download":
                 repo, files, size = check(body)
                 names = [f["path"].split("/")[-1] for f in files]
                 job = {"id": uuid.uuid4().hex, "source": "hf", "subfolder": "strata", "repo": repo, "names": names, "size": size,
                        "done": 0, "speed": "", "eta": "", "state": "downloading", "error": "", "model": ""}
-                jobs[job["id"]] = job
+                with jobs_lock:
+                    jobs[job["id"]] = job
                 threading.Thread(target=download, args=(job, repo, files), daemon=True).start()
                 return self.reply(200, public(job))
-            if self.path == "/download/ext":
+            if route == "/download/ext":
                 url = str(body.get("url") or "").strip()
                 if not _is_allowed_ext_url(url, allow_cdn=False):
                     raise ValueError("Download URL host is not in the allow-list")
@@ -2878,8 +3528,9 @@ class Handler(BaseHTTPRequestHandler):
                 target_dir, filename, sf = _resolve_ext_target(body.get("subfolder"), body.get("filename"))
                 if os.path.exists(os.path.join(target_dir, filename)):
                     raise ValueError(f"{filename} is already installed in {sf}")
-                if any(j["state"] == "downloading" and filename in j["names"] for j in jobs.values()):
-                    raise ValueError(f"{filename} is already downloading")
+                with jobs_lock:
+                    if any(j["state"] == "downloading" and filename in j["names"] for j in jobs.values()):
+                        raise ValueError(f"{filename} is already downloading")
                 if fsize > 0 and fsize + 512 * 2**20 > shutil.disk_usage(target_dir).free:
                     raise ValueError("Not enough free disk space in destination drive")
                 job = {
@@ -2897,52 +3548,54 @@ class Handler(BaseHTTPRequestHandler):
                     "error": "",
                     "model": "",
                 }
-                jobs[job["id"]] = job
+                with jobs_lock:
+                    jobs[job["id"]] = job
                 threading.Thread(target=_download_ext_worker, args=(job, url, target_dir, filename, fsize, sha, source, sf), daemon=True).start()
                 return self.reply(200, public(job))
-            if self.path == "/cancel":
-                job = jobs[body["id"]]
+            if route == "/cancel":
+                with jobs_lock:
+                    job = jobs[body["id"]]
                 if job["state"] == "downloading":
                     job["state"] = "cancelled"  # the .part file stays, so downloading again resumes
                     if job.get("proc"):
                         job["proc"].terminate()
                 return self.reply(200, public(job))
-            if self.path == "/context":
+            if route == "/context":
                 return self.reply(200, set_model_ctx(body.get("model"), body.get("ctx")))
-            if self.path == "/slot-cache/save":
+            if route == "/slot-cache/save":
                 return self.reply(200, slot_cache_save(body.get("model"), body.get("chat"), body.get("promptHash", "")))
-            if self.path == "/slot-cache/restore":
+            if route == "/slot-cache/restore":
                 return self.reply(200, slot_cache_restore(body.get("model"), body.get("chat"), body.get("promptHash", "")))
-            if self.path == "/slot-cache/clear":
+            if route == "/slot-cache/clear":
                 return self.reply(200, slot_cache_clear())
-            if self.path == "/comfy/start":
+            if route == "/comfy/start":
                 return self.reply(200, start_comfyui(
                     wait_secs=body.get("waitSecs", 25),
                     launcher_id=body.get("launcherId", ""),
                     extra_args=body.get("extraArgs", ""),
                 ))
-            if self.path == "/comfy/stop":
+            if route == "/comfy/stop":
                 return self.reply(200, stop_comfyui())
-            if self.path == "/comfy/generate":
+            if route == "/comfy/generate":
                 return self.reply(200, comfy_generate(body))
-            if self.path == "/comfy/upload":
+            if route == "/comfy/upload":
                 return self.reply(200, _comfy_upload_image(body))
-            if self.path == "/comfy/interrupt":
+            if route == "/comfy/interrupt":
                 _comfy_json("POST", "/interrupt", {}, timeout=5)
                 return self.reply(200, {"ok": True})
-            if self.path == "/comfy/queue/delete":
+            if route == "/comfy/queue/delete":
                 del_ids = [str(x) for x in (body.get("delete") or []) if re.fullmatch(r"[A-Za-z0-9_-]{6,80}", str(x))]
                 if body.get("clear"):
                     _comfy_json("POST", "/queue", {"clear": True}, timeout=5)
                 elif del_ids:
                     _comfy_json("POST", "/queue", {"delete": del_ids}, timeout=5)
                 return self.reply(200, {"ok": True})
-            if self.path == "/comfy/free":
+            if route == "/comfy/free":
                 _comfy_json("POST", "/free", {"unload_models": True, "free_memory": True}, timeout=10)
                 return self.reply(200, {"ok": True})
-            if self.path == "/comfy/models/delete":
+            if route == "/comfy/models/delete":
                 return self.reply(200, delete_comfy_model(body.get("path")))
-            if self.path == "/comfy/model-meta":
+            if route == "/comfy/model-meta":
                 return self.reply(200, set_model_meta_override(
                     body.get("category"),
                     body.get("name"),
@@ -2950,12 +3603,18 @@ class Handler(BaseHTTPRequestHandler):
                     body.get("prediction", ""),
                     body.get("variant", ""),
                 ))
-            if self.path == "/comfy/identify":
+            if route == "/comfy/identify":
                 return self.reply(200, identify_model_via_civitai(
                     body.get("category"),
                     body.get("name"),
                 ))
-            if self.path == "/sources/config":
+            if route == "/comfy/tags/sync-danbooru":
+                return self.reply(200, sync_danbooru_tags_api(body if isinstance(body, dict) else {}))
+            if route == "/comfy/tags/fetch-url":
+                return self.reply(200, fetch_remote_tag_dataset(body if isinstance(body, dict) else {}))
+            if route == "/comfy/tags/save":
+                return self.reply(200, save_tag_dataset(body if isinstance(body, dict) else {}))
+            if route == "/sources/config":
                 with config_lock:
                     cfg = _load_config()
                     if "comfyInstallDir" in body:
@@ -3009,21 +3668,21 @@ class Handler(BaseHTTPRequestHandler):
                     "hasHfToken": bool(_get_token("hfToken")),
                     "hasGithubToken": bool(_get_token("githubToken")),
                 })
-            if self.path == "/code/workspace":
+            if route == "/code/workspace":
                 return self.reply(200, code_set_workspace(body.get("root", "")))
-            if self.path == "/code/file":
+            if route == "/code/file":
                 return self.reply(200, code_write_file(body.get("path", ""), body.get("content", "")))
-            if self.path == "/code/file/delete":
+            if route == "/code/file/delete":
                 return self.reply(200, code_delete_file(body.get("path", "")))
-            if self.path == "/code/mkdir":
+            if route == "/code/mkdir":
                 return self.reply(200, code_mkdir(body.get("path", "")))
-            if self.path == "/code/git/action":
+            if route == "/code/git/action":
                 return self.reply(200, code_git_action(body))
-            if self.path == "/code/exec/start":
+            if route == "/code/exec/start":
                 return self.reply(200, code_exec_start(body.get("command", "")))
-            if self.path == "/code/exec/stop":
+            if route == "/code/exec/stop":
                 return self.reply(200, code_exec_stop(body.get("id", "")))
-            if self.path == "/shutdown":
+            if route == "/shutdown":
                 save_cache = body.get("saveCache", True) is not False if isinstance(body, dict) else True
                 return self.reply(200, shutdown_all(save_cache=save_cache))
             self.reply(404, {"error": "not found"})
@@ -3312,7 +3971,11 @@ def code_git_action(body):
             r = _git_run(root, ["add", "--", clean_rel])
     elif action == "unstage":
         _fp, clean_rel = _code_resolve(body.get("path", ""))
-        r = _git_run(root, ["reset", "HEAD", "--", clean_rel])
+        has_head = _git_run(root, ["rev-parse", "--verify", "HEAD"]).returncode == 0
+        if has_head:
+            r = _git_run(root, ["reset", "HEAD", "--", clean_rel])
+        else:
+            r = _git_run(root, ["rm", "--cached", "-f", "--", clean_rel])
     elif action == "discard":
         _fp, clean_rel = _code_resolve(body.get("path", ""))
         r = _git_run(root, ["checkout", "--", clean_rel])
@@ -3448,7 +4111,8 @@ def watchdog():
         with socket.socket() as s:
             s.settimeout(2)
             up = s.connect_ex(("127.0.0.1", A.ui_port)) == 0
-        busy = any(j["state"] == "downloading" for j in jobs.values())
+        with jobs_lock:
+            busy = any(j["state"] == "downloading" for j in jobs.values())
         misses = 0 if up or busy else misses + 1
     os._exit(0)
 

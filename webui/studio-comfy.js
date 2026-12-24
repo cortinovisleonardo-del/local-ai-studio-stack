@@ -227,7 +227,7 @@
   let activeFamilyFilter = "all";
   let editingMetaOpen = false;
   let identifyingCkpt = false;
-  const Fams = () => window.SLMultitaskerComfyFamilies || window.SLMultitaskerComfyFamilies || null;
+  const Fams = () => window.SLMultitaskerComfyFamilies || null;
   const modelMetaMap = () => lastDisc?.modelMeta || {};
   const activeCkptMeta = () => {
     const f = Fams();
@@ -279,7 +279,14 @@
     if ($("cm-tag-hint")) {
       $("cm-tag-hint").textContent = lastDisc?.tagFile
         ? `Tag autocomplete active · ${lastDisc.tagFile.split(/[\\/]/).pop()}`
-        : "No local danbooru_tags.txt detected";
+        : "No local tag dataset active";
+    }
+    if ($("cm-tags-manage-btn")) {
+      $("cm-tags-manage-btn").textContent = lastDisc?.tagFile ? "Manage tags" : "Setup tags";
+    }
+    if (tagCacheFile !== (lastDisc?.tagFile || "")) {
+      tagQueryCache.clear();
+      tagCacheFile = lastDisc?.tagFile || "";
     }
     window.dispatchEvent(new CustomEvent("sl-comfy-state", { detail: { disc: lastDisc, status: lastStatus } }));
     return { disc: lastDisc, status: lastStatus };
@@ -1107,69 +1114,420 @@
   }
 
   // ---------- Danbooru tag autocomplete ----------
+  const tagQueryCache = new Map();
+  let tagCacheFile = "";
+  let activeTagAc = null;
+
+  function ensureTagPopupWired(popup) {
+    if (!popup || popup.dataset.wired) return;
+    popup.dataset.wired = "1";
+    popup.addEventListener("mousedown", e => {
+      const b = e.target.closest("[data-tidx]");
+      if (!b || !activeTagAc) return;
+      e.preventDefault();
+      activeTagAc.apply(Number(b.dataset.tidx));
+    });
+  }
+
   function attachTagAutocomplete(textarea) {
     if (!textarea || !window.SLMultitaskerComfyTools) return;
     const popup = $("cm-tag-pop");
     if (!popup) return;
-    let deb = 0, activeIdx = 0, items = [], activeTa = null, tokRange = null;
+    ensureTagPopupWired(popup);
+    let deb = 0, activeIdx = 0, items = [], tokRange = null, reqSeq = 0;
 
-    const close = () => { popup.hidden = true; items = []; activeTa = null; };
+    const close = () => {
+      if (activeTagAc?.textarea === textarea) activeTagAc = null;
+      popup.hidden = true;
+      items = [];
+    };
     const apply = idx => {
       const it = items[idx];
-      if (!it || !activeTa || !tokRange) return;
-      const res = window.SLMultitaskerComfyTools.replacePromptToken(activeTa.value, tokRange.start, tokRange.end, it.tag);
-      activeTa.value = res.text;
-      activeTa.setSelectionRange(res.cursor, res.cursor);
-      activeTa.dispatchEvent(new Event("input"));
+      if (!it || !tokRange) return;
+      const res = window.SLMultitaskerComfyTools.replacePromptToken(textarea.value, tokRange.start, tokRange.end, it.tag);
+      textarea.value = res.text;
+      textarea.setSelectionRange(res.cursor, res.cursor);
+      textarea.dispatchEvent(new Event("input"));
       close();
     };
     const render = () => {
-      if (!items.length || !activeTa) { close(); return; }
-      const rect = activeTa.getBoundingClientRect();
+      if (!items.length) { close(); return; }
+      const rect = textarea.getBoundingClientRect();
+      const estH = Math.min(220, items.length * 32 + 12);
+      const top = rect.bottom + estH + 8 > window.innerHeight
+        ? Math.max(8, rect.top - estH - 4)
+        : Math.min(window.innerHeight - 200, rect.bottom + 4);
       popup.style.left = `${Math.max(8, Math.min(window.innerWidth - 280, rect.left))}px`;
-      popup.style.top = `${Math.min(window.innerHeight - 200, rect.bottom + 4)}px`;
-      popup.style.width = `${Math.min(360, rect.width)}px`;
+      popup.style.top = `${top}px`;
+      popup.style.width = `${Math.min(380, rect.width)}px`;
+      const catLabel = window.SLMultitaskerComfyTools.tagCategoryLabel;
       popup.innerHTML = items.map((it, i) => `
         <button type="button" class="cm-tag-opt ${i === activeIdx ? "active" : ""}" data-tidx="${i}">
           <span>${esc(it.tag.replace(/_/g, " "))}</span>
-          ${it.count ? `<small class="mono dim">${it.count.toLocaleString()}</small>` : ""}
+          <span>${catLabel && it.cat ? `<span class="cm-tag-cat">${esc(catLabel(it.cat, true))}</span>` : ""}${it.count ? `<small class="mono dim">${it.count.toLocaleString()}</small>` : ""}</span>
         </button>`).join("");
       popup.hidden = false;
+      popup.querySelector(".active")?.scrollIntoView({ block: "nearest" });
     };
 
-    popup.addEventListener("mousedown", e => {
-      const b = e.target.closest("[data-tidx]");
-      if (!b) return;
-      e.preventDefault();
-      apply(Number(b.dataset.tidx));
-    });
+    const showItems = (list, tok) => {
+      if (document.activeElement !== textarea) return;
+      tokRange = tok;
+      items = list || [];
+      activeIdx = 0;
+      activeTagAc = { textarea, apply, close };
+      render();
+    };
+
+    const tryCachedTags = key => {
+      const tf = lastDisc?.tagFile || "";
+      if (tagCacheFile !== tf) {
+        tagQueryCache.clear();
+        tagCacheFile = tf;
+      }
+      if (tagQueryCache.has(key)) return tagQueryCache.get(key);
+      // If a shorter prefix already returned fewer than 12 results, all matches are already in memory
+      for (let len = key.length - 1; len >= 2; len--) {
+        const subKey = key.slice(0, len);
+        if (tagQueryCache.has(subKey)) {
+          const parent = tagQueryCache.get(subKey);
+          if (parent.length < 12) {
+            const keySpace = key.replace(/_/g, " ");
+            const pref = [];
+            const sub = [];
+            for (const it of parent) {
+              const t = it.tag;
+              const tSp = t.replace(/_/g, " ");
+              if (t.startsWith(key) || tSp.startsWith(keySpace)) pref.push(it);
+              else if (t.includes(key) || tSp.includes(keySpace)) sub.push(it);
+            }
+            const filtered = [...pref, ...sub].slice(0, 12);
+            tagQueryCache.set(key, filtered);
+            return filtered;
+          }
+          break;
+        }
+      }
+      return null;
+    };
 
     textarea.addEventListener("input", () => {
       if (!lastDisc?.tagFile) return;
       clearTimeout(deb);
       const tok = window.SLMultitaskerComfyTools.getPromptTokenAtCursor(textarea.value, textarea.selectionStart);
       if (tok.token.length < 2) { close(); return; }
+      const qKey = tok.token.trim().toLowerCase().replace(/\s+/g, "_");
+      const hit = tryCachedTags(qKey);
+      if (hit) {
+        showItems(hit, tok);
+        return;
+      }
+      const seq = ++reqSeq;
       deb = setTimeout(async () => {
         try {
           const r = await helper(`/comfy/tags?q=${encodeURIComponent(tok.token)}&limit=12`);
-          if (document.activeElement !== textarea) return;
-          activeTa = textarea;
-          tokRange = tok;
-          items = r.items || [];
-          activeIdx = 0;
-          render();
-        } catch { close(); }
-      }, 120);
+          if (seq !== reqSeq) return;
+          const list = r.items || [];
+          if (tagQueryCache.size > 400) tagQueryCache.clear();
+          tagQueryCache.set(qKey, list);
+          showItems(list, tok);
+        } catch {
+          if (seq === reqSeq) close();
+        }
+      }, 35);
     });
 
     textarea.addEventListener("keydown", e => {
-      if (popup.hidden || activeTa !== textarea || !items.length) return;
+      if (popup.hidden || activeTagAc?.textarea !== textarea || !items.length) return;
       if (e.key === "ArrowDown") { e.preventDefault(); activeIdx = (activeIdx + 1) % items.length; render(); }
       else if (e.key === "ArrowUp") { e.preventDefault(); activeIdx = (activeIdx - 1 + items.length) % items.length; render(); }
       else if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); apply(activeIdx); }
       else if (e.key === "Escape") { close(); }
     });
-    textarea.addEventListener("blur", () => setTimeout(close, 150));
+    textarea.addEventListener("blur", () => {
+      clearTimeout(deb);
+      reqSeq++;
+      setTimeout(() => { if (activeTagAc?.textarea === textarea) close(); }, 150);
+    });
+  }
+
+  // ---------- Autocompletion Tag Dataset Manager ----------
+  let openTagManagerFn = null;
+
+  function initTagDatasetManager() {
+    const dlg = $("cm-tags-box");
+    const tools = window.SLMultitaskerComfyTools;
+    if (!dlg || !tools) return;
+
+    let stagingTags = [];
+    let packsCache = null;
+
+    const getCheckedCats = containerId => [...document.querySelectorAll(`#${containerId} input[type="checkbox"]:checked`)].map(cb => Number(cb.value));
+
+    const getFilterOptions = () => ({
+      minCount: Math.max(0, Number($("cm-tags-min-count")?.value || 0) || 0),
+      maxTags: Math.max(100, Math.min(120000, Number($("cm-tags-max-tags")?.value || 50000) || 50000)),
+      categories: getCheckedCats("cm-tags-cat-filters"),
+      blocklist: $("cm-tags-blocklist")?.value || "",
+      query: $("cm-tags-search")?.value || "",
+    });
+
+    const getSaveOptions = () => ({
+      ...getFilterOptions(),
+      query: "",
+    });
+
+    const setStatus = (msg, warn = false) => {
+      const el = $("cm-tags-status");
+      if (!el) return;
+      el.textContent = msg;
+      el.className = warn ? "warn grow" : "dim grow";
+    };
+
+    const renderPreview = () => {
+      const res = tools.filterTagEntries(stagingTags, getFilterOptions());
+      const saveRes = tools.filterTagEntries(stagingTags, getSaveOptions());
+      const c = saveRes.categoryCounts || {};
+      $("cm-tags-tally").innerHTML = [
+        `<span><b>${saveRes.items.length.toLocaleString()}</b> tags ready to save</span>`,
+        `<span>·</span>`,
+        `<span>${stagingTags.length.toLocaleString()} staged</span>`,
+        `<span>·</span>`,
+        `<span>Gen ${(c[0] || 0).toLocaleString()} · Art ${(c[1] || 0).toLocaleString()} · Copy ${(c[3] || 0).toLocaleString()} · Char ${(c[4] || 0).toLocaleString()} · Meta ${(c[5] || 0).toLocaleString()}</span>`,
+      ].join("");
+
+      const preview = res.items.slice(0, 250);
+      const tbody = $("cm-tags-tbody");
+      tbody.innerHTML = preview.length
+        ? preview.map(it => `
+          <tr>
+            <td class="mono">${esc(it.tag)}</td>
+            <td>${esc(tools.tagCategoryLabel(it.cat))}</td>
+            <td class="num">${Number(it.count || 0).toLocaleString()}</td>
+            <td class="act"><button type="button" class="quiet" data-tag-del="${esc(it.tag)}" aria-label="Remove ${esc(it.tag)}" style="padding:1px 6px;font-size:12px">×</button></td>
+          </tr>`).join("")
+        : `<tr><td colspan="4" class="dim" style="padding:14px;text-align:center">No tags match the current filters. Choose a starter pack, sync from Danbooru, or import a file above.</td></tr>`;
+      $("cm-tags-table-note").textContent = res.items.length > preview.length
+        ? `Showing top ${preview.length.toLocaleString()} of ${res.items.length.toLocaleString()} matching tags.`
+        : "";
+    };
+
+    const stageIncoming = (incoming, sourceLabel = "") => {
+      const mode = $("cm-tags-mode")?.value || "replace";
+      if (mode === "merge") {
+        stagingTags = tools.mergeTagEntries(stagingTags, incoming);
+      } else {
+        stagingTags = tools.mergeTagEntries([], incoming);
+      }
+      renderPreview();
+      if (sourceLabel) {
+        setStatus(`${mode === "merge" ? "Merged" : "Staged"} ${incoming.length.toLocaleString()} tags from ${sourceLabel}. Click Save & Apply to write changes.`);
+      }
+    };
+
+    const loadPacks = async () => {
+      if (packsCache) return;
+      try {
+        packsCache = await helper("/comfy/tags/packs");
+        const packs = packsCache?.packs || [];
+        $("cm-tags-packs-list").innerHTML = packs.map(p => `
+          <div class="cm-tags-pack">
+            <div class="row" style="justify-content:space-between;align-items:baseline">
+              <strong>${esc(p.name)}</strong>
+              <span class="dim mono" style="font-size:11px;font-variant-numeric:tabular-nums">${(p.tags?.length || 0).toLocaleString()} tags</span>
+            </div>
+            <p>${esc(p.description || "")}</p>
+            <button type="button" class="main-btn" data-pack-id="${esc(p.id)}" style="align-self:flex-start;padding:4px 10px;font-size:12px">Load pack</button>
+          </div>`).join("");
+        const presets = packsCache?.remotePresets || [];
+        $("cm-tags-url-presets").innerHTML = presets.map((pr, idx) => `
+          <button type="button" class="quiet" data-url-preset="${idx}" title="${esc(pr.description || pr.url)}" style="font-size:12px;padding:4px 9px">${esc(pr.name)}</button>`).join("");
+      } catch (err) {
+        setStatus(err.message || "Failed to load starter packs", true);
+      }
+    };
+
+    const loadActiveTagsToStaging = async () => {
+      setStatus("Loading active dataset…");
+      try {
+        const first = await helper("/comfy/tags/summary?limit=1000&offset=0");
+        const fileName = first.tagFile ? first.tagFile.split(/[\\/]/).pop() : "None active";
+        $("cm-tags-active-info").textContent = first.tagFile
+          ? `Active: ${fileName} · ${(first.total || 0).toLocaleString()} tags`
+          : "No active tag dataset yet — pick a Starter pack below or fetch/import tags";
+        const collected = [...(first.items || [])];
+        let offset = collected.length;
+        const total = Math.min(120000, Number(first.total || 0));
+        while (offset < total) {
+          setStatus(`Loading active dataset (${offset.toLocaleString()} / ${total.toLocaleString()})…`);
+          const page = await helper(`/comfy/tags/summary?limit=1000&offset=${offset}`);
+          const chunk = page.items || [];
+          if (!chunk.length) break;
+          collected.push(...chunk);
+          offset += chunk.length;
+        }
+        stagingTags = tools.mergeTagEntries([], collected);
+        renderPreview();
+        setStatus(first.tagFile ? `Loaded ${stagingTags.length.toLocaleString()} active tags.` : "Ready — pick a starter pack or import tags.");
+      } catch (err) {
+        setStatus(err.message || "Failed to load active dataset", true);
+      }
+    };
+
+    $("cm-tags-src-tabs")?.addEventListener("click", e => {
+      const b = e.target.closest("[data-tsrc]");
+      if (!b) return;
+      const src = b.dataset.tsrc;
+      dlg.querySelectorAll("#cm-tags-src-tabs [data-tsrc]").forEach(btn => btn.setAttribute("aria-pressed", String(btn === b)));
+      dlg.querySelectorAll("[data-tsrc-panel]").forEach(p => { p.hidden = p.dataset.tsrcPanel !== src; });
+    });
+
+    $("cm-tags-packs-list")?.addEventListener("click", e => {
+      const b = e.target.closest("[data-pack-id]");
+      if (!b) return;
+      const pack = (packsCache?.packs || []).find(p => p.id === b.dataset.packId);
+      if (pack) stageIncoming(pack.tags || [], pack.name);
+    });
+
+    $("cm-tags-url-presets")?.addEventListener("click", e => {
+      const b = e.target.closest("[data-url-preset]");
+      if (!b) return;
+      const pr = (packsCache?.remotePresets || [])[Number(b.dataset.urlPreset)];
+      if (pr && $("cm-tags-url-input")) {
+        $("cm-tags-url-input").value = pr.url;
+        setStatus(`Selected preset: ${pr.name}. Click Fetch URL to download.`);
+      }
+    });
+
+    $("cm-tags-api-fetch")?.addEventListener("click", async () => {
+      const btn = $("cm-tags-api-fetch");
+      const cats = getCheckedCats("cm-tags-api-cats");
+      if (!cats.length) { setStatus("Select at least one Danbooru category.", true); return; }
+      btn.disabled = true;
+      setStatus("Fetching live tags from Danbooru…");
+      try {
+        const res = await helper("/comfy/tags/sync-danbooru", {
+          categories: cats,
+          minCount: Number($("cm-tags-api-min")?.value || 100) || 0,
+          limit: Number($("cm-tags-api-limit")?.value || 500) || 500,
+          search: $("cm-tags-api-q")?.value || "",
+        });
+        stageIncoming(res.items || [], "Danbooru API");
+      } catch (err) {
+        setStatus(err.message || "Danbooru sync failed", true);
+      } finally { btn.disabled = false; }
+    });
+
+    $("cm-tags-url-fetch")?.addEventListener("click", async () => {
+      const btn = $("cm-tags-url-fetch");
+      const url = $("cm-tags-url-input")?.value?.trim();
+      if (!url) { setStatus("Enter an HTTPS URL first.", true); return; }
+      btn.disabled = true;
+      setStatus("Downloading remote tag dataset…");
+      try {
+        const res = await helper("/comfy/tags/fetch-url", {
+          url,
+          minCount: Number($("cm-tags-min-count")?.value || 0) || 0,
+          maxTags: Number($("cm-tags-max-tags")?.value || 50000) || 50000,
+        });
+        stageIncoming(res.items || [], "remote URL");
+      } catch (err) {
+        setStatus(err.message || "URL fetch failed", true);
+      } finally { btn.disabled = false; }
+    });
+
+    $("cm-tags-file-in")?.addEventListener("change", async e => {
+      const f = e.target.files?.[0];
+      e.target.value = "";
+      if (!f) return;
+      try {
+        const items = tools.parseTagDatasetText(await f.text());
+        stageIncoming(items, f.name);
+      } catch (err) {
+        setStatus(err.message || "Failed to parse file", true);
+      }
+    });
+
+    $("cm-tags-parse-btn")?.addEventListener("click", () => {
+      const raw = $("cm-tags-paste")?.value || "";
+      const items = tools.parseTagDatasetText(raw);
+      if (!items.length) { setStatus("No valid tags found in pasted text.", true); return; }
+      stageIncoming(items, "pasted text");
+    });
+
+    ["cm-tags-min-count", "cm-tags-max-tags", "cm-tags-blocklist", "cm-tags-search"].forEach(id => {
+      $(id)?.addEventListener("input", renderPreview);
+    });
+    $("cm-tags-cat-filters")?.addEventListener("change", renderPreview);
+
+    $("cm-tags-add-btn")?.addEventListener("click", () => {
+      const tag = tools.normalizeTagName($("cm-tags-new-name")?.value);
+      if (!tag) { setStatus("Enter a valid tag name.", true); return; }
+      const cat = tools.normalizeTagCategory($("cm-tags-new-cat")?.value);
+      const count = Math.max(0, Number($("cm-tags-new-count")?.value || 0) || 0);
+      stagingTags = tools.mergeTagEntries(stagingTags, [{ tag, cat, count }]);
+      $("cm-tags-new-name").value = "";
+      renderPreview();
+      setStatus(`Added custom tag "${tag}". Click Save & Apply to persist.`);
+    });
+
+    $("cm-tags-tbody")?.addEventListener("click", e => {
+      const btn = e.target.closest("[data-tag-del]");
+      if (!btn) return;
+      const target = btn.dataset.tagDel;
+      stagingTags = stagingTags.filter(it => it.tag !== target);
+      renderPreview();
+      setStatus(`Removed "${target}" from staged list.`);
+    });
+
+    const downloadExport = format => {
+      const out = tools.filterTagEntries(stagingTags, getSaveOptions()).items;
+      const text = tools.serializeTagDataset(out, format);
+      const blob = new Blob([text], { type: format === "txt" ? "text/plain" : "text/csv" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = format === "txt" ? "danbooru_tags.txt" : "danbooru_tags.csv";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    };
+    $("cm-tags-export-csv")?.addEventListener("click", () => downloadExport("csv"));
+    $("cm-tags-export-txt")?.addEventListener("click", () => downloadExport("txt"));
+
+    $("cm-tags-reload-active")?.addEventListener("click", loadActiveTagsToStaging);
+    $("cm-tags-close")?.addEventListener("click", () => dlg.close());
+    $("cm-tags-cancel")?.addEventListener("click", () => dlg.close());
+
+    $("cm-tags-save-btn")?.addEventListener("click", async () => {
+      const btn = $("cm-tags-save-btn");
+      const filtered = tools.filterTagEntries(stagingTags, getSaveOptions()).items;
+      btn.disabled = true;
+      setStatus(`Saving ${filtered.length.toLocaleString()} tags…`);
+      try {
+        const res = await helper("/comfy/tags/save", { mode: "replace", tags: filtered });
+        tagQueryCache.clear();
+        tagCacheFile = res.tagFile || "";
+        if (lastDisc) lastDisc.tagFile = res.tagFile || "";
+        if ($("cm-tag-hint")) {
+          $("cm-tag-hint").textContent = res.tagFile
+            ? `Tag autocomplete active · ${String(res.tagFile).split(/[\\/]/).pop()}`
+            : "No local tag dataset active";
+        }
+        if ($("cm-tags-manage-btn")) {
+          $("cm-tags-manage-btn").textContent = res.tagFile ? "Manage tags" : "Setup tags";
+        }
+        dlg.close();
+        toast(`Saved ${(res.total ?? filtered.length).toLocaleString()} autocompletion tags`);
+      } catch (err) {
+        setStatus(err.message || "Failed to save dataset", true);
+      } finally { btn.disabled = false; }
+    });
+
+    openTagManagerFn = async () => {
+      dlg.showModal();
+      await loadPacks();
+      await loadActiveTagsToStaging();
+    };
+    $("cm-tags-manage-btn")?.addEventListener("click", () => openTagManagerFn?.());
   }
 
   // ---------- PNG Metadata Inspector ----------
@@ -1292,7 +1650,7 @@
         identifyingCkpt = true; renderPromptGuide();
         try {
           const res = await helper("/comfy/identify", { category: "checkpoints", name: ck });
-          if (res?.ok && res?.key && res?.meta) {
+          if (lastDisc && res?.ok && res?.key && res?.meta) {
             lastDisc.modelMeta = lastDisc.modelMeta || {};
             lastDisc.modelMeta[res.key] = res.meta;
             toast(`Identified as ${Fams()?.getFamily(res.meta.family).label || res.meta.family}`);
@@ -1361,18 +1719,21 @@
     $("cm-lora-list")?.addEventListener("input", e => {
       const d = e.target.dataset;
       if (d.loraSm != null) {
-        const i = +d.loraSm; settings.loras[i].strengthModel = Number(e.target.value);
+        const i = +d.loraSm; if (!settings.loras[i]) return;
+        settings.loras[i].strengthModel = Number(e.target.value);
         e.target.parentElement.querySelector(".mono").textContent = Number(e.target.value).toFixed(2);
         saveSettings();
       } else if (d.loraSc != null) {
-        const i = +d.loraSc; settings.loras[i].strengthClip = Number(e.target.value);
+        const i = +d.loraSc; if (!settings.loras[i]) return;
+        settings.loras[i].strengthClip = Number(e.target.value);
         e.target.parentElement.querySelector(".mono").textContent = Number(e.target.value).toFixed(2);
         saveSettings();
       }
     });
     $("cm-lora-list")?.addEventListener("change", e => {
       if (e.target.dataset.loraEn != null) {
-        settings.loras[+e.target.dataset.loraEn].enabled = e.target.checked;
+        const i = +e.target.dataset.loraEn; if (!settings.loras[i]) return;
+        settings.loras[i].enabled = e.target.checked;
         saveSettings();
       }
     });
@@ -1420,9 +1781,10 @@
       saveSettings();
     });
 
-    // Danbooru tag autocomplete
+    // Danbooru tag autocomplete + dataset manager
     attachTagAutocomplete($("cm-prompt"));
     attachTagAutocomplete($("cm-negative"));
+    initTagDatasetManager();
 
     // Interactive Node Graph editor
     if (window.SLMultitaskerComfyGraph?.createGraphEditor && $("cm-graph-stage")) {
@@ -1471,7 +1833,7 @@
     viewEl.addEventListener("dragover", e => { if ([...(e.dataTransfer?.types || [])].includes("Files")) e.preventDefault(); });
     viewEl.addEventListener("drop", e => {
       const f = [...(e.dataTransfer?.files || [])].find(x => x.type === "image/png" || x.name.toLowerCase().endsWith(".png"));
-      if (f) { e.preventDefault(); handlePngFile(f); }
+      if (f) { e.preventDefault(); e.stopPropagation(); handlePngFile(f); }
     });
     $("cm-meta-close")?.addEventListener("click", () => $("cm-meta-box").close());
     $("cm-meta-load-studio")?.addEventListener("click", () => {
@@ -1579,19 +1941,20 @@
         toast(`Compare slot A: #${cmpA + 1}${gallery[cmpB] ? ` · B: #${cmpB + 1}` : ""}`);
         return;
       }
-      if (d.zoom != null) return openLightbox(gallery[+d.zoom]);
-      if (d.dl != null) return downloadImage(gallery[+d.dl]).catch(err => toast(err.message));
+      if (d.zoom != null) { const im = gallery[+d.zoom]; if (im) return openLightbox(im); return; }
+      if (d.dl != null) { const im = gallery[+d.dl]; if (im) return downloadImage(im).catch(err => toast(err.message)); return; }
       if (d.i2i != null) {
         const im = gallery[+d.i2i];
+        if (!im) return;
         inpaintPad?.loadFromUrl(viewUrl(im), im.filename || "init.png").then(() => {
           settings.mode = "simple"; settings.img2imgEnabled = true; saveSettings(); syncForm();
           $("cm-i2i-details").open = true;
           toast("Loaded into img2img / inpaint canvas");
         }).catch(err => toast(err.message));
       }
-      if (d.seed != null) { settings.seed = gallery[+d.seed].seed ?? ""; $("cm-seed").value = settings.seed; saveSettings(); toast("Seed loaded"); }
-      if (d.copy != null) navigator.clipboard?.writeText(gallery[+d.copy].prompt || "").then(() => toast("Prompt copied"));
-      if (d.portrait != null) openPortraitPicker(gallery[+d.portrait]);
+      if (d.seed != null) { const im = gallery[+d.seed]; if (!im) return; settings.seed = im.seed ?? ""; $("cm-seed").value = settings.seed; saveSettings(); toast("Seed loaded"); }
+      if (d.copy != null) { const im = gallery[+d.copy]; if (im) navigator.clipboard?.writeText(im.prompt || "").then(() => toast("Prompt copied")).catch(() => {}); }
+      if (d.portrait != null) { const im = gallery[+d.portrait]; if (im) openPortraitPicker(im); }
     });
     // Smart gallery filter bar
     $("cm-gal-q")?.addEventListener("input", e => { galFilter.query = e.target.value; renderGallery(); });
@@ -1689,6 +2052,7 @@
     exportWorkflowBundle,
     importWorkflowBundle,
     handleDroppedImage,
+    openTagManager: () => openTagManagerFn?.(),
     getGallery: () => gallery,
     getState: () => ({ disc: lastDisc, status: lastStatus, settings }),
   };

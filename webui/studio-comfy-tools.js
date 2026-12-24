@@ -316,9 +316,257 @@
     const clean = String(tag || "").trim().replace(/_/g, " ");
     const before = s.slice(0, start);
     const after = s.slice(end);
-    const suffix = after.startsWith(",") ? "" : ", ";
-    const next = before + clean + suffix + after.replace(/^\s+/, "");
+    const trimmedAfter = after.replace(/^\s+/, "");
+    const suffix = trimmedAfter.startsWith(",") ? "" : ", ";
+    const next = before + clean + suffix + trimmedAfter;
     return { text: next, cursor: (before + clean + suffix).length };
+  }
+
+  // ---------- Tag dataset parsing, filtering, editing & export helpers ----------
+  const TAG_CATEGORIES = [
+    { id: 0, label: "General", short: "gen" },
+    { id: 1, label: "Artist", short: "artist" },
+    { id: 3, label: "Copyright", short: "copy" },
+    { id: 4, label: "Character", short: "char" },
+    { id: 5, label: "Meta", short: "meta" },
+  ];
+  const VALID_TAG_CATS = new Set([0, 1, 3, 4, 5]);
+  const TAG_CAT_MAP = {
+    "0": 0, general: 0, tag: 0,
+    "1": 1, artist: 1, creator: 1,
+    "3": 3, copyright: 3, series: 3, parody: 3,
+    "4": 4, character: 4, char: 4,
+    "5": 5, meta: 5, quality: 5, "7": 5, "8": 5,
+  };
+  const TAG_MAX_ENTRIES = 120000;
+
+  function normalizeTagCategory(raw) {
+    if (raw === null || raw === undefined || raw === "") return 0;
+    const s = String(raw).trim().toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(TAG_CAT_MAP, s)) return TAG_CAT_MAP[s];
+    const n = Number.parseInt(s, 10);
+    if (VALID_TAG_CATS.has(n)) return n;
+    if (n === 7 || n === 8) return 5;
+    return 0;
+  }
+
+  function tagCategoryLabel(cat, shortForm = false) {
+    const c = normalizeTagCategory(cat);
+    const found = TAG_CATEGORIES.find(x => x.id === c) || TAG_CATEGORIES[0];
+    return shortForm ? found.short : found.label;
+  }
+
+  function normalizeTagName(raw) {
+    const t = String(raw || "").trim().toLowerCase().replace(/\s+/g, "_").replace(/_{2,}/g, "_").replace(/^,+|,+$/g, "");
+    if (!t || t.length > 100 || /[\r\n\0]/.test(t)) return "";
+    return t;
+  }
+
+  function parseCsvRow(line) {
+    const out = [];
+    let cur = "";
+    let inQ = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (inQ) {
+        if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+        else if (ch === '"') inQ = false;
+        else cur += ch;
+      } else if (ch === '"') {
+        inQ = true;
+      } else if (ch === ",") {
+        out.push(cur);
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur);
+    return out;
+  }
+
+  function parseTagDatasetText(rawText = "") {
+    const map = new Map();
+    const trimmed = String(rawText || "").trimStart();
+    if (!trimmed) return [];
+    if (trimmed.startsWith("[")) {
+      try {
+        const arr = JSON.parse(trimmed);
+        if (Array.isArray(arr)) {
+          for (const row of arr) {
+            if (map.size >= TAG_MAX_ENTRIES) break;
+            const tag = normalizeTagName(typeof row === "string" ? row : (row?.tag || row?.name));
+            if (!tag) continue;
+            const count = typeof row === "string" ? 0 : Math.max(0, Number.parseInt(String(row?.count ?? row?.post_count ?? 0), 10) || 0);
+            const cat = typeof row === "string" ? 0 : normalizeTagCategory(row && "cat" in row ? row.cat : row?.category);
+            const prev = map.get(tag);
+            if (!prev || count > prev.count || (count === prev.count && prev.cat === 0 && cat !== 0)) {
+              map.set(tag, { tag, cat, count });
+            }
+          }
+          return [...map.values()].sort((a, b) => (b.count - a.count) || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0));
+        }
+      } catch {}
+    }
+    const lines = String(rawText || "").split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      if (map.size >= TAG_MAX_ENTRIES) break;
+      const line = lines[i].trim();
+      if (!line || line.startsWith("#")) continue;
+      const row = parseCsvRow(line);
+      const first = String(row[0] || "").trim();
+      if (!first) continue;
+      if (i === 0 && /^(tag|name|tag_name)$/i.test(first) && (row.length === 1 || !/^\d+$/.test(String(row[1] || "").trim()))) {
+        continue;
+      }
+      let cat = 0;
+      let count = 0;
+      let tagRaw = first;
+      if (row.length >= 3) {
+        const c2 = String(row[1] || "").trim();
+        const c3 = String(row[2] || "").trim();
+        if (/^\d+$/.test(c3)) { cat = normalizeTagCategory(c2); count = Number.parseInt(c3, 10); }
+        else if (/^\d+$/.test(c2)) { count = Number.parseInt(c2, 10); cat = normalizeTagCategory(c3); }
+      } else if (row.length === 2) {
+        const c2 = String(row[1] || "").trim();
+        if (/^\d+$/.test(c2)) count = Number.parseInt(c2, 10);
+        else cat = normalizeTagCategory(c2);
+      } else if (first.includes("\t")) {
+        const parts = first.split("\t");
+        tagRaw = parts[0].trim();
+        if (parts.length >= 3 && /^\d+$/.test(parts[2].trim())) {
+          cat = normalizeTagCategory(parts[1]);
+          count = Number.parseInt(parts[2].trim(), 10);
+        } else if (parts.length >= 2 && /^\d+$/.test(parts[1].trim())) {
+          count = Number.parseInt(parts[1].trim(), 10);
+        }
+      } else {
+        const m = first.match(/^(\S+)\s+(\d+)$/);
+        if (m) { tagRaw = m[1]; count = Number.parseInt(m[2], 10); }
+      }
+      const tag = normalizeTagName(tagRaw);
+      if (!tag) continue;
+      const prev = map.get(tag);
+      if (!prev || count > prev.count || (count === prev.count && prev.cat === 0 && cat !== 0)) {
+        map.set(tag, { tag, cat, count: Math.max(0, count) });
+      }
+    }
+    return [...map.values()].sort((a, b) => (b.count - a.count) || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0));
+  }
+
+  function parseBlocklistPatterns(raw = "") {
+    return String(raw || "")
+      .split(/[\n,]+/)
+      .map(x => x.trim().toLowerCase().replace(/\s+/g, "_"))
+      .filter(Boolean)
+      .slice(0, 200)
+      .map(pat => {
+        if (pat.includes("*")) {
+          const escRe = pat.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+          return { pat, re: new RegExp(`^${escRe}$`, "i") };
+        }
+        return { pat, re: null };
+      });
+  }
+
+  function matchesBlocklist(tag, patterns = []) {
+    if (!patterns || !patterns.length) return false;
+    const t = String(tag || "").toLowerCase();
+    const sp = t.replace(/_/g, " ");
+    for (const p of patterns) {
+      if (p.re) {
+        if (p.re.test(t) || p.re.test(sp)) return true;
+      } else {
+        const patSp = p.pat.replace(/_/g, " ");
+        if (t.includes(p.pat) || sp.includes(patSp)) return true;
+      }
+    }
+    return false;
+  }
+
+  function filterTagEntries(entries = [], opts = {}) {
+    const minCount = Math.max(0, Number(opts.minCount) || 0);
+    const maxTags = Math.max(1, Math.min(TAG_MAX_ENTRIES, Number(opts.maxTags) || TAG_MAX_ENTRIES));
+    const hasCats = Array.isArray(opts.categories);
+    const catSet = hasCats ? new Set(opts.categories.map(normalizeTagCategory)) : null;
+    const patterns = Array.isArray(opts.blocklist) ? opts.blocklist : parseBlocklistPatterns(opts.blocklist || "");
+    const q = String(opts.query || "").trim().toLowerCase().replace(/\s+/g, "_");
+    const qSp = q.replace(/_/g, " ");
+
+    const items = [];
+    const categoryCounts = { "0": 0, "1": 0, "3": 0, "4": 0, "5": 0 };
+    let droppedByCount = 0;
+    let droppedByCat = 0;
+    let droppedByBlock = 0;
+
+    for (const raw of entries) {
+      const tag = normalizeTagName(raw?.tag || raw?.name);
+      if (!tag) continue;
+      const count = Math.max(0, Number(raw?.count) || 0);
+      const cat = normalizeTagCategory(raw && "cat" in raw ? raw.cat : raw?.category);
+      if (count < minCount) { droppedByCount++; continue; }
+      if (catSet && !catSet.has(cat)) { droppedByCat++; continue; }
+      if (matchesBlocklist(tag, patterns)) { droppedByBlock++; continue; }
+      if (q) {
+        const sp = tag.replace(/_/g, " ");
+        if (!tag.includes(q) && !sp.includes(qSp)) continue;
+      }
+      categoryCounts[String(cat)] = (categoryCounts[String(cat)] || 0) + 1;
+      items.push({ tag, cat, count });
+    }
+    items.sort((a, b) => (b.count - a.count) || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0));
+    const droppedByLimit = Math.max(0, items.length - maxTags);
+    const finalItems = items.slice(0, maxTags);
+    return {
+      items: finalItems,
+      totalIn: entries.length,
+      filteredOut: entries.length - finalItems.length,
+      droppedByCount,
+      droppedByCat,
+      droppedByBlock,
+      droppedByLimit,
+      categoryCounts,
+    };
+  }
+
+  function mergeTagEntries(existing = [], incoming = [], preferIncomingCat = false) {
+    const map = new Map();
+    const ingest = (arr, isIncoming) => {
+      for (const row of arr || []) {
+        if (map.size >= TAG_MAX_ENTRIES && !map.has(row?.tag)) continue;
+        const tag = normalizeTagName(typeof row === "string" ? row : (row?.tag || row?.name));
+        if (!tag) continue;
+        const count = typeof row === "string" ? 0 : Math.max(0, Number.parseInt(String(row?.count ?? 0), 10) || 0);
+        const cat = typeof row === "string" ? 0 : normalizeTagCategory(row && "cat" in row ? row.cat : row?.category);
+        const prev = map.get(tag);
+        if (!prev) {
+          map.set(tag, { tag, cat, count });
+        } else {
+          const bestCount = Math.max(prev.count, count);
+          const bestCat = (cat !== 0 && (prev.cat === 0 || (isIncoming && preferIncomingCat))) ? cat : prev.cat;
+          map.set(tag, { tag, cat: bestCat, count: bestCount });
+        }
+      }
+    };
+    ingest(existing, false);
+    ingest(incoming, true);
+    return [...map.values()]
+      .sort((a, b) => (b.count - a.count) || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0))
+      .slice(0, TAG_MAX_ENTRIES);
+  }
+
+  function serializeTagDataset(entries = [], format = "csv") {
+    const fmt = String(format || "csv").toLowerCase();
+    const clean = (entries || []).map(e => ({
+      tag: normalizeTagName(e?.tag || e?.name),
+      cat: normalizeTagCategory(e && "cat" in e ? e.cat : e?.category),
+      count: Math.max(0, Number(e?.count) || 0),
+    })).filter(e => e.tag);
+    if (fmt === "txt") {
+      return clean.map(e => e.tag).join("\n") + (clean.length ? "\n" : "");
+    }
+    const csvEsc = v => (/[",\r\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+    return clean.map(e => `${csvEsc(e.tag)},${e.cat},${e.count}`).join("\n") + (clean.length ? "\n" : "");
   }
 
   if (typeof module !== "undefined" && module.exports) {
@@ -328,6 +576,16 @@
       parseA1111Parameters,
       getPromptTokenAtCursor,
       replacePromptToken,
+      TAG_CATEGORIES,
+      normalizeTagCategory,
+      tagCategoryLabel,
+      normalizeTagName,
+      parseTagDatasetText,
+      parseBlocklistPatterns,
+      matchesBlocklist,
+      filterTagEntries,
+      mergeTagEntries,
+      serializeTagDataset,
     };
   }
   if (typeof document === "undefined") return;
@@ -339,6 +597,16 @@
     parseA1111Parameters,
     getPromptTokenAtCursor,
     replacePromptToken,
+    TAG_CATEGORIES,
+    normalizeTagCategory,
+    tagCategoryLabel,
+    normalizeTagName,
+    parseTagDatasetText,
+    parseBlocklistPatterns,
+    matchesBlocklist,
+    filterTagEntries,
+    mergeTagEntries,
+    serializeTagDataset,
     createInpaintPad(opts) {
       const { canvas, imgInput, brushInput, modeButtons, clearBtn, invertBtn, infoEl, onChange } = opts;
       if (!canvas) return null;

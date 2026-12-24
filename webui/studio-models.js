@@ -246,7 +246,7 @@
       el("conn-dot").style.color = "#2ee59d";
     } catch { el("conn-dot").style.color = "#f87171"; state.textContent = "disconnected"; sel.disabled = true; return; }
     router = local.some(m => m.status);
-    const on = local.find(m => !router || m.status.value === "loaded"), loading = local.find(m => m.status?.value === "loading");
+    const on = local.find(m => !router || m.status?.value === "loaded"), loading = local.find(m => m.status?.value === "loading");
     activeModel = on?.id || "";
     const parseCtxArgs = args => {
       if (!Array.isArray(args)) return 0;
@@ -310,8 +310,9 @@
       const find = () => local.find(m => m.id === id);
       await api(apiUrl(load ? "/models/load" : "/models/unload"), { model: id }); // --models-max 1: loading one unloads the other
       await until(() => {
-        if (load && find()?.status.failed) throw new Error("it could not be loaded. It may need more free memory");
-        return load ? find()?.status.value === "loaded" : find()?.status.value === "unloaded";
+        const cur = find();
+        if (load && cur?.status?.failed) throw new Error("it could not be loaded. It may need more free memory");
+        return load ? cur?.status?.value === "loaded" : cur?.status?.value === "unloaded";
       });
     } catch (e) { problem = "Failed: " + e.message; }
     busy = false; await refreshLocal(); renderInstalled();
@@ -563,7 +564,7 @@
       ctxDraft = raw ? Math.round(Number(raw)) : 0;
       syncCtxUI();
     };
-    el("ctx-copy").onclick = () => navigator.clipboard?.writeText(ctxFlag.textContent).then(() => window.SLMultitasker?.toast?.("Copied"));
+    el("ctx-copy").onclick = () => navigator.clipboard?.writeText(ctxFlag.textContent)?.then(() => window.SLMultitasker?.toast?.("Copied")).catch(() => {});
     el("ctx-form").onsubmit = e => {
       e.preventDefault();
       const raw = ctxCustom.value.trim();
@@ -599,7 +600,7 @@
   function renderInstalled() {
     if (!started) return;
     el("m-local").innerHTML = local.length ? local.map(m => {
-      const on = !router || m.status.value === "loaded";
+      const on = !router || m.status?.value === "loaded";
       return `<div class="row"><span class="grow">${esc(m.id)}</span>${on ? note("LOADED", "#2ee59d") : ""}${router ? `<button data-${on ? "unload" : "load"}="${esc(m.id)}" ${busy || generating() ? "disabled" : ""}>${on ? "Unload" : "Load"}</button>` : ""}</div>`;
     }).join("") : `<div class="dim">No models installed yet. Pick one below.</div>`;
   }
@@ -739,7 +740,7 @@
   }
   function fileRow(m, g, label) {
     const have = g.files.every(f => hw?.installed.includes(f.path.split("/").pop())), names = g.files.map(f => f.path.split("/").pop());
-    const job = jobs.find(j => j.state === "downloading" && names.includes(j.names[0])), low = hw && g.size + 2 * GB > hw.diskFree;
+    const job = jobs.find(j => j.state === "downloading" && names.includes(j.names?.[0])), low = hw && g.size + 2 * GB > hw.diskFree;
     return `<div class="row file"><span class="grow">${label ? `<span class="dim">${label}:</span> ` : ""}${esc(g.quant || g.name)} <span class="dim">${size(g.size)}${g.parts > 1 ? `, ${g.parts} parts` : ""}</span></span>${label ? "" : tagHTML(fitTag(g.size, hw))}` +
       (have ? note("INSTALLED", "#2ee59d") : job ? note("DOWNLOADING", "#38bdf8") : low ? note("NO DISK SPACE", "#f87171")
         : `<button data-repo="${esc(m.id)}" data-file="${esc(g.files[0].path)}" ${hw ? "" : "disabled"}>Download</button>`) + `</div>`;
@@ -748,7 +749,9 @@
     const d = e.target.dataset;
     if (d.open) { open.has(d.open) ? open.delete(d.open) : open.add(d.open); renderRepos(); }
     if (!d.repo) return;
-    const g = trees.get(d.repo).find(g => g.files[0].path === d.file), tag = fitTag(g.size, hw);
+    const g = trees.get(d.repo)?.find(x => x.files?.[0]?.path === d.file);
+    if (!g) return;
+    const tag = fitTag(g.size, hw);
     if (["TOO_BIG", "NEEDS_GPU"].includes(tag) && !confirm(`${TAGS[tag].label}: ${TAGS[tag].tip}\n\nDownload ${size(g.size)} anyway?`)) return;
     e.target.disabled = true;
     try { await helper("/download", { repo: d.repo, files: g.files }); await pollDownloads(); }
@@ -801,7 +804,7 @@
             ? `Verifying ${pc}% of ${size(j.size)}${j.eta ? " · " + esc(j.eta) + " left" : ""}`
             : (!j.speed && pc === 0 ? `Starting download${j.size ? ` (${size(j.size)})` : ""}…` : `${j.size ? pc + "% of " + size(j.size) : size(j.done || 0)}${j.speed ? " · " + esc(j.speed) + "/s" : ""}${j.eta ? " · " + esc(j.eta) + " left" : ""}`))
         : j.state === "done" ? (j.subfolder && j.subfolder !== "strata" ? `Saved to ${esc(j.subfolder)}` : "Downloaded") : "Failed: " + esc(j.error);
-      return `<div class="job"><div class="row"><span class="grow">${badge} ${esc(j.names[0])}${dest}</span><span class="dim">${label}</span>
+      return `<div class="job"><div class="row"><span class="grow">${badge} ${esc(j.names?.[0] || "")}${dest}</span><span class="dim">${label}</span>
         ${j.state === "downloading" ? `<button data-cancel="${esc(j.id)}">Cancel</button>` : ""}</div>${j.state === "downloading" ? `<progress max="100" value="${pc}"></progress>` : ""}</div>`;
     }).join("");
     const fresh = jobs.filter(j => j.state === "done" && !finished.has(j.id));
@@ -861,15 +864,15 @@
   const KEEP = 120, hist = [];
   const METRICS = [
     { k: "cpu", name: "CPU", unit: "%", max: () => 100, get: s => s.cpu },
-    { k: "ram", name: "RAM", unit: " GB", d: 1, max: s => s.ram.total / GB, get: s => s.ram.used / GB },
+    { k: "ram", name: "RAM", unit: " GB", d: 1, max: s => Math.max(1, (s.ram?.total || 0) / GB), get: s => s.ram ? (s.ram.used || 0) / GB : null },
     { k: "gpu", name: "GPU", unit: "%", max: () => 100, get: s => s.gpu?.util },
-    { k: "vram", name: "GPU memory", unit: " GB", d: 1, max: s => s.gpu ? s.gpu.total / GB : 1, get: s => s.gpu && s.gpu.used / GB },
+    { k: "vram", name: "GPU memory", unit: " GB", d: 1, max: s => s.gpu?.total ? s.gpu.total / GB : 1, get: s => s.gpu && s.gpu.total ? (s.gpu.used || 0) / GB : null },
     { k: "temp", name: "GPU temperature", unit: " °C", max: () => 100, get: s => s.gpu?.temp },
     { k: "power", name: "GPU power", unit: " W", get: s => s.gpu?.power },
-    { k: "disk", name: "Disk read", unit: " MB/s", get: s => s.disk.read / 2 ** 20 },
+    { k: "disk", name: "Disk read", unit: " MB/s", get: s => (s.disk?.read || 0) / 2 ** 20 },
     { k: "tok", name: "Speed", unit: " tok/s", d: 1, get: s => s.tok }
   ];
-  let runs = JSON.parse(localStorage.getItem("sl_multitasker_runs") || "[]"), run = null, hover = null, tick = 0, helperOk = true;
+  let runs = (() => { try { const r = JSON.parse(localStorage.getItem("sl_multitasker_runs") || "[]"); return Array.isArray(r) ? r : []; } catch { return []; } })(), run = null, hover = null, tick = 0, helperOk = true;
   el("u-tiles").innerHTML = METRICS.map(m => `<div class="tile" data-k="${m.k}"><div class="row"><span class="grow dim">${m.name}</span><span class="dim of"></span></div><div class="val">–</div><svg viewBox="0 0 ${KEEP - 1} 40" preserveAspectRatio="none" aria-hidden="true"></svg></div>`).join("");
   const fmt = (m, v) => v == null ? "–" : v.toFixed(m.d || 0) + m.unit;
   async function sample() {
@@ -898,7 +901,8 @@
     const last = hist.at(-1), off = KEEP - hist.length, at = hover != null ? hist[hover - off] : null;
     el("u-msg").textContent = !helperOk ? "The local helper is not running. Start the studio with code-llm -chat." : at ? `${Math.round((last.t - at.t) / 1000)} seconds ago${at.gen ? ", while generating" : ""}` : generating() ? "Generating now" : "Live. Shaded areas mark when a reply was being generated.";
     if (last) for (const m of METRICS) {
-      const tile = el("u-tiles").querySelector(`[data-k=${m.k}]`), vals = hist.map(m.get), valid = vals.filter(v => v != null), top = m.max ? m.max(last) : Math.max(1, ...valid) * 1.1;
+      const tile = el("u-tiles").querySelector(`[data-k=${m.k}]`), vals = hist.map(m.get), valid = vals.filter(v => v != null);
+      const top = Math.max(0.001, Number(m.max ? m.max(last) : Math.max(1, ...valid) * 1.1) || 1);
       const curVal = m.get(at || last);
       const peakVal = valid.length ? Math.max(...valid) : null;
       tile.querySelector(".val").textContent = fmt(m, curVal);
@@ -918,9 +922,9 @@
         area + `<polyline points="${pts}" fill="none" stroke="${strokeCol}" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>` + dot +
         (at ? `<line x1="${hover}" x2="${hover}" y1="0" y2="40" stroke="#94a3b8" vector-effect="non-scaling-stroke"/>` : "");
     }
-    const ix = k => METRICS.findIndex(m => m.k === k), pair = (r, k) => { const i = ix(k), m = METRICS[i]; return r.avg[i] == null ? "–" : `${r.avg[i].toFixed(m.d || 0)} / ${r.peak[i].toFixed(m.d || 0)}${m.unit}`; };
+    const ix = k => METRICS.findIndex(m => m.k === k), pair = (r, k) => { const i = ix(k), m = METRICS[i]; return !Array.isArray(r.avg) || r.avg[i] == null || !Array.isArray(r.peak) || r.peak[i] == null ? "–" : `${r.avg[i].toFixed(m.d || 0)} / ${r.peak[i].toFixed(m.d || 0)}${m.unit}`; };
     el("u-runs").innerHTML = runs.length ? `<table><thead><tr><th>Reply</th><th>Model</th><th>Speed</th><th>CPU</th><th>RAM</th><th>GPU</th><th>GPU memory</th></tr></thead><tbody>` +
-      runs.map(r => `<tr><td>${new Date(r.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}, ${r.secs}s</td><td>${esc(r.model)}</td><td>${r.tok.toFixed(1)} tok/s</td><td>${pair(r, "cpu")}</td><td>${pair(r, "ram")}</td><td>${pair(r, "gpu")}</td><td>${pair(r, "vram")}</td></tr>`).join("") + `</tbody></table>` : `<div class="dim">Send a message in the chat and its usage will show up here.</div>`;
+      runs.map(r => `<tr><td>${new Date(r.at || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}, ${r.secs || 0}s</td><td>${esc(r.model || "")}</td><td>${Number(r.tok || 0).toFixed(1)} tok/s</td><td>${pair(r, "cpu")}</td><td>${pair(r, "ram")}</td><td>${pair(r, "gpu")}</td><td>${pair(r, "vram")}</td></tr>`).join("") + `</tbody></table>` : `<div class="dim">Send a message in the chat and its usage will show up here.</div>`;
   }
   el("u-tiles").onmousemove = e => {
     const svg = e.target.closest(".tile")?.querySelector("svg"); if (!svg) return;

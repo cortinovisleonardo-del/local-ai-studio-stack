@@ -569,11 +569,14 @@
         if (!e.dataTransfer?.types?.includes("Files")) return;
         e.preventDefault();
       });
-      window.addEventListener("dragleave", () => {
+      window.addEventListener("dragleave", e => {
+        if (!e.relatedTarget) { depth = 0; show(false); return; }
         depth = Math.max(0, depth - 1);
         if (!depth) show(false);
       });
+      window.addEventListener("dragend", () => { depth = 0; show(false); });
       window.addEventListener("drop", async e => {
+        if (e.defaultPrevented) { depth = 0; show(false); return; }
         if (!e.dataTransfer?.files?.length) return;
         e.preventDefault();
         depth = 0; show(false);

@@ -438,6 +438,7 @@
       if (gk) payload.githubToken = gk;
       try {
         await helper("/sources/config", payload);
+        $("cfg-status").textContent = "";
         $("cfg-civitai-key").value = ""; $("cfg-hf-key").value = ""; $("cfg-gh-key").value = "";
         await loadConfig();
         await loadInventory();

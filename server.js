@@ -1,5 +1,7 @@
 const express = require("express");
+const dns = require("node:dns").promises;
 const fs = require("node:fs");
+const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { Readable } = require("node:stream");
@@ -325,9 +327,405 @@ app.post("/shutdown", (_req, res) => {
   });
 });
 
-// ---------- ComfyUI & multi-source model stubs (local helper studio.py only) ----------
+// ---------- Tag dataset engine (full parity for Express preview & offline mode) ----------
+const TAG_FALLBACK_FILE = path.join(ROOT, "presets", "tags", "danbooru_tags.csv");
+const TAG_MAX_BYTES = 16 * 1024 * 1024;
+const TAG_MAX_ENTRIES = 120000;
+const VALID_TAG_CATS = [0, 1, 3, 4, 5];
+const TAG_CAT_MAP = {
+  "0": 0, general: 0, tag: 0,
+  "1": 1, artist: 1, creator: 1,
+  "3": 3, copyright: 3, series: 3, parody: 3,
+  "4": 4, character: 4, char: 4,
+  "5": 5, meta: 5, quality: 5, "7": 5, "8": 5,
+};
+const TAG_ALLOWED_HOSTS = new Set([
+  "huggingface.co",
+  "hf.co",
+  "raw.githubusercontent.com",
+  "gist.githubusercontent.com",
+  "github.com",
+  "danbooru.donmai.us",
+  "cdn.donmai.us",
+]);
+const TAG_CDN_SUFFIXES = [".hf.co", ".huggingface.co", ".githubusercontent.com", ".donmai.us"];
+const TAG_REMOTE_PRESETS = [
+  {
+    id: "a1111_danbooru_csv",
+    label: "Danbooru Selected Tags CSV (~120k tags)",
+    url: "https://raw.githubusercontent.com/DominikDoom/a1111-sd-webui-tagcomplete/main/tags/danbooru.csv",
+    note: "Standard DominikDoom tagcomplete CSV with categories and post counts",
+  },
+  {
+    id: "a1111_e621_csv",
+    label: "e621 Tags CSV (a1111-tagcomplete)",
+    url: "https://raw.githubusercontent.com/DominikDoom/a1111-sd-webui-tagcomplete/main/tags/e621.csv",
+    note: "Standard e621 CSV tag list from a1111-sd-webui-tagcomplete",
+  },
+];
+
+function mkPackTags(spec) {
+  return spec.map(([tag, cat, count]) => ({ tag, cat, count }));
+}
+
+const TAG_STARTER_PACKS = [
+  {
+    id: "danbooru_essentials",
+    name: "Danbooru Essentials",
+    description: "High-frequency characters, composition, lighting, outfits, backgrounds, and meta quality tags (~140 tags, zero network).",
+    tags: mkPackTags([
+      ["1girl", 0, 6268955], ["solo", 0, 5120000], ["long_hair", 0, 4180000], ["breasts", 0, 3910000],
+      ["looking_at_viewer", 0, 3620000], ["blush", 0, 3190000], ["smile", 0, 3100000], ["open_mouth", 0, 2750000],
+      ["short_hair", 0, 2540000], ["blue_eyes", 0, 2320000], ["blonde_hair", 0, 2190000], ["brown_hair", 0, 2150000],
+      ["black_hair", 0, 2080000], ["1boy", 0, 1980000], ["red_eyes", 0, 1790000], ["simple_background", 0, 1760000],
+      ["shirt", 0, 1730000], ["thighhighs", 0, 1680000], ["dress", 0, 1640000], ["white_background", 0, 1590000],
+      ["skirt", 0, 1540000], ["hair_ornament", 0, 1510000], ["glove", 0, 1490000], ["hat", 0, 1420000],
+      ["ribbon", 0, 1390000], ["brown_eyes", 0, 1340000], ["bow", 0, 1310000], ["school_uniform", 0, 1290000],
+      ["animal_ears", 0, 1260000], ["bangs", 0, 1240000], ["upper_body", 0, 1210000], ["sitting", 0, 1180000],
+      ["twintails", 0, 1140000], ["green_eyes", 0, 1110000], ["silver_hair", 0, 1080000], ["lying", 0, 1040000],
+      ["standing", 0, 1020000], ["outdoors", 0, 990000], ["sky", 0, 970000], ["cloud", 0, 940000],
+      ["purple_eyes", 0, 910000], ["hair_between_eyes", 0, 890000], ["closed_eyes", 0, 875000], ["sweat", 0, 860000],
+      ["tail", 0, 850000], ["jacket", 0, 840000], ["collarbone", 0, 825000], ["ponytail", 0, 810000],
+      ["white_hair", 0, 795000], ["choker", 0, 780000], ["flower", 0, 760000], ["red_hair", 0, 745000],
+      ["blue_hair", 0, 730000], ["yellow_eyes", 0, 715000], ["pink_hair", 0, 700000], ["glasses", 0, 685000],
+      ["night", 0, 670000], ["hoodie", 0, 655000], ["boots", 0, 640000], ["wings", 0, 625000],
+      ["cowboy_shot", 0, 610000], ["portrait", 0, 595000], ["full_body", 0, 580000], ["backlighting", 0, 565000],
+      ["depth_of_field", 0, 550000], ["cinematic_lighting", 0, 535000], ["dramatic_shadows", 0, 520000], ["moonlight", 0, 505000],
+      ["rain", 0, 490000], ["water", 0, 475000], ["forest", 0, 460000], ["city", 0, 445000],
+      ["window", 0, 430000], ["reflection", 0, 415000], ["sparkles", 0, 400000], ["floating_hair", 0, 390000],
+      ["wind", 0, 380000], ["sunset", 0, 370000], ["lantern", 0, 360000], ["sword", 0, 350000],
+      ["witch_hat", 0, 340000], ["cape", 0, 330000], ["armor", 0, 320000], ["katana", 0, 310000],
+      ["scarf", 0, 300000], ["earrings", 0, 290000], ["necklace", 0, 280000], ["halo", 0, 270000],
+      ["horns", 0, 260000], ["fang", 0, 250000], ["freckles", 0, 240000], ["tears", 0, 230000],
+      ["sleeping", 0, 220000], ["running", 0, 210000], ["jumping", 0, 200000], ["dutch_angle", 0, 195000],
+      ["from_above", 0, 190000], ["from_below", 0, 185000], ["from_behind", 0, 180000], ["close-up", 0, 175000],
+      ["masterpiece", 5, 2950000], ["best_quality", 5, 2650000], ["highres", 5, 4800000], ["absurdres", 5, 2400000],
+      ["amazing_quality", 5, 1100000], ["very_aesthetic", 5, 950000], ["newest", 5, 820000], ["lowres", 5, 1500000],
+      ["worst_quality", 5, 1400000], ["bad_anatomy", 5, 920000], ["bad_hands", 5, 880000], ["watermark", 5, 760000],
+      ["signature", 5, 680000], ["text", 5, 640000], ["blurry", 5, 590000], ["chromatic_aberration", 5, 310000],
+      ["touhou", 3, 980000], ["original", 3, 1850000], ["genshin_impact", 3, 620000], ["blue_archive", 3, 540000],
+      ["fate/grand_order", 3, 490000], ["honkai:_star_rail", 3, 410000], ["hololive", 3, 510000], ["pokemon", 3, 460000],
+      ["hatsune_miku", 4, 385000], ["hakurei_reimu", 4, 245000], ["kirisame_marisa", 4, 215000], ["artoria_pendragon", 4, 175000],
+      ["raiden_shogun", 4, 145000], ["furina_(genshin_impact)", 4, 130000], ["remilia_scarlet", 4, 128000], ["izayoi_sakuya", 4, 125000],
+      ["wlop", 1, 92000], ["ilya_kuvshinov", 1, 68000], ["kantoku", 1, 62000], ["mika_pikazo", 1, 58000],
+      ["ask_(askzy)", 1, 54000], ["loundraw", 1, 48000], ["cutesexyrobutts", 1, 74000], ["chihuri", 1, 42000],
+    ]),
+  },
+  {
+    id: "pony_illustrious",
+    name: "Pony / Illustrious Quality & Composition",
+    description: "Curated Pony XL, Illustrious XL, and NoobAI quality triggers, camera angles, lighting, and negative tags.",
+    tags: mkPackTags([
+      ["score_9", 5, 3200000], ["score_8_up", 5, 3100000], ["score_7_up", 5, 3050000], ["score_6_up", 5, 2100000],
+      ["score_5_up", 5, 1600000], ["score_4_up", 5, 1200000], ["source_anime", 5, 1900000], ["source_cartoon", 5, 520000],
+      ["source_pony", 5, 480000], ["source_furry", 5, 410000], ["rating_safe", 5, 1450000], ["rating_questionable", 5, 620000],
+      ["masterpiece", 5, 3400000], ["best_quality", 5, 3100000], ["amazing_quality", 5, 2400000], ["very_aesthetic", 5, 2200000],
+      ["absurdres", 5, 2600000], ["highres", 5, 2900000], ["newest", 5, 1700000], ["recent", 5, 1300000],
+      ["worst_quality", 5, 2800000], ["low_quality", 5, 2500000], ["lowres", 5, 2400000], ["bad_anatomy", 5, 1900000],
+      ["bad_hands", 5, 1850000], ["missing_fingers", 5, 1350000], ["extra_digits", 5, 1250000], ["fewer_digits", 5, 1150000],
+      ["jpeg_artifacts", 5, 980000], ["signature", 5, 940000], ["watermark", 5, 930000], ["username", 5, 860000],
+      ["1girl", 0, 5800000], ["1boy", 0, 2100000], ["solo", 0, 4900000], ["2girls", 0, 1200000],
+      ["dynamic_angle", 0, 680000], ["dynamic_pose", 0, 640000], ["cinematic_composition", 0, 590000], ["dramatic_lighting", 0, 720000],
+      ["rim_lighting", 0, 610000], ["volumetric_lighting", 0, 540000], ["soft_lighting", 0, 520000], ["depth_of_field", 0, 780000],
+      ["bokeh", 0, 490000], ["lens_flare", 0, 340000], ["motion_blur", 0, 310000], ["foreshortening", 0, 360000],
+      ["looking_at_viewer", 0, 3400000], ["looking_away", 0, 640000], ["looking_back", 0, 620000], ["eye_contact", 0, 420000],
+      ["painterly", 0, 450000], ["anime_coloring", 0, 510000], ["cel_shading", 0, 440000], ["impasto", 0, 260000],
+      ["lineart", 0, 480000], ["sketch", 0, 410000], ["monochrome", 0, 530000], ["greyscale", 0, 490000],
+      ["vibrant_colors", 0, 430000], ["warm_lighting", 0, 390000], ["cool_lighting", 0, 370000], ["neon_lights", 0, 340000],
+      ["cyberpunk", 0, 320000], ["fantasy", 0, 470000], ["sci-fi", 0, 310000], ["steampunk", 0, 210000],
+      ["cherry_blossoms", 0, 390000], ["snow", 0, 350000], ["starry_sky", 0, 410000], ["golden_hour", 0, 380000],
+    ]),
+  },
+  {
+    id: "e621_essentials",
+    name: "e621 Essentials",
+    description: "Popular e621 species, shading, environment, and style tags for furry/anthro models.",
+    tags: mkPackTags([
+      ["anthro", 0, 2650000], ["solo", 0, 2100000], ["female", 0, 1950000], ["male", 0, 1850000],
+      ["fur", 0, 1740000], ["clothed", 0, 1420000], ["clothing", 0, 1380000], ["hair", 0, 1310000],
+      ["looking_at_viewer", 0, 1290000], ["smile", 0, 1210000], ["mammal", 0, 2400000], ["canid", 0, 980000],
+      ["canine", 0, 960000], ["felid", 0, 740000], ["feline", 0, 720000], ["fox", 0, 690000],
+      ["wolf", 0, 650000], ["dragon", 0, 580000], ["scalie", 0, 540000], ["avian", 0, 320000],
+      ["feral", 0, 510000], ["tuft", 0, 490000], ["snout", 0, 470000], ["tail", 0, 1620000],
+      ["paws", 0, 620000], ["claws", 0, 590000], ["wings", 0, 480000], ["horns", 0, 460000],
+      ["fangs", 0, 440000], ["big_tail", 0, 390000], ["fluffy", 0, 380000], ["fluffy_tail", 0, 370000],
+      ["digital_media_(artwork)", 5, 1950000], ["hi_res", 5, 1820000], ["absurd_res", 5, 1120000], ["detailed_background", 0, 610000],
+      ["simple_background", 0, 890000], ["outside", 0, 670000], ["inside", 0, 580000], ["night", 0, 420000],
+      ["forest", 0, 360000], ["portrait", 0, 440000], ["half-length_portrait", 0, 350000], ["full-length_portrait", 0, 340000],
+      ["shaded", 0, 720000], ["soft_shading", 0, 410000], ["cel_shading", 0, 390000], ["eyeshine", 0, 280000],
+      ["ears_back", 0, 270000], ["inner_ear_fluff", 0, 330000], ["whiskers", 0, 310000], ["countershading", 0, 450000],
+      ["two_tone_fur", 0, 360000], ["markings", 0, 420000], ["stripes", 0, 340000], ["spots", 0, 310000],
+      ["pokemon_(species)", 3, 680000], ["digimon_(species)", 3, 190000], ["zootopia", 3, 145000], ["beastars", 3, 125000],
+      ["nick_wilde", 4, 98000], ["judy_hopps", 4, 94000], ["krystal", 4, 86000], ["lucario", 4, 142000],
+    ]),
+  },
+];
+
+const tagState = {
+  path: "",
+  mtimeMs: 0,
+  tags: [],
+  prefix2: new Map(),
+  queryCache: new Map(),
+};
+
+function normTagCat(raw) {
+  if (raw === null || raw === undefined || raw === "") return 0;
+  const s = String(raw).trim().toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(TAG_CAT_MAP, s)) return TAG_CAT_MAP[s];
+  const n = Number.parseInt(s, 10);
+  if (VALID_TAG_CATS.includes(n)) return n;
+  if (n === 7 || n === 8) return 5;
+  return 0;
+}
+
+function normTagName(raw) {
+  const t = String(raw || "").trim().toLowerCase().replace(/\s+/g, "_").replace(/_{2,}/g, "_").replace(/^,+|,+$/g, "");
+  if (!t || t.length > 100 || /[\r\n\0]/.test(t)) return "";
+  return t;
+}
+
+function parseCsvLine(line) {
+  const out = [];
+  let cur = "";
+  let inQ = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQ) {
+      if (ch === '"' && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else if (ch === '"') {
+        inQ = false;
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"') {
+      inQ = true;
+    } else if (ch === ",") {
+      out.push(cur);
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur);
+  return out;
+}
+
+function parseTagText(rawText) {
+  const map = new Map();
+  const lines = String(rawText || "").split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    if (map.size >= TAG_MAX_ENTRIES) break;
+    const line = lines[i].trim();
+    if (!line || line.startsWith("#")) continue;
+    const row = parseCsvLine(line);
+    const first = String(row[0] || "").trim();
+    if (!first) continue;
+    if (i === 0 && /^(tag|name|tag_name)$/i.test(first) && (row.length === 1 || !/^\d+$/.test(String(row[1] || "").trim()))) {
+      continue;
+    }
+    let cat = 0;
+    let count = 0;
+    let tagRaw = first;
+    if (row.length >= 3) {
+      const c2 = String(row[1] || "").trim();
+      const c3 = String(row[2] || "").trim();
+      if (/^\d+$/.test(c3)) {
+        cat = normTagCat(c2);
+        count = Number.parseInt(c3, 10);
+      } else if (/^\d+$/.test(c2)) {
+        count = Number.parseInt(c2, 10);
+        cat = normTagCat(c3);
+      }
+    } else if (row.length === 2) {
+      const c2 = String(row[1] || "").trim();
+      if (/^\d+$/.test(c2)) count = Number.parseInt(c2, 10);
+      else cat = normTagCat(c2);
+    } else if (first.includes("\t")) {
+      const parts = first.split("\t");
+      tagRaw = parts[0].trim();
+      if (parts.length >= 3 && /^\d+$/.test(parts[2].trim())) {
+        cat = normTagCat(parts[1]);
+        count = Number.parseInt(parts[2].trim(), 10);
+      } else if (parts.length >= 2 && /^\d+$/.test(parts[1].trim())) {
+        count = Number.parseInt(parts[1].trim(), 10);
+      }
+    } else {
+      const m = first.match(/^(\S+)\s+(\d+)$/);
+      if (m) {
+        tagRaw = m[1];
+        count = Number.parseInt(m[2], 10);
+      }
+    }
+    const tag = normTagName(tagRaw);
+    if (!tag) continue;
+    const prev = map.get(tag);
+    if (!prev || count > prev.count || (count === prev.count && prev.cat === 0 && cat !== 0)) {
+      map.set(tag, { tag, sp: tag.replace(/_/g, " "), count: Math.max(0, count), cat });
+    }
+  }
+  return [...map.values()].sort((a, b) => (b.count - a.count) || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0));
+}
+
+function buildPrefix2(tags) {
+  const idx = new Map();
+  for (const e of tags) {
+    if (e.tag.length >= 2) {
+      const k1 = e.tag.slice(0, 2);
+      if (!idx.has(k1)) idx.set(k1, []);
+      idx.get(k1).push(e);
+      const k2 = e.sp.slice(0, 2);
+      if (k2 !== k1) {
+        if (!idx.has(k2)) idx.set(k2, []);
+        idx.get(k2).push(e);
+      }
+    }
+  }
+  return idx;
+}
+
+function ensureTagIndexLoaded() {
+  try {
+    if (fs.existsSync(TAG_FALLBACK_FILE)) {
+      const st = fs.statSync(TAG_FALLBACK_FILE);
+      if (tagState.path !== TAG_FALLBACK_FILE || tagState.mtimeMs !== st.mtimeMs || !tagState.tags.length) {
+        const raw = fs.readFileSync(TAG_FALLBACK_FILE, "utf8").slice(0, TAG_MAX_BYTES);
+        tagState.tags = parseTagText(raw);
+        tagState.prefix2 = buildPrefix2(tagState.tags);
+        tagState.path = TAG_FALLBACK_FILE;
+        tagState.mtimeMs = st.mtimeMs;
+        tagState.queryCache.clear();
+      }
+    }
+  } catch {
+    // Keep any in-memory tags if disk read fails
+  }
+  return tagState.tags;
+}
+
+function getCategoryCounts(tags) {
+  const counts = { "0": 0, "1": 0, "3": 0, "4": 0, "5": 0 };
+  for (const e of tags) {
+    const k = String(VALID_TAG_CATS.includes(e.cat) ? e.cat : 0);
+    counts[k] = (counts[k] || 0) + 1;
+  }
+  return counts;
+}
+
+function isPublicIpAddress(ipStr) {
+  const clean = String(ipStr || "").trim().replace(/^\[|\]$/g, "").split("%")[0].toLowerCase();
+  if (!clean) return false;
+  if (clean === "::" || clean === "::1" || clean === "0.0.0.0") return false;
+  if (clean.startsWith("::ffff:")) {
+    return isPublicIpAddress(clean.slice(7));
+  }
+  const kind = net.isIP(clean);
+  if (kind === 4) {
+    const p = clean.split(".").map((x) => Number.parseInt(x, 10));
+    if (p.length !== 4 || p.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return false;
+    if (p[0] === 0 || p[0] === 10 || p[0] === 127) return false;
+    if (p[0] === 100 && p[1] >= 64 && p[1] <= 127) return false;
+    if (p[0] === 169 && p[1] === 254) return false;
+    if (p[0] === 172 && p[1] >= 16 && p[1] <= 31) return false;
+    if (p[0] === 192 && p[1] === 168) return false;
+    if (p[0] === 192 && p[1] === 0 && (p[2] === 0 || p[2] === 2)) return false;
+    if (p[0] === 198 && (p[1] === 18 || p[1] === 19 || (p[1] === 51 && p[2] === 100))) return false;
+    if (p[0] === 203 && p[1] === 0 && p[2] === 113) return false;
+    if (p[0] >= 224) return false;
+    return true;
+  }
+  if (kind === 6) {
+    if (clean.startsWith("fe8") || clean.startsWith("fe9") || clean.startsWith("fea") || clean.startsWith("feb")) return false;
+    if (clean.startsWith("fc") || clean.startsWith("fd") || clean.startsWith("ff")) return false;
+    return true;
+  }
+  return false;
+}
+
+async function assertSafeTagUrl(rawUrl, allowCdn = false) {
+  let u;
+  try {
+    u = new URL(String(rawUrl || "").trim());
+  } catch {
+    throw new Error("Invalid URL");
+  }
+  if (u.protocol !== "https:" || !u.hostname) {
+    throw new Error("Only HTTPS URLs on Hugging Face, GitHub, or Danbooru are allowed");
+  }
+  const host = u.hostname.toLowerCase();
+  const hostOk = TAG_ALLOWED_HOSTS.has(host) || (allowCdn && TAG_CDN_SUFFIXES.some((s) => host.endsWith(s)));
+  if (!hostOk) {
+    throw new Error("Blocked external host: " + host);
+  }
+  if (net.isIP(host)) {
+    if (!isPublicIpAddress(host)) throw new Error("Blocked non-public IP address");
+    return u.toString();
+  }
+  try {
+    const records = await dns.lookup(host, { all: true });
+    for (const r of records) {
+      if (!isPublicIpAddress(r.address)) {
+        throw new Error("Blocked private or loopback DNS target");
+      }
+    }
+  } catch (err) {
+    if (err && /Blocked/.test(err.message)) throw err;
+  }
+  return u.toString();
+}
+
+function normalizeRemoteTagUrl(rawUrl) {
+  let u = String(rawUrl || "").trim();
+  const gh = u.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/blob\/(.+)$/i);
+  if (gh) u = `https://raw.githubusercontent.com/${gh[1]}/${gh[2]}`;
+  const hf = u.match(/^https:\/\/(huggingface\.co|hf\.co)\/([^/]+\/[^/]+)\/blob\/(.+)$/i);
+  if (hf) u = `https://${hf[1]}/${hf[2]}/resolve/${hf[3]}`;
+  return u;
+}
+
+async function safeFetchTagText(startUrl, headers = {}) {
+  let cur = await assertSafeTagUrl(startUrl, false);
+  for (let hop = 0; hop < 5; hop++) {
+    const resp = await fetch(cur, {
+      method: "GET",
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(25000),
+    });
+    if (resp.status >= 300 && resp.status < 400 && resp.headers.get("location")) {
+      const next = new URL(resp.headers.get("location"), cur).toString();
+      cur = await assertSafeTagUrl(next, true);
+      continue;
+    }
+    if (!resp.ok) {
+      throw new Error(`Remote host returned HTTP ${resp.status}`);
+    }
+    const buf = Buffer.from(await resp.arrayBuffer());
+    return { url: cur, text: buf.subarray(0, TAG_MAX_BYTES).toString("utf8") };
+  }
+  throw new Error("Too many redirects");
+}
+
+function requireSameOrigin(req, res) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    const oHost = new URL(origin).host.toLowerCase();
+    const rHost = String(req.headers.host || "").toLowerCase();
+    if (oHost && rHost && oHost === rHost) return true;
+  } catch {
+    // Reject invalid Origin
+  }
+  res.status(403).json({ error: "Cross-origin tag dataset mutation blocked" });
+  return false;
+}
+
+// ---------- ComfyUI & multi-source model stubs + real tag dataset API ----------
 app.get("/comfy/discover", (_req, res) => {
   setNoStore(res);
+  const tags = ensureTagIndexLoaded();
   return res.json({
     installed: false,
     running: false,
@@ -336,7 +734,7 @@ app.get("/comfy/discover", (_req, res) => {
     launchers: [],
     launcherId: "",
     extraArgs: "",
-    tagFile: "",
+    tagFile: tags.length ? (tagState.path || TAG_FALLBACK_FILE) : "",
     modelsDir: "",
     extraModelDirs: {},
     subfolders: {},
@@ -385,9 +783,273 @@ app.get("/comfy/log", (_req, res) => {
   return res.json({ lines: [], text: "", exists: false, unsupported: true });
 });
 
-app.get("/comfy/tags", (_req, res) => {
+app.get("/comfy/tags", (req, res) => {
   setNoStore(res);
-  return res.json({ tagFile: "", total: 0, items: [], unsupported: true });
+  const tags = ensureTagIndexLoaded();
+  const q = String(req.query?.q || "").trim().toLowerCase().replace(/\s+/g, "_");
+  const lim = Math.max(1, Math.min(40, Number.parseInt(String(req.query?.limit || "20"), 10) || 20));
+  const rawCat = String(req.query?.cat ?? "").trim();
+  const catFilter = rawCat !== "" ? normTagCat(rawCat) : null;
+  const tagFile = tags.length ? (tagState.path || TAG_FALLBACK_FILE) : "";
+  if (!tags.length) return res.json({ tagFile: "", total: 0, items: [] });
+
+  const okCat = (k) => catFilter === null || k === catFilter;
+  if (!q) {
+    const out = [];
+    for (const e of tags) {
+      if (okCat(e.cat)) {
+        out.push({ tag: e.tag, count: e.count, cat: e.cat });
+        if (out.length >= lim) break;
+      }
+    }
+    return res.json({ tagFile, total: tags.length, items: out });
+  }
+
+  const cKey = `${q}|${lim}|${catFilter ?? ""}`;
+  if (tagState.queryCache.has(cKey)) {
+    return res.json({ tagFile, total: tags.length, items: tagState.queryCache.get(cKey) });
+  }
+
+  const qSpace = q.replace(/_/g, " ");
+  const prefix = [];
+  const seen = new Set();
+  if (q.length >= 2 && tagState.prefix2.size) {
+    const b1 = tagState.prefix2.get(q.slice(0, 2)) || [];
+    const b2 = qSpace.slice(0, 2) !== q.slice(0, 2) ? (tagState.prefix2.get(qSpace.slice(0, 2)) || []) : [];
+    for (const bucket of [b1, b2]) {
+      for (const e of bucket) {
+        if (seen.has(e.tag) || !okCat(e.cat)) continue;
+        if (e.tag.startsWith(q) || e.sp.startsWith(qSpace)) {
+          prefix.push({ tag: e.tag, count: e.count, cat: e.cat });
+          seen.add(e.tag);
+          if (prefix.length >= lim) break;
+        }
+      }
+      if (prefix.length >= lim) break;
+    }
+  } else {
+    for (const e of tags) {
+      if (!okCat(e.cat)) continue;
+      if (e.tag.startsWith(q) || e.sp.startsWith(qSpace)) {
+        prefix.push({ tag: e.tag, count: e.count, cat: e.cat });
+        seen.add(e.tag);
+        if (prefix.length >= lim) break;
+      }
+    }
+  }
+  let items = prefix;
+  if (prefix.length < lim) {
+    const substr = [];
+    const need = lim - prefix.length;
+    for (const e of tags) {
+      if (!okCat(e.cat) || seen.has(e.tag)) continue;
+      if (e.tag.includes(q) || e.sp.includes(qSpace)) {
+        substr.push({ tag: e.tag, count: e.count, cat: e.cat });
+        if (substr.length >= need) break;
+      }
+    }
+    items = prefix.concat(substr);
+  }
+  if (tagState.queryCache.size >= 512) tagState.queryCache.clear();
+  tagState.queryCache.set(cKey, items);
+  return res.json({ tagFile, total: tags.length, items });
+});
+
+app.get("/comfy/tags/summary", (req, res) => {
+  setNoStore(res);
+  const tags = ensureTagIndexLoaded();
+  const q = String(req.query?.q || "").trim().toLowerCase().replace(/\s+/g, "_");
+  const qSp = q.replace(/_/g, " ");
+  const minCount = Math.max(0, Number.parseInt(String(req.query?.minCount || "0"), 10) || 0);
+  const limit = Math.max(1, Math.min(1000, Number.parseInt(String(req.query?.limit || "200"), 10) || 200));
+  const offset = Math.max(0, Number.parseInt(String(req.query?.offset || "0"), 10) || 0);
+  const rawCat = String(req.query?.cat ?? "").trim();
+  const catSet = rawCat ? new Set(rawCat.split(",").map((x) => normTagCat(x))) : null;
+  const matched = [];
+  for (const e of tags) {
+    if (e.count < minCount) continue;
+    if (catSet && !catSet.has(e.cat)) continue;
+    if (q && !e.tag.includes(q) && !e.sp.includes(qSp)) continue;
+    matched.push({ tag: e.tag, count: e.count, cat: e.cat });
+  }
+  return res.json({
+    tagFile: tags.length ? (tagState.path || TAG_FALLBACK_FILE) : "",
+    total: tags.length,
+    filteredTotal: matched.length,
+    categoryCounts: getCategoryCounts(tags),
+    items: matched.slice(offset, offset + limit),
+  });
+});
+
+app.get("/comfy/tags/packs", (_req, res) => {
+  setNoStore(res);
+  return res.json({ packs: TAG_STARTER_PACKS, remotePresets: TAG_REMOTE_PRESETS });
+});
+
+app.post("/comfy/tags/sync-danbooru", async (req, res) => {
+  setNoStore(res);
+  if (!requireSameOrigin(req, res)) return;
+  try {
+    const body = req.body || {};
+    const rawCats = Array.isArray(body.categories) && body.categories.length ? body.categories : VALID_TAG_CATS;
+    const cats = [...new Set(rawCats.map((c) => normTagCat(c)))];
+    const minCount = Math.max(0, Number.parseInt(String(body.minCount ?? 100), 10) || 0);
+    const limit = Math.max(20, Math.min(2000, Number.parseInt(String(body.limit ?? 500), 10) || 500));
+    const search = String(body.search || "").trim().slice(0, 80);
+    const collected = new Map();
+    const perCatLimit = Math.max(50, Math.min(1000, limit));
+    for (const cat of cats) {
+      const pages = Math.max(1, Math.min(6, Math.ceil(perCatLimit / 200)));
+      let catCount = 0;
+      for (let page = 1; page <= pages; page++) {
+        const sp = new URLSearchParams({
+          "search[order]": "count",
+          "search[category]": String(cat),
+          "search[hide_empty]": "true",
+          limit: "200",
+          page: String(page),
+        });
+        if (search) sp.set("search[name_matches]", search.includes("*") ? search : `*${search}*`);
+        const { text } = await safeFetchTagText(`https://danbooru.donmai.us/tags.json?${sp.toString()}`, {
+          "User-Agent": "SL-Multitasker/1.0 (+local-desktop)",
+          Accept: "application/json",
+        });
+        const rows = JSON.parse(text || "[]");
+        if (!Array.isArray(rows) || !rows.length) break;
+        let hitBelow = false;
+        for (const r of rows) {
+          if (!r || typeof r !== "object") continue;
+          const cnt = Number.parseInt(String(r.post_count || 0), 10) || 0;
+          if (cnt < minCount) {
+            hitBelow = true;
+            continue;
+          }
+          const t = normTagName(r.name);
+          if (!t) continue;
+          const cVal = normTagCat(r.category ?? cat);
+          const prev = collected.get(t);
+          if (!prev || cnt > prev.count) {
+            collected.set(t, { tag: t, cat: cVal, count: cnt });
+            catCount++;
+          }
+        }
+        if (hitBelow || rows.length < 200 || catCount >= perCatLimit) break;
+      }
+    }
+    const items = [...collected.values()]
+      .sort((a, b) => (b.count - a.count) || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0))
+      .slice(0, limit);
+    return res.json({ ok: true, fetched: items.length, items });
+  } catch (err) {
+    return res.status(400).json({ ok: false, error: err?.message || "Danbooru sync failed" });
+  }
+});
+
+app.post("/comfy/tags/fetch-url", async (req, res) => {
+  setNoStore(res);
+  if (!requireSameOrigin(req, res)) return;
+  try {
+    const body = req.body || {};
+    const normUrl = normalizeRemoteTagUrl(body.url);
+    const maxTags = Math.max(50, Math.min(TAG_MAX_ENTRIES, Number.parseInt(String(body.maxTags ?? 50000), 10) || 50000));
+    const minCount = Math.max(0, Number.parseInt(String(body.minCount ?? 0), 10) || 0);
+    const { url, text } = await safeFetchTagText(normUrl, {
+      "User-Agent": "SL-Multitasker/1.0",
+      Accept: "text/csv, text/plain, application/json",
+    });
+    const trimmed = text.trimStart();
+    const items = [];
+    if (trimmed.startsWith("[")) {
+      const data = JSON.parse(trimmed);
+      if (Array.isArray(data)) {
+        for (const row of data) {
+          if (items.length >= maxTags) break;
+          if (row && typeof row === "object") {
+            const t = normTagName(row.tag || row.name);
+            const cnt = Math.max(0, Number.parseInt(String(row.count ?? row.post_count ?? 0), 10) || 0);
+            const cat = normTagCat("cat" in row ? row.cat : row.category);
+            if (t && cnt >= minCount) items.push({ tag: t, cat, count: cnt });
+          } else if (typeof row === "string") {
+            const t = normTagName(row);
+            if (t && minCount <= 0) items.push({ tag: t, cat: 0, count: 0 });
+          }
+        }
+      }
+    } else {
+      for (const e of parseTagText(text)) {
+        if (e.count < minCount) continue;
+        items.push({ tag: e.tag, cat: e.cat, count: e.count });
+        if (items.length >= maxTags) break;
+      }
+    }
+    return res.json({ ok: true, url, fetched: items.length, items });
+  } catch (err) {
+    return res.status(400).json({ ok: false, error: err?.message || "Failed to fetch dataset URL" });
+  }
+});
+
+app.post("/comfy/tags/save", (req, res) => {
+  setNoStore(res);
+  if (!requireSameOrigin(req, res)) return;
+  try {
+    const body = req.body || {};
+    const mode = String(body.mode || "replace").toLowerCase() === "merge" ? "merge" : "replace";
+    if (!Array.isArray(body.tags)) {
+      return res.status(400).json({ ok: false, error: "tags list is required" });
+    }
+    const merged = new Map();
+    if (mode === "merge") {
+      for (const e of ensureTagIndexLoaded()) {
+        merged.set(e.tag, { tag: e.tag, sp: e.sp, count: e.count, cat: e.cat });
+      }
+    }
+    for (const row of body.tags) {
+      if (merged.size >= TAG_MAX_ENTRIES) break;
+      const t = normTagName(typeof row === "string" ? row : (row?.tag || row?.name));
+      if (!t) continue;
+      const cnt = typeof row === "string" ? 0 : Math.max(0, Number.parseInt(String(row?.count ?? 0), 10) || 0);
+      const cat = typeof row === "string" ? 0 : normTagCat(row && "cat" in row ? row.cat : row?.category);
+      const prev = merged.get(t);
+      if (!prev) {
+        merged.set(t, { tag: t, sp: t.replace(/_/g, " "), count: cnt, cat });
+      } else {
+        const bestCnt = Math.max(prev.count, cnt);
+        const bestCat = (cat !== 0 && (prev.cat === 0 || mode === "replace")) ? cat : prev.cat;
+        merged.set(t, { tag: t, sp: t.replace(/_/g, " "), count: bestCnt, cat: bestCat });
+      }
+    }
+    const nextTags = [...merged.values()]
+      .sort((a, b) => (b.count - a.count) || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0))
+      .slice(0, TAG_MAX_ENTRIES);
+
+    const csvEscape = (v) => (/[",\r\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+    const csvText = nextTags.map((e) => `${csvEscape(e.tag)},${e.cat},${e.count}`).join("\n") + (nextTags.length ? "\n" : "");
+    let writtenPath = TAG_FALLBACK_FILE;
+    let mtimeMs = Date.now();
+    try {
+      fs.mkdirSync(path.dirname(TAG_FALLBACK_FILE), { recursive: true });
+      const tmp = TAG_FALLBACK_FILE + ".tmp";
+      fs.writeFileSync(tmp, csvText, "utf8");
+      fs.renameSync(tmp, TAG_FALLBACK_FILE);
+      mtimeMs = fs.statSync(TAG_FALLBACK_FILE).mtimeMs;
+    } catch {
+      writtenPath = "(in-memory)";
+    }
+
+    tagState.path = writtenPath;
+    tagState.mtimeMs = mtimeMs;
+    tagState.tags = nextTags;
+    tagState.prefix2 = buildPrefix2(nextTags);
+    tagState.queryCache.clear();
+    return res.json({
+      ok: true,
+      tagFile: writtenPath,
+      total: nextTags.length,
+      categoryCounts: getCategoryCounts(nextTags),
+    });
+  } catch (err) {
+    return res.status(400).json({ ok: false, error: err?.message || "Failed to save tag dataset" });
+  }
 });
 
 app.post(["/comfy/start", "/comfy/stop", "/comfy/generate", "/comfy/upload", "/comfy/interrupt", "/comfy/queue/delete", "/comfy/free", "/comfy/models/delete", "/comfy/model-meta", "/comfy/identify"], (_req, res) => {

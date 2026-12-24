@@ -108,13 +108,25 @@
       const m = line.match(/^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@/);
       if (m) {
         if (cur) hunks.push(cur);
-        cur = { oldStart: parseInt(m[1], 10), lines: [] };
+        cur = {
+          oldStart: parseInt(m[1], 10),
+          oldRem: m[2] != null ? parseInt(m[2], 10) : 1,
+          newRem: m[4] != null ? parseInt(m[4], 10) : 1,
+          lines: [],
+        };
         continue;
       }
       if (!cur) continue;
       if (line.startsWith("\\ No newline")) continue;
+      const inHunk = cur.oldRem > 0 || cur.newRem > 0;
+      if (!inHunk && (line.startsWith("diff ") || line.startsWith("--- ") || line.startsWith("+++ "))) {
+        hunks.push(cur); cur = null; continue;
+      }
       if (line.startsWith(" ") || line.startsWith("+") || line.startsWith("-")) {
         cur.lines.push(line);
+        if (line.startsWith(" ")) { cur.oldRem--; cur.newRem--; }
+        else if (line.startsWith("-")) { cur.oldRem--; }
+        else if (line.startsWith("+")) { cur.newRem--; }
       } else if (line.startsWith("diff ") || line.startsWith("--- ") || line.startsWith("+++ ")) {
         hunks.push(cur); cur = null;
       }
@@ -711,7 +723,13 @@
       const resp = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model, messages, stream: true, temperature: Number($("temp")?.value || 0.3), max_tokens: Number($("max")?.value || 2048) }),
+        body: JSON.stringify({
+          model,
+          messages,
+          stream: true,
+          temperature: Number.isFinite(Number($("temp")?.value)) ? Number($("temp").value) : 0.3,
+          max_tokens: Number($("max")?.value) || 2048,
+        }),
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const reader = resp.body.getReader(), dec = new TextDecoder();
@@ -926,8 +944,10 @@
       updateGutter();
       if ($("cd-save-btn")) $("cd-save-btn").disabled = tab.scratch || !tab.dirty;
       const dirtyDot = document.querySelector(`.cd-tab.active .cd-tab-open`);
-      if (dirtyDot && tab.dirty && !dirtyDot.querySelector(".cd-dirty")) {
-        dirtyDot.insertAdjacentHTML("beforeend", `<span class="cd-dirty">●</span>`);
+      if (dirtyDot) {
+        const curDot = dirtyDot.querySelector(".cd-dirty");
+        if (tab.dirty && !curDot) dirtyDot.insertAdjacentHTML("beforeend", `<span class="cd-dirty">●</span>`);
+        else if (!tab.dirty && curDot) curDot.remove();
       }
     });
     ta?.addEventListener("scroll", () => { if ($("cd-gutter")) $("cd-gutter").scrollTop = ta.scrollTop; });
@@ -1040,7 +1060,7 @@
       if (b.dataset.copyBlk) {
         const [mi, bi] = b.dataset.copyBlk.split(":").map(Number);
         const blk = parseCodeBlocks(state.chat[mi]?.content || "")[bi];
-        if (blk) navigator.clipboard?.writeText(blk.code).then(() => toast("Copied"));
+        if (blk) navigator.clipboard?.writeText(blk.code)?.then(() => toast("Copied")).catch(() => {});
         return;
       }
       if (b.dataset.applyBlk) {

@@ -217,4 +217,64 @@ assert.throws(() => tools.compileStudioWorkflow({}), /checkpoint/i);
   assert.strictEqual(rt[ckNode.id].inputs.ckpt_name, "test.safetensors");
 }
 
+// 10. replacePromptToken — whitespace before existing comma does not duplicate comma
+{
+  const r = tools.replacePromptToken("1girl, bl   , smile", 7, 9, "blush");
+  assert.strictEqual(r.text, "1girl, blush, smile");
+}
+
+// 11. Tag dataset parsing, filtering, merging, and serialization
+{
+  const raw = [
+    "tag,category,count,aliases",
+    "1girl,0,6268955,\"girl,female\"",
+    "wlop,1,150000",
+    "hatsune_miku,4,385000",
+    "bad_hands\t5\t880000",
+    "masterpiece 2950000",
+    "custom_tag",
+    "1girl,0,100",
+  ].join("\n");
+  const parsed = tools.parseTagDatasetText(raw);
+  assert.strictEqual(parsed.length, 6);
+  const girl = parsed.find(x => x.tag === "1girl");
+  assert.strictEqual(girl.count, 6268955);
+  assert.strictEqual(parsed.find(x => x.tag === "wlop").cat, 1);
+  assert.strictEqual(parsed.find(x => x.tag === "hatsune_miku").cat, 4);
+  assert.strictEqual(parsed.find(x => x.tag === "bad_hands").cat, 5);
+  assert.strictEqual(parsed.find(x => x.tag === "masterpiece").count, 2950000);
+  assert.strictEqual(parsed.find(x => x.tag === "custom_tag").cat, 0);
+
+  const jsonParsed = tools.parseTagDatasetText(JSON.stringify([
+    { name: "touhou", category: 3, post_count: 980000 },
+    "simple_tag",
+  ]));
+  assert.strictEqual(jsonParsed.length, 2);
+  assert.strictEqual(jsonParsed[0].cat, 3);
+
+  const filtered = tools.filterTagEntries(parsed, {
+    minCount: 100000,
+    categories: [0, 4, 5],
+    blocklist: "bad_*, hatsune_*",
+    maxTags: 2,
+  });
+  assert.strictEqual(filtered.items.length, 2);
+  assert.deepStrictEqual(filtered.items.map(x => x.tag), ["1girl", "masterpiece"]);
+  assert.strictEqual(filtered.droppedByCount, 1); // custom_tag (count 0)
+  assert.strictEqual(filtered.droppedByCat, 1);   // wlop (cat 1)
+  assert.strictEqual(filtered.droppedByBlock, 2); // bad_hands, hatsune_miku
+
+  const merged = tools.mergeTagEntries(
+    [{ tag: "1girl", cat: 0, count: 500000 }, { tag: "solo", cat: 0, count: 400000 }],
+    [{ tag: "1girl", cat: 0, count: 6268955 }, { tag: "remilia_scarlet", cat: 4, count: 128000 }]
+  );
+  assert.strictEqual(merged.length, 3);
+  assert.strictEqual(merged[0].count, 6268955);
+
+  const csvOut = tools.serializeTagDataset(merged.slice(0, 2), "csv");
+  assert.ok(csvOut.includes("1girl,0,6268955"));
+  const txtOut = tools.serializeTagDataset(merged.slice(0, 2), "txt");
+  assert.strictEqual(txtOut, "1girl\nsolo\n");
+}
+
 console.log("comfy-tools.test.js: all checks passed");

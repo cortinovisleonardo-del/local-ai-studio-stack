@@ -1835,8 +1835,8 @@
         messages: [{ role: "user", content: `Create a chat character from this idea, in the same language as the idea:\n${idea}\n\nReturn JSON with: name; tagline (one line, under 90 characters); instructions (addressed to the character as "You are ...": who they are, how they talk, what they want, and to never speak for the user); greeting (their first message, in character, with a short action between asterisks and a question); starters (3 short things the user could reply).` }],
         response_format: { type: "json_schema", json_schema: { name: "character", schema: { type: "object", properties: { name: str, tagline: str, instructions: str, greeting: str, starters: { type: "array", items: str, minItems: 3, maxItems: 3 } }, required: ["name", "tagline", "instructions", "greeting", "starters"] } } } }) });
       const d = await r.json(); if (!r.ok) throw new Error(d.error?.message || "HTTP " + r.status);
-      const text = d.choices?.[0]?.message?.content || ""; let c;
-      try { c = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)); } catch { throw new Error("The model's draft was incomplete. Try again."); }
+      const textRaw = String(d.choices?.[0]?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/gi, ""); let c;
+      try { c = JSON.parse(textRaw.slice(textRaw.indexOf("{"), textRaw.lastIndexOf("}") + 1)); } catch { throw new Error("The model's draft was incomplete. Try again."); }
       if (draft === target) {
         read(); draft = { ...clean({ ...draft, name: c.name, tagline: c.tagline, prompt: c.instructions, greeting: c.greeting, starters: c.starters }), isNew: draft.isNew };
         show(); $("e-status").textContent = "Draft ready. Change anything you like, then save.";
@@ -1989,7 +1989,7 @@
     else if (d.pinLib) { const id = d.pinLib; pinnedLibs = pinnedLibs.includes(id) ? pinnedLibs.filter(x => x !== id) : [...pinnedLibs, id]; savePinnedLibs(); }
     else if (d.lib) { openLib = d.lib; openFile = null; fileQuery = ""; }
     else if (d.see) openFile = openFile === +d.see ? null : +d.see;
-    else if (d.remove) { if (!confirm(`Remove ${l.files[+d.remove].name} from this library?`)) return; l.files.splice(+d.remove, 1); openFile = null; saveLibs(); }
+    else if (d.remove) { const target = l?.files?.[+d.remove]; if (!target || !confirm(`Remove ${target.name} from this library?`)) return; l.files.splice(+d.remove, 1); openFile = null; saveLibs(); }
     else if ("delete" in d) {
       if (!confirm(`Delete “${l.name}” and its ${files(l)}? This can't be undone.`)) return;
       libraries = libraries.filter(x => x !== l); activeLibs = activeLibs.filter(x => x !== l.id); pinnedLibs = pinnedLibs.filter(x => x !== l.id); people.forEach(p => p.libs = p.libs.filter(x => x !== l.id)); openLib = null; saveActive(); savePinnedLibs(); saveLibs(); savePeople();
@@ -2003,7 +2003,7 @@
     const v = $("view-" + view);
     v.ondragover = e => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); v.classList.add("over"); } };
     v.ondragleave = e => { if (!v.contains(e.relatedTarget)) v.classList.remove("over"); };
-    v.ondrop = e => { e.preventDefault(); v.classList.remove("over"); if (e.dataTransfer.files.length) take([...e.dataTransfer.files]); };
+    v.ondrop = e => { e.preventDefault(); v.classList.remove("over"); if (e.dataTransfer.files.length) { e.stopPropagation(); take([...e.dataTransfer.files]); } };
   }
 
   // ---------- start ----------

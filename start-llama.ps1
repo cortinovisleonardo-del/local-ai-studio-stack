@@ -199,27 +199,38 @@ function New-Seg {
     return @{ Text = [string]$Text; Tone = $Tone; Bold = [bool]$Bold }
 }
 
+function Format-SegsAnsi {
+    param([array]$Segments, [string]$Bg = "")
+    $sb = New-Object System.Text.StringBuilder
+    if ($Bg) { [void]$sb.Append($Bg) }
+    foreach ($seg in $Segments) {
+        $t = [string]$seg.Text
+        if (-not $t) { continue }
+        $tone = if ($seg.Tone) { $seg.Tone } else { "Text" }
+        $col = $script:C[$tone]
+        if ($seg.Bold) { [void]$sb.Append($script:BOLD) }
+        if ($col) { [void]$sb.Append($col) }
+        [void]$sb.Append($t)
+        if ($seg.Bold -or $col) {
+            [void]$sb.Append($script:RESET)
+            if ($Bg) { [void]$sb.Append($Bg) }
+        }
+    }
+    if ($Bg) { [void]$sb.Append($script:RESET) }
+    return $sb.ToString()
+}
+
+function Write-BlankLine {
+    if ($script:useAnsi) { [Console]::WriteLine("") }
+    else { Write-Host "" }
+}
+
 function Write-Segs {
     param([array]$Segments, [switch]$NoNewline, [string]$Bg = "")
     if ($script:useAnsi) {
-        $sb = New-Object System.Text.StringBuilder
-        if ($Bg) { [void]$sb.Append($Bg) }
-        foreach ($seg in $Segments) {
-            $t = [string]$seg.Text
-            if (-not $t) { continue }
-            $tone = if ($seg.Tone) { $seg.Tone } else { "Text" }
-            $col = $script:C[$tone]
-            if ($seg.Bold) { [void]$sb.Append($script:BOLD) }
-            if ($col) { [void]$sb.Append($col) }
-            [void]$sb.Append($t)
-            if ($seg.Bold -or $col) {
-                [void]$sb.Append($script:RESET)
-                if ($Bg) { [void]$sb.Append($Bg) }
-            }
-        }
-        if ($Bg) { [void]$sb.Append($script:RESET) }
-        if ($NoNewline) { [Console]::Write($sb.ToString()) }
-        else { [Console]::WriteLine($sb.ToString()) }
+        $line = Format-SegsAnsi -Segments $Segments -Bg $Bg
+        if ($NoNewline) { [Console]::Write($line) }
+        else { [Console]::WriteLine($line) }
     } else {
         foreach ($seg in $Segments) {
             $t = [string]$seg.Text
@@ -416,9 +427,20 @@ function Read-InteractiveMenu {
         return $null
     }
 
+    $winHeight = 28
+    try {
+        $wh = [Console]::WindowHeight
+        if ($wh -gt 0) { $winHeight = $wh }
+    } catch {}
+    $maxVisible = [Math]::Max(5, $winHeight - 8)
+    $viewCount = [Math]::Min($Items.Count, $maxVisible)
+    $hasScroll = ($Items.Count -gt $viewCount)
+    $sel = [Math]::Max(0, [Math]::Min($DefaultIndex, $Items.Count - 1))
+    $offset = 0
+    if ($sel -ge $viewCount) { $offset = $sel - $viewCount + 1 }
+
     $width = Get-BoxWidth 78
     $rowMax = $width - 2
-    $sel = [Math]::Max(0, [Math]::Min($DefaultIndex, $Items.Count - 1))
 
     # Build column widths for clean aligned display
     $labelCol = 28
@@ -439,12 +461,11 @@ function Read-InteractiveMenu {
         $labelCol = [Math]::Min($labelCol + 2, [Math]::Max(24, [int]($rowMax * 0.48)))
     }
 
-    $writeMenuRow = {
+    $buildRowSegs = {
         param([int]$Idx, [bool]$IsSel)
         $it = $Items[$Idx]
         $keyTxt = if ($it.Key) { [string]$it.Key } elseif ($Idx -lt 9) { [string]($Idx + 1) } else { " " }
         $ptr = if ($IsSel) { $script:G.Arrow } else { " " }
-        $bg = if ($IsSel -and $script:useAnsi) { $script:C.BgSel } else { "" }
         $ptrTone = if ($IsSel) { "Mint" } else { "Dim" }
         $keyTone = if ($IsSel) { "Mint" } else { "Cyan" }
         $lblTone = if ($IsSel) { "Bright" } else { "Text" }
@@ -513,10 +534,23 @@ function Read-InteractiveMenu {
 
         $tailPad = [Math]::Max(0, $rowMax - $used)
         if ($tailPad -gt 0) { $segs.Add((New-Seg (" " * $tailPad) "Dim")) }
-        Write-Segs $segs.ToArray() -Bg $bg
+        return $segs.ToArray()
     }
 
-    Write-Host ""
+    $writeMenuRow = {
+        param([int]$Idx, [bool]$IsSel)
+        $bg = if ($IsSel -and $script:useAnsi) { $script:C.BgSel } else { "" }
+        Write-Segs (& $buildRowSegs $Idx $IsSel) -Bg $bg
+    }
+
+    $getScrollSegs = {
+        param([int]$Off, [int]$Cnt, [int]$Tot)
+        $from = $Off + 1
+        $to = [Math]::Min($Tot, $Off + $Cnt)
+        return @((New-Seg "  Showing $from-$to of $Tot  (Up/Down or PgUp/PgDn to scroll)" "Dim"))
+    }
+
+    Write-BlankLine
     if ($Title) {
         Write-Segs @(
             (New-Seg "  $($script:G.H)$($script:G.H) " "Cyan"),
@@ -530,48 +564,92 @@ function Read-InteractiveMenu {
 
     $prevVis = $true
     $result = $null
+    $extraScrollLine = if ($hasScroll) { 1 } else { 0 }
+    $footerLines = if ($Footer) { 2 } else { 0 }
+    $jumpBack = $viewCount + $extraScrollLine + $footerLines
+
     try {
         try { $prevVis = [Console]::CursorVisible; [Console]::CursorVisible = $false } catch {}
-        for ($i = 0; $i -lt $Items.Count; $i++) {
-            & $writeMenuRow $i ($i -eq $sel)
+        for ($v = 0; $v -lt $viewCount; $v++) {
+            $idx = $offset + $v
+            & $writeMenuRow $idx ($idx -eq $sel)
         }
-        $afterTop = [Console]::CursorTop
-        $startTop = [Math]::Max(0, $afterTop - $Items.Count)
-
+        if ($hasScroll) {
+            Write-Segs (& $getScrollSegs $offset $viewCount $Items.Count)
+        }
         if ($Footer) {
-            Write-Host ""
+            Write-BlankLine
             Write-Segs @((New-Seg "  $(Limit-Text $Footer ($width - 4))" "Dim"))
-            $endTop = [Console]::CursorTop
-        } else {
-            $endTop = $afterTop
         }
 
-        $redraw = {
-            param([int]$OldIdx, [int]$NewIdx)
+        $legacyEndTop = 0
+        $legacyStartTop = 0
+        if (-not $script:useAnsi) {
             try {
-                [Console]::SetCursorPosition(0, $startTop + $OldIdx)
-                & $writeMenuRow $OldIdx $false
-                [Console]::SetCursorPosition(0, $startTop + $NewIdx)
-                & $writeMenuRow $NewIdx $true
-                [Console]::SetCursorPosition(0, $endTop)
+                $legacyEndTop = [Console]::CursorTop
+                $legacyStartTop = [Math]::Max(0, $legacyEndTop - $jumpBack)
             } catch {}
+        }
+
+        $redrawAll = {
+            if ($script:useAnsi) {
+                $e = $script:ESC
+                $buf = New-Object System.Text.StringBuilder
+                [void]$buf.Append("$e[${jumpBack}A`r")
+                for ($v = 0; $v -lt $viewCount; $v++) {
+                    $idx = $offset + $v
+                    $isSel = ($idx -eq $sel)
+                    $bg = if ($isSel) { $script:C.BgSel } else { "" }
+                    [void]$buf.Append("$e[2K")
+                    [void]$buf.Append((Format-SegsAnsi -Segments (& $buildRowSegs $idx $isSel) -Bg $bg))
+                    [void]$buf.Append("`r`n")
+                }
+                if ($hasScroll) {
+                    [void]$buf.Append("$e[2K")
+                    [void]$buf.Append((Format-SegsAnsi -Segments (& $getScrollSegs $offset $viewCount $Items.Count)))
+                    [void]$buf.Append("`r`n")
+                }
+                if ($footerLines -gt 0) {
+                    [void]$buf.Append("$e[${footerLines}B`r")
+                }
+                [Console]::Write($buf.ToString())
+            } else {
+                try {
+                    for ($v = 0; $v -lt $viewCount; $v++) {
+                        $idx = $offset + $v
+                        [Console]::SetCursorPosition(0, $legacyStartTop + $v)
+                        & $writeMenuRow $idx ($idx -eq $sel)
+                    }
+                    if ($hasScroll) {
+                        [Console]::SetCursorPosition(0, $legacyStartTop + $viewCount)
+                        Write-Segs (& $getScrollSegs $offset $viewCount $Items.Count)
+                    }
+                    [Console]::SetCursorPosition(0, $legacyEndTop)
+                } catch {}
+            }
         }
 
         while ($true) {
             $key = [Console]::ReadKey($true)
-            $old = $sel
+            $moved = $false
             if ($key.Key -eq [ConsoleKey]::UpArrow -or $key.KeyChar -eq 'k' -or $key.KeyChar -eq 'K') {
                 $sel = ($sel - 1 + $Items.Count) % $Items.Count
-                & $redraw $old $sel
+                $moved = $true
             } elseif ($key.Key -eq [ConsoleKey]::DownArrow -or $key.KeyChar -eq 'j' -or $key.KeyChar -eq 'J') {
                 $sel = ($sel + 1) % $Items.Count
-                & $redraw $old $sel
+                $moved = $true
+            } elseif ($key.Key -eq [ConsoleKey]::PageUp) {
+                $sel = [Math]::Max(0, $sel - $viewCount)
+                $moved = $true
+            } elseif ($key.Key -eq [ConsoleKey]::PageDown) {
+                $sel = [Math]::Min($Items.Count - 1, $sel + $viewCount)
+                $moved = $true
             } elseif ($key.Key -eq [ConsoleKey]::Home) {
                 $sel = 0
-                & $redraw $old $sel
+                $moved = $true
             } elseif ($key.Key -eq [ConsoleKey]::End) {
                 $sel = $Items.Count - 1
-                & $redraw $old $sel
+                $moved = $true
             } elseif ($key.Key -eq [ConsoleKey]::Enter) {
                 $result = $Items[$sel].Value
                 break
@@ -584,11 +662,18 @@ function Read-InteractiveMenu {
                     $idx = [int]$ch - 1
                     if ($idx -lt $Items.Count) {
                         $sel = $idx
-                        & $redraw $old $sel
+                        if ($sel -lt $offset) { $offset = $sel }
+                        elseif ($sel -ge $offset + $viewCount) { $offset = $sel - $viewCount + 1 }
+                        & $redrawAll
                         $result = $Items[$sel].Value
                         break
                     }
                 }
+            }
+            if ($moved) {
+                if ($sel -lt $offset) { $offset = $sel }
+                elseif ($sel -ge $offset + $viewCount) { $offset = $sel - $viewCount + 1 }
+                & $redrawAll
             }
         }
     } finally {
@@ -602,10 +687,10 @@ function Wait-KeyReturn {
     $isRedir = $false
     try { $isRedir = [Console]::IsInputRedirected } catch { $isRedir = $true }
     if ($isRedir) { return }
-    Write-Host ""
+    Write-BlankLine
     Write-Segs @((New-Seg "  $Message" "Dim")) -NoNewline
     try { [void][Console]::ReadKey($true) } catch {}
-    Write-Host ""
+    Write-BlankLine
 }
 
 # ============================================================================

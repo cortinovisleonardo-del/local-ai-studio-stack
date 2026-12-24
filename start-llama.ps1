@@ -246,16 +246,23 @@ if ($status) {
 }
 
 function Sync-LatestBuild {
-    if ($noUpdate -or $env:SL_NO_UPDATE -eq "1" -or $env:SL_UPDATED_REEXEC -eq "1") { return $false }
+    if ($env:SL_UPDATED_REEXEC -eq "1") { return $false }
+    if ($noUpdate -or $env:SL_NO_UPDATE -eq "1") {
+        $reason = if ($noUpdate) { "-noUpdate" } else { "SL_NO_UPDATE=1" }
+        Write-Host "[i] Update check skipped ($reason)." -ForegroundColor DarkGray
+        return $false
+    }
     $s = [char]47
     $repoSlug = "cortinovisleonardo-del" + $s + "local-ai-studio-stack"
     $repoUrl = "https:" + $s + $s + "github.com" + $s + $repoSlug + ".git"
     $shaPath = Join-Path $llamaDir ".sl-build-sha"
     $localSha = if (Test-Path $shaPath) { ([string](Get-Content $shaPath -Raw -ErrorAction SilentlyContinue)).Trim() } else { "" }
+    $localShort = if ($localSha.Length -ge 7) { $localSha.Substring(0, 7) } else { "" }
     $remoteSha = ""
     $hasGit = [bool](Get-Command git -ErrorAction SilentlyContinue)
     $prevPrompt = $env:GIT_TERMINAL_PROMPT
     $env:GIT_TERMINAL_PROMPT = "0"
+    Write-Host "Checking GitHub for SL Multitasker updates..." -ForegroundColor DarkGray
     try {
         try {
             $apiUrl = "https:" + $s + $s + "api.github.com" + $s + "repos" + $s + $repoSlug + $s + "commits" + $s + "HEAD"
@@ -268,13 +275,22 @@ function Sync-LatestBuild {
                 if ($lsOut -and $lsOut -match '^([0-9a-fA-F]{40})\s+') { $remoteSha = $Matches[1] }
             } catch {}
         }
-        if (-not $remoteSha) { return $false }
-        if ($localSha -and ($localSha -eq $remoteSha)) { return $false }
-
+        if (-not $remoteSha) {
+            $curNote = if ($localShort) { " (current: $localShort)" } else { "" }
+            Write-Host "[!] Update check could not reach GitHub$curNote. Continuing offline." -ForegroundColor Yellow
+            return $false
+        }
         $shortSha = $remoteSha.Substring(0, [Math]::Min(7, $remoteSha.Length))
-        Write-Host "[i] New SL Multitasker build found ($shortSha). Updating..." -ForegroundColor Cyan
+        if ($localSha -and ($localSha -eq $remoteSha)) {
+            Write-Host "[OK] SL Multitasker is up to date ($shortSha)." -ForegroundColor Green
+            return $false
+        }
+
+        $verLabel = if ($localShort) { "$localShort -> $shortSha" } else { $shortSha }
+        Write-Host "[i] New SL Multitasker build found ($verLabel). Updating..." -ForegroundColor Cyan
 
         $tmp = Join-Path $env:TEMP ("sl-multitasker-update-" + (Get-Random))
+        $zip = "$tmp.zip"
         $srcDir = ""
         try {
             if ($hasGit) {
@@ -284,11 +300,9 @@ function Sync-LatestBuild {
                 }
             }
             if (-not $srcDir) {
-                $zip = "$tmp.zip"
                 $zipUrl = "https:" + $s + $s + "github.com" + $s + $repoSlug + $s + "archive" + $s + "HEAD.zip"
                 Invoke-WebRequest -Uri $zipUrl -Headers @{ "User-Agent" = "SL-Multitasker" } -OutFile $zip -TimeoutSec 20 -ErrorAction Stop
                 Expand-Archive -Path $zip -DestinationPath $tmp -Force -ErrorAction Stop
-                Remove-Item $zip -Force -ErrorAction SilentlyContinue
                 $nested = Get-ChildItem -Path $tmp -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
                 if ($nested -and (Test-Path (Join-Path $nested.FullName "start-llama.ps1"))) {
                     $srcDir = $nested.FullName
@@ -308,6 +322,7 @@ function Sync-LatestBuild {
             return $true
         } finally {
             if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+            if (Test-Path $zip) { Remove-Item $zip -Force -ErrorAction SilentlyContinue }
         }
     } finally {
         $env:GIT_TERMINAL_PROMPT = $prevPrompt

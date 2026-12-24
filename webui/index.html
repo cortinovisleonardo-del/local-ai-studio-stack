@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-24.6" />
+  <meta name="sl-ui-version" content="2026-12-24.8" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -64,7 +64,7 @@
       if (p.density) document.documentElement.dataset.density = p.density;
     } catch {}
   </script>
-  <link rel="stylesheet" href="studio-styles.css?v=2026-12-24.6" />
+  <link rel="stylesheet" href="studio-styles.css?v=2026-12-24.8" />
   <style>
     :root { color-scheme: dark; --bg: #0b0d10; --panel: #111419; --raise: #181c24; --line: #222730; --text: #e2e8f0; --muted: #94a3b8; --mint: #2ee59d; --hue: 158;
       --mono: "Cascadia Code", Consolas, monospace; --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
@@ -498,7 +498,8 @@
     #cm-prompt-guide { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
     .cm-guide-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     .cm-guide-head strong { font-size: 12.5px; color: var(--text); }
-    .cm-guide-head button.quiet { font-size: 11px; padding: 2px 6px; }
+    .cm-guide-head-acts { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; flex: none; }
+    .cm-guide-head-acts button { font-size: 11px; padding: 3px 8px; white-space: nowrap; }
     .cm-guide-head a { color: var(--mint); text-decoration: none; }
     .cm-guide-head a:hover { text-decoration: underline; }
     .cm-guide-style { font-size: 12px; color: var(--text); }
@@ -798,11 +799,13 @@
     #qol-drop-overlay span { color: var(--muted); font-size: 13.5px; }
 
     /* Model search safety/alignment filter bars & badges */
-    .safety-bar { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 4px; }
+    .safety-bar { display: flex; flex-direction: column; gap: 6px; margin: 0 auto; }
+    #src-safety-filters { margin: 8px 0 4px; }
     .safety-main-row, .safety-sub-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
     .safety-sub-row { padding-left: 10px; border-left: 1px solid var(--line); }
     .safety-chip, .safety-sub-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 4px 10px; border-radius: 999px; background: var(--raise); border: 1px solid var(--line); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .safety-chip:hover, .safety-sub-chip:hover { color: var(--text); border-color: #3b4453; }
+    .safety-chip::before, .safety-sub-chip::before { content: none; }
+    .safety-chip:hover, .safety-sub-chip:hover { color: var(--text); border-color: var(--line-strong, #3b4453); }
     .safety-chip[aria-pressed=true], .safety-sub-chip[aria-pressed=true] { color: var(--c, var(--mint)); border-color: var(--c, var(--mint)); background: color-mix(in srgb, var(--c, var(--mint)) 14%, transparent); font-weight: 600; }
     .safety-sub-chip { font-size: 11.5px; padding: 3px 9px; }
     .safety-cnt { opacity: .75; font: 600 11px var(--mono); }

@@ -95,6 +95,12 @@ html.sl-style-swap body {
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-card);
 }
+:root[data-style]:not([data-style="studio"]) .pop > div,
+:root[data-style]:not([data-style="studio"]) #ref-popup,
+:root[data-style]:not([data-style="studio"]) #cm-tag-pop {
+  background: var(--panel);
+  color: var(--text);
+}
 :root[data-style]:not([data-style="studio"]) .text pre,
 :root[data-style]:not([data-style="studio"]) #cd-code-wrap,
 :root[data-style]:not([data-style="studio"]) #cd-diff-wrap,
@@ -1408,6 +1414,20 @@ html.sl-style-swap body {
 :root[data-style="manga"][data-accent-override="1"] #views button[aria-selected=true] {
   border-color: #111111;
   box-shadow: 3px 3px 0 #111111;
+}
+
+/* Crisp contrast for safety tags on light shells */
+:is(:root[data-style="yorha"], :root[data-style="editorial"], :root[data-style="manga"]) .safety-chip-censored,
+:is(:root[data-style="yorha"], :root[data-style="editorial"], :root[data-style="manga"]) .safety-badge.safety-censored {
+  --c: #1d4ed8;
+  color: #1e3a8a;
+  border-color: #1d4ed866;
+}
+:is(:root[data-style="yorha"], :root[data-style="editorial"], :root[data-style="manga"]) .safety-chip-abliterated,
+:is(:root[data-style="yorha"], :root[data-style="editorial"], :root[data-style="manga"]) .safety-badge.safety-abliterated {
+  --c: #be123c;
+  color: #881337;
+  border-color: #be123c66;
 }
 
 @media (max-width: 620px) {

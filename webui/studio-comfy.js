@@ -458,9 +458,10 @@
       <div class="cm-guide-head">
         <strong>${esc(fam.label)}${predTag}</strong>
         <span class="dim mono">${esc(srcLabel)}${civitaiLink}</span>
-        <span class="grow"></span>
-        <button type="button" class="quiet" id="cm-meta-edit-btn">Edit type</button>
-        <button type="button" class="quiet" id="cm-meta-identify-btn" ${identifyingCkpt ? "disabled" : ""}>${identifyingCkpt ? "Hashing…" : "Civitai ID"}</button>
+        <div class="cm-guide-head-acts">
+          <button type="button" id="cm-meta-edit-btn">Edit type</button>
+          <button type="button" id="cm-meta-identify-btn" ${identifyingCkpt ? "disabled" : ""}>${identifyingCkpt ? "Hashing…" : "Civitai ID"}</button>
+        </div>
       </div>
       <div class="cm-guide-style"><b>Best prompting:</b> ${esc(fam.promptStyle)}</div>
       <div class="dim" style="font-size:11.5px">${esc(fam.summary)}</div>

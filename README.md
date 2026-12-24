@@ -138,7 +138,10 @@ Run `code-llm -bench` to measure your own PC.
 | `code-llm -delete` | Deletes a local model after confirmation |
 | `code-llm -moe` | Selects the first local `30b` or `moe` model |
 | `code-llm -verbose` | Opens server window with full console output |
+| `code-llm -noUpdate` | Skips the automatic GitHub build check on launch |
 | `hf-get <url> [name]` | Downloads a direct `.gguf` link (and adds to Ollama if installed) |
+
+`code-llm` automatically checks for the latest SL Multitasker build on launch (skipping `-stop`, `-status`, `-delete`, and `-noUpdate`, or when `SL_NO_UPDATE=1` is set). Updates preserve your models, `models.ini`, cache, and presets.
 
 ## Keyboard shortcuts
 

@@ -303,6 +303,13 @@ $repoUrl = "https:" + $s + $s + "github.com" + $s + "cortinovisleonardo-del" + $
 $tmp = Join-Path $env:TEMP ("sl-multitasker-setup-" + (Get-Random))
 git clone --depth 1 $repoUrl $tmp
 Copy-Item "$tmp\*" "$base\" -Recurse -Force
+try {
+    $initSha = (& git -C $tmp rev-parse HEAD 2>$null | Select-Object -First 1)
+    if ($initSha -and $initSha.Trim() -match '^[0-9a-fA-F]{40}$') {
+        $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+        [System.IO.File]::WriteAllText((Join-Path $base ".sl-build-sha"), $initSha.Trim(), $utf8NoBom)
+    }
+} catch {}
 Remove-Item $tmp -Recurse -Force
 
 # 2. Scan this device and choose the best llama.cpp installation

@@ -7,7 +7,8 @@ param(
     [switch]$status,
     [switch]$verbose,
     [switch]$bench,
-    [switch]$delete
+    [switch]$delete,
+    [switch]$noUpdate
 )
 
 $ErrorActionPreference = "SilentlyContinue"
@@ -242,6 +243,99 @@ if ($status) {
     Write-Host "Model  : $mName"
     Write-Host "Slots  : $slotInfo"
     exit
+}
+
+function Sync-LatestBuild {
+    if ($noUpdate -or $env:SL_NO_UPDATE -eq "1" -or $env:SL_UPDATED_REEXEC -eq "1") { return $false }
+    $s = [char]47
+    $repoSlug = "cortinovisleonardo-del" + $s + "local-ai-studio-stack"
+    $repoUrl = "https:" + $s + $s + "github.com" + $s + $repoSlug + ".git"
+    $shaPath = Join-Path $llamaDir ".sl-build-sha"
+    $localSha = if (Test-Path $shaPath) { ([string](Get-Content $shaPath -Raw -ErrorAction SilentlyContinue)).Trim() } else { "" }
+    $remoteSha = ""
+    $hasGit = [bool](Get-Command git -ErrorAction SilentlyContinue)
+    $prevPrompt = $env:GIT_TERMINAL_PROMPT
+    $env:GIT_TERMINAL_PROMPT = "0"
+    try {
+        try {
+            $apiUrl = "https:" + $s + $s + "api.github.com" + $s + "repos" + $s + $repoSlug + $s + "commits" + $s + "HEAD"
+            $meta = Invoke-RestMethod -Uri $apiUrl -Headers @{ "User-Agent" = "SL-Multitasker" } -TimeoutSec 4 -ErrorAction Stop
+            if ($meta -and $meta.sha) { $remoteSha = [string]$meta.sha }
+        } catch {}
+        if (-not $remoteSha -and $hasGit) {
+            try {
+                $lsOut = (& git ls-remote $repoUrl HEAD 2>$null | Select-Object -First 1)
+                if ($lsOut -and $lsOut -match '^([0-9a-fA-F]{40})\s+') { $remoteSha = $Matches[1] }
+            } catch {}
+        }
+        if (-not $remoteSha) { return $false }
+        if ($localSha -and ($localSha -eq $remoteSha)) { return $false }
+
+        $shortSha = $remoteSha.Substring(0, [Math]::Min(7, $remoteSha.Length))
+        Write-Host "[i] New SL Multitasker build found ($shortSha). Updating..." -ForegroundColor Cyan
+
+        $tmp = Join-Path $env:TEMP ("sl-multitasker-update-" + (Get-Random))
+        $srcDir = ""
+        try {
+            if ($hasGit) {
+                & git clone --depth 1 $repoUrl $tmp 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $tmp "start-llama.ps1"))) {
+                    $srcDir = $tmp
+                }
+            }
+            if (-not $srcDir) {
+                $zip = "$tmp.zip"
+                $zipUrl = "https:" + $s + $s + "github.com" + $s + $repoSlug + $s + "archive" + $s + "HEAD.zip"
+                Invoke-WebRequest -Uri $zipUrl -Headers @{ "User-Agent" = "SL-Multitasker" } -OutFile $zip -TimeoutSec 20 -ErrorAction Stop
+                Expand-Archive -Path $zip -DestinationPath $tmp -Force -ErrorAction Stop
+                Remove-Item $zip -Force -ErrorAction SilentlyContinue
+                $nested = Get-ChildItem -Path $tmp -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($nested -and (Test-Path (Join-Path $nested.FullName "start-llama.ps1"))) {
+                    $srcDir = $nested.FullName
+                }
+            }
+            if (-not $srcDir) {
+                Write-Host "[!] Could not download latest build. Continuing with current version." -ForegroundColor Yellow
+                return $false
+            }
+            $exclude = @(".git", ".github", "models", "models.ini", "cache", "daemon-state.json", "presets", ".sl-build-sha", "code-llm.cmd", "hf-get.cmd", "hf-get.ps1")
+            Get-ChildItem -Path $srcDir -Force -ErrorAction SilentlyContinue | Where-Object { $exclude -notcontains $_.Name } | ForEach-Object {
+                Copy-Item -Path $_.FullName -Destination $llamaDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            $utf8 = New-Object System.Text.UTF8Encoding $false
+            [System.IO.File]::WriteAllText($shaPath, $remoteSha, $utf8)
+            Write-Host "[OK] Updated SL Multitasker to $shortSha (models & settings preserved)." -ForegroundColor Green
+            return $true
+        } finally {
+            if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    } finally {
+        $env:GIT_TERMINAL_PROMPT = $prevPrompt
+    }
+}
+
+# --- Auto-update SL Multitasker to the latest GitHub build (skip for -stop, -status, -delete, -noUpdate) ---
+if (-not $delete) {
+    $didUpdate = Sync-LatestBuild
+    if ($didUpdate) {
+        # Reload local helper (studio.py) if it is running without disturbing the loaded LLM.
+        $helperPids = @(Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
+        if ($helperPids.Count -gt 0) {
+            foreach ($hp in $helperPids) { & taskkill.exe /f /t /pid $hp 2>&1 | Out-Null }
+            Start-Sleep -Milliseconds 300
+            Find-ComfyUI | Out-Null
+            Start-HelperDaemon | Out-Null
+        }
+        $reexecArgs = @{}
+        foreach ($kv in $PSBoundParameters.GetEnumerator()) { $reexecArgs[$kv.Key] = $kv.Value }
+        $env:SL_UPDATED_REEXEC = "1"
+        try {
+            & (Join-Path $llamaDir "start-llama.ps1") @reexecArgs
+        } finally {
+            Remove-Item Env:\SL_UPDATED_REEXEC -ErrorAction SilentlyContinue
+        }
+        exit $LASTEXITCODE
+    }
 }
 
 # --- Fast reattach if the detached background daemon is already online ---

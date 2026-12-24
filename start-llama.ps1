@@ -256,7 +256,7 @@ function Sync-LatestBuild {
     $repoSlug = "cortinovisleonardo-del" + $s + "local-ai-studio-stack"
     $repoUrl = "https:" + $s + $s + "github.com" + $s + $repoSlug + ".git"
     $shaPath = Join-Path $llamaDir ".sl-build-sha"
-    $localSha = if (Test-Path $shaPath) { ([string](Get-Content $shaPath -Raw -ErrorAction SilentlyContinue)).Trim() } else { "" }
+    $localSha = if (Test-Path $shaPath) { ([string](Get-Content $shaPath -Raw -ErrorAction SilentlyContinue)).Trim().ToLower() } else { "" }
     $localShort = if ($localSha.Length -ge 7) { $localSha.Substring(0, 7) } else { "" }
     $remoteSha = ""
     $hasGit = [bool](Get-Command git -ErrorAction SilentlyContinue)
@@ -264,15 +264,20 @@ function Sync-LatestBuild {
     $env:GIT_TERMINAL_PROMPT = "0"
     Write-Host "Checking GitHub for SL Multitasker updates..." -ForegroundColor DarkGray
     try {
-        try {
-            $apiUrl = "https:" + $s + $s + "api.github.com" + $s + "repos" + $s + $repoSlug + $s + "commits" + $s + "HEAD"
-            $meta = Invoke-RestMethod -Uri $apiUrl -Headers @{ "User-Agent" = "SL-Multitasker" } -TimeoutSec 4 -ErrorAction Stop
-            if ($meta -and $meta.sha) { $remoteSha = [string]$meta.sha }
-        } catch {}
-        if (-not $remoteSha -and $hasGit) {
+        # Prefer git ls-remote (hits Git directly — avoids stale/ping-ponging GitHub REST API CDN cache).
+        if ($hasGit) {
             try {
-                $lsOut = (& git ls-remote $repoUrl HEAD 2>$null | Select-Object -First 1)
-                if ($lsOut -and $lsOut -match '^([0-9a-fA-F]{40})\s+') { $remoteSha = $Matches[1] }
+                $lsOut = (& git ls-remote --exit-code $repoUrl HEAD 2>$null | Select-Object -First 1)
+                if ($lsOut -and $lsOut -match '^([0-9a-fA-F]{40})\s+') { $remoteSha = $Matches[1].ToLower() }
+            } catch {}
+        }
+        # Fallback to GitHub REST API only when git is unavailable or ls-remote failed.
+        if (-not $remoteSha) {
+            try {
+                $apiUrl = "https:" + $s + $s + "api.github.com" + $s + "repos" + $s + $repoSlug + $s + "commits" + $s + "HEAD"
+                $hdrs = @{ "User-Agent" = "SL-Multitasker"; "Cache-Control" = "no-cache, no-store"; "Pragma" = "no-cache" }
+                $meta = Invoke-RestMethod -Uri $apiUrl -Headers $hdrs -TimeoutSec 4 -ErrorAction Stop
+                if ($meta -and $meta.sha) { $remoteSha = ([string]$meta.sha).ToLower() }
             } catch {}
         }
         if (-not $remoteSha) {
@@ -292,16 +297,25 @@ function Sync-LatestBuild {
         $tmp = Join-Path $env:TEMP ("sl-multitasker-update-" + (Get-Random))
         $zip = "$tmp.zip"
         $srcDir = ""
+        $appliedSha = $remoteSha
         try {
             if ($hasGit) {
                 & git clone --depth 1 $repoUrl $tmp 2>$null | Out-Null
                 if ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $tmp "start-llama.ps1"))) {
                     $srcDir = $tmp
+                    $clonedSha = (& git -C $tmp rev-parse HEAD 2>$null | Select-Object -First 1)
+                    if ($clonedSha -and $clonedSha.Trim() -match '^[0-9a-fA-F]{40}$') {
+                        $appliedSha = $clonedSha.Trim().ToLower()
+                    }
+                    if ($localSha -and ($appliedSha -eq $localSha)) {
+                        Write-Host "[OK] SL Multitasker is up to date ($localShort)." -ForegroundColor Green
+                        return $false
+                    }
                 }
             }
             if (-not $srcDir) {
                 $zipUrl = "https:" + $s + $s + "github.com" + $s + $repoSlug + $s + "archive" + $s + "HEAD.zip"
-                Invoke-WebRequest -Uri $zipUrl -Headers @{ "User-Agent" = "SL-Multitasker" } -OutFile $zip -TimeoutSec 20 -ErrorAction Stop
+                Invoke-WebRequest -Uri $zipUrl -Headers @{ "User-Agent" = "SL-Multitasker"; "Cache-Control" = "no-cache" } -OutFile $zip -TimeoutSec 20 -ErrorAction Stop
                 Expand-Archive -Path $zip -DestinationPath $tmp -Force -ErrorAction Stop
                 $nested = Get-ChildItem -Path $tmp -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
                 if ($nested -and (Test-Path (Join-Path $nested.FullName "start-llama.ps1"))) {
@@ -317,8 +331,9 @@ function Sync-LatestBuild {
                 Copy-Item -Path $_.FullName -Destination $llamaDir -Recurse -Force -ErrorAction SilentlyContinue
             }
             $utf8 = New-Object System.Text.UTF8Encoding $false
-            [System.IO.File]::WriteAllText($shaPath, $remoteSha, $utf8)
-            Write-Host "[OK] Updated SL Multitasker to $shortSha (models & settings preserved)." -ForegroundColor Green
+            [System.IO.File]::WriteAllText($shaPath, $appliedSha, $utf8)
+            $appliedShort = $appliedSha.Substring(0, [Math]::Min(7, $appliedSha.Length))
+            Write-Host "[OK] Updated SL Multitasker to $appliedShort (models & settings preserved)." -ForegroundColor Green
             return $true
         } finally {
             if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }

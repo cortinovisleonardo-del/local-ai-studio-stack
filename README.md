@@ -128,12 +128,14 @@ Run `code-llm -bench` to measure your own PC.
 
 | Command | Description |
 | :--- | :--- |
-| `code-llm` | Interactive launcher for mode and model selection |
-| `code-llm -chat` | Starts/reattaches the background studio and opens the browser |
-| `code-llm -code` | Starts only the OpenAI-compatible API server for editors |
+| `code-llm` | Interactive hub launcher (unified Web UI + `/v1` API, model picker, diagnostics, updates) |
+| `code-llm -chat` | Starts/reattaches the unified background studio and opens the browser |
+| `code-llm -code` | Starts/reattaches the same unified server headlessly (no browser tab) |
 | `code-llm -restart` | Cleanly restarts the background server and local helper |
 | `code-llm -bench` | Benchmarks GPU vs. CPU speed on a local model |
-| `code-llm -status` | Shows active model, backend, flags, RAM, and KV cache |
+| `code-llm -status` | Shows framed live status card (model, backend, flags, RAM, KV cache, ComfyUI) |
+| `code-llm -doctor` | Runs environment diagnostics (Git, GitHub, Python, GPU DLLs, disk, ports, profile) |
+| `code-llm -update` | Forces an immediate GitHub build check and update |
 | `code-llm -stop` | Saves KV slot cache and shuts down background services |
 | `code-llm -delete` | Deletes a local model after confirmation |
 | `code-llm -moe` | Selects the first local `30b` or `moe` model |
@@ -141,7 +143,7 @@ Run `code-llm -bench` to measure your own PC.
 | `code-llm -noUpdate` | Skips the automatic GitHub build check on launch |
 | `hf-get <url> [name]` | Downloads a direct `.gguf` link (and adds to Ollama if installed) |
 
-`code-llm` automatically checks for the latest SL Multitasker build on launch (skipping `-stop`, `-status`, `-delete`, and `-noUpdate`, or when `SL_NO_UPDATE=1` is set). Updates preserve your models, `models.ini`, cache, and presets.
+`code-llm` automatically checks for the latest SL Multitasker build on launch (skipping `-stop`, `-status`, `-doctor`, `-delete`, and `-noUpdate`, or when `SL_NO_UPDATE=1` is set). Updates preserve your models, `models.ini`, `device-profile.json`, `studio-config.json`, cache, and presets.
 
 ## Keyboard shortcuts
 

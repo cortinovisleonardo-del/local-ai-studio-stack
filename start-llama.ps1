@@ -5,6 +5,8 @@ param(
     [switch]$stop,
     [switch]$restart,
     [switch]$status,
+    [switch]$doctor,
+    [switch]$update,
     [switch]$verbose,
     [switch]$bench,
     [switch]$delete,
@@ -14,12 +16,601 @@ param(
 $ErrorActionPreference = "SilentlyContinue"
 $llamaDir = "C:\Tools\llama-cpp"
 $serverExe = Join-Path $llamaDir "llama-server.exe"
+$benchExe = Join-Path $llamaDir "llama-bench.exe"
 $webuiDir = Join-Path $llamaDir "webui"
 $port = 8080
 $helperPort = 8081
 $iniPath = Join-Path $llamaDir "models.ini"
 $slotCacheDir = Join-Path $llamaDir "cache\slots"
 $daemonStatePath = Join-Path $llamaDir "daemon-state.json"
+$profilePath = Join-Path $llamaDir "device-profile.json"
+$shaPath = Join-Path $llamaDir ".sl-build-sha"
+
+# ============================================================================
+# Terminal Theme, Glyphs & UI Helpers (pure 7-bit ASCII source for PS 5.1 safety)
+# ============================================================================
+
+$script:useAnsi = $false
+$script:useTrueColor = $false
+$script:useUnicode = $false
+$script:canAnimate = $false
+$script:ESC = [string][char]27
+$script:RESET = "$($script:ESC)[0m"
+$script:BOLD = "$($script:ESC)[1m"
+
+$script:G = @{
+    TL    = "+"; TR = "+"; BL = "+"; BR = "+"; H = "-"; V = "|"; ML = "+"; MR = "+"
+    DotOn = "*"; DotOff = "o"; Arrow = ">"; Mid = "|"; Dash = "-"; Ok = "v"; Bad = "x"
+    Spin  = @("|", "/", "-", "\")
+}
+
+$script:C = @{
+    Mint    = ""; Cyan    = ""; Amber  = ""; Rose = ""; Violet = ""
+    Dim     = ""; Text    = ""; Bright = ""; BgSel = ""; Reset = ""
+}
+
+$script:FallbackColor = @{
+    Mint   = "Green"
+    Cyan   = "Cyan"
+    Amber  = "Yellow"
+    Rose   = "Red"
+    Violet = "Magenta"
+    Dim    = "DarkGray"
+    Text   = "Gray"
+    Bright = "White"
+}
+
+function Initialize-ConsoleTheme {
+    $isRedir = $false
+    try { $isRedir = [Console]::IsOutputRedirected } catch { $isRedir = $true }
+    $script:canAnimate = -not $isRedir
+
+    try {
+        [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        $OutputEncoding = [Console]::OutputEncoding
+    } catch {}
+
+    $ansiOk = $false
+    if (-not $isRedir) {
+        if ($env:WT_SESSION -or $env:TERM_PROGRAM -or $env:ANSICON -or $PSVersionTable.PSVersion.Major -ge 7) {
+            $ansiOk = $true
+        }
+        try {
+            if (-not ("SLConVT" -as [type])) {
+                Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class SLConVT {
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr GetStdHandle(int nStdHandle);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool GetConsoleMode(IntPtr hConsoleHandle, out uint lpMode);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool SetConsoleMode(IntPtr hConsoleHandle, uint dwMode);
+    public static bool EnableVT() {
+        IntPtr h = GetStdHandle(-11);
+        if (h == IntPtr.Zero || h == new IntPtr(-1)) return false;
+        uint mode;
+        if (!GetConsoleMode(h, out mode)) return false;
+        return SetConsoleMode(h, mode | 0x0004);
+    }
+}
+"@ -ErrorAction SilentlyContinue | Out-Null
+            }
+            if ([SLConVT]::EnableVT()) { $ansiOk = $true }
+        } catch {}
+    }
+
+    if ($env:NO_COLOR) { $ansiOk = $false }
+    $script:useAnsi = $ansiOk
+    $script:useTrueColor = $ansiOk -and ([bool]$env:WT_SESSION -or [bool]$env:COLORTERM -or $PSVersionTable.PSVersion.Major -ge 7)
+
+    $uniOk = -not $isRedir
+    try {
+        if ([Console]::OutputEncoding.CodePage -ne 65001) { $uniOk = $false }
+    } catch { $uniOk = $false }
+    $script:useUnicode = $uniOk
+
+    if ($script:useUnicode) {
+        $script:G = @{
+            TL     = [string][char]0x256D
+            TR     = [string][char]0x256E
+            BL     = [string][char]0x2570
+            BR     = [string][char]0x256F
+            H      = [string][char]0x2500
+            V      = [string][char]0x2502
+            ML     = [string][char]0x251C
+            MR     = [string][char]0x2524
+            DotOn  = [string][char]0x25CF
+            DotOff = [string][char]0x25CB
+            Arrow  = [string][char]0x25B8
+            Mid    = [string][char]0x00B7
+            Dash   = [string][char]0x2014
+            Ok     = [string][char]0x2713
+            Bad    = [string][char]0x00D7
+            Spin   = @(
+                [string][char]0x280B, [string][char]0x2819, [string][char]0x2839,
+                [string][char]0x2838, [string][char]0x283C, [string][char]0x2834,
+                [string][char]0x2826, [string][char]0x2827, [string][char]0x2807,
+                [string][char]0x280F
+            )
+        }
+    }
+
+    if ($script:useAnsi) {
+        $e = $script:ESC
+        if ($script:useTrueColor) {
+            $script:C = @{
+                Mint   = "$e[38;2;46;229;157m"
+                Cyan   = "$e[38;2;56;189;248m"
+                Amber  = "$e[38;2;251;191;36m"
+                Rose   = "$e[38;2;251;113;133m"
+                Violet = "$e[38;2;167;139;250m"
+                Dim    = "$e[38;2;100;116;139m"
+                Text   = "$e[38;2;203;213;225m"
+                Bright = "$e[38;2;248;250;252m"
+                BgSel  = "$e[48;2;22;36;48m"
+                Reset  = "$e[0m"
+            }
+        } else {
+            $script:C = @{
+                Mint   = "$e[92m"
+                Cyan   = "$e[96m"
+                Amber  = "$e[93m"
+                Rose   = "$e[91m"
+                Violet = "$e[95m"
+                Dim    = "$e[90m"
+                Text   = "$e[37m"
+                Bright = "$e[97m"
+                BgSel  = "$e[44m"
+                Reset  = "$e[0m"
+            }
+        }
+    }
+}
+
+function Get-BoxWidth {
+    param([int]$Preferred = 74)
+    $w = $Preferred
+    try {
+        $win = [Console]::WindowWidth
+        if ($win -gt 0) { $w = [Math]::Min($Preferred, $win - 2) }
+    } catch {}
+    return [Math]::Max(52, $w)
+}
+
+function Remove-Ansi {
+    param([string]$Text)
+    if (-not $Text) { return "" }
+    return [regex]::Replace($Text, "$([char]27)\[[0-9;]*[A-Za-z]", "")
+}
+
+function Limit-Text {
+    param([string]$Text, [int]$MaxLen)
+    if (-not $Text) { return "" }
+    if ($MaxLen -le 0) { return "" }
+    if ($Text.Length -le $MaxLen) { return $Text }
+    if ($MaxLen -le 3) { return $Text.Substring(0, $MaxLen) }
+    return $Text.Substring(0, $MaxLen - 1) + "~"
+}
+
+function New-Seg {
+    param([string]$Text, [string]$Tone = "Text", [switch]$Bold)
+    return @{ Text = [string]$Text; Tone = $Tone; Bold = [bool]$Bold }
+}
+
+function Write-Segs {
+    param([array]$Segments, [switch]$NoNewline, [string]$Bg = "")
+    if ($script:useAnsi) {
+        $sb = New-Object System.Text.StringBuilder
+        if ($Bg) { [void]$sb.Append($Bg) }
+        foreach ($seg in $Segments) {
+            $t = [string]$seg.Text
+            if (-not $t) { continue }
+            $tone = if ($seg.Tone) { $seg.Tone } else { "Text" }
+            $col = $script:C[$tone]
+            if ($seg.Bold) { [void]$sb.Append($script:BOLD) }
+            if ($col) { [void]$sb.Append($col) }
+            [void]$sb.Append($t)
+            if ($seg.Bold -or $col) {
+                [void]$sb.Append($script:RESET)
+                if ($Bg) { [void]$sb.Append($Bg) }
+            }
+        }
+        if ($Bg) { [void]$sb.Append($script:RESET) }
+        if ($NoNewline) { [Console]::Write($sb.ToString()) }
+        else { [Console]::WriteLine($sb.ToString()) }
+    } else {
+        foreach ($seg in $Segments) {
+            $t = [string]$seg.Text
+            if (-not $t) { continue }
+            $fc = $script:FallbackColor[$seg.Tone]
+            if (-not $fc) { $fc = "Gray" }
+            Write-Host -NoNewline $t -ForegroundColor $fc
+        }
+        if (-not $NoNewline) { Write-Host "" }
+    }
+}
+
+function Write-StatusLine {
+    param(
+        [ValidateSet("OK", "INFO", "WARN", "ERR")]
+        [string]$Kind,
+        [string]$Message
+    )
+    $badge = "[i]"; $tone = "Cyan"
+    switch ($Kind) {
+        "OK"   { $badge = "[$($script:G.Ok)]"; $tone = "Mint" }
+        "INFO" { $badge = "[i]"; $tone = "Cyan" }
+        "WARN" { $badge = "[!]"; $tone = "Amber" }
+        "ERR"  { $badge = "[$($script:G.Bad)]"; $tone = "Rose" }
+    }
+    Write-Segs @(
+        (New-Seg "  $badge " $tone -Bold),
+        (New-Seg $Message "Text")
+    )
+}
+
+function Write-BoxLine {
+    param(
+        [array]$Segments,
+        [int]$Width,
+        [string]$BorderTone = "Cyan",
+        [int]$PadLeft = 2
+    )
+    $inner = $Width - 2
+    $plainLen = $PadLeft
+    $clipped = New-Object System.Collections.Generic.List[object]
+    $remaining = $inner - $PadLeft - 1
+    foreach ($seg in $Segments) {
+        $txt = [string]$seg.Text
+        if (-not $txt) { continue }
+        if ($remaining -le 0) { break }
+        if ($txt.Length -gt $remaining) {
+            $txt = Limit-Text $txt $remaining
+        }
+        $clipped.Add((New-Seg $txt $seg.Tone -Bold:$seg.Bold))
+        $plainLen += $txt.Length
+        $remaining -= $txt.Length
+    }
+    $padRight = [Math]::Max(0, $inner - $plainLen)
+    $out = New-Object System.Collections.Generic.List[object]
+    $out.Add((New-Seg $script:G.V $BorderTone))
+    if ($PadLeft -gt 0) { $out.Add((New-Seg (" " * $PadLeft) "Text")) }
+    foreach ($c in $clipped) { $out.Add($c) }
+    if ($padRight -gt 0) { $out.Add((New-Seg (" " * $padRight) "Text")) }
+    $out.Add((New-Seg $script:G.V $BorderTone))
+    Write-Segs $out.ToArray()
+}
+
+function Write-BoxTop {
+    param([int]$Width, [string]$BorderTone = "Cyan", [string]$Title = "")
+    $inner = $Width - 2
+    if ($Title) {
+        $t = " $Title "
+        $rest = [Math]::Max(0, $inner - 2 - $t.Length)
+        Write-Segs @(
+            (New-Seg ($script:G.TL + $script:G.H + $script:G.H) $BorderTone),
+            (New-Seg $t "Bright" -Bold),
+            (New-Seg (($script:G.H * $rest) + $script:G.TR) $BorderTone)
+        )
+    } else {
+        Write-Segs @((New-Seg ($script:G.TL + ($script:G.H * $inner) + $script:G.TR) $BorderTone))
+    }
+}
+
+function Write-BoxDivider {
+    param([int]$Width, [string]$BorderTone = "Cyan")
+    $inner = $Width - 2
+    Write-Segs @((New-Seg ($script:G.ML + ($script:G.H * $inner) + $script:G.MR) $BorderTone))
+}
+
+function Write-BoxBottom {
+    param([int]$Width, [string]$BorderTone = "Cyan")
+    $inner = $Width - 2
+    Write-Segs @((New-Seg ($script:G.BL + ($script:G.H * $inner) + $script:G.BR) $BorderTone))
+}
+
+function Write-SpinnerFrame {
+    param([string]$Message, [int]$Tick)
+    if (-not $script:canAnimate) { return }
+    $frames = $script:G.Spin
+    $f = $frames[$Tick % $frames.Count]
+    $maxLen = (Get-BoxWidth 90) - 6
+    $msg = Limit-Text $Message $maxLen
+    if ($script:useAnsi) {
+        [Console]::Write("`r$($script:ESC)[2K  $($script:C.Cyan)$f$($script:RESET) $($script:C.Text)$msg$($script:RESET)")
+    } else {
+        $pad = " " * [Math]::Max(0, $maxLen - $msg.Length)
+        [Console]::Write("`r  $f $msg$pad")
+    }
+}
+
+function Clear-SpinnerLine {
+    if (-not $script:canAnimate) { return }
+    if ($script:useAnsi) {
+        [Console]::Write("`r$($script:ESC)[2K")
+    } else {
+        $w = Get-BoxWidth 90
+        [Console]::Write("`r" + (" " * $w) + "`r")
+    }
+}
+
+function Invoke-WithSpinner {
+    param(
+        [string]$Message,
+        [scriptblock]$ScriptBlock,
+        [object[]]$ArgumentList = @()
+    )
+    if (-not $script:canAnimate) {
+        return (& $ScriptBlock @ArgumentList)
+    }
+    $ps = $null
+    $handle = $null
+    $prevVis = $true
+    try {
+        try { $prevVis = [Console]::CursorVisible; [Console]::CursorVisible = $false } catch {}
+        $ps = [powershell]::Create()
+        [void]$ps.AddScript($ScriptBlock.ToString())
+        foreach ($arg in $ArgumentList) { [void]$ps.AddArgument($arg) }
+        $handle = $ps.BeginInvoke()
+        $tick = 0
+        while (-not $handle.IsCompleted) {
+            Write-SpinnerFrame -Message $Message -Tick $tick
+            $tick++
+            Start-Sleep -Milliseconds 85
+        }
+        $result = $ps.EndInvoke($handle)
+        Clear-SpinnerLine
+        return $result
+    } catch {
+        Clear-SpinnerLine
+        return $null
+    } finally {
+        if ($ps) { $ps.Dispose() }
+        try { [Console]::CursorVisible = $prevVis } catch {}
+    }
+}
+
+function Read-InteractiveMenu {
+    param(
+        [string]$Title,
+        [array]$Items,
+        [string]$Subtitle = "",
+        [string]$Footer = "",
+        [int]$DefaultIndex = 0,
+        [switch]$AllowEscape,
+        [switch]$TableMode
+    )
+    if (-not $Items -or $Items.Count -eq 0) { return $null }
+
+    $isInteractive = $true
+    try {
+        if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) { $isInteractive = $false }
+    } catch { $isInteractive = $false }
+
+    if (-not $isInteractive) {
+        Write-Host ""
+        if ($Title) { Write-Host "=== $Title ===" -ForegroundColor Cyan }
+        if ($Subtitle) { Write-Host $Subtitle -ForegroundColor DarkGray }
+        for ($i = 0; $i -lt $Items.Count; $i++) {
+            $it = $Items[$i]
+            $idx = $i + 1
+            if ($TableMode) {
+                $src = if ($it.Badge) { "[$($it.Badge)] " } else { "" }
+                $sz = if ($it.Size) { " ($($it.Size))" } else { "" }
+                Write-Host ("  [{0}] {1}{2}{3}" -f $idx, $src, $it.Label, $sz)
+            } else {
+                $hint = if ($it.Hint) { " - $($it.Hint)" } else { "" }
+                Write-Host ("  [{0}] {1}{2}" -f $idx, $it.Label, $hint)
+            }
+        }
+        $prompt = if ($AllowEscape) { "Select number (Enter for $($DefaultIndex + 1), q to cancel)" } else { "Select number (Enter for $($DefaultIndex + 1))" }
+        $raw = "$(Read-Host $prompt)".Trim()
+        if ($raw -match '^[qQ]$' -and $AllowEscape) { return $null }
+        if (-not $raw) { return $Items[$DefaultIndex].Value }
+        $n = 0
+        if ([int]::TryParse($raw, [ref]$n) -and $n -ge 1 -and $n -le $Items.Count) {
+            return $Items[$n - 1].Value
+        }
+        return $null
+    }
+
+    $width = Get-BoxWidth 78
+    $rowMax = $width - 2
+    $sel = [Math]::Max(0, [Math]::Min($DefaultIndex, $Items.Count - 1))
+
+    # Build column widths for clean aligned display
+    $labelCol = 28
+    $badgeCol = 0
+    $sizeCol = 0
+    if ($TableMode) {
+        foreach ($it in $Items) {
+            if ($it.Badge -and $it.Badge.Length -gt $badgeCol) { $badgeCol = $it.Badge.Length }
+            if ($it.Size -and $it.Size.Length -gt $sizeCol) { $sizeCol = $it.Size.Length }
+        }
+        $badgeCol = if ($badgeCol -gt 0) { $badgeCol + 2 } else { 0 }
+        $sizeCol = if ($sizeCol -gt 0) { $sizeCol + 1 } else { 0 }
+        $labelCol = [Math]::Max(20, $rowMax - 8 - $badgeCol - $sizeCol)
+    } else {
+        foreach ($it in $Items) {
+            if ($it.Label -and $it.Label.Length -gt $labelCol) { $labelCol = $it.Label.Length }
+        }
+        $labelCol = [Math]::Min($labelCol + 2, [Math]::Max(24, [int]($rowMax * 0.48)))
+    }
+
+    $writeMenuRow = {
+        param([int]$Idx, [bool]$IsSel)
+        $it = $Items[$Idx]
+        $keyTxt = if ($it.Key) { [string]$it.Key } elseif ($Idx -lt 9) { [string]($Idx + 1) } else { " " }
+        $ptr = if ($IsSel) { $script:G.Arrow } else { " " }
+        $bg = if ($IsSel -and $script:useAnsi) { $script:C.BgSel } else { "" }
+        $ptrTone = if ($IsSel) { "Mint" } else { "Dim" }
+        $keyTone = if ($IsSel) { "Mint" } else { "Cyan" }
+        $lblTone = if ($IsSel) { "Bright" } else { "Text" }
+        $segs = New-Object System.Collections.Generic.List[object]
+        $used = 0
+
+        if ($TableMode) {
+            $prefix = "  $ptr "
+            $segs.Add((New-Seg $prefix $ptrTone -Bold:$IsSel)); $used += $prefix.Length
+            $kPart = "{0,-2} " -f $keyTxt
+            $segs.Add((New-Seg $kPart $keyTone -Bold:$IsSel)); $used += $kPart.Length
+
+            if ($it.Badge) {
+                $bRaw = "[$($it.Badge)]"
+                $bTone = if ($it.BadgeTone) { $it.BadgeTone } else { "Cyan" }
+                $segs.Add((New-Seg ("{0,-$badgeCol} " -f $bRaw) $bTone -Bold:$IsSel))
+                $used += $badgeCol + 1
+            } elseif ($badgeCol -gt 0) {
+                $segs.Add((New-Seg (" " * ($badgeCol + 1)) "Dim"))
+                $used += $badgeCol + 1
+            }
+
+            $tagStr = ""
+            if ($it.Tags -and $it.Tags.Count -gt 0) {
+                $tagStr = "  " + ($it.Tags -join " ")
+            }
+            $sizeStr = if ($it.Size) { [string]$it.Size } else { "" }
+            $availForName = [Math]::Max(12, $rowMax - $used - $sizeCol - 2)
+            $lblTxt = [string]$it.Label
+            if ($lblTxt.Length + $tagStr.Length -gt $availForName) {
+                if ($tagStr.Length -gt 0 -and ($availForName - $tagStr.Length) -ge 12) {
+                    $lblTxt = Limit-Text $lblTxt ($availForName - $tagStr.Length)
+                } else {
+                    $tagStr = ""
+                    $lblTxt = Limit-Text $lblTxt $availForName
+                }
+            }
+            $segs.Add((New-Seg $lblTxt $lblTone -Bold:$IsSel)); $used += $lblTxt.Length
+            if ($tagStr) {
+                $tTone = if ($it.TagTone) { $it.TagTone } else { "Violet" }
+                $segs.Add((New-Seg $tagStr $tTone)); $used += $tagStr.Length
+            }
+            if ($sizeStr) {
+                $gap = [Math]::Max(1, $rowMax - $used - $sizeStr.Length - 1)
+                $segs.Add((New-Seg (" " * $gap) "Dim")); $used += $gap
+                $szTone = if ($IsSel) { "Mint" } else { "Cyan" }
+                $segs.Add((New-Seg "$sizeStr " $szTone -Bold:$IsSel)); $used += $sizeStr.Length + 1
+            }
+        } else {
+            $prefix = "  $ptr "
+            $segs.Add((New-Seg $prefix $ptrTone -Bold:$IsSel)); $used += $prefix.Length
+            $kPart = "$keyTxt  "
+            $segs.Add((New-Seg $kPart $keyTone -Bold:$IsSel)); $used += $kPart.Length
+            $lbl = Limit-Text ([string]$it.Label) ($labelCol - 1)
+            $lblPadded = $lbl.PadRight($labelCol)
+            $segs.Add((New-Seg $lblPadded $lblTone -Bold:$IsSel)); $used += $lblPadded.Length
+            if ($it.Hint) {
+                $hintMax = [Math]::Max(0, $rowMax - $used - 1)
+                if ($hintMax -gt 4) {
+                    $hintTxt = Limit-Text ([string]$it.Hint) $hintMax
+                    $hintTone = if ($IsSel) { "Cyan" } else { "Dim" }
+                    $segs.Add((New-Seg $hintTxt $hintTone)); $used += $hintTxt.Length
+                }
+            }
+        }
+
+        $tailPad = [Math]::Max(0, $rowMax - $used)
+        if ($tailPad -gt 0) { $segs.Add((New-Seg (" " * $tailPad) "Dim")) }
+        Write-Segs $segs.ToArray() -Bg $bg
+    }
+
+    Write-Host ""
+    if ($Title) {
+        Write-Segs @(
+            (New-Seg "  $($script:G.H)$($script:G.H) " "Cyan"),
+            (New-Seg $Title "Bright" -Bold),
+            (New-Seg (" " + ($script:G.H * [Math]::Max(2, $width - $Title.Length - 6))) "Dim")
+        )
+    }
+    if ($Subtitle) {
+        Write-Segs @((New-Seg "  $(Limit-Text $Subtitle ($width - 4))" "Dim"))
+    }
+
+    $prevVis = $true
+    $result = $null
+    try {
+        try { $prevVis = [Console]::CursorVisible; [Console]::CursorVisible = $false } catch {}
+        for ($i = 0; $i -lt $Items.Count; $i++) {
+            & $writeMenuRow $i ($i -eq $sel)
+        }
+        $afterTop = [Console]::CursorTop
+        $startTop = [Math]::Max(0, $afterTop - $Items.Count)
+
+        if ($Footer) {
+            Write-Host ""
+            Write-Segs @((New-Seg "  $(Limit-Text $Footer ($width - 4))" "Dim"))
+            $endTop = [Console]::CursorTop
+        } else {
+            $endTop = $afterTop
+        }
+
+        $redraw = {
+            param([int]$OldIdx, [int]$NewIdx)
+            try {
+                [Console]::SetCursorPosition(0, $startTop + $OldIdx)
+                & $writeMenuRow $OldIdx $false
+                [Console]::SetCursorPosition(0, $startTop + $NewIdx)
+                & $writeMenuRow $NewIdx $true
+                [Console]::SetCursorPosition(0, $endTop)
+            } catch {}
+        }
+
+        while ($true) {
+            $key = [Console]::ReadKey($true)
+            $old = $sel
+            if ($key.Key -eq [ConsoleKey]::UpArrow -or $key.KeyChar -eq 'k' -or $key.KeyChar -eq 'K') {
+                $sel = ($sel - 1 + $Items.Count) % $Items.Count
+                & $redraw $old $sel
+            } elseif ($key.Key -eq [ConsoleKey]::DownArrow -or $key.KeyChar -eq 'j' -or $key.KeyChar -eq 'J') {
+                $sel = ($sel + 1) % $Items.Count
+                & $redraw $old $sel
+            } elseif ($key.Key -eq [ConsoleKey]::Home) {
+                $sel = 0
+                & $redraw $old $sel
+            } elseif ($key.Key -eq [ConsoleKey]::End) {
+                $sel = $Items.Count - 1
+                & $redraw $old $sel
+            } elseif ($key.Key -eq [ConsoleKey]::Enter) {
+                $result = $Items[$sel].Value
+                break
+            } elseif ($AllowEscape -and ($key.Key -eq [ConsoleKey]::Escape -or $key.KeyChar -eq 'q' -or $key.KeyChar -eq 'Q')) {
+                $result = $null
+                break
+            } else {
+                $ch = [string]$key.KeyChar
+                if ($ch -match '^[1-9]$') {
+                    $idx = [int]$ch - 1
+                    if ($idx -lt $Items.Count) {
+                        $sel = $idx
+                        & $redraw $old $sel
+                        $result = $Items[$sel].Value
+                        break
+                    }
+                }
+            }
+        }
+    } finally {
+        try { [Console]::CursorVisible = $prevVis } catch {}
+    }
+    return $result
+}
+
+function Wait-KeyReturn {
+    param([string]$Message = "Press any key to return to the menu...")
+    $isRedir = $false
+    try { $isRedir = [Console]::IsInputRedirected } catch { $isRedir = $true }
+    if ($isRedir) { return }
+    Write-Host ""
+    Write-Segs @((New-Seg "  $Message" "Dim")) -NoNewline
+    try { [void][Console]::ReadKey($true) } catch {}
+    Write-Host ""
+}
+
+# ============================================================================
+# Core Process, Discovery & Hardware Helpers
+# ============================================================================
 
 function Start-DetachedProcess {
     param(
@@ -136,6 +727,55 @@ function Find-ComfyUI {
     return ""
 }
 
+function Get-BuildShortSha {
+    if (Test-Path $shaPath) {
+        $raw = ([string](Get-Content $shaPath -Raw -ErrorAction SilentlyContinue)).Trim().ToLower()
+        if ($raw.Length -ge 7) { return $raw.Substring(0, 7) }
+        if ($raw) { return $raw }
+    }
+    return "dev"
+}
+
+function Get-BackendLabel {
+    $gpuDll = Get-ChildItem $llamaDir -Filter "ggml-*.dll" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "cuda|vulkan|sycl|hip|rocm|opencl" } | Select-Object -First 1
+    if ($gpuDll) {
+        return ($gpuDll.BaseName -replace '^ggml-', '').ToUpper()
+    }
+    return "CPU"
+}
+
+function Get-TotalRamGB {
+    if ($script:cachedRamGB) { return $script:cachedRamGB }
+    try {
+        $script:cachedRamGB = [Math]::Round((Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).TotalPhysicalMemory / 1GB)
+    } catch { $script:cachedRamGB = 0 }
+    return $script:cachedRamGB
+}
+
+function Get-ModelTags {
+    param([string]$Name, [string]$Path = "")
+    $tags = New-Object System.Collections.Generic.List[string]
+    $n = [string]$Name
+    if ($n -match '(?i)\bmoe\b|a\d+(?:\.\d+)?b|mixtral|\b\d+x\d+b\b|deepseek[-_]?v[23]') { $tags.Add("MoE") }
+    if ($n -match '(?i)abliterated|obliterated|heretic') { $tags.Add("Abliterated") }
+    elseif ($n -match '(?i)uncensored|unfiltered|lorablated') { $tags.Add("Uncensored") }
+    $hasVisionName = $n -match '(?i)(?:^|[-_.\s])(vl|vision|llava|pixtral|multimodal|minicpm[-_]?v)(?:$|[-_.\s])'
+    $hasMmproj = $false
+    if ($Path -and (Test-Path $Path)) {
+        try {
+            $dir = Split-Path -Parent $Path
+            $stem = [System.IO.Path]::GetFileNameWithoutExtension($Path)
+            $shortStem = ($stem -split '[-_.]')[0]
+            if ($shortStem -and $shortStem.Length -ge 4) {
+                $mm = Get-ChildItem -Path $dir -Filter "mmproj*.gguf" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match [regex]::Escape($shortStem) } | Select-Object -First 1
+                if ($mm) { $hasMmproj = $true }
+            }
+        } catch {}
+    }
+    if ($hasVisionName -or $hasMmproj) { $tags.Add("Vision") }
+    return $tags.ToArray()
+}
+
 function Start-HelperDaemon {
     $py = (Get-Command python -ErrorAction SilentlyContinue).Source
     if ($py -and $py -notlike "*\WindowsApps\*") {
@@ -145,7 +785,7 @@ function Start-HelperDaemon {
         }
         return Start-DetachedProcess -FilePath $py -Arguments $args -WorkingDirectory $llamaDir
     }
-    Write-Host "[!] Python not found: model downloads, fit tags, slot cache and PC usage will be off." -ForegroundColor Yellow
+    Write-StatusLine -Kind WARN -Message "Python not found: model downloads, fit tags, slot cache and PC usage will be off."
     return $null
 }
 
@@ -189,6 +829,10 @@ function Test-ServerOnline {
     } catch { return $false }
 }
 
+function Test-ComfyOnline {
+    return [bool](Get-NetTCPConnection -LocalPort $script:discoveredComfyPort -State Listen -ErrorAction SilentlyContinue)
+}
+
 function Stop-Studio {
     # Best-effort save of active KV-cache slot before shutting down (short timeout so stop never hangs)
     try {
@@ -204,160 +848,510 @@ function Stop-Studio {
     return $found
 }
 
-# --- -stop: Kill any server listening on port 8080 & helper ---
-if ($stop) {
-    $stopped = @(Stop-Studio)
-    if ($stopped.Count) {
-        Write-Host "Saved active cache (if any) and stopped SL Multitasker (PID $($stopped -join ', ')) on port $port." -ForegroundColor Green
+# ============================================================================
+# Framed Banner, Status Card, Summary Card & Doctor Diagnostics
+# ============================================================================
+
+function Show-Banner {
+    param([string]$UpdateNote = "")
+    $w = Get-BoxWidth 78
+    $online = Test-ServerOnline
+    $sha = Get-BuildShortSha
+    $backend = Get-BackendLabel
+    $ramGB = Get-TotalRamGB
+    $hwTxt = if ($ramGB -gt 0) { "$backend $($script:G.Mid) $ramGB GB RAM" } else { $backend }
+
+    $comfyUp = Test-ComfyOnline
+    $comfySeg = if ($comfyUp) {
+        New-Seg "ComfyUI :$($script:discoveredComfyPort)" "Mint" -Bold
+    } elseif ($script:discoveredComfyDir) {
+        New-Seg "ComfyUI ready" "Cyan"
     } else {
-        Write-Host "No active server found on port $port." -ForegroundColor Yellow
+        New-Seg "No ComfyUI" "Dim"
     }
-    exit
+
+    $stateSeg = if ($online) {
+        New-Seg "$($script:G.DotOn) ONLINE" "Mint" -Bold
+    } else {
+        New-Seg "$($script:G.DotOff) OFFLINE" "Amber" -Bold
+    }
+
+    $sep = New-Seg "  $($script:G.V)  " "Dim"
+
+    Write-Host ""
+    Write-BoxTop -Width $w -BorderTone "Cyan"
+    Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
+        (New-Seg "SL MULTITASKER" "Mint" -Bold),
+        (New-Seg "  $($script:G.Mid)  " "Dim"),
+        (New-Seg "Local AI Studio & API Hub" "Bright")
+    )
+    Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
+        $stateSeg, $sep,
+        (New-Seg "Build $sha" "Cyan"), $sep,
+        (New-Seg $hwTxt "Text"), $sep,
+        $comfySeg
+    )
+    if ($UpdateNote) {
+        Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
+            (New-Seg $UpdateNote "Dim")
+        )
+    }
+    Write-BoxBottom -Width $w -BorderTone "Cyan"
 }
 
-# --- -status: Inspect detached daemon, model, backend, RAM & slot cache ---
-if ($status) {
+function Show-StatusCard {
+    $w = Get-BoxWidth 78
     $conns = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
+    $helperUp = [bool](Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue)
+    $sha = Get-BuildShortSha
+    if (-not $script:discoveredComfyDir) { Find-ComfyUI | Out-Null }
+    $comfyUp = Test-ComfyOnline
+    $comfyTxt = if ($comfyUp) { "Running on port $($script:discoveredComfyPort)" }
+                elseif ($script:discoveredComfyDir) { "Ready ($($script:discoveredComfyDir))" }
+                else { "Not detected" }
+
+    Write-Host ""
+    Write-BoxTop -Width $w -BorderTone "Cyan" -Title "Status & Health"
     if (-not $conns) {
-        Write-Host "Status: OFFLINE (Port $port is free)" -ForegroundColor Yellow
-        exit
+        Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
+            (New-Seg "State    : " "Dim"),
+            (New-Seg "$($script:G.DotOff) OFFLINE" "Amber" -Bold),
+            (New-Seg "  (port $port is free)" "Dim")
+        )
+        Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
+            (New-Seg "Build    : " "Dim"), (New-Seg $sha "Cyan"),
+            (New-Seg "   Backend: " "Dim"), (New-Seg (Get-BackendLabel) "Text")
+        )
+        Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
+            (New-Seg "Helper   : " "Dim"),
+            (New-Seg ($(if ($helperUp) { "Online (:$helperPort)" } else { "Stopped" })) ($(if ($helperUp) { "Mint" } else { "Dim" })))
+        )
+        Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
+            (New-Seg "ComfyUI  : " "Dim"), (New-Seg (Limit-Text $comfyTxt ($w - 16)) ($(if ($comfyUp) { "Mint" } else { "Text" })))
+        )
+        Write-BoxDivider -Width $w -BorderTone "Cyan"
+        Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
+            (New-Seg "Run " "Dim"), (New-Seg "code-llm" "Mint" -Bold), (New-Seg " to launch the unified studio (Web UI + /v1 API)." "Dim")
+        )
+        Write-BoxBottom -Width $w -BorderTone "Cyan"
+        return
     }
+
     $pidVal = ($conns | Select-Object -First 1).OwningProcess
     $proc = Get-Process -Id $pidVal -ErrorAction SilentlyContinue
     $ramGB = [math]::Round(((@($proc) + @(Get-Process llama-server -ErrorAction SilentlyContinue)) | Sort-Object Id -Unique | Measure-Object WorkingSet64 -Sum).Sum / 1GB, 2)
     $st = Read-DaemonState
+    $mName = "(none loaded)"
     try {
         $mInfo = Invoke-RestMethod -Uri "http://127.0.0.1:$port/v1/models" -TimeoutSec 2
         $active = @($mInfo.data | Where-Object { -not $_.status -or $_.status.value -eq "loaded" })
-        $mName = if ($active.Count) { $active[0].id } else { "(none loaded)" }
+        if ($active.Count) { $mName = $active[0].id }
     } catch { $mName = "Unknown / Starting" }
     $slotInfo = "off"
     try {
         $sc = Invoke-RestMethod -Uri "http://127.0.0.1:$helperPort/slot-cache" -TimeoutSec 2
         $slotInfo = "$($sc.count) slot(s), $([math]::Round($sc.totalBytes / 1MB, 1)) MB / $([math]::Round($sc.capBytes / 1GB, 1)) GB"
     } catch {}
-    Write-Host "Status : ONLINE (http://localhost:$port) [detached background service]" -ForegroundColor Green
-    Write-Host "Process: $($proc.ProcessName) (PID $pidVal) | RAM: $ramGB GB"
-    if ($st -and $st.backend) { Write-Host "Backend: $($st.backend) | Flags: $($st.flags)" }
-    if ($st -and $st.startedAt) { Write-Host "Started: $($st.startedAt)" }
-    Write-Host "Model  : $mName"
-    Write-Host "Slots  : $slotInfo"
-    exit
+
+    Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
+        (New-Seg "State    : " "Dim"),
+        (New-Seg "$($script:G.DotOn) ONLINE" "Mint" -Bold),
+        (New-Seg "  $($script:G.Mid)  Build $sha  $($script:G.Mid)  PID $pidVal ($($proc.ProcessName))" "Dim")
+    )
+    Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
+        (New-Seg "Web UI   : " "Dim"), (New-Seg "http://localhost:$port" "Cyan" -Bold)
+    )
+    Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
+        (New-Seg "API /v1  : " "Dim"), (New-Seg "http://localhost:$port/v1" "Violet" -Bold)
+    )
+    Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
+        (New-Seg "Model    : " "Dim"), (New-Seg (Limit-Text $mName ($w - 16)) "Bright" -Bold)
+    )
+    Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
+        (New-Seg "Memory   : " "Dim"), (New-Seg "$ramGB GB process RAM" "Text"),
+        (New-Seg "   Slots: " "Dim"), (New-Seg $slotInfo "Text")
+    )
+    if ($st -and $st.backend) {
+        $flagTxt = if ($st.flags) { $st.flags } else { "default" }
+        Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
+            (New-Seg "Engine   : " "Dim"), (New-Seg "$($st.backend)  $($script:G.Mid)  $flagTxt" "Text")
+        )
+    }
+    if ($st -and $st.startedAt) {
+        Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
+            (New-Seg "Started  : " "Dim"), (New-Seg "$($st.startedAt)" "Text")
+        )
+    }
+    Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
+        (New-Seg "Helper   : " "Dim"),
+        (New-Seg ($(if ($helperUp) { "Online (:$helperPort)" } else { "Stopped" })) ($(if ($helperUp) { "Mint" } else { "Amber" }))),
+        (New-Seg "   ComfyUI: " "Dim"),
+        (New-Seg (Limit-Text $comfyTxt ($w - 40)) ($(if ($comfyUp) { "Mint" } else { "Text" })))
+    )
+    Write-BoxDivider -Width $w -BorderTone "Cyan"
+    Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
+        (New-Seg "code-llm " "Dim"), (New-Seg "-doctor" "Cyan"),
+        (New-Seg "  $($script:G.Mid)  " "Dim"), (New-Seg "-restart" "Cyan"),
+        (New-Seg "  $($script:G.Mid)  " "Dim"), (New-Seg "-bench" "Cyan"),
+        (New-Seg "  $($script:G.Mid)  " "Dim"), (New-Seg "-stop" "Rose")
+    )
+    Write-BoxBottom -Width $w -BorderTone "Cyan"
 }
 
+function Show-LaunchSummary {
+    param(
+        [string]$ModelLabel,
+        [string]$BackendLabel,
+        [string]$ContextSize,
+        [string]$FlagsText,
+        [bool]$HelperOnline,
+        [double]$LoadSecs = 0
+    )
+    $w = Get-BoxWidth 78
+    $sha = Get-BuildShortSha
+    $comfyUp = Test-ComfyOnline
+    $comfyLabel = if ($comfyUp) { "Running (:$($script:discoveredComfyPort))" }
+                  elseif ($script:discoveredComfyDir) { "Ready to launch from Web UI" }
+                  else { "Not detected" }
+
+    Write-Host ""
+    Write-BoxTop -Width $w -BorderTone "Mint" -Title "SL Multitasker Ready"
+    Write-BoxLine -Width $w -BorderTone "Mint" -Segments @(
+        (New-Seg "Status   : " "Dim"),
+        (New-Seg "$($script:G.DotOn) ONLINE" "Mint" -Bold),
+        (New-Seg "  (runs in background after closing this window)" "Dim")
+    )
+    Write-BoxLine -Width $w -BorderTone "Mint" -Segments @(
+        (New-Seg "Web UI   : " "Dim"), (New-Seg "http://localhost:$port" "Cyan" -Bold)
+    )
+    Write-BoxLine -Width $w -BorderTone "Mint" -Segments @(
+        (New-Seg "API /v1  : " "Dim"), (New-Seg "http://localhost:$port/v1" "Violet" -Bold),
+        (New-Seg "  (OpenAI-compatible)" "Dim")
+    )
+    $mExtra = if ($LoadSecs -gt 0) { "  (loaded in ${LoadSecs}s)" } else { "" }
+    Write-BoxLine -Width $w -BorderTone "Mint" -Segments @(
+        (New-Seg "Model    : " "Dim"),
+        (New-Seg (Limit-Text $ModelLabel ($w - 28)) "Bright" -Bold),
+        (New-Seg $mExtra "Mint")
+    )
+    $engLine = if ($ContextSize) { "$BackendLabel $($script:G.Mid) $ContextSize ctx" } else { $BackendLabel }
+    if ($FlagsText) { $engLine += " $($script:G.Mid) $FlagsText" }
+    Write-BoxLine -Width $w -BorderTone "Mint" -Segments @(
+        (New-Seg "Engine   : " "Dim"), (New-Seg (Limit-Text $engLine ($w - 16)) "Text")
+    )
+    Write-BoxLine -Width $w -BorderTone "Mint" -Segments @(
+        (New-Seg "Helper   : " "Dim"),
+        (New-Seg ($(if ($HelperOnline) { "Online (:$helperPort)" } else { "Off (Python missing)" })) ($(if ($HelperOnline) { "Mint" } else { "Amber" }))),
+        (New-Seg "   Build: " "Dim"),
+        (New-Seg $sha "Cyan")
+    )
+    Write-BoxLine -Width $w -BorderTone "Mint" -Segments @(
+        (New-Seg "ComfyUI  : " "Dim"),
+        (New-Seg $comfyLabel ($(if ($comfyUp) { "Mint" } elseif ($script:discoveredComfyDir) { "Cyan" } else { "Dim" })))
+    )
+    Write-BoxDivider -Width $w -BorderTone "Mint"
+    Write-BoxLine -Width $w -BorderTone "Mint" -Segments @(
+        (New-Seg "Quick    : " "Dim"),
+        (New-Seg "-status" "Cyan"), (New-Seg "  $($script:G.Mid)  " "Dim"),
+        (New-Seg "-doctor" "Cyan"), (New-Seg "  $($script:G.Mid)  " "Dim"),
+        (New-Seg "-restart" "Cyan"), (New-Seg "  $($script:G.Mid)  " "Dim"),
+        (New-Seg "-stop" "Rose")
+    )
+    Write-BoxBottom -Width $w -BorderTone "Mint"
+    if ($LoadSecs -ge 20) {
+        Write-StatusLine -Kind WARN -Message "Slow cold load (${LoadSecs}s). Add $llamaDir\models to Windows Security exclusions to skip antivirus re-scans."
+    }
+}
+
+function Invoke-Doctor {
+    $w = Get-BoxWidth 78
+    $checks = New-Object System.Collections.Generic.List[object]
+    $tips = New-Object System.Collections.Generic.List[string]
+
+    $addCheck = {
+        param([string]$Level, [string]$Name, [string]$Detail, [string]$Tip = "")
+        $checks.Add(@{ Level = $Level; Name = $Name; Detail = $Detail })
+        if ($Tip) { $tips.Add($Tip) }
+    }
+
+    # Run network/git probe with spinner
+    $s = [char]47
+    $repoUrl = "https:" + $s + $s + "github.com" + $s + "cortinovisleonardo-del" + $s + "local-ai-studio-stack.git"
+    $hasGit = [bool](Get-Command git -ErrorAction SilentlyContinue)
+    $ghOk = $false
+    $ghSha = ""
+    if ($hasGit) {
+        $probe = Invoke-WithSpinner -Message "Running Doctor diagnostics..." -ScriptBlock {
+            param($url)
+            $prev = $env:GIT_TERMINAL_PROMPT
+            $env:GIT_TERMINAL_PROMPT = "0"
+            try {
+                $out = (& git ls-remote --exit-code $url HEAD 2>$null | Select-Object -First 1)
+                if ($out -and $out -match '^([0-9a-fA-F]{40})\s+') { return $Matches[1].ToLower() }
+            } catch {} finally { $env:GIT_TERMINAL_PROMPT = $prev }
+            return ""
+        } -ArgumentList @($repoUrl)
+        if ($probe) { $ghOk = $true; $ghSha = ([string]$probe).Substring(0, 7) }
+        & $addCheck "OK" "Git" "Installed ($((Get-Command git).Source))"
+    } else {
+        & $addCheck "WARN" "Git" "Not found (auto-update falls back to ZIP)" "Install Git for Windows for faster updates."
+    }
+
+    $localSha = Get-BuildShortSha
+    if ($ghOk) {
+        $syncNote = if ($localSha -eq $ghSha) { "Reachable (up to date: $ghSha)" } else { "Reachable (latest: $ghSha, local: $localSha)" }
+        & $addCheck "OK" "GitHub" $syncNote
+    } else {
+        & $addCheck "WARN" "GitHub" "Could not reach remote HEAD (local: $localSha)" "Check internet connection or firewall if updates fail."
+    }
+
+    $pyCmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($pyCmd -and $pyCmd.Source -notlike "*\WindowsApps\*") {
+        $pyVer = (& $pyCmd.Source --version 2>&1 | Select-Object -First 1)
+        & $addCheck "OK" "Python" "$pyVer"
+    } else {
+        & $addCheck "WARN" "Python" "Missing or Windows Store stub" "Install Python 3 to enable Downloads, Fit Tags, Slot Cache & PC Usage."
+    }
+
+    if (Test-Path $serverExe) {
+        & $addCheck "OK" "llama-server" "Present in $llamaDir"
+    } else {
+        & $addCheck "ERR" "llama-server" "Missing ($serverExe)" "Re-run install.ps1 to download llama.cpp binaries."
+    }
+
+    if (Test-Path $benchExe) {
+        & $addCheck "OK" "llama-bench" "Present (benchmarking ready)"
+    } else {
+        & $addCheck "WARN" "llama-bench" "Not found in $llamaDir" "Re-run install.ps1 if you want to use -bench."
+    }
+
+    $gpuDll = Get-ChildItem $llamaDir -Filter "ggml-*.dll" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "cuda|vulkan|sycl|hip|rocm|opencl" } | Select-Object -First 1
+    if ($gpuDll) {
+        $bName = ($gpuDll.BaseName -replace '^ggml-', '').ToUpper()
+        & $addCheck "OK" "GPU Engine" "$bName ($($gpuDll.Name))"
+    } else {
+        & $addCheck "WARN" "GPU Engine" "No GPU DLL found (CPU mode)" "Re-run install.ps1 -Backend cuda|vulkan if you have a supported GPU."
+    }
+
+    try {
+        $driveLetter = (Split-Path -Qualifier $llamaDir).TrimEnd(':')
+        $drv = Get-PSDrive -Name $driveLetter -ErrorAction SilentlyContinue
+        if ($drv -and $null -ne $drv.Free) {
+            $freeGB = [Math]::Round($drv.Free / 1GB, 1)
+            $lvl = if ($freeGB -lt 5) { "ERR" } elseif ($freeGB -lt 15) { "WARN" } else { "OK" }
+            $tip = if ($lvl -ne "OK") { "Free up disk space on ${driveLetter}: before downloading large models." } else { "" }
+            & $addCheck $lvl "Disk Free" "${freeGB} GB free on ${driveLetter}:" $tip
+        }
+    } catch {}
+
+    # Count local .gguf files quickly without waking Ollama
+    $ggufCount = 0
+    foreach ($dir in @($llamaDir, (Join-Path $llamaDir "models"), (Join-Path $env:USERPROFILE "Downloads"))) {
+        if (Test-Path $dir) {
+            $ggufCount += @(Get-ChildItem -Path $dir -Filter "*.gguf" -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike "mmproj*" -and ($_.Name -notmatch "-(\d{5})-of-\d{5}\.gguf$" -or $Matches[1] -eq "00001") }).Count
+        }
+    }
+    $ollamaNote = if (Get-Command ollama -ErrorAction SilentlyContinue) { " + Ollama installed" } else { "" }
+    $mLvl = if ($ggufCount -gt 0 -or $ollamaNote) { "OK" } else { "WARN" }
+    & $addCheck $mLvl "Models" "$ggufCount standalone GGUF file(s)$ollamaNote"
+
+    if (-not $script:discoveredComfyDir) { Find-ComfyUI | Out-Null }
+    if ($script:discoveredComfyDir) {
+        $cState = if (Test-ComfyOnline) { "running :$($script:discoveredComfyPort)" } else { "ready :$($script:discoveredComfyPort)" }
+        & $addCheck "OK" "ComfyUI" "Detected ($cState)"
+    } else {
+        & $addCheck "INFO" "ComfyUI" "Not detected (optional for Images tab)"
+    }
+
+    $p8080 = [bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+    $p8081 = [bool](Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue)
+    & $addCheck "INFO" "Port $port" ($(if ($p8080) { "In use (SL Multitasker running)" } else { "Free" }))
+    & $addCheck "INFO" "Port $helperPort" ($(if ($p8081) { "In use (helper daemon running)" } else { "Free" }))
+
+    if (Test-Path $profilePath) {
+        try {
+            $dp = Get-Content $profilePath -Raw | ConvertFrom-Json
+            $rec = if ($dp.recommendedCtx) { "ctx $($dp.recommendedCtx)" } else { "saved" }
+            & $addCheck "OK" "Profile" "device-profile.json ($rec)"
+        } catch {
+            & $addCheck "WARN" "Profile" "device-profile.json could not be parsed"
+        }
+    } else {
+        & $addCheck "INFO" "Profile" "device-profile.json not created yet (using auto RAM defaults)"
+    }
+
+    if ($ggufCount -gt 0) {
+        $tips.Add("Tip: Add $llamaDir\models to Windows Security exclusions to speed up cold loads.")
+    }
+
+    Write-Host ""
+    Write-BoxTop -Width $w -BorderTone "Cyan" -Title "Doctor Diagnostics"
+    foreach ($c in $checks) {
+        $badge = "[i]"; $tone = "Cyan"
+        switch ($c.Level) {
+            "OK"   { $badge = "[$($script:G.Ok)]"; $tone = "Mint" }
+            "WARN" { $badge = "[!]"; $tone = "Amber" }
+            "ERR"  { $badge = "[$($script:G.Bad)]"; $tone = "Rose" }
+            "INFO" { $badge = "[i]"; $tone = "Dim" }
+        }
+        Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
+            (New-Seg "$badge " $tone -Bold),
+            (New-Seg ($c.Name.PadRight(14)) "Bright"),
+            (New-Seg (Limit-Text $c.Detail ($w - 25)) "Text")
+        )
+    }
+    if ($tips.Count -gt 0) {
+        Write-BoxDivider -Width $w -BorderTone "Cyan"
+        foreach ($tip in ($tips | Select-Object -Unique)) {
+            Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
+                (New-Seg (Limit-Text $tip ($w - 5)) "Dim")
+            )
+        }
+    }
+    Write-BoxBottom -Width $w -BorderTone "Cyan"
+}
+
+# ============================================================================
+# Auto-Update (Authoritative git ls-remote primary + no-cache API fallback)
+# ============================================================================
+
 function Sync-LatestBuild {
+    param([switch]$Force)
     if ($env:SL_UPDATED_REEXEC -eq "1") { return $false }
-    if ($noUpdate -or $env:SL_NO_UPDATE -eq "1") {
+    if ($noUpdate -or (-not $Force -and $env:SL_NO_UPDATE -eq "1")) {
         $reason = if ($noUpdate) { "-noUpdate" } else { "SL_NO_UPDATE=1" }
-        Write-Host "[i] Update check skipped ($reason)." -ForegroundColor DarkGray
+        Write-StatusLine -Kind INFO -Message "Update check skipped ($reason)."
         return $false
     }
     $s = [char]47
     $repoSlug = "cortinovisleonardo-del" + $s + "local-ai-studio-stack"
     $repoUrl = "https:" + $s + $s + "github.com" + $s + $repoSlug + ".git"
-    $shaPath = Join-Path $llamaDir ".sl-build-sha"
+    $apiUrl = "https:" + $s + $s + "api.github.com" + $s + "repos" + $s + $repoSlug + $s + "commits" + $s + "HEAD"
     $localSha = if (Test-Path $shaPath) { ([string](Get-Content $shaPath -Raw -ErrorAction SilentlyContinue)).Trim().ToLower() } else { "" }
     $localShort = if ($localSha.Length -ge 7) { $localSha.Substring(0, 7) } else { "" }
-    $remoteSha = ""
     $hasGit = [bool](Get-Command git -ErrorAction SilentlyContinue)
-    $prevPrompt = $env:GIT_TERMINAL_PROMPT
-    $env:GIT_TERMINAL_PROMPT = "0"
-    Write-Host "Checking GitHub for SL Multitasker updates..." -ForegroundColor DarkGray
-    try {
-        # Prefer git ls-remote (hits Git directly — avoids stale/ping-ponging GitHub REST API CDN cache).
-        if ($hasGit) {
-            try {
-                $lsOut = (& git ls-remote --exit-code $repoUrl HEAD 2>$null | Select-Object -First 1)
-                if ($lsOut -and $lsOut -match '^([0-9a-fA-F]{40})\s+') { $remoteSha = $Matches[1].ToLower() }
-            } catch {}
-        }
-        # Fallback to GitHub REST API only when git is unavailable or ls-remote failed.
-        if (-not $remoteSha) {
-            try {
-                $apiUrl = "https:" + $s + $s + "api.github.com" + $s + "repos" + $s + $repoSlug + $s + "commits" + $s + "HEAD"
-                $hdrs = @{ "User-Agent" = "SL-Multitasker"; "Cache-Control" = "no-cache, no-store"; "Pragma" = "no-cache" }
-                $meta = Invoke-RestMethod -Uri $apiUrl -Headers $hdrs -TimeoutSec 4 -ErrorAction Stop
-                if ($meta -and $meta.sha) { $remoteSha = ([string]$meta.sha).ToLower() }
-            } catch {}
-        }
-        if (-not $remoteSha) {
-            $curNote = if ($localShort) { " (current: $localShort)" } else { "" }
-            Write-Host "[!] Update check could not reach GitHub$curNote. Continuing offline." -ForegroundColor Yellow
-            return $false
-        }
-        $shortSha = $remoteSha.Substring(0, [Math]::Min(7, $remoteSha.Length))
-        if ($localSha -and ($localSha -eq $remoteSha)) {
-            Write-Host "[OK] SL Multitasker is up to date ($shortSha)." -ForegroundColor Green
-            return $false
-        }
 
-        $verLabel = if ($localShort) { "$localShort -> $shortSha" } else { $shortSha }
-        Write-Host "[i] New SL Multitasker build found ($verLabel). Updating..." -ForegroundColor Cyan
+    $remoteSha = Invoke-WithSpinner -Message "Checking GitHub for SL Multitasker updates..." -ScriptBlock {
+        param($repoUrlArg, $apiUrlArg, $useGit)
+        $sha = ""
+        $prevPrompt = $env:GIT_TERMINAL_PROMPT
+        $env:GIT_TERMINAL_PROMPT = "0"
+        try {
+            # Prefer git ls-remote (hits Git directly - avoids stale/ping-ponging GitHub REST API CDN cache).
+            if ($useGit) {
+                try {
+                    $lsOut = (& git ls-remote --exit-code $repoUrlArg HEAD 2>$null | Select-Object -First 1)
+                    if ($lsOut -and $lsOut -match '^([0-9a-fA-F]{40})\s+') { $sha = $Matches[1].ToLower() }
+                } catch {}
+            }
+            # Fallback to GitHub REST API only when git is unavailable or ls-remote failed.
+            if (-not $sha) {
+                try {
+                    $hdrs = @{ "User-Agent" = "SL-Multitasker"; "Cache-Control" = "no-cache, no-store"; "Pragma" = "no-cache" }
+                    $meta = Invoke-RestMethod -Uri $apiUrlArg -Headers $hdrs -TimeoutSec 4 -ErrorAction Stop
+                    if ($meta -and $meta.sha) { $sha = ([string]$meta.sha).ToLower() }
+                } catch {}
+            }
+        } finally {
+            $env:GIT_TERMINAL_PROMPT = $prevPrompt
+        }
+        return $sha
+    } -ArgumentList @($repoUrl, $apiUrl, $hasGit)
+    $remoteSha = ([string]$remoteSha).Trim().ToLower()
 
+    if (-not $remoteSha) {
+        $curNote = if ($localShort) { " (current: $localShort)" } else { "" }
+        Write-StatusLine -Kind WARN -Message "Update check could not reach GitHub$curNote. Continuing offline."
+        return $false
+    }
+    $shortSha = $remoteSha.Substring(0, [Math]::Min(7, $remoteSha.Length))
+    if ($localSha -and ($localSha -eq $remoteSha)) {
+        Write-StatusLine -Kind OK -Message "SL Multitasker is up to date ($shortSha)."
+        return $false
+    }
+
+    $verLabel = if ($localShort) { "$localShort -> $shortSha" } else { $shortSha }
+    $zipUrl = "https:" + $s + $s + "github.com" + $s + $repoSlug + $s + "archive" + $s + "HEAD.zip"
+
+    $dlResult = Invoke-WithSpinner -Message "Updating SL Multitasker ($verLabel)..." -ScriptBlock {
+        param($repoUrlArg, $zipUrlArg, $useGit, $targetDir, $prevSha, $fallbackSha)
         $tmp = Join-Path $env:TEMP ("sl-multitasker-update-" + (Get-Random))
         $zip = "$tmp.zip"
         $srcDir = ""
-        $appliedSha = $remoteSha
+        $appliedSha = $fallbackSha
+        $prevPrompt = $env:GIT_TERMINAL_PROMPT
+        $env:GIT_TERMINAL_PROMPT = "0"
         try {
-            if ($hasGit) {
-                & git clone --depth 1 $repoUrl $tmp 2>$null | Out-Null
+            if ($useGit) {
+                & git clone --depth 1 $repoUrlArg $tmp 2>$null | Out-Null
                 if ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $tmp "start-llama.ps1"))) {
                     $srcDir = $tmp
                     $clonedSha = (& git -C $tmp rev-parse HEAD 2>$null | Select-Object -First 1)
                     if ($clonedSha -and $clonedSha.Trim() -match '^[0-9a-fA-F]{40}$') {
                         $appliedSha = $clonedSha.Trim().ToLower()
                     }
-                    if ($localSha -and ($appliedSha -eq $localSha)) {
-                        Write-Host "[OK] SL Multitasker is up to date ($localShort)." -ForegroundColor Green
-                        return $false
+                    if ($prevSha -and ($appliedSha -eq $prevSha)) {
+                        return "UPTODATE:$appliedSha"
                     }
                 }
             }
             if (-not $srcDir) {
-                $zipUrl = "https:" + $s + $s + "github.com" + $s + $repoSlug + $s + "archive" + $s + "HEAD.zip"
-                Invoke-WebRequest -Uri $zipUrl -Headers @{ "User-Agent" = "SL-Multitasker"; "Cache-Control" = "no-cache" } -OutFile $zip -TimeoutSec 20 -ErrorAction Stop
+                Invoke-WebRequest -Uri $zipUrlArg -Headers @{ "User-Agent" = "SL-Multitasker"; "Cache-Control" = "no-cache" } -OutFile $zip -TimeoutSec 20 -ErrorAction Stop
                 Expand-Archive -Path $zip -DestinationPath $tmp -Force -ErrorAction Stop
                 $nested = Get-ChildItem -Path $tmp -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
                 if ($nested -and (Test-Path (Join-Path $nested.FullName "start-llama.ps1"))) {
                     $srcDir = $nested.FullName
                 }
             }
-            if (-not $srcDir) {
-                Write-Host "[!] Could not download latest build. Continuing with current version." -ForegroundColor Yellow
-                return $false
-            }
-            $exclude = @(".git", ".github", "models", "models.ini", "cache", "daemon-state.json", "presets", ".sl-build-sha", "code-llm.cmd", "hf-get.cmd", "hf-get.ps1")
+            if (-not $srcDir) { return "FAILED:" }
+            $exclude = @(".git", ".github", "models", "models.ini", "cache", "daemon-state.json", "presets", ".sl-build-sha", "code-llm.cmd", "hf-get.cmd", "hf-get.ps1", "studio-config.json", "device-profile.json")
             Get-ChildItem -Path $srcDir -Force -ErrorAction SilentlyContinue | Where-Object { $exclude -notcontains $_.Name } | ForEach-Object {
-                Copy-Item -Path $_.FullName -Destination $llamaDir -Recurse -Force -ErrorAction SilentlyContinue
+                Copy-Item -Path $_.FullName -Destination $targetDir -Recurse -Force -ErrorAction SilentlyContinue
             }
             $utf8 = New-Object System.Text.UTF8Encoding $false
-            [System.IO.File]::WriteAllText($shaPath, $appliedSha, $utf8)
-            $appliedShort = $appliedSha.Substring(0, [Math]::Min(7, $appliedSha.Length))
-            Write-Host "[OK] Updated SL Multitasker to $appliedShort (models & settings preserved)." -ForegroundColor Green
-            return $true
+            [System.IO.File]::WriteAllText((Join-Path $targetDir ".sl-build-sha"), $appliedSha, $utf8)
+            return "UPDATED:$appliedSha"
+        } catch {
+            return "FAILED:"
         } finally {
+            $env:GIT_TERMINAL_PROMPT = $prevPrompt
             if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
             if (Test-Path $zip) { Remove-Item $zip -Force -ErrorAction SilentlyContinue }
         }
-    } finally {
-        $env:GIT_TERMINAL_PROMPT = $prevPrompt
+    } -ArgumentList @($repoUrl, $zipUrl, $hasGit, $llamaDir, $localSha, $remoteSha)
+
+    $dlStr = [string]$dlResult
+    if ($dlStr -like "UPTODATE:*") {
+        $sShort = ($dlStr -replace '^UPTODATE:', '')
+        if ($sShort.Length -ge 7) { $sShort = $sShort.Substring(0, 7) }
+        Write-StatusLine -Kind OK -Message "SL Multitasker is up to date ($sShort)."
+        return $false
     }
+    if ($dlStr -like "UPDATED:*") {
+        $aShort = ($dlStr -replace '^UPDATED:', '')
+        if ($aShort.Length -ge 7) { $aShort = $aShort.Substring(0, 7) }
+        Write-StatusLine -Kind OK -Message "Updated SL Multitasker to $aShort (models & settings preserved)."
+        return $true
+    }
+    Write-StatusLine -Kind WARN -Message "Could not download latest build. Continuing with current version."
+    return $false
 }
 
-# --- Auto-update SL Multitasker to the latest GitHub build (skip for -stop, -status, -delete, -noUpdate) ---
-if (-not $delete) {
-    $didUpdate = Sync-LatestBuild
-    if ($didUpdate) {
-        # Reload local helper (studio.py) if it is running without disturbing the loaded LLM.
-        $helperPids = @(Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
-        if ($helperPids.Count -gt 0) {
-            foreach ($hp in $helperPids) { & taskkill.exe /f /t /pid $hp 2>&1 | Out-Null }
-            Start-Sleep -Milliseconds 300
-            Find-ComfyUI | Out-Null
-            Start-HelperDaemon | Out-Null
-        }
+function Invoke-SelfReloadAfterUpdate {
+    param(
+        [switch]$PassThrough,
+        [hashtable]$BoundParams = @{}
+    )
+    $helperPids = @(Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
+    if ($helperPids.Count -gt 0) {
+        foreach ($hp in $helperPids) { & taskkill.exe /f /t /pid $hp 2>&1 | Out-Null }
+        Start-Sleep -Milliseconds 300
+        Find-ComfyUI | Out-Null
+        Start-HelperDaemon | Out-Null
+    }
+    if ($PassThrough) {
         $reexecArgs = @{}
-        foreach ($kv in $PSBoundParameters.GetEnumerator()) { $reexecArgs[$kv.Key] = $kv.Value }
+        foreach ($kv in $BoundParams.GetEnumerator()) { $reexecArgs[$kv.Key] = $kv.Value }
         $env:SL_UPDATED_REEXEC = "1"
         try {
             & (Join-Path $llamaDir "start-llama.ps1") @reexecArgs
@@ -368,139 +1362,178 @@ if (-not $delete) {
     }
 }
 
-# --- Fast reattach if the detached background daemon is already online ---
-if (-not $restart -and -not $bench -and -not $delete -and ($chat -or $code -or (-not $moe))) {
-    if (($chat -or $code) -and (Test-ServerOnline)) {
-        if (-not (Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue)) {
-            Start-HelperDaemon | Out-Null
-        }
-        Write-Host "[OK] SL Multitasker is already running in the background at http://localhost:$port (use -restart to reload, -stop to shut down)." -ForegroundColor Green
-        if ($chat) {
-            $uiBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-            Start-Process "http://localhost:$port/?v=$uiBust"
-        }
-        exit
-    }
-}
+# ============================================================================
+# Model Discovery, Selection & Deletion
+# ============================================================================
 
-# --- Session Mode Selection ---
-$mode = $null
-if ($bench) {
-    $mode = "bench"
-} elseif ($chat) {
-    $mode = "chat"
-} elseif ($code) {
-    $mode = "code"
-} elseif (-not $delete) {
-    Write-Host "`n=== Select Session Mode ===" -ForegroundColor Cyan
-    Write-Host "[1] CODE MODE  (VS Code / Zed / Continue backend)"
-    Write-Host "[2] CHAT MODE  (Local AI Studio Web UI in browser)"
-    $modeChoice = Read-Host "`nEnter mode (1 or 2, default 1)"
-    $mode = if ($modeChoice -eq "2") { "chat" } else { "code" }
-}
-if ($mode -eq "chat" -and -not $restart -and (Test-ServerOnline)) {
-    if (-not (Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue)) {
-        Start-HelperDaemon | Out-Null
-    }
-    Write-Host "[OK] Reattached to running SL Multitasker daemon at http://localhost:$port." -ForegroundColor Green
-    $uiBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-    Start-Process "http://localhost:$port/?v=$uiBust"
-    exit
-}
+function Get-DiscoveredModels {
+    $list = New-Object System.Collections.Generic.List[object]
+    $seenPaths = @{}
 
-$models = @()
-
-# 1. Discover Ollama Models (only if Ollama is installed)
-if (Get-Command ollama -ErrorAction SilentlyContinue) {
+    $hasOllama = [bool](Get-Command ollama -ErrorAction SilentlyContinue)
     $ollamaWasRunning = $false
-    if (-not (Get-NetTCPConnection -LocalPort 11434 -State Listen -ErrorAction SilentlyContinue)) {
-        Write-Host "Waking Ollama briefly to scan models..." -ForegroundColor DarkGray
-        Start-Process "ollama" -ArgumentList "serve" -WindowStyle Hidden
-        for ($i = 0; $i -lt 15; $i++) {
-            Start-Sleep -Milliseconds 300
-            if (Get-NetTCPConnection -LocalPort 11434 -State Listen -ErrorAction SilentlyContinue) { break }
+    if ($hasOllama) {
+        $ollamaWasRunning = [bool](Get-NetTCPConnection -LocalPort 11434 -State Listen -ErrorAction SilentlyContinue)
+        if (-not $ollamaWasRunning) {
+            Write-SpinnerFrame -Message "Waking Ollama briefly to scan models..." -Tick 0
+            Start-Process "ollama" -ArgumentList "serve" -WindowStyle Hidden
+            for ($i = 0; $i -lt 15; $i++) {
+                Write-SpinnerFrame -Message "Waking Ollama briefly to scan models..." -Tick $i
+                Start-Sleep -Milliseconds 280
+                if (Get-NetTCPConnection -LocalPort 11434 -State Listen -ErrorAction SilentlyContinue) { break }
+            }
+            Clear-SpinnerLine
         }
-    } else {
-        $ollamaWasRunning = $true
+
+        try {
+            $ollamaBase = "http://127.0.0.1" + ":11434"
+            $tags = Invoke-RestMethod -Uri "$ollamaBase/api/tags" -TimeoutSec 3
+            $ti = 0
+            foreach ($m in $tags.models) {
+                Write-SpinnerFrame -Message "Scanning Ollama model $($m.name)..." -Tick $ti
+                $ti++
+                $detail = Invoke-RestMethod -Uri "$ollamaBase/api/show" -Method Post -Body (@{ name = $m.name } | ConvertTo-Json) -ContentType "application/json" -TimeoutSec 3
+                $blobLine = ($detail.modelfile -split "`n" | Where-Object { $_ -match "^FROM\s+" } | Select-Object -First 1)
+                if ($blobLine) {
+                    $blobPath = ($blobLine -replace "^FROM\s+", "").Trim().Trim('"')
+                    if ((Test-Path $blobPath) -and -not $seenPaths.ContainsKey($blobPath.ToLower())) {
+                        $seenPaths[$blobPath.ToLower()] = $true
+                        $sizeGB = [math]::Round((Get-Item $blobPath).Length / 1GB, 2)
+                        $list.Add([PSCustomObject]@{
+                            Name   = $m.name
+                            Label  = $m.name
+                            Source = "OLLAMA"
+                            Path   = $blobPath
+                            SizeGB = $sizeGB
+                            Type   = "local"
+                            Tags   = (Get-ModelTags -Name $m.name -Path $blobPath)
+                        })
+                    }
+                }
+            }
+            Clear-SpinnerLine
+        } catch { Clear-SpinnerLine }
+
+        if (-not $ollamaWasRunning) {
+            Get-Process -Name "ollama", "ollama app" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        }
     }
 
-    try {
-        $ollamaBase = "http://127.0.0.1" + ":11434"
-        $tags = Invoke-RestMethod -Uri "$ollamaBase/api/tags" -TimeoutSec 3
-        foreach ($m in $tags.models) {
-            $detail = Invoke-RestMethod -Uri "$ollamaBase/api/show" -Method Post -Body (@{ name = $m.name } | ConvertTo-Json) -ContentType "application/json" -TimeoutSec 3
-            $blobLine = ($detail.modelfile -split "`n" | Where-Object { $_ -match "^FROM\s+" } | Select-Object -First 1)
-            if ($blobLine) {
-                $blobPath = ($blobLine -replace "^FROM\s+", "").Trim().Trim('"')
-                if (Test-Path $blobPath) {
-                    $sizeGB = [math]::Round((Get-Item $blobPath).Length / 1GB, 2)
-                    $models += [PSCustomObject]@{ Name = $m.name; Path = $blobPath; SizeGB = $sizeGB; Type = "local" }
+    Write-SpinnerFrame -Message "Scanning local GGUF models, agents & ComfyUI..." -Tick 2
+    $searchDirs = @($llamaDir, (Join-Path $llamaDir "models"), (Join-Path $env:USERPROFILE "Downloads"))
+    foreach ($dir in $searchDirs) {
+        if (Test-Path $dir) {
+            Get-ChildItem -Path $dir -Filter "*.gguf" -File -ErrorAction SilentlyContinue | ForEach-Object {
+                if ($_.Name -notlike "mmproj*" -and ($_.Name -notmatch "-(\d{5})-of-\d{5}\.gguf$" -or $Matches[1] -eq "00001")) {
+                    $pKey = $_.FullName.ToLower()
+                    if (-not $seenPaths.ContainsKey($pKey)) {
+                        $seenPaths[$pKey] = $true
+                        $sizeGB = [math]::Round($_.Length / 1GB, 2)
+                        $list.Add([PSCustomObject]@{
+                            Name   = "[GGUF] $($_.BaseName)"
+                            Label  = $_.BaseName
+                            Source = "GGUF"
+                            Path   = $_.FullName
+                            SizeGB = $sizeGB
+                            Type   = "local"
+                            Tags   = (Get-ModelTags -Name $_.BaseName -Path $_.FullName)
+                        })
+                    }
                 }
             }
         }
-    } catch {}
-
-    if (-not $ollamaWasRunning) {
-        Get-Process -Name "ollama", "ollama app" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     }
-}
 
-# 2. Discover Standalone .gguf Files
-$searchDirs = @($llamaDir, (Join-Path $llamaDir "models"), (Join-Path $env:USERPROFILE "Downloads"))
-foreach ($dir in $searchDirs) {
-    if (Test-Path $dir) {
-        Get-ChildItem -Path $dir -Filter "*.gguf" -File -ErrorAction SilentlyContinue | ForEach-Object {
-            if ($_.Name -notlike "mmproj*" -and ($_.Name -notmatch "-(\d{5})-of-\d{5}\.gguf$" -or $Matches[1] -eq "00001")) {
-                $sizeGB = [math]::Round($_.Length / 1GB, 2)
-                $models += [PSCustomObject]@{ Name = "[GGUF] $($_.BaseName)"; Path = $_.FullName; SizeGB = $sizeGB; Type = "local" }
+    $desktop = [Environment]::GetFolderPath("Desktop")
+    $agentRoots = @($desktop, (Join-Path $desktop "mistral-agents"))
+    foreach ($root in $agentRoots) {
+        if (Test-Path $root) {
+            Get-ChildItem -Path $root -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                $mainPy = Join-Path $_.FullName "main.py"
+                if ((Test-Path $mainPy) -and ((Get-Content $mainPy -Raw -ErrorAction SilentlyContinue) -match "mistralai")) {
+                    $pKey = $_.FullName.ToLower()
+                    if (-not $seenPaths.ContainsKey($pKey)) {
+                        $seenPaths[$pKey] = $true
+                        $list.Add([PSCustomObject]@{
+                            Name   = "[AGENT] $($_.Name)"
+                            Label  = $_.Name
+                            Source = "AGENT"
+                            Path   = $_.FullName
+                            SizeGB = 0
+                            Type   = "agent"
+                            Tags   = @()
+                        })
+                    }
+                }
             }
         }
     }
+
+    if (-not $script:discoveredComfyDir) { Find-ComfyUI | Out-Null }
+    Clear-SpinnerLine
+    return $list.ToArray()
 }
 
-# 3. Discover Mistral Cloud Agents
-$desktop = [Environment]::GetFolderPath("Desktop")
-$agentRoots = @($desktop, (Join-Path $desktop "mistral-agents"))
-foreach ($root in $agentRoots) {
-    if (Test-Path $root) {
-        Get-ChildItem -Path $root -Directory -ErrorAction SilentlyContinue | ForEach-Object {
-            $mainPy = Join-Path $_.FullName "main.py"
-            if ((Test-Path $mainPy) -and ((Get-Content $mainPy -Raw -ErrorAction SilentlyContinue) -match "mistralai")) {
-                $models += [PSCustomObject]@{ Name = "[AGENT] $($_.Name)"; Path = $_.FullName; SizeGB = 0; Type = "agent" }
-            }
+function Select-ModelInteractive {
+    param(
+        [array]$Models,
+        [string]$Title = "Available Models & Agents",
+        [switch]$AllowBrowserDefault,
+        [switch]$ForDelete
+    )
+    $items = New-Object System.Collections.Generic.List[object]
+    if ($AllowBrowserDefault) {
+        $items.Add(@{
+            Label     = "Choose in browser (no preload)"
+            Badge     = "WEB"
+            BadgeTone = "Mint"
+            Size      = "DEFAULT"
+            Tags      = @()
+            Value     = "__BROWSER__"
+        })
+    }
+    foreach ($m in $Models) {
+        $bTone = switch ($m.Source) {
+            "GGUF"   { "Cyan" }
+            "OLLAMA" { "Amber" }
+            "AGENT"  { "Violet" }
+            default  { "Cyan" }
         }
+        $sz = if ($m.Type -eq "agent") { "CLOUD" } else { "{0:0.00} GB" -f [double]$m.SizeGB }
+        $items.Add(@{
+            Label     = $m.Label
+            Badge     = $m.Source
+            BadgeTone = $bTone
+            Size      = $sz
+            Tags      = $m.Tags
+            TagTone   = if ($ForDelete) { "Rose" } else { "Violet" }
+            Value     = $m
+        })
     }
+    $footer = "Up/Down: Move  |  Enter or 1-9: Select  |  Esc / Q: Back"
+    $sub = if ($ForDelete) { "Select a local model to delete permanently." } else { "Unified router serves both Web UI and /v1 API." }
+    return Read-InteractiveMenu -Title $Title -Subtitle $sub -Items $items.ToArray() -Footer $footer -AllowEscape -TableMode
 }
 
-# 4. Discover ComfyUI (optional - does not wake it automatically at startup)
-$comfyPath = Find-ComfyUI
-if ($comfyPath) {
-    $comfyUp = [bool](Get-NetTCPConnection -LocalPort $script:discoveredComfyPort -State Listen -ErrorAction SilentlyContinue)
-    $comfyStatus = if ($comfyUp) { "running on port $($script:discoveredComfyPort)" } else { "ready to start from SL Multitasker" }
-    Write-Host "[OK] Found ComfyUI at $comfyPath ($comfyStatus)" -ForegroundColor DarkCyan
-}
-
-if ($models.Count -eq 0 -and $mode -ne "chat") {
-    Write-Host "[!] No local models (.gguf / Ollama) or Mistral Agents found." -ForegroundColor Red
-    Write-Host "    Place .gguf files in $llamaDir\models or add a Mistral agent folder to Desktop." -ForegroundColor Yellow
-    exit
-}
-
-# --- -delete: Interactive Model Deletion ---
-if ($delete) {
-    $deletable = @($models | Where-Object { $_.Type -eq "local" })
-    if ($deletable.Count -eq 0) { Write-Host "[!] No local models to delete." -ForegroundColor Red; exit }
-    Write-Host "`n=== Select Local Model to DELETE ===" -ForegroundColor Red
-    for ($i = 0; $i -lt $deletable.Count; $i++) {
-        Write-Host ("[{0}] {1,-48} ({2} GB)" -f ($i + 1), $deletable[$i].Name, $deletable[$i].SizeGB)
+function Invoke-DeleteModelFlow {
+    param([array]$Models)
+    $deletable = @($Models | Where-Object { $_.Type -eq "local" })
+    if ($deletable.Count -eq 0) {
+        Write-StatusLine -Kind WARN -Message "No local models available to delete."
+        return
     }
-    $delIdx = [int](Read-Host "`nEnter number to delete (or 0 to cancel)") - 1
-    if ($delIdx -lt 0 -or $delIdx -ge $deletable.Count) { Write-Host "Cancelled."; exit }
-    $target = $deletable[$delIdx]
-    $confirm = Read-Host "Permanently delete '$($target.Name)' ($($target.SizeGB) GB)? (y/n)"
-    if ($confirm -ne "y") { Write-Host "Cancelled."; exit }
-
-    if ($target.Name -notlike "`[GGUF`]*") {
+    $target = Select-ModelInteractive -Models $deletable -Title "Delete Local Model" -ForDelete
+    if (-not $target) {
+        Write-StatusLine -Kind INFO -Message "Deletion cancelled."
+        return
+    }
+    Write-Host ""
+    $confirm = Read-Host "  Permanently delete '$($target.Label)' ($($target.SizeGB) GB)? (y/N)"
+    if ($confirm -notmatch '^[yY]') {
+        Write-StatusLine -Kind INFO -Message "Deletion cancelled."
+        return
+    }
+    if ($target.Source -eq "OLLAMA") {
         if (Get-Command ollama -ErrorAction SilentlyContinue) {
             Start-Process "ollama" -ArgumentList "serve" -WindowStyle Hidden
             Start-Sleep -Milliseconds 1200
@@ -509,56 +1542,74 @@ if ($delete) {
         }
     }
     if (Test-Path $target.Path) { Remove-Item $target.Path -Force -ErrorAction SilentlyContinue }
-    Write-Host "Deleted '$($target.Name)' and freed $($target.SizeGB) GB." -ForegroundColor Green
-    exit
+    Write-StatusLine -Kind OK -Message "Deleted '$($target.Label)' and freed $($target.SizeGB) GB."
 }
 
-# --- Select Model / Agent ---
-$selected = $null
-if ($moe) {
-    $selected = $models | Where-Object { $_.Name -match "30b|moe" } | Select-Object -First 1
-}
-if (-not $selected -and $models.Count) {
-    Write-Host "`n=== Available Models & Agents ===" -ForegroundColor Cyan
-    for ($i = 0; $i -lt $models.Count; $i++) {
-        $tag = if ($models[$i].Type -eq "agent") { "CLOUD AGENT" } else { "$($models[$i].SizeGB) GB" }
-        Write-Host ("[{0}] {1,-50} ({2})" -f ($i + 1), $models[$i].Name, $tag)
+function Invoke-BenchFlow {
+    param([object]$Target)
+    if (-not $Target -or $Target.Type -ne "local") {
+        Write-StatusLine -Kind WARN -Message "Only local GGUF / Ollama models can be benchmarked."
+        return
     }
-    $hint = if ($mode -eq "chat") { "Select number (or press Enter to choose in the browser)" } else { "Select number" }
-    $answer = "$(Read-Host "`n$hint")".Trim()
-    if ($answer -or $mode -ne "chat") {
-        $choice = ($answer -as [int]) - 1
-        if ($choice -lt 0 -or $choice -ge $models.Count) { Write-Host "Invalid selection."; exit }
-        $selected = $models[$choice]
+    if (-not (Test-Path $benchExe)) {
+        Write-StatusLine -Kind ERR -Message "llama-bench.exe not found in $llamaDir."
+        return
     }
-}
-
-# Stop any previous server on port 8080
-Stop-Studio | Out-Null
-Start-Sleep -Milliseconds 300
-# --- -bench: compare GPU and CPU speed on this PC ---
-if ($bench) {
-    if ($selected.Type -ne "local") { Write-Host "Only local models can be benchmarked."; exit }
+    Stop-Studio | Out-Null
+    Start-Sleep -Milliseconds 300
     Add-Type -AssemblyName System.Windows.Forms
     if ([System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -eq "Offline") {
-        Write-Host "[!] On battery: the GPU and CPU run slower. Plug in the charger for real results." -ForegroundColor Yellow
+        Write-StatusLine -Kind WARN -Message "On battery: GPU and CPU run slower. Plug in the charger for real results."
     }
-    Write-Host "`nBenchmarking, this takes a few minutes. Close other apps first. Higher t/s is faster; pp = reading the prompt, tg = writing the reply." -ForegroundColor Cyan
-    $benchExe = Join-Path $llamaDir "llama-bench.exe"
-    Write-Host "`nGPU (what code-llm uses):" -ForegroundColor Green
-    & $benchExe -m $selected.Path -fitt 256 -ctk q8_0 -ctv q8_0 -p 512 -n 64 -r 3
-    Write-Host "`nCPU only:" -ForegroundColor Green
-    & $benchExe -m $selected.Path -dev none -ngl 0 -p 128 -n 32 -r 2
-    exit
+    Write-Host ""
+    Write-StatusLine -Kind INFO -Message "Benchmarking [$($Target.Label)] $($script:G.Dash) close other heavy apps first (pp = prompt, tg = generation t/s)."
+    Write-Segs @((New-Seg "`n  GPU (what code-llm uses):" "Mint" -Bold))
+    & $benchExe -m $Target.Path -fitt 256 -ctk q8_0 -ctv q8_0 -p 512 -n 64 -r 3
+    Write-Segs @((New-Seg "`n  CPU only:" "Cyan" -Bold))
+    & $benchExe -m $Target.Path -dev none -ngl 0 -p 128 -n 32 -r 2
 }
 
-# --- Launch Backend ---
-if ($selected.Type -eq "agent") {
-    $agentDir = $selected.Path
-    $agentName = $selected.Name -replace '^\[AGENT\]\s*', ''
-    $bridgePy = Join-Path $agentDir "_studio_bridge.py"
+# ============================================================================
+# Unified Server Launcher (Always serves Web UI + OpenAI /v1 API together)
+# ============================================================================
 
-    $pyCode = @"
+function Start-UnifiedStudio {
+    param(
+        [array]$Models,
+        [object]$Selected = $null,
+        [switch]$NoBrowser,
+        [switch]$ForceRestart
+    )
+    if (-not $ForceRestart -and -not $Selected -and (Test-ServerOnline)) {
+        if (-not (Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue)) {
+            Start-HelperDaemon | Out-Null
+        }
+        $st = Read-DaemonState
+        Show-LaunchSummary -ModelLabel "(already running)" -BackendLabel ($(if ($st -and $st.backend) { $st.backend } else { Get-BackendLabel })) -ContextSize "" -FlagsText ($(if ($st -and $st.flags) { $st.flags } else { "" })) -HelperOnline ([bool](Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue))
+        if (-not $NoBrowser) {
+            $uiBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            Start-Process "http://localhost:$port/?v=$uiBust"
+        }
+        return
+    }
+
+    Stop-Studio | Out-Null
+    Start-Sleep -Milliseconds 300
+
+    $llamaPid = $null
+    $backendName = ""
+    $ctxSize = ""
+    $activeFlags = @()
+    $cleanName = "Choose in browser"
+
+    if ($Selected -and $Selected.Type -eq "agent") {
+        $agentDir = $Selected.Path
+        $agentName = $Selected.Label
+        $cleanName = "$agentName (Cloud Agent)"
+        $backendName = "AGENT"
+        $bridgePy = Join-Path $agentDir "_studio_bridge.py"
+
+        $pyCode = @"
 import os, sys, json, time, mimetypes
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 sys.path.insert(0, r"$agentDir")
@@ -645,64 +1696,55 @@ class Handler(BaseHTTPRequestHandler):
 print(f"SL Multitasker Bridge ready on http://127.0.0.1:$port ({MODEL_ID})", flush=True)
 ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
 "@
-    Set-Content -Path $bridgePy -Value $pyCode -Encoding UTF8
-    Write-Host "`nStarting Mistral Cloud Agent [$agentName] on http://localhost:$port ..." -ForegroundColor Cyan
-    Start-Process "uv" -ArgumentList "run", "python", $bridgePy -WorkingDirectory $agentDir -WindowStyle Hidden
-} else {
-    if (-not (Test-Path $serverExe)) {
-        Write-Host "[!] llama-server.exe not found in $llamaDir" -ForegroundColor Red; exit
-    }
-    $cleanName = "$($selected.Name)" -replace '^\[GGUF\]\s*', ''
-    $logicalThreads = [Environment]::ProcessorCount
-    $physicalCores = $logicalThreads
-    try {
-        $cpuObj = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($cpuObj -and $cpuObj.NumberOfCores) { $physicalCores = [int]$cpuObj.NumberOfCores }
-    } catch {}
-    $threads = [Math]::Max(2, [Math]::Min($physicalCores, $logicalThreads - 1))
-    $batchThreads = [Math]::Max($threads, $logicalThreads - 1)
-    $totalRamGB = [Math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
-    $profilePath = Join-Path $llamaDir "device-profile.json"
-    $deviceProfile = $null
-    if (Test-Path $profilePath) {
-        try { $deviceProfile = Get-Content $profilePath -Raw | ConvertFrom-Json } catch {}
-    }
-    $ctxSize = if ($deviceProfile -and $deviceProfile.recommendedCtx -ge 1024) { "$($deviceProfile.recommendedCtx)" }
-               elseif ($totalRamGB -le 20) { "8192" } else { "32768" }
-    New-Item -ItemType Directory -Force -Path $slotCacheDir | Out-Null
-    $caps = Get-LlamaCaps -ExePath $serverExe
-    $activeFlags = @()
-    $serverArgs = @(
-        "--host", "127.0.0.1",
-        "--port", "$port",
-        "--path", "`"$webuiDir`"",
-        "-t", "$threads",
-        "--cache-reuse", "256"
-    )
-    if ($caps.threadsBatch) { $serverArgs += "-tb", "$batchThreads"; $activeFlags += "-tb $batchThreads" }
-    if ($caps.noWarmup)     { $serverArgs += "--no-warmup"; $activeFlags += "--no-warmup" }
-    if ($caps.flashAttn)    { $serverArgs += "-fa", "auto"; $activeFlags += "-fa auto" }
-    if ($caps.slotSave)     { $serverArgs += "--slot-save-path", "`"$slotCacheDir`""; $activeFlags += "slot-cache" }
-    if ($caps.specType) {
-        $specKind = if ($caps.ngramMod) { "ngram-mod" } elseif ($caps.ngramSimple) { "ngram-simple" } else { $null }
-        if ($specKind) { $serverArgs += "--spec-type", $specKind; $activeFlags += $specKind }
-    }
-    $gpuDll = Get-ChildItem $llamaDir -Filter "ggml-*.dll" | Where-Object { $_.Name -match "cuda|vulkan|sycl|hip|rocm|opencl" } | Select-Object -First 1
-    $backendName = "CPU"
-    if ($gpuDll) {
-        $backendName = ($gpuDll.BaseName -replace '^ggml-', '').ToUpper()
-        Write-Host "Backend: $backendName | Default context: $ctxSize | Fast flags: $($activeFlags -join ', ')" -ForegroundColor DarkGray
-        # Measured on an RTX 5050 8 GB: these nearly double the speed of llama.cpp's defaults, which leave part of the model on the CPU.
-        # It still picks the GPU layers itself, so bigger models are split with RAM. One slot = one reply at a time.
-        # ponytail: the compressed cache needs flash attention; if a rare model refuses to load, remove the -ctk/-ctv pair.
-        $serverArgs += "--fit-target", "256", "-np", "1", "-ctk", "q8_0", "-ctv", "q8_0"
+        Set-Content -Path $bridgePy -Value $pyCode -Encoding UTF8
+        Start-Process "uv" -ArgumentList "run", "python", $bridgePy -WorkingDirectory $agentDir -WindowStyle Hidden
     } else {
-        Write-Host "Backend: CPU | Default context: $ctxSize | Fast flags: $($activeFlags -join ', ')" -ForegroundColor DarkGray
-        $serverArgs += "-ngl", "0"
-    }
+        if (-not (Test-Path $serverExe)) {
+            Write-StatusLine -Kind ERR -Message "llama-server.exe not found in $llamaDir."
+            exit 1
+        }
+        $logicalThreads = [Environment]::ProcessorCount
+        $physicalCores = $logicalThreads
+        try {
+            $cpuObj = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($cpuObj -and $cpuObj.NumberOfCores) { $physicalCores = [int]$cpuObj.NumberOfCores }
+        } catch {}
+        $threads = [Math]::Max(2, [Math]::Min($physicalCores, $logicalThreads - 1))
+        $batchThreads = [Math]::Max($threads, $logicalThreads - 1)
+        $totalRamGB = Get-TotalRamGB
+        $deviceProfile = $null
+        if (Test-Path $profilePath) {
+            try { $deviceProfile = Get-Content $profilePath -Raw | ConvertFrom-Json } catch {}
+        }
+        $ctxSize = if ($deviceProfile -and $deviceProfile.recommendedCtx -ge 1024) { "$($deviceProfile.recommendedCtx)" }
+                   elseif ($totalRamGB -le 20) { "8192" } else { "32768" }
+        New-Item -ItemType Directory -Force -Path $slotCacheDir | Out-Null
+        $caps = Get-LlamaCaps -ExePath $serverExe
+        $serverArgs = @(
+            "--host", "127.0.0.1",
+            "--port", "$port",
+            "--path", "`"$webuiDir`"",
+            "-t", "$threads",
+            "--cache-reuse", "256"
+        )
+        if ($caps.threadsBatch) { $serverArgs += "-tb", "$batchThreads"; $activeFlags += "-tb $batchThreads" }
+        if ($caps.noWarmup)     { $serverArgs += "--no-warmup"; $activeFlags += "--no-warmup" }
+        if ($caps.flashAttn)    { $serverArgs += "-fa", "auto"; $activeFlags += "-fa auto" }
+        if ($caps.slotSave)     { $serverArgs += "--slot-save-path", "`"$slotCacheDir`""; $activeFlags += "slot-cache" }
+        if ($caps.specType) {
+            $specKind = if ($caps.ngramMod) { "ngram-mod" } elseif ($caps.ngramSimple) { "ngram-simple" } else { $null }
+            if ($specKind) { $serverArgs += "--spec-type", $specKind; $activeFlags += $specKind }
+        }
+        $gpuDll = Get-ChildItem $llamaDir -Filter "ggml-*.dll" | Where-Object { $_.Name -match "cuda|vulkan|sycl|hip|rocm|opencl" } | Select-Object -First 1
+        if ($gpuDll) {
+            $backendName = ($gpuDll.BaseName -replace '^ggml-', '').ToUpper()
+            $serverArgs += "--fit-target", "256", "-np", "1", "-ctk", "q8_0", "-ctv", "q8_0"
+        } else {
+            $backendName = "CPU"
+            $serverArgs += "-ngl", "0"
+        }
 
-    if ($mode -eq "chat") {
-        # Router mode: put the default ctx-size in [*] so per-model ctx-size overrides take effect on reload
+        # Unified router mode: serves both the Web UI and OpenAI-compatible /v1 API simultaneously.
         $savedCtx = @{}
         if (Test-Path $iniPath) {
             $curSec = ""
@@ -713,61 +1755,271 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
         }
         $ini = "version = 1`n`n[*]`nctx-size = $ctxSize`n"
         $used = @{}
-        foreach ($m in @($models | Where-Object { $_.Type -eq "local" })) {
+        foreach ($m in @($Models | Where-Object { $_.Type -eq "local" })) {
             $id = ($m.Name -replace '^\[GGUF\]\s*', '') -replace '[^A-Za-z0-9._ -]', '-'
             while ($used[$id]) { $id += "-2" }
             $used[$id] = $true
-            if ($selected -and $m.Path -eq $selected.Path) { $cleanName = $id }
+            if ($Selected -and $m.Path -eq $Selected.Path) { $cleanName = $id }
             $ini += "`n[$id]`nmodel = $($m.Path)`n"
             if ($savedCtx.ContainsKey($id)) { $ini += "ctx-size = $($savedCtx[$id])`n" }
         }
         [System.IO.File]::WriteAllText($iniPath, $ini, (New-Object System.Text.UTF8Encoding $false))
         $serverArgs += "--models-preset", "`"$iniPath`"", "--models-max", "1", "--cors-origins", "localhost"
-        Write-Host "`nStarting detached SL Multitasker service on http://localhost:$port ..." -ForegroundColor Cyan
-    } else {
-        $serverArgs += "-c", $ctxSize, "-m", "`"$($selected.Path)`"", "--alias", "`"$cleanName`""
-        Write-Host "`nStarting detached Local Model [$cleanName] on http://localhost:$port ..." -ForegroundColor Cyan
+        $llamaPid = Start-DetachedProcess -FilePath $serverExe -Arguments ($serverArgs -join " ") -WorkingDirectory $llamaDir -ShowWindow:$verbose
     }
-    $llamaPid = Start-DetachedProcess -FilePath $serverExe -Arguments ($serverArgs -join " ") -WorkingDirectory $llamaDir -ShowWindow:$verbose
-}
 
-$online = $false
-for ($i = 0; $i -lt 40; $i++) {
-    Start-Sleep -Milliseconds 350
-    if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
-        $online = $true; break
-    }
-}
-
-if (-not $online) {
-    Write-Host "[!] Server failed to start on port $port. Re-run with 'code-llm -restart -verbose' to see the error." -ForegroundColor Red
-    exit 1
-}
-
-$helperPid = $null
-Write-Host "[OK] Server online at http://localhost:$port ($($mode.ToUpper()) MODE) - stays running after you close this window or tab." -ForegroundColor Green
-Write-Host "     Stop anytime with: code-llm -stop | Status: code-llm -status | Restart: code-llm -restart" -ForegroundColor DarkGray
-if ($mode -eq "chat") {
-    $helperPid = Start-HelperDaemon
-    if ($selected -and $selected.Type -eq "local") {
-        Write-Host "Loading [$cleanName]..." -ForegroundColor Cyan
-        $loadT0 = Get-Date
-        Invoke-RestMethod -Uri "http://127.0.0.1:$port/models/load" -Method Post -ContentType "application/json" -Body (@{ model = $cleanName } | ConvertTo-Json) -TimeoutSec 60 | Out-Null
-        $loadSecs = [math]::Round(((Get-Date) - $loadT0).TotalSeconds, 1)
-        Write-Host "[OK] Loaded [$cleanName] in ${loadSecs}s." -ForegroundColor Green
-        if ($loadSecs -ge 20) {
-            Write-Host "[i] Tip: If cold loading feels slow, adding $llamaDir\models to Windows Security exclusions prevents antivirus from re-scanning large .gguf files on every load." -ForegroundColor Yellow
+    $online = $false
+    for ($i = 0; $i -lt 45; $i++) {
+        Write-SpinnerFrame -Message "Starting detached SL Multitasker service on port $port..." -Tick $i
+        Start-Sleep -Milliseconds 320
+        if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
+            $online = $true; break
         }
     }
-    $uiBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-    Start-Process "http://localhost:$port/?v=$uiBust"
+    Clear-SpinnerLine
+
+    if (-not $online) {
+        Write-StatusLine -Kind ERR -Message "Server failed to start on port $port. Re-run with 'code-llm -restart -verbose' to inspect the error."
+        exit 1
+    }
+
+    $helperPid = Start-HelperDaemon
+    $helperOnline = $false
+    for ($i = 0; $i -lt 10; $i++) {
+        if (Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue) {
+            $helperOnline = $true; break
+        }
+        Start-Sleep -Milliseconds 150
+    }
+
+    $loadSecs = 0
+    if ($Selected -and $Selected.Type -eq "local") {
+        $loadT0 = Get-Date
+        $loadRes = Invoke-WithSpinner -Message "Loading [$cleanName] into memory..." -ScriptBlock {
+            param($p, $mId)
+            try {
+                Invoke-RestMethod -Uri "http://127.0.0.1:$p/models/load" -Method Post -ContentType "application/json" -Body (@{ model = $mId } | ConvertTo-Json) -TimeoutSec 90 | Out-Null
+                return "OK"
+            } catch {
+                return "ERR:$($_.Exception.Message)"
+            }
+        } -ArgumentList @($port, $cleanName)
+        $loadSecs = [math]::Round(((Get-Date) - $loadT0).TotalSeconds, 1)
+        if ("$loadRes" -like "ERR:*") {
+            Write-StatusLine -Kind WARN -Message "Could not preload [$cleanName] automatically. You can pick it inside the browser."
+            $loadSecs = 0
+        }
+    }
+
+    Save-DaemonState @{
+        llamaPid  = $llamaPid
+        helperPid = $helperPid
+        mode      = "unified"
+        backend   = if ($backendName) { $backendName } else { "AGENT" }
+        flags     = ($activeFlags -join ", ")
+        startedAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+        slotPath  = $slotCacheDir
+    }
+
+    Show-LaunchSummary -ModelLabel $cleanName -BackendLabel $backendName -ContextSize $ctxSize -FlagsText ($activeFlags -join ", ") -HelperOnline $helperOnline -LoadSecs $loadSecs
+
+    if (-not $NoBrowser) {
+        $uiBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        Start-Process "http://localhost:$port/?v=$uiBust"
+    }
 }
-Save-DaemonState @{
-    llamaPid  = $llamaPid
-    helperPid = $helperPid
-    mode      = $mode
-    backend   = if ($backendName) { $backendName } else { "AGENT" }
-    flags     = ($activeFlags -join ", ")
-    startedAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
-    slotPath  = $slotCacheDir
+
+# ============================================================================
+# Entry Point & Routing
+# ============================================================================
+
+Initialize-ConsoleTheme
+
+# --- Direct Utility Flags (no auto-update needed for quick local queries) ---
+if ($stop) {
+    $stopped = @(Stop-Studio)
+    if ($stopped.Count) {
+        Write-StatusLine -Kind OK -Message "Saved active cache (if any) and stopped SL Multitasker (PID $($stopped -join ', ')) on port $port."
+    } else {
+        Write-StatusLine -Kind WARN -Message "No active server found on port $port."
+    }
+    exit
+}
+
+if ($status) {
+    Show-StatusCard
+    exit
+}
+
+if ($doctor) {
+    Show-Banner
+    Invoke-Doctor
+    exit
+}
+
+# --- Auto-update check (skip for -delete and -noUpdate) ---
+if (-not $delete) {
+    $didUpdate = Sync-LatestBuild -Force:$update
+    if ($didUpdate) {
+        Invoke-SelfReloadAfterUpdate -PassThrough -BoundParams $PSBoundParameters
+    }
+    if ($update) {
+        exit
+    }
+}
+
+# --- Direct Launch / Utility CLI Flags ---
+if ($delete) {
+    Show-Banner
+    $models = Get-DiscoveredModels
+    Invoke-DeleteModelFlow -Models $models
+    exit
+}
+
+if ($bench) {
+    Show-Banner
+    $models = Get-DiscoveredModels
+    $target = if ($moe) { $models | Where-Object { $_.Name -match "30b|moe" -and $_.Type -eq "local" } | Select-Object -First 1 } else { $null }
+    if (-not $target) {
+        $localOnly = @($models | Where-Object { $_.Type -eq "local" })
+        if ($localOnly.Count -eq 0) {
+            Write-StatusLine -Kind ERR -Message "No local models found to benchmark."
+            exit 1
+        }
+        $target = Select-ModelInteractive -Models $localOnly -Title "Select Model to Benchmark"
+    }
+    if ($target) { Invoke-BenchFlow -Target $target }
+    exit
+}
+
+if ($chat -or $code -or $restart -or $moe) {
+    $headless = [bool]$code -and (-not $chat)
+    if (-not $restart -and -not $moe -and (Test-ServerOnline)) {
+        if (-not (Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue)) {
+            Find-ComfyUI | Out-Null
+            Start-HelperDaemon | Out-Null
+        }
+        Show-Banner
+        $st = Read-DaemonState
+        Show-LaunchSummary -ModelLabel "(already running)" -BackendLabel ($(if ($st -and $st.backend) { $st.backend } else { Get-BackendLabel })) -ContextSize "" -FlagsText ($(if ($st -and $st.flags) { $st.flags } else { "" })) -HelperOnline ([bool](Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue))
+        if (-not $headless) {
+            $uiBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            Start-Process "http://localhost:$port/?v=$uiBust"
+        }
+        exit
+    }
+
+    Show-Banner
+    $models = Get-DiscoveredModels
+    $selected = $null
+    if ($moe) {
+        $selected = $models | Where-Object { $_.Name -match "30b|moe" } | Select-Object -First 1
+    } elseif ($models.Count -gt 0 -and -not $chat) {
+        $picked = Select-ModelInteractive -Models $models -Title "Available Models & Agents" -AllowBrowserDefault
+        if ($null -eq $picked) { exit }
+        if ($picked -ne "__BROWSER__") { $selected = $picked }
+    }
+    Start-UnifiedStudio -Models $models -Selected $selected -NoBrowser:$headless -ForceRestart:$restart
+    exit
+}
+
+# ============================================================================
+# Interactive Hub Menu (default when running `code-llm` with no flags)
+# ============================================================================
+
+Find-ComfyUI | Out-Null
+$cachedModels = $null
+
+$keepLooping = $true
+while ($keepLooping) {
+    Show-Banner
+    $isOnline = Test-ServerOnline
+    $launchLabel = if ($isOnline) { "Open SL Multitasker (running)" } else { "Launch SL Multitasker" }
+    $launchHint  = if ($isOnline) { "Reattach & open browser" } else { "Open Web UI + /v1 API (default)" }
+
+    $hubItems = @(
+        @{ Label = $launchLabel;               Hint = $launchHint;                              Value = "launch" },
+        @{ Label = "Choose model & launch";    Hint = "Pick from aligned GGUF / Ollama list";     Value = "pick" },
+        @{ Label = "Status & health";          Hint = "Live server, model, RAM & slot cache";     Value = "status" },
+        @{ Label = "Doctor diagnostics";       Hint = "Check Git, Python, GPU, ports & files";    Value = "doctor" },
+        @{ Label = "Benchmark GPU vs CPU";     Hint = "Measure prompt & generation t/s";          Value = "bench" },
+        @{ Label = "Check for updates";        Hint = "Verify latest build on GitHub";            Value = "update" },
+        @{ Label = "Delete a local model";     Hint = "Remove GGUF or Ollama weights safely";     Value = "delete" },
+        @{ Label = "Stop background services"; Hint = "Save KV cache & shut down ports";          Value = "stop" }
+    )
+
+    $action = Read-InteractiveMenu -Title "SL Multitasker Hub" -Items $hubItems -Footer "Up/Down: Move  |  Enter or 1-8: Run  |  Q / Esc: Quit" -AllowEscape
+    if ($null -eq $action) { break }
+
+    switch ($action) {
+        "launch" {
+            if ($isOnline) {
+                Start-UnifiedStudio -Models @() -Selected $null
+            } else {
+                $cachedModels = Get-DiscoveredModels
+                Start-UnifiedStudio -Models $cachedModels -Selected $null
+            }
+            $keepLooping = $false
+        }
+        "pick" {
+            $cachedModels = Get-DiscoveredModels
+            if ($cachedModels.Count -eq 0) {
+                Write-StatusLine -Kind WARN -Message "No local models found yet. Launching Web UI so you can download one in Models."
+                Start-UnifiedStudio -Models @() -Selected $null
+                $keepLooping = $false
+            } else {
+                $picked = Select-ModelInteractive -Models $cachedModels -Title "Available Models & Agents" -AllowBrowserDefault
+                if ($null -ne $picked) {
+                    $selModel = if ($picked -eq "__BROWSER__") { $null } else { $picked }
+                    Start-UnifiedStudio -Models $cachedModels -Selected $selModel -ForceRestart:$isOnline
+                    $keepLooping = $false
+                }
+            }
+        }
+        "status" {
+            Show-StatusCard
+            Wait-KeyReturn
+        }
+        "doctor" {
+            Invoke-Doctor
+            Wait-KeyReturn
+        }
+        "bench" {
+            $cachedModels = Get-DiscoveredModels
+            $localOnly = @($cachedModels | Where-Object { $_.Type -eq "local" })
+            if ($localOnly.Count -eq 0) {
+                Write-StatusLine -Kind WARN -Message "No local models found to benchmark."
+            } else {
+                $target = Select-ModelInteractive -Models $localOnly -Title "Select Model to Benchmark"
+                if ($target) { Invoke-BenchFlow -Target $target }
+            }
+            Wait-KeyReturn
+        }
+        "update" {
+            $didUpd = Sync-LatestBuild -Force
+            if ($didUpd) {
+                Invoke-SelfReloadAfterUpdate
+                Write-StatusLine -Kind INFO -Message "Restarting hub with the updated build..."
+                Start-Sleep -Milliseconds 600
+                $env:SL_UPDATED_REEXEC = "1"
+                try { & (Join-Path $llamaDir "start-llama.ps1") } finally { Remove-Item Env:\SL_UPDATED_REEXEC -ErrorAction SilentlyContinue }
+                exit $LASTEXITCODE
+            }
+            Wait-KeyReturn
+        }
+        "delete" {
+            $cachedModels = Get-DiscoveredModels
+            Invoke-DeleteModelFlow -Models $cachedModels
+            Wait-KeyReturn
+        }
+        "stop" {
+            $stopped = @(Stop-Studio)
+            if ($stopped.Count) {
+                Write-StatusLine -Kind OK -Message "Saved active cache (if any) and stopped SL Multitasker (PID $($stopped -join ', ')) on port $port."
+            } else {
+                Write-StatusLine -Kind INFO -Message "No active server found on port $port."
+            }
+            Wait-KeyReturn
+        }
+    }
 }

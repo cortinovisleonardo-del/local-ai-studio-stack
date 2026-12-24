@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-24.5" />
+  <meta name="sl-ui-version" content="2026-12-24.6" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -60,10 +60,11 @@
       const p = JSON.parse(localStorage.getItem("sl_multitasker_prefs_v1") || "{}");
       if (p.style) document.documentElement.dataset.style = p.style;
       if (p.accent) document.documentElement.dataset.accent = p.accent;
+      if (p.accentOverride && p.style && p.style !== "studio") document.documentElement.dataset.accentOverride = "1";
       if (p.density) document.documentElement.dataset.density = p.density;
     } catch {}
   </script>
-  <link rel="stylesheet" href="studio-styles.css?v=2026-12-24.5" />
+  <link rel="stylesheet" href="studio-styles.css?v=2026-12-24.6" />
   <style>
     :root { color-scheme: dark; --bg: #0b0d10; --panel: #111419; --raise: #181c24; --line: #222730; --text: #e2e8f0; --muted: #94a3b8; --mint: #2ee59d; --hue: 158;
       --mono: "Cascadia Code", Consolas, monospace; --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
@@ -2298,13 +2299,15 @@
       </div>
       <div>
         <div class="dim" style="margin-bottom:6px">Accent theme</div>
-        <div class="qol-seg" role="group" aria-label="Accent theme">
-          <button type="button" data-qol-accent="mint" aria-pressed="true"><span class="qol-swatch" style="background:#2ee59d"></span>Mint</button>
-          <button type="button" data-qol-accent="sky" aria-pressed="false"><span class="qol-swatch" style="background:#38bdf8"></span>Sky</button>
-          <button type="button" data-qol-accent="amber" aria-pressed="false"><span class="qol-swatch" style="background:#fbbf24"></span>Amber</button>
-          <button type="button" data-qol-accent="violet" aria-pressed="false"><span class="qol-swatch" style="background:#a78bfa"></span>Violet</button>
+        <div id="qol-accent-row">
+          <div class="qol-seg" role="group" aria-label="Accent theme">
+            <button type="button" data-qol-accent="mint" aria-pressed="true"><span class="qol-swatch" style="background:#2ee59d"></span>Mint</button>
+            <button type="button" data-qol-accent="sky" aria-pressed="false"><span class="qol-swatch" style="background:#38bdf8"></span>Sky</button>
+            <button type="button" data-qol-accent="amber" aria-pressed="false"><span class="qol-swatch" style="background:#fbbf24"></span>Amber</button>
+            <button type="button" data-qol-accent="violet" aria-pressed="false"><span class="qol-swatch" style="background:#a78bfa"></span>Violet</button>
+          </div>
+          <button type="button" id="qol-accent-reset" class="quiet" hidden>Use style color</button>
         </div>
-        <div id="qol-accent-note" hidden>Picking an accent switches back to Default Studio.</div>
       </div>
       <div>
         <div class="dim" style="margin-bottom:6px">Interface density</div>

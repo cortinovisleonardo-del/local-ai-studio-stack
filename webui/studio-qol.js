@@ -27,6 +27,7 @@
   const DEFAULT_PREFS = Object.freeze({
     style: "studio",
     accent: "mint",
+    accentOverride: false,
     density: "comfortable",
     notifyDesktop: false,
     notifySound: false,
@@ -50,6 +51,7 @@
     return {
       style,
       accent,
+      accentOverride: Boolean(src.accentOverride),
       density,
       notifyDesktop: Boolean(src.notifyDesktop),
       notifySound: Boolean(src.notifySound),
@@ -260,6 +262,8 @@
       const changed = root.dataset.style !== prefs.style;
       root.dataset.style = prefs.style;
       root.dataset.accent = prefs.accent;
+      if (prefs.accentOverride && prefs.style !== "studio") root.dataset.accentOverride = "1";
+      else delete root.dataset.accentOverride;
       root.dataset.density = prefs.density;
       if (animateSwap && changed) {
         root.classList.remove("sl-style-swap");
@@ -274,6 +278,7 @@
     function setStyle(id) {
       if (!STYLE_IDS.includes(id)) return;
       prefs.style = id;
+      prefs.accentOverride = false;
       savePrefs();
       applyPrefs(true);
       syncPrefsUI();
@@ -431,12 +436,18 @@
         });
       }
       for (const acc of ACCENTS) {
+        const isCurrent = (prefs.style === "studio" || prefs.accentOverride) && prefs.accent === acc;
         items.push({
           title: `Accent: ${acc[0].toUpperCase() + acc.slice(1)}`,
-          subtitle: prefs.style === "studio" ? (prefs.accent === acc ? "Active accent" : "Switch accent color") : "Applies in Default Studio",
+          subtitle: isCurrent ? "Active accent" : `Apply ${acc} accent on current style`,
           category: "Theme",
           keywords: "color theme",
-          run: () => { prefs.accent = acc; if (prefs.style !== "studio") prefs.style = "studio"; savePrefs(); applyPrefs(true); syncPrefsUI(); toast(`Default Studio · ${acc}`); },
+          run: () => {
+            prefs.accent = acc;
+            prefs.accentOverride = prefs.style !== "studio";
+            savePrefs(); applyPrefs(false); syncPrefsUI();
+            toast(`Accent: ${acc[0].toUpperCase() + acc.slice(1)}`);
+          },
         });
       }
       // Coding project scripts
@@ -507,10 +518,11 @@
     }
     function syncPrefsUI() {
       renderStyleGrid();
-      document.querySelectorAll("[data-qol-accent]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.qolAccent === prefs.accent)));
+      const showAccActive = prefs.style === "studio" || prefs.accentOverride;
+      document.querySelectorAll("[data-qol-accent]").forEach(b => b.setAttribute("aria-pressed", String(showAccActive && b.dataset.qolAccent === prefs.accent)));
       document.querySelectorAll("[data-qol-density]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.qolDensity === prefs.density)));
-      const note = $("qol-accent-note");
-      if (note) note.hidden = prefs.style === "studio";
+      const resetBtn = $("qol-accent-reset");
+      if (resetBtn) resetBtn.hidden = !(prefs.style !== "studio" && prefs.accentOverride);
       if ($("qol-notify-desk")) $("qol-notify-desk").checked = prefs.notifyDesktop;
       if ($("qol-notify-sound")) $("qol-notify-sound").checked = prefs.notifySound;
       if ($("qol-idle-min")) $("qol-idle-min").value = String(prefs.idleUnloadMin);
@@ -669,9 +681,13 @@
       }));
       document.querySelectorAll("[data-qol-accent]").forEach(b => b.addEventListener("click", () => {
         prefs.accent = b.dataset.qolAccent;
-        if (prefs.style !== "studio") prefs.style = "studio";
-        savePrefs(); applyPrefs(true); syncPrefsUI();
+        prefs.accentOverride = prefs.style !== "studio";
+        savePrefs(); applyPrefs(false); syncPrefsUI();
       }));
+      $("qol-accent-reset")?.addEventListener("click", () => {
+        prefs.accentOverride = false;
+        savePrefs(); applyPrefs(false); syncPrefsUI();
+      });
       document.querySelectorAll("[data-qol-density]").forEach(b => b.addEventListener("click", () => {
         prefs.density = b.dataset.qolDensity; savePrefs(); applyPrefs(false); syncPrefsUI();
       }));

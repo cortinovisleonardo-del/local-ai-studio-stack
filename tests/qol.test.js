@@ -11,7 +11,9 @@ for (const s of qol.STYLES) {
   assert.ok(s.id && s.name && s.inspo && s.swatches?.bg && s.swatches?.accent, `missing metadata on style ${s.id}`);
 }
 assert.strictEqual(qol.normalizePrefs({ style: "phantom" }).style, "phantom");
-assert.strictEqual(qol.normalizePrefs({ style: "yorha" }).style, "yorha");
+assert.strictEqual(qol.normalizePrefs({ style: "yorha", accent: "violet", accentOverride: true }).accentOverride, true);
+assert.strictEqual(qol.normalizePrefs({ style: "yorha", accent: "violet", accentOverride: true }).style, "yorha");
+assert.strictEqual(qol.normalizePrefs({ style: "yorha" }).accentOverride, false);
 assert.strictEqual(qol.normalizePrefs({ style: "nonexistent-shell" }).style, "studio");
 assert.strictEqual(qol.normalizePrefs({ accent: "violet", density: "compact", idleUnloadMin: 15, notifySound: true }).accent, "violet");
 assert.strictEqual(qol.normalizePrefs({ accent: "neon-pink", idleUnloadMin: 999 }).accent, "mint");

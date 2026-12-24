@@ -1331,11 +1331,85 @@ html.sl-style-swap body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-#qol-accent-note {
-  font-size: 11.5px;
-  color: var(--muted);
-  margin-top: 5px;
+#qol-accent-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
+#qol-accent-reset {
+  font-size: 12px;
+  padding: 4px 10px;
+}
+
+/* Independent Accent Override across all 12 Interface Shells */
+:root[data-style][data-accent-override="1"][data-accent="mint"] {
+  --mint: #2ee59d; --mint-ink: #04150d; --mint-hover: #5cf0b5; --mint-soft: #2ee59d22; --mint-ring: #2ee59d88;
+}
+:root[data-style][data-accent-override="1"][data-accent="sky"] {
+  --mint: #38bdf8; --mint-ink: #041524; --mint-hover: #7dd3fc; --mint-soft: #38bdf822; --mint-ring: #38bdf888;
+}
+:root[data-style][data-accent-override="1"][data-accent="amber"] {
+  --mint: #fbbf24; --mint-ink: #1f1402; --mint-hover: #fcd34d; --mint-soft: #fbbf2422; --mint-ring: #fbbf2488;
+}
+:root[data-style][data-accent-override="1"][data-accent="violet"] {
+  --mint: #a78bfa; --mint-ink: #120826; --mint-hover: #c4b5fd; --mint-soft: #a78bfa22; --mint-ring: #a78bfa88;
+}
+/* AA-readable deeper shades on light shells */
+:root[data-accent-override="1"][data-accent="mint"]:is([data-style="yorha"], [data-style="editorial"], [data-style="manga"]) {
+  --mint: #0d7a5f; --mint-ink: #ffffff; --mint-hover: #0a634d; --mint-soft: #0d7a5f1d; --mint-ring: #0d7a5f88;
+}
+:root[data-accent-override="1"][data-accent="sky"]:is([data-style="yorha"], [data-style="editorial"], [data-style="manga"]) {
+  --mint: #0369a1; --mint-ink: #ffffff; --mint-hover: #075985; --mint-soft: #0369a11d; --mint-ring: #0369a188;
+}
+:root[data-accent-override="1"][data-accent="amber"]:is([data-style="yorha"], [data-style="editorial"], [data-style="manga"]) {
+  --mint: #b45309; --mint-ink: #ffffff; --mint-hover: #92400e; --mint-soft: #b453091d; --mint-ring: #b4530988;
+}
+:root[data-accent-override="1"][data-accent="violet"]:is([data-style="yorha"], [data-style="editorial"], [data-style="manga"]) {
+  --mint: #6d28d9; --mint-ink: #ffffff; --mint-hover: #5b21b6; --mint-soft: #6d28d91d; --mint-ring: #6d28d988;
+}
+:root[data-style]:not([data-style="studio"])[data-accent-override="1"] {
+  --line-strong: var(--mint);
+  --scroll-hover: var(--mint);
+  --toast-bg: var(--mint);
+  --toast-ink: var(--mint-ink);
+}
+:root[data-style]:not([data-style="studio"])[data-accent-override="1"] #views button[aria-selected=true] {
+  background: var(--mint);
+  color: var(--mint-ink);
+  border-color: var(--mint);
+}
+:root[data-style]:not([data-style="studio"])[data-accent-override="1"] #views button[aria-selected=true] svg,
+:root[data-style]:not([data-style="studio"])[data-accent-override="1"] #views button[aria-selected=true] .tab-prog {
+  color: var(--mint-ink);
+}
+:root[data-style="phantom"][data-accent-override="1"] #hud { border-bottom-color: var(--mint); }
+:root[data-style="phantom"][data-accent-override="1"] #views button[aria-selected=true] { box-shadow: 3px 3px 0 var(--text); }
+:root[data-style="acid"][data-accent-override="1"] #hud { border-bottom-color: var(--mint); }
+:root[data-style="acid"][data-accent-override="1"] #sidebar { border-right-color: var(--mint-ring); }
+:root[data-style="editorial"][data-accent-override="1"] #views button[aria-selected=true] {
+  background: var(--mint-soft);
+  color: var(--text);
+  border-color: transparent;
+  box-shadow: inset 3px 0 0 var(--mint);
+}
+:root[data-style="editorial"][data-accent-override="1"] #views button[aria-selected=true] svg,
+:root[data-style="editorial"][data-accent-override="1"] #views button[aria-selected=true] .tab-prog {
+  color: var(--mint);
+}
+:root[data-style="tactical"][data-accent-override="1"] #views button[aria-selected=true] {
+  background: linear-gradient(90deg, var(--mint-soft), transparent);
+  color: var(--text);
+  border-color: var(--mint-ring);
+}
+:root[data-style="tactical"][data-accent-override="1"] #views button[aria-selected=true] svg {
+  color: var(--mint);
+}
+:root[data-style="manga"][data-accent-override="1"] #views button[aria-selected=true] {
+  border-color: #111111;
+  box-shadow: 3px 3px 0 #111111;
+}
+
 @media (max-width: 620px) {
   #qol-style-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

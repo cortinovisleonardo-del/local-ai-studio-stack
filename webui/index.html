@@ -6,18 +6,42 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="strata-ui-version" content="2026-12-23.6" />
+  <meta name="sl-ui-version" content="2026-12-24.5" />
   <script>
     (() => {
-      const cur = document.querySelector('meta[name="strata-ui-version"]')?.content || "";
+      // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
+      try {
+        if (!localStorage.getItem("sl_multitasker_migrated_v1")) {
+          const toCopy = [];
+          for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith("strata_")) toCopy.push(k);
+          }
+          for (const k of toCopy) {
+            const nextKey = "sl_multitasker_" + k.slice("strata_".length);
+            if (localStorage.getItem(nextKey) === null) {
+              const v = localStorage.getItem(k);
+              if (v !== null) localStorage.setItem(nextKey, v);
+            }
+          }
+          localStorage.setItem("sl_multitasker_migrated_v1", "1");
+        }
+      } catch {}
+      try {
+        const oldReload = sessionStorage.getItem("strata_ui_reloaded");
+        if (oldReload && !sessionStorage.getItem("sl_multitasker_ui_reloaded")) {
+          sessionStorage.setItem("sl_multitasker_ui_reloaded", oldReload);
+        }
+      } catch {}
+      const cur = document.querySelector('meta[name="sl-ui-version"]')?.content || "";
       if (!cur) return;
       fetch("index.html?check=" + Date.now(), { cache: "no-store" })
         .then(r => r.ok ? r.text() : "")
         .then(async html => {
-          const m = html.match(/<meta\s+name="strata-ui-version"\s+content="([^"]+)"/i);
+          const m = html.match(/<meta\s+name="sl-ui-version"\s+content="([^"]+)"/i);
           const next = m?.[1];
           if (!next || next === cur) return;
-          try { if (sessionStorage.getItem("strata_ui_reloaded") === next) return; sessionStorage.setItem("strata_ui_reloaded", next); } catch {}
+          try { if (sessionStorage.getItem("sl_multitasker_ui_reloaded") === next) return; sessionStorage.setItem("sl_multitasker_ui_reloaded", next); } catch {}
           if (window.caches?.keys) await Promise.all((await caches.keys()).map(k => caches.delete(k))).catch(() => {});
           if (navigator.serviceWorker?.getRegistrations) await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.unregister())).catch(() => {});
           const u = new URL(location.href);
@@ -31,6 +55,15 @@
   <meta name="description" content="Find models that fit your PC, chat with them in the browser, manage characters and knowledge libraries, generate images with ComfyUI, and code in local projects." />
   <meta property="og:title" content="SL Multitasker" />
   <meta property="og:description" content="Find models that fit your PC, chat with them in the browser, manage characters and knowledge libraries, generate images with ComfyUI, and code in local projects." />
+  <script>
+    try {
+      const p = JSON.parse(localStorage.getItem("sl_multitasker_prefs_v1") || "{}");
+      if (p.style) document.documentElement.dataset.style = p.style;
+      if (p.accent) document.documentElement.dataset.accent = p.accent;
+      if (p.density) document.documentElement.dataset.density = p.density;
+    } catch {}
+  </script>
+  <link rel="stylesheet" href="studio-styles.css?v=2026-12-24.5" />
   <style>
     :root { color-scheme: dark; --bg: #0b0d10; --panel: #111419; --raise: #181c24; --line: #222730; --text: #e2e8f0; --muted: #94a3b8; --mint: #2ee59d; --hue: 158;
       --mono: "Cascadia Code", Consolas, monospace; --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
@@ -55,21 +88,43 @@
     .main-btn { background: var(--mint); border-color: var(--mint); color: #04150d; font-weight: 600; }
     .main-btn:hover:not(:disabled) { background: #5cf0b5; border-color: #5cf0b5; }
     .face { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; object-position: 50% 22%; flex: none; display: block; }
-    #hud { position: fixed; inset: 0 0 auto; height: 28px; display: flex; align-items: center; gap: 16px; padding: 0 12px 0 16px; background: #0d1015; border-bottom: 1px solid var(--line); font: 11.5px var(--mono); color: var(--muted); z-index: 5; }
-    #hud-info { display: flex; align-items: center; gap: 16px; min-width: 0; }
+    #hud { position: fixed; inset: 0 0 auto; height: 28px; display: flex; align-items: center; gap: 12px; padding: 0 12px 0 16px; background: #0d1015; border-bottom: 1px solid var(--line); font: 11.5px var(--mono); color: var(--muted); z-index: 5; }
+    #hud-info { display: flex; align-items: center; gap: 16px; min-width: 0; white-space: nowrap; }
     #hud b, #hud .live { color: var(--mint); }
-    #hud-reload { margin-left: auto; background: none; border: 1px solid transparent; border-radius: 5px; color: var(--muted); font: 11.5px var(--mono); padding: 2px 8px; line-height: 1.2; cursor: pointer; }
+    #hud-tasks { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; border-left: 1px solid var(--line); padding-left: 12px; }
+    .hud-task-sep { color: #475569; user-select: none; }
+    .hud-task-btn { background: none; border: 0; border-radius: 4px; color: var(--text); font: 11.5px var(--mono); font-variant-numeric: tabular-nums; padding: 2px 6px; line-height: 1.25; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+    .hud-task-btn:hover:not(:disabled) { background: var(--raise); color: var(--mint); }
+    .hud-task-btn .hud-task-val { color: var(--mint); font-weight: 600; }
+    .hud-task-btn.is-done .hud-task-val { color: var(--mint); }
+    .hud-task-btn.is-err .hud-task-val { color: #f87171; }
+    .hud-task-btn .hud-task-bar { width: 34px; height: 3px; border-radius: 99px; background: #222730; overflow: hidden; display: inline-block; position: relative; }
+    .hud-task-btn .hud-task-bar > i { display: block; height: 100%; background: var(--mint); width: var(--hud-pct, 0%); transition: width .25s ease; }
+    .hud-task-btn.is-err .hud-task-bar > i { background: #f87171; width: 100%; }
+    .hud-task-btn.is-indet .hud-task-bar > i { width: 42%; animation: sl-prog-slide 1.25s ease-in-out infinite; }
+    #hud-reload { margin-left: auto; background: none; border: 1px solid transparent; border-radius: 5px; color: var(--muted); font: 11.5px var(--mono); padding: 2px 8px; line-height: 1.2; cursor: pointer; flex: none; }
     #hud-reload:hover:not(:disabled) { color: var(--text); border-color: var(--line); background: var(--raise); }
     #toast { position: fixed; left: 50%; bottom: 150px; translate: -50% 12px; max-width: min(560px, 90vw); background: #e2e8f0; color: #0b0d10; padding: 9px 16px; border-radius: 10px; opacity: 0; pointer-events: none; transition: opacity .18s, translate .18s; z-index: 20; }
     #toast.on { opacity: 1; translate: -50% 0; }
 
     #sidebar { width: 252px; flex: none; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 14px; padding: 14px 10px 10px; }
     #views { display: flex; flex-direction: column; gap: 2px; }
-    #views button { background: none; border-color: transparent; text-align: left; color: var(--muted); display: flex; align-items: center; gap: 11px; padding: 7px 11px; }
+    #views button { position: relative; overflow: hidden; background: none; border-color: transparent; text-align: left; color: var(--muted); display: flex; align-items: center; gap: 11px; padding: 7px 11px; }
     #views button:hover { color: var(--text); background: var(--raise); }
     #views button[aria-selected=true] { color: var(--text); background: var(--raise); font-weight: 600; }
+    #views button.has-prog:not([aria-selected=true]) { color: var(--text); background: #141a21; }
+    #views button.has-prog::after { content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: var(--tab-pct, 0%); background: var(--mint); transition: width .25s ease; pointer-events: none; }
+    #views button.has-prog.is-done::after { width: 100%; opacity: .85; }
+    #views button.has-prog.is-err::after { width: 100%; background: #f87171; }
+    #views button.has-prog.is-indet::after { width: 38%; animation: sl-prog-slide 1.25s ease-in-out infinite; }
+    .tab-prog { margin-left: auto; font: 600 11px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--mint); letter-spacing: .01em; padding-left: 8px; flex: none; white-space: nowrap; }
+    #views button.is-err .tab-prog { color: #f87171; }
+    #views button.is-done .tab-prog { color: var(--mint); }
+    @keyframes sl-prog-slide { 0% { translate: -100% 0; } 50% { translate: 165% 0; } 100% { translate: -100% 0; } }
     #views svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
     #views button[aria-selected=true] svg { color: var(--mint); }
+    #views button.has-prog:not([aria-selected=true]) svg { color: var(--mint); }
+    #views button.is-err:not([aria-selected=true]) svg { color: #f87171; }
     #chat-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; border-top: 1px solid var(--line); padding-top: 12px; }
     .chat-item { display: flex; align-items: center; border-radius: 9px; }
     .chat-item.active, .chat-item:hover { background: var(--raise); }
@@ -434,6 +489,31 @@
     .cm-seg button[aria-pressed="true"] { background: var(--raise); color: var(--mint); font-weight: 600; }
     .cm-chips { display: flex; flex-wrap: wrap; gap: 5px; }
     .cm-chips .chipbtn { font-size: 11.5px; padding: 3px 8px; }
+    #cm-family-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+    .cm-fam-chip { font-size: 11px; padding: 3px 7px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--muted); transition: border-color .15s, color .15s, background .15s; }
+    .cm-fam-chip:hover { color: var(--text); border-color: #3b4453; }
+    .cm-fam-chip[aria-pressed="true"] { border-color: #2ee59d66; background: #2ee59d18; color: var(--mint); font-weight: 600; }
+    .cm-fam-chip .dim { font-size: 10.5px; opacity: .8; }
+    #cm-prompt-guide { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
+    .cm-guide-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .cm-guide-head strong { font-size: 12.5px; color: var(--text); }
+    .cm-guide-head button.quiet { font-size: 11px; padding: 2px 6px; }
+    .cm-guide-head a { color: var(--mint); text-decoration: none; }
+    .cm-guide-head a:hover { text-decoration: underline; }
+    .cm-guide-style { font-size: 12px; color: var(--text); }
+    .cm-guide-style b { color: var(--mint); font-weight: 600; }
+    .cm-guide-rec { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .cm-guide-warn { font-size: 11.5px; color: #fbbf24; background: #451a0355; border: 1px solid #f59e0b55; border-radius: 6px; padding: 5px 8px; }
+    .cm-guide-acts { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+    .cm-guide-acts button { font-size: 11.5px; padding: 3px 8px; }
+    .cm-meta-edit { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--line); }
+    .cm-meta-edit select, .cm-meta-edit button { font-size: 11.5px; padding: 4px 6px; }
+    #cm-prompt-lint { display: flex; flex-direction: column; gap: 4px; }
+    .cm-lint-row { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 6px; font-size: 11.5px; background: #1e293b66; border: 1px solid #334155; color: #cbd5e1; }
+    .cm-lint-row.is-warn { background: #451a0355; border-color: #f59e0b66; color: #fcd34d; }
+    .cm-lint-row button.quiet { font-size: 11px; padding: 2px 6px; color: var(--mint); white-space: nowrap; }
+    .cm-lora-compat { font-size: 11px; color: #94a3b8; }
+    .cm-lora-compat.is-warn { color: #fbbf24; }
     #cm-prog-bar { width: 100%; height: 6px; accent-color: var(--mint); border-radius: 4px; }
     /* Interactive visual Node Graph */
     #cm-graph-wrap { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 14px; display: flex; flex-direction: column; overflow: hidden; }
@@ -606,13 +686,135 @@
     #cd-cmd-text { background: #08090c; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font: 13px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--mint); }
     #cd-cmd-risk { background: #451a0366; border: 1px solid #f59e0b88; color: #fbbf24; border-radius: 8px; padding: 8px 10px; font-size: 12.5px; }
 
+    /* Accent themes & compact density */
+    :root { --mint-ink: #04150d; --mint-hover: #5cf0b5; --mint-soft: #2ee59d1c; --mint-ring: #2ee59d66; }
+    :root[data-accent="sky"] { --mint: #38bdf8; --mint-ink: #041524; --mint-hover: #7dd3fc; --mint-soft: #38bdf81e; --mint-ring: #38bdf866; }
+    :root[data-accent="amber"] { --mint: #fbbf24; --mint-ink: #1f1402; --mint-hover: #fcd34d; --mint-soft: #fbbf241e; --mint-ring: #fbbf2466; }
+    :root[data-accent="violet"] { --mint: #a78bfa; --mint-ink: #120826; --mint-hover: #c4b5fd; --mint-soft: #a78bfa1e; --mint-ring: #a78bfa66; }
+    .main-btn { color: var(--mint-ink); }
+    .main-btn:hover:not(:disabled) { background: var(--mint-hover); border-color: var(--mint-hover); }
+    #think-mode button[aria-pressed=true] { background: var(--mint-soft); border-color: var(--mint-ring); }
+    #hud-info > b { display: inline-flex; align-items: center; gap: 6px; letter-spacing: .01em; }
+    .sl-logo { flex: none; color: var(--mint); display: block; }
+    .sl-empty { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 36px 20px; text-align: center; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); }
+    .sl-empty-ico { color: var(--mint); opacity: .72; }
+    .sl-empty strong { color: var(--text); font-size: 14px; }
+    .sl-empty p { max-width: 38ch; font-size: 13px; }
+
+    /* Refined custom scrollbars & focus polish */
+    * { scrollbar-width: thin; scrollbar-color: #2b323f transparent; }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #2b323f; border-radius: 99px; border: 2px solid transparent; background-clip: content-box; }
+    ::-webkit-scrollbar-thumb:hover { background: #3b4453; border: 2px solid transparent; background-clip: content-box; }
+
+    /* Compact density mode */
+    :root[data-density="compact"] #sidebar { width: 224px; gap: 9px; padding: 10px 8px 8px; }
+    :root[data-density="compact"] #views button { padding: 5px 9px; gap: 9px; font-size: 13.5px; }
+    :root[data-density="compact"] .chat-item .pickchat { padding: 5px 4px 5px 8px; }
+    :root[data-density="compact"] #topbar { padding: 6px 14px; }
+    :root[data-density="compact"] .cm-controls { gap: 6px; }
+    :root[data-density="compact"] #cd-term { height: 176px; }
+
+    /* Sidebar quick footer bar */
+    #qol-side-bar { display: flex; align-items: center; gap: 4px; border-top: 1px solid var(--line); padding-top: 8px; flex: none; }
+    #qol-side-bar button { flex: 1; background: none; border: 1px solid transparent; border-radius: 7px; color: var(--muted); font-size: 11.5px; padding: 5px 6px; white-space: nowrap; }
+    #qol-side-bar button:hover:not(:disabled) { color: var(--text); background: var(--raise); border-color: var(--line); }
+    #qol-side-bar kbd { font: 10.5px var(--mono); opacity: .75; margin-left: 3px; }
+
+    /* PC usage live sparkline polish */
+    #u-tiles .tile { position: relative; overflow: hidden; }
+    #u-tiles .tile svg .u-dot { fill: var(--mint); }
+    #u-tiles .tile svg .u-dot-hot { fill: #f87171; }
+    #u-tiles .tile .u-meta { font: 11px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+
+    /* Smart Masonry Image Gallery */
+    #cm-gal-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+    #cm-gal-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 6px 0 8px; }
+    #cm-gal-bar input[type=text] { flex: 1; min-width: 150px; padding: 5px 9px; font-size: 12.5px; }
+    #cm-gal-bar select { padding: 5px 8px; font-size: 12.5px; }
+    #cm-gal-fav-btn[aria-pressed=true] { background: var(--mint-soft); border-color: var(--mint-ring); color: var(--mint); font-weight: 600; }
+    #cm-gallery { display: block; columns: 3 210px; column-gap: 10px; }
+    #cm-gallery .cm-card { break-inside: avoid; margin-bottom: 10px; position: relative; overflow: hidden; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; transition: border-color .16s ease, transform .16s ease; }
+    #cm-gallery .cm-card:hover { border-color: #3b4453; }
+    #cm-gallery .cm-card img { width: 100%; height: auto; aspect-ratio: auto; object-fit: cover; display: block; cursor: zoom-in; }
+    #cm-gallery .cm-card-fav { position: absolute; top: 6px; right: 6px; background: #0b0d10cc; border: 1px solid #334155; border-radius: 7px; color: #cbd5e1; width: 28px; height: 28px; padding: 0; display: grid; place-items: center; font-size: 14px; line-height: 1; }
+    #cm-gallery .cm-card-fav.on { color: #fbbf24; border-color: #fbbf2488; background: #1c1606dd; }
+    #cm-gallery .cm-card-cmp { position: absolute; top: 6px; left: 6px; background: #0b0d10cc; border: 1px solid #334155; border-radius: 7px; color: #cbd5e1; font: 600 10.5px var(--mono); padding: 3px 7px; }
+    #cm-gallery .cm-card-cmp.on { background: var(--mint); color: var(--mint-ink); border-color: var(--mint); }
+    #cm-prompt-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: -2px; }
+    #cm-prompt-tools button { font-size: 12px; padding: 3px 9px; }
+
+    /* Before/After Image Compare Modal */
+    #cm-compare-box { width: min(920px, 95vw); padding: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; color: var(--text); }
+    #cm-compare-box::backdrop { background: #05070bcc; }
+    #cm-cmp-stage { position: relative; width: 100%; max-height: 66vh; aspect-ratio: 4 / 3; background: #080a0d; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; user-select: none; margin: 10px 0; }
+    #cm-cmp-stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+    #cm-cmp-top-wrap { position: absolute; inset: 0; overflow: hidden; clip-path: inset(0 50% 0 0); pointer-events: none; }
+    #cm-cmp-line { position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; background: var(--mint); pointer-events: none; }
+    #cm-cmp-knob { position: absolute; top: 50%; left: 50%; translate: -50% -50%; width: 32px; height: 32px; border-radius: 50%; background: var(--panel); border: 2px solid var(--mint); color: var(--mint); display: grid; place-items: center; font: 700 12px var(--mono); pointer-events: none; }
+    #cm-cmp-range { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: ew-resize; margin: 0; }
+    .cm-cmp-tag { position: absolute; bottom: 10px; background: #0b0d10cc; border: 1px solid #334155; color: var(--text); font: 600 11px var(--mono); padding: 2px 8px; border-radius: 6px; pointer-events: none; }
+    .cm-cmp-tag.a { left: 10px; }
+    .cm-cmp-tag.b { right: 10px; }
+
+    /* Coding quick actions */
+    #cd-quick-run { display: inline-flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
+    #cd-quick-run button { font-size: 12px; padding: 4px 9px; white-space: nowrap; }
+
+    /* QoL Modals: Command Palette, Preferences, Templates, Shortcuts */
+    #qol-pal-box, #qol-prefs-box, #qol-tpl-box, #qol-keys-box { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 0; box-shadow: 0 24px 70px #000b; }
+    #qol-pal-box::backdrop, #qol-prefs-box::backdrop, #qol-tpl-box::backdrop, #qol-keys-box::backdrop { background: #04060acc; }
+    #qol-pal-box { width: min(600px, 94vw); margin-top: 11vh; }
+    #qol-pal-input { width: 100%; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; padding: 14px 16px; font-size: 15px; outline: none; }
+    #qol-pal-list { max-height: min(56vh, 420px); overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+    .qol-pal-row { display: flex; align-items: center; gap: 12px; width: 100%; background: none; border: 1px solid transparent; border-radius: 8px; padding: 8px 10px; text-align: left; }
+    .qol-pal-row.on, .qol-pal-row:hover { background: var(--raise); border-color: var(--line); }
+    .qol-pal-row.on .qol-pal-cat { color: var(--mint); }
+    .qol-pal-cat { width: 76px; flex: none; font: 600 11px var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+    .qol-pal-main { min-width: 0; display: flex; flex-direction: column; }
+    .qol-pal-main b { font-weight: 500; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .qol-pal-main small { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #qol-pal-foot { display: flex; gap: 14px; padding: 8px 14px; border-top: 1px solid var(--line); font: 11px var(--mono); color: var(--muted); }
+
+    #qol-prefs-box, #qol-keys-box { width: min(520px, 94vw); }
+    #qol-tpl-box { width: min(620px, 94vw); }
+    .qol-dlg-body { padding: 18px; display: flex; flex-direction: column; gap: 14px; }
+    .qol-dlg-body h2 { font-size: 16px; margin: 0; }
+    .qol-seg { display: inline-flex; gap: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 3px; flex-wrap: wrap; }
+    .qol-seg button { background: none; border: 1px solid transparent; border-radius: 6px; padding: 5px 11px; font-size: 12.5px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+    .qol-seg button[aria-pressed=true] { background: var(--mint-soft); border-color: var(--mint-ring); color: var(--mint); font-weight: 600; }
+    .qol-swatch { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+    #qol-tpl-list { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+    .qol-tpl-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+    .qol-tpl-snip { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .qol-key-grid { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; align-items: center; font-size: 13px; }
+    .qol-key-grid kbd { font: 600 11.5px var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 3px 8px; color: var(--mint); justify-self: start; }
+
+    /* Global drag-and-drop overlay */
+    #qol-drop-overlay { position: fixed; inset: 36px 14px 14px; border: 2px dashed var(--mint); border-radius: 14px; background: #0b0d10e6; z-index: 40; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; pointer-events: none; text-align: center; padding: 24px; }
+    #qol-drop-overlay strong { font-size: 18px; color: var(--mint); }
+    #qol-drop-overlay span { color: var(--muted); font-size: 13.5px; }
+
+    /* Model search safety/alignment filter bars & badges */
+    .safety-bar { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 4px; }
+    .safety-main-row, .safety-sub-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .safety-sub-row { padding-left: 10px; border-left: 1px solid var(--line); }
+    .safety-chip, .safety-sub-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 4px 10px; border-radius: 999px; background: var(--raise); border: 1px solid var(--line); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .safety-chip:hover, .safety-sub-chip:hover { color: var(--text); border-color: #3b4453; }
+    .safety-chip[aria-pressed=true], .safety-sub-chip[aria-pressed=true] { color: var(--c, var(--mint)); border-color: var(--c, var(--mint)); background: color-mix(in srgb, var(--c, var(--mint)) 14%, transparent); font-weight: 600; }
+    .safety-sub-chip { font-size: 11.5px; padding: 3px 9px; }
+    .safety-cnt { opacity: .75; font: 600 11px var(--mono); }
+    .safety-subs { font-size: 11.5px; color: var(--muted); }
+    .safety-badge { white-space: nowrap; }
+
     @media (max-width: 1120px) { #cd-shell { grid-template-columns: 220px minmax(0, 1fr); } #cd-ai { position: fixed; inset: 28px 0 0 auto; width: min(360px, 92vw); z-index: 12; box-shadow: -8px 0 28px #0009; } }
     @media (max-width: 860px) { .cm-layout { grid-template-columns: 1fr; } #cd-shell { grid-template-columns: 1fr; } #cd-rail { max-height: 220px; border-right: 0; border-bottom: 1px solid var(--line); } }
     @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
   </style>
 </head>
 <body>
-  <div id="hud"><div id="hud-info"></div><button type="button" id="hud-reload" title="Clear browser cache and reload the latest UI (keeps your chats, characters, and libraries)">Hard reload</button></div>
+  <div id="hud"><div id="hud-info"></div><div id="hud-tasks" hidden aria-live="polite"></div><button type="button" id="hud-reload" title="Clear browser cache and reload the latest UI (keeps your chats, characters, and libraries)">Hard reload</button></div>
   <aside id="sidebar">
     <button id="new-chat">New chat</button>
     <nav id="views" role="tablist" aria-orientation="vertical">
@@ -626,6 +828,11 @@
     </nav>
     <input id="chat-q" type="text" placeholder="Search chats" aria-label="Search chats">
     <div id="chat-list"></div>
+    <div id="qol-side-bar" aria-label="Quick controls">
+      <button type="button" id="qol-open-pal" title="Command palette (Ctrl+K)">Commands<kbd>^K</kbd></button>
+      <button type="button" id="qol-free-vram" title="Unload active LLM and clear ComfyUI cache">Free VRAM</button>
+      <button type="button" id="qol-open-prefs" title="Themes, density, sound & idle auto-unload">Prefs</button>
+    </div>
   </aside>
   <main id="main">
     <header id="topbar">
@@ -661,6 +868,7 @@
             <div class="tray">
               <button id="who" class="chipbtn" title="Choose a character"></button>
               <details class="pop"><summary class="chipbtn" id="lib-count">Libraries</summary><div id="lib-menu"></div></details>
+              <button type="button" id="qol-tpl-open-chat" class="chipbtn" title="Insert or save prompt templates (Ctrl+Shift+T)">Templates</button>
               <button type="button" id="rp-look-btn" class="chipbtn" title="Customize how you look for this roleplay character" hidden>Your look</button>
               <button type="button" id="comfy-chat-btn" class="chipbtn" title="Generate an inline image with ComfyUI (or type /imagine ...)">Image</button>
               <button id="send">Send</button>
@@ -671,7 +879,7 @@
       <aside id="profile" hidden></aside>
     </div>
     <div id="view-characters" class="view page" hidden>
-      <div class="row"><h1 class="grow">Characters</h1><button id="c-me">About you</button><label class="filebtn" style="padding:6px 13px"><input id="c-file" class="sr" type="file" multiple accept=".json,.png">Import</label><button id="c-backup" title="Save all characters and libraries to a file">Back up</button></div>
+      <div class="row"><h1 class="grow">Characters</h1><button id="c-me">About you</button><label class="filebtn" style="padding:6px 13px"><input id="c-file" class="sr" type="file" multiple accept=".json,.png">Import</label><button id="c-export-pack" title="Export custom characters as a shareable pack">Export pack</button><button id="c-backup" title="Save all characters and libraries to a file">Back up</button></div>
       <div class="row"><input id="c-q" type="text" class="grow" placeholder="Search characters" aria-label="Search characters" style="max-width:320px"><div id="c-cats" class="row"></div></div>
       <div id="c-grid"></div>
     </div>
@@ -698,6 +906,8 @@
           <button type="button" data-mode="json" aria-pressed="false">Workflow JSON</button>
         </div>
         <label class="filebtn" style="padding:5px 10px"><input id="cm-png-file" class="sr" type="file" accept="image/png">Load PNG metadata</label>
+        <button type="button" id="cm-wf-export" class="quiet" style="padding:5px 10px" title="Export Studio settings, Node Graph & presets as a JSON bundle">Export workflow</button>
+        <label class="filebtn" style="padding:5px 10px"><input id="cm-wf-import" class="sr" type="file" accept=".json">Import workflow</label>
         <span class="grow"></span>
         <div class="cm-hints">
           <span id="cm-offline-hint"></span>
@@ -720,9 +930,17 @@
       <div class="cm-layout">
         <div class="cm-controls">
           <label>Prompt<textarea id="cm-prompt" rows="4" placeholder="Describe the image… (type tags for autocomplete, Ctrl+Enter to generate)"></textarea></label>
+          <div id="cm-prompt-tools">
+            <button type="button" id="cm-enhance-btn" title="Use the loaded local LLM to refine this prompt for the selected base model">Enhance prompt</button>
+            <button type="button" id="cm-enhance-undo" class="quiet" hidden title="Restore your previous prompt text">Undo</button>
+            <button type="button" id="qol-tpl-open-img" class="quiet" title="Insert or save prompt templates">Templates</button>
+          </div>
+          <div id="cm-prompt-lint" hidden></div>
           <label>Negative prompt<textarea id="cm-negative" rows="2" placeholder="Things to avoid…"></textarea></label>
           <div id="cm-simple-fields" style="display:flex;flex-direction:column;gap:8px">
+            <div id="cm-family-chips" hidden role="group" aria-label="Filter models by base family"></div>
             <label>Checkpoint<select id="cm-ckpt"><option value="">Scanning local models…</option></select></label>
+            <div id="cm-prompt-guide" hidden></div>
             <div class="cm-grid2">
               <label>VAE<select id="cm-vae"><option value="">Use checkpoint VAE</option></select></label>
               <label>Batch count<input id="cm-batch" type="number" min="1" max="16" value="1"></label>
@@ -841,7 +1059,26 @@
             </div>
             <div id="cm-queue-body"><div class="dim" style="font-size:12px">Queue is empty.</div></div>
           </div>
-          <h2>Recent gallery</h2>
+          <div id="cm-gal-head">
+            <h2 class="grow" style="margin:0">Recent gallery</h2>
+            <button type="button" id="cm-cmp-open" class="quiet" title="Compare two gallery images with a wipe slider">Compare A/B</button>
+          </div>
+          <div id="cm-gal-bar">
+            <input id="cm-gal-q" type="text" placeholder="Search prompts, seeds, models…" aria-label="Search gallery">
+            <button type="button" id="cm-gal-fav-btn" aria-pressed="false" title="Show favorites only">★ Favorites</button>
+            <select id="cm-gal-family" aria-label="Filter by base model"><option value="all">All models</option></select>
+            <select id="cm-gal-orient" aria-label="Filter by orientation">
+              <option value="all">Any shape</option>
+              <option value="portrait">Portrait</option>
+              <option value="landscape">Landscape</option>
+              <option value="square">Square</option>
+            </select>
+            <select id="cm-gal-sort" aria-label="Sort gallery">
+              <option value="newest">Newest</option>
+              <option value="favorites">Favorites first</option>
+              <option value="oldest">Oldest</option>
+            </select>
+          </div>
           <div id="cm-gallery"></div>
         </div>
       </div>
@@ -850,6 +1087,7 @@
       <div id="cd-topbar">
         <button type="button" id="cd-open-ws" class="main-btn">Open Folder</button>
         <span id="cd-ws-label" class="grow">No project folder open</span>
+        <div id="cd-quick-run" aria-label="Quick project actions"></div>
         <button type="button" id="cd-refresh" class="quiet" title="Refresh files and Git status">Refresh</button>
         <button type="button" id="cd-toggle-term" title="Toggle terminal drawer">Terminal</button>
         <button type="button" id="cd-toggle-ai" title="Toggle AI coding chat">AI Chat</button>
@@ -990,6 +1228,7 @@
         <button type="button" id="m-clear-filters" class="quiet" hidden>Clear filters</button>
       </div>
       <div id="m-filters" class="row"></div>
+      <div id="m-safety-filters" class="safety-bar" hidden></div>
       <div id="m-msg" class="dim" role="status"></div>
       <div id="m-list"></div>
       <button id="m-more" hidden>Load more</button>
@@ -1011,6 +1250,7 @@
           <label class="cm-check" style="font-size:12.5px"><input id="src-civ-nsfw" type="checkbox" checked>Include 18+</label>
           <label class="cm-check" style="font-size:12.5px"><input id="src-blur-toggle" type="checkbox" checked>Blur 18+ thumbs</label>
         </div>
+        <div id="src-safety-filters" class="safety-bar" hidden></div>
         <div id="src-msg" class="dim" role="status" style="margin:8px 0"></div>
         <div id="src-list"></div>
         <button id="src-more" hidden>Load more</button>
@@ -1202,14 +1442,14 @@
 
   <script>
     const $ = id => document.getElementById(id);
-    let chats = JSON.parse(localStorage.getItem("strata_chats") || "[]");
+    let chats = JSON.parse(localStorage.getItem("sl_multitasker_chats") || "[]");
     let activeId = chats[0]?.id || null;
     let activeModel = "";
 
-    const saveChats = () => { try { localStorage.setItem("strata_chats", JSON.stringify(chats)); } catch { window.Strata?.toast("Chat storage is full. Delete some old chats to keep saving new ones."); } };
+    const saveChats = () => { try { localStorage.setItem("sl_multitasker_chats", JSON.stringify(chats)); } catch { window.SLMultitasker?.toast("Chat storage is full. Delete some old chats to keep saving new ones."); } };
     const currentChat = () => chats.find(c => c.id === activeId);
     const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-    const who = c => Strata.get(c?.persona || "default");
+    const who = c => SLMultitasker.get(c?.persona || "default");
     const started = c => c.messages.some(m => m.role === "user");
     const goTo = view => document.querySelector(`#views [data-view=${view}]`).click();
 
@@ -1221,14 +1461,14 @@
         .replace(/`([^`\n]+)`/g, (_, c) => keep(`<code>${esc(c)}</code>`)))
         .replace(/^(\s*)[*-] +/gm, "$1• ").replace(/^#{1,4} +(.+)$/gm, `<span class="h">$1</span>`)
         .replace(/\*\*(?=\S)(.+?)\*\*/g, "<strong>$1</strong>").replace(/(?<![\w*])\*(?=[^\s*])([^*\n]+?)\*(?![\w*])/g, "<em>$1</em>");
-      const out = window.Strata?.highlightChatRefs ? window.Strata.highlightChatRefs(raw, currentChat()) : raw;
+      const out = window.SLMultitasker?.highlightChatRefs ? window.SLMultitasker.highlightChatRefs(raw, currentChat()) : raw;
       return out.replace(/\u0001(\d+)\u0001/g, (_, i) => kept[i]);
     }
     function msgHTML(m, live) {
       if (m.comfyImage) {
         if (m.comfyImage.pending) return `<div class="cm-img-bubble"><div class="cm-img-wait">${esc(m.comfyImage.status || "Generating image…")}</div></div>`;
         if (m.comfyImage.error) return `<div class="cm-img-bubble"><div class="note-warn">${esc(m.comfyImage.error)}</div></div>`;
-        const url = window.StrataComfy?.viewUrl?.(m.comfyImage) || "";
+        const url = window.SLMultitaskerComfy?.viewUrl?.(m.comfyImage) || "";
         return `<div class="cm-img-bubble">${url ? `<img src="${esc(url)}" alt="${esc(m.comfyImage.prompt || "Generated image")}" data-do="img-zoom">` : ""}<div class="dim" style="font-size:12px">${esc(m.comfyImage.prompt || "")}</div></div>`;
       }
       const noteCls = m.note && /thinking cap/i.test(m.note) ? "note-warn" : "dim";
@@ -1252,7 +1492,7 @@
       $("chat-list").innerHTML = shown.length ? shown.map(({ c, snippet }) => {
         const p = who(c), plain = p.id === "default";
         const sub = snippet || (plain ? "" : (started(c) ? c.title : "New chat"));
-        return `<div class="chat-item ${c.id === activeId ? "active" : ""}"><button class="pickchat" data-id="${esc(c.id)}">${Strata.face(p)}<span><b>${esc(plain ? c.title || "New chat" : p.name)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span></button><button class="x" data-del="${esc(c.id)}" aria-label="Delete this chat">×</button></div>`;
+        return `<div class="chat-item ${c.id === activeId ? "active" : ""}"><button class="pickchat" data-id="${esc(c.id)}">${SLMultitasker.face(p)}<span><b>${esc(plain ? c.title || "New chat" : p.name)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span></button><button class="x" data-del="${esc(c.id)}" aria-label="Delete this chat">×</button></div>`;
       }).join("") : (q ? `<div id="chat-empty" class="dim">No chats match “${esc(q)}”.</div>` : "");
     }
     function tools(m, i, last) {
@@ -1268,22 +1508,22 @@
     }
     function bubble(c, m, i) {
       const p = who(c), user = m.role === "user";
-      return `<article class="msg ${user ? "user" : "assistant"} ${i === c.messages.length - 1 ? "last" : ""}" data-i="${i}">${user ? "" : Strata.face(p)}<div class="body">${user ? "" : `<div class="name">${esc(p.name)}</div>`}<div class="text">${msgHTML(m, m === writing)}</div>${tools(m, i, i === c.messages.length - 1)}</div></article>`;
+      return `<article class="msg ${user ? "user" : "assistant"} ${i === c.messages.length - 1 ? "last" : ""}" data-i="${i}">${user ? "" : SLMultitasker.face(p)}<div class="body">${user ? "" : `<div class="name">${esc(p.name)}</div>`}<div class="text">${msgHTML(m, m === writing)}</div>${tools(m, i, i === c.messages.length - 1)}</div></article>`;
     }
     function renderMessages() {
       const c = currentChat(), p = who(c), plain = p.id === "default", fresh = !c || !started(c);
-      const eff = Strata.effectiveUser ? Strata.effectiveUser(p) : Strata.me(), name = eff.name;
-      const isRp = Boolean(Strata.isRoleplayCategory?.(p.category));
-      $("view-chat").style.setProperty("--hue", p.hue); Strata.sliders(p);
+      const eff = SLMultitasker.effectiveUser ? SLMultitasker.effectiveUser(p) : SLMultitasker.me(), name = eff.name;
+      const isRp = Boolean(SLMultitasker.isRoleplayCategory?.(p.category));
+      $("view-chat").style.setProperty("--hue", p.hue); SLMultitasker.sliders(p);
       $("messages").innerHTML = (plain && fresh
-        ? `<div class="intro home"><h1>${name ? `What's on your mind, ${esc(name)}?` : "What's on your mind?"}</h1><div class="cast">${Strata.list().filter(x => x.id !== "default").slice(-6).map(x => `<button data-chat="${esc(x.id)}">${Strata.face(x)}${esc(x.name)}</button>`).join("")}</div></div>`
-        : plain ? "" : `<div class="intro">${Strata.face(p)}<h1>${esc(p.name)}</h1><p>${esc(Strata.fill(p.tagline, p.name, name))}</p></div>`) +
+        ? `<div class="intro home"><h1>${name ? `What's on your mind, ${esc(name)}?` : "What's on your mind?"}</h1><div class="cast">${SLMultitasker.list().filter(x => x.id !== "default").slice(-6).map(x => `<button data-chat="${esc(x.id)}">${SLMultitasker.face(x)}${esc(x.name)}</button>`).join("")}</div></div>`
+        : plain ? "" : `<div class="intro">${SLMultitasker.face(p)}<h1>${esc(p.name)}</h1><p>${esc(SLMultitasker.fill(p.tagline, p.name, name))}</p></div>`) +
         (c?.messages || []).map((m, i) => bubble(c, m, i)).join("") +
         (fresh && !plain && p.starters.length ? `<div id="starters">${p.starters.map(s => `<button data-say="${esc(s)}">${esc(s)}</button>`).join("")}</div>` : "");
       $("messages").scrollTop = fresh ? 0 : $("messages").scrollHeight;
       $("prompt").placeholder = plain ? "Ask anything" : `Message ${p.name}`;
-      $("who").innerHTML = Strata.face(p) + esc(p.name);
-      const libs = Strata.usedLibs(p); $("lib-count").textContent = libs.length ? `${libs.length} ${libs.length === 1 ? "library" : "libraries"}` : "Libraries";
+      $("who").innerHTML = SLMultitasker.face(p) + esc(p.name);
+      const libs = SLMultitasker.usedLibs(p); $("lib-count").textContent = libs.length ? `${libs.length} ${libs.length === 1 ? "library" : "libraries"}` : "Libraries";
       const lookBtn = $("rp-look-btn");
       lookBtn.hidden = !isRp;
       if (isRp) {
@@ -1293,9 +1533,9 @@
       $("profile").hidden = plain;
       if (!plain) {
         const old = chats.filter(x => x.persona === p.id && x.id !== activeId && started(x)).slice(0, 6);
-        const savedLook = isRp && Strata.getUserLook ? Strata.getUserLook(p.id) : { name: "", about: "" };
-        const globalMe = Strata.me ? Strata.me() : { name: "", about: "" };
-        const lookTok = isRp && Strata.estimateTokens ? Strata.estimateTokens([savedLook.name, savedLook.about].filter(Boolean).join(" ")) : 0;
+        const savedLook = isRp && SLMultitasker.getUserLook ? SLMultitasker.getUserLook(p.id) : { name: "", about: "" };
+        const globalMe = SLMultitasker.me ? SLMultitasker.me() : { name: "", about: "" };
+        const lookTok = isRp && SLMultitasker.estimateTokens ? SLMultitasker.estimateTokens([savedLook.name, savedLook.about].filter(Boolean).join(" ")) : 0;
         const defSummary = [globalMe.name, globalMe.about].filter(Boolean).join(" — ");
         const lookCard = isRp ? `
           <form class="rp-look-card" data-rp-look-form="${esc(p.id)}" data-orig-name="${esc(savedLook.name)}" data-orig-about="${esc(savedLook.about)}">
@@ -1313,35 +1553,35 @@
               ${eff.custom ? `<button type="button" class="quiet" data-rp-reset="${esc(p.id)}">Reset</button>` : ""}
             </div>
           </form>` : "";
-        $("profile").innerHTML = `<img class="portrait" src="${esc(Strata.art(p))}" alt=""><div><h2>${esc(p.name)}</h2><span class="dim">${esc(Strata.fill(p.tagline, p.name, name))}</span></div><div class="row"><button data-new="${esc(p.id)}">New chat</button><button data-edit="${esc(p.id)}">Edit</button></div>` +
+        $("profile").innerHTML = `<img class="portrait" src="${esc(SLMultitasker.art(p))}" alt=""><div><h2>${esc(p.name)}</h2><span class="dim">${esc(SLMultitasker.fill(p.tagline, p.name, name))}</span></div><div class="row"><button data-new="${esc(p.id)}">New chat</button><button data-edit="${esc(p.id)}">Edit</button></div>` +
           lookCard +
-          (p.libs.length ? `<span class="dim">Reads ${esc(Strata.usedLibs(p).filter(l => p.libs.includes(l.id)).map(l => l.name).join(", "))}</span>` : "") +
+          (p.libs.length ? `<span class="dim">Reads ${esc(SLMultitasker.usedLibs(p).filter(l => p.libs.includes(l.id)).map(l => l.name).join(", "))}</span>` : "") +
           (old.length ? `<div class="old"><span class="dim">Earlier chats</span>${old.map(x => `<button class="quiet" data-id="${esc(x.id)}">${esc(x.title)}</button>`).join("")}</div>` : "");
       }
       $("send").textContent = writing ? "Stop" : "Send";
-      window.Strata?.measureContext?.(c, parseInt($("max").value), $("prompt").value);
+      window.SLMultitasker?.measureContext?.(c, parseInt($("max").value), $("prompt").value);
     }
     const render = () => { renderSidebar(); renderMessages(); };
 
     function newChat(persona = "default") {
-      const p = Strata.get(persona), uName = (Strata.effectiveUser ? Strata.effectiveUser(p).name : Strata.me().name) || "you";
-      const fillIn = t => Strata.fill(t, p.name, uName);
+      const p = SLMultitasker.get(persona), uName = (SLMultitasker.effectiveUser ? SLMultitasker.effectiveUser(p).name : SLMultitasker.me().name) || "you";
+      const fillIn = t => SLMultitasker.fill(t, p.name, uName);
       chats = chats.filter(c => started(c)); // unused chats are not kept
       const greetings = [p.greeting, ...p.altGreetings].filter(Boolean).map(g => ({ content: fillIn(g) }));
       chats.unshift({ id: "c_" + Date.now(), title: "New chat", persona: p.id, messages: greetings.length ? [{ role: "assistant", greeting: true, ...greetings[0], alts: greetings, alt: 0 }] : [] });
       activeId = chats[0].id; saveChats(); render();
     }
-    function openChat(id) { activeId = id; render(); goTo("chat"); $("sidebar").classList.remove("on"); Strata.restoreSlot?.(currentChat()); }
+    function openChat(id) { activeId = id; render(); goTo("chat"); $("sidebar").classList.remove("on"); SLMultitasker.restoreSlot?.(currentChat()); }
     function openChatWith(persona) { const c = chats.find(c => (c.persona || "default") === persona && started(c)); if (c) openChat(c.id); else { newChat(persona); goTo("chat"); $("prompt").focus(); } }
 
     let aborter = null, writing = null; // the request and the message being written
     const version = m => ({ content: m.content, reasoning: m.reasoning, note: m.note });
     let streamOptsOk = true, llamaSamplingOk = true, penaltyOk = true, thinkKwargsOk = true, reasoningBudgetOk = true;
-    const antiRepeatOn = () => localStorage.getItem("strata_antirepeat") !== "off";
+    const antiRepeatOn = () => localStorage.getItem("sl_multitasker_antirepeat") !== "off";
     const loadThinkMode = () => {
-      const saved = localStorage.getItem("strata_think_mode");
+      const saved = localStorage.getItem("sl_multitasker_think_mode");
       if (saved === "off" || saved === "compact" || saved === "full") return saved;
-      return localStorage.getItem("strata_think") === "off" ? "off" : "compact";
+      return localStorage.getItem("sl_multitasker_think") === "off" ? "off" : "compact";
     };
     let thinkMode = loadThinkMode();
     const applyThinkUI = () => {
@@ -1362,11 +1602,11 @@
       let lastReq = null, calibratedTurn = false, loopStopped = false, thinkCapStopped = false, lastCheckR = 0, lastCheckC = 0;
       try {
         const max = parseInt($("max").value), rawHistory = chat.messages.slice(0, chat.messages.indexOf(m));
-        const apiUrl = window.strataApiUrl ? window.strataApiUrl("/v1/chat/completions") : "/v1/chat/completions";
-        const softCap = Strata.thinkCapFor ? Strata.thinkCapFor(turnThinkMode) : Infinity;
+        const apiUrl = window.slApiUrl ? window.slApiUrl("/v1/chat/completions") : "/v1/chat/completions";
+        const softCap = SLMultitasker.thinkCapFor ? SLMultitasker.thinkCapFor(turnThinkMode) : Infinity;
         const buildPayload = req => {
-          const thinkCfg = Strata.applyThinkingMode
-            ? Strata.applyThinkingMode(req.messages, turnThinkMode, { thinkKwargsOk, reasoningBudgetOk })
+          const thinkCfg = SLMultitasker.applyThinkingMode
+            ? SLMultitasker.applyThinkingMode(req.messages, turnThinkMode, { thinkKwargsOk, reasoningBudgetOk })
             : { messages: req.messages, extraBody: {} };
           const p = { model: activeModel, messages: thinkCfg.messages, temperature: parseFloat($("temp").value), max_tokens: req.maxTokens, stream: true, ...thinkCfg.extraBody };
           if (streamOptsOk) p.stream_options = { include_usage: true };
@@ -1377,7 +1617,7 @@
           return p;
         };
         const sendAttempt = async (opts = {}) => {
-          const req = await Strata.prepareRequest(chat, rawHistory, max, opts);
+          const req = await SLMultitasker.prepareRequest(chat, rawHistory, max, opts);
           lastReq = req;
           let r = await fetch(apiUrl, { method: "POST", headers: { "Content-Type": "application/json" }, signal: aborter.signal, body: JSON.stringify(buildPayload(req)) });
           for (let retry = 0; !r.ok && r.status === 400 && retry < 5; retry++) {
@@ -1395,10 +1635,10 @@
         let { res, req } = await sendAttempt();
         if (!res.ok) {
           const errMsg = (await res.json().catch(() => null))?.error?.message || "HTTP " + res.status;
-          const ctxErr = Strata.parseContextError?.(errMsg);
+          const ctxErr = SLMultitasker.parseContextError?.(errMsg);
           if (ctxErr?.contextSize) {
-            Strata.rememberModelCtx?.(ctxErr.contextSize);
-            if (ctxErr.requestedTokens && req.basePromptTokens) Strata.recordCalibration?.(req.basePromptTokens, ctxErr.requestedTokens, req.totalChars, activeModel, 0.7);
+            SLMultitasker.rememberModelCtx?.(ctxErr.contextSize);
+            if (ctxErr.requestedTokens && req.basePromptTokens) SLMultitasker.recordCalibration?.(req.basePromptTokens, ctxErr.requestedTokens, req.totalChars, activeModel, 0.7);
             const target = Math.max(256, Math.floor(ctxErr.contextSize * 0.85) - Math.min(Math.floor(ctxErr.contextSize * 0.25), max));
             const ratio = ctxErr.requestedTokens && req.estPromptTokens ? Math.max(1.15, (ctxErr.requestedTokens / req.estPromptTokens) * 1.1) : 1.35;
             ({ res, req } = await sendAttempt({ ctxOverride: ctxErr.contextSize, maxPromptTokens: target, tokenScale: ratio, silent: true }));
@@ -1420,27 +1660,27 @@
             const actualPrompt = Number(data.usage?.prompt_tokens || data.timings?.prompt_n || 0);
             if (actualPrompt >= 20 && !calibratedTurn && lastReq?.basePromptTokens) {
               calibratedTurn = true;
-              Strata.recordCalibration?.(lastReq.basePromptTokens, actualPrompt, lastReq.totalChars);
+              SLMultitasker.recordCalibration?.(lastReq.basePromptTokens, actualPrompt, lastReq.totalChars);
             }
             const choice = data.choices?.[0], delta = choice?.delta || {};
             if (delta.reasoning_content) m.reasoning = (m.reasoning || "") + delta.reasoning_content;
             if (delta.content) m.content += delta.content;
             if (choice?.finish_reason === "length") m.note = "Reached the max reply limit. Raise Max reply if you want longer answers.";
-            if (antiRepeatOn() && Strata.detectRepetitionLoop) {
+            if (antiRepeatOn() && SLMultitasker.detectRepetitionLoop) {
               if (m.reasoning && m.reasoning.length >= 120 && m.reasoning.length - lastCheckR >= 40) {
                 lastCheckR = m.reasoning.length;
-                const hit = Strata.detectRepetitionLoop(m.reasoning);
+                const hit = SLMultitasker.detectRepetitionLoop(m.reasoning);
                 if (hit) { m.reasoning = m.reasoning.slice(0, hit.cutAt).trimEnd() + " …"; loopStopped = true; }
               }
               if (!loopStopped && m.content && m.content.length >= 120 && m.content.length - lastCheckC >= 40) {
                 lastCheckC = m.content.length;
-                const hit = Strata.detectRepetitionLoop(m.content);
+                const hit = SLMultitasker.detectRepetitionLoop(m.content);
                 if (hit) { m.content = m.content.slice(0, hit.cutAt).trimEnd() + " …"; loopStopped = true; }
               }
               if (loopStopped) {
                 m.stopped = true;
                 m.note = "Stopped automatically: repetition loop detected.";
-                Strata.toast?.("Stopped a repetition loop automatically.");
+                SLMultitasker.toast?.("Stopped a repetition loop automatically.");
                 paint();
                 aborter.abort();
                 break;
@@ -1455,7 +1695,7 @@
                 m.note = turnThinkMode === "off"
                   ? `Stopped at Off thinking cap (~${approxThinkTok} tokens). Switch to Compact or Full for deeper reasoning, or use a non-reasoning model.`
                   : `Stopped at Compact thinking cap (~${approxThinkTok} tokens). Switch to Full if this model needs more room to think.`;
-                Strata.toast?.(`Stopped thinking at the ${turnThinkMode === "off" ? "Off" : "Compact"} cap.`);
+                SLMultitasker.toast?.(`Stopped thinking at the ${turnThinkMode === "off" ? "Off" : "Compact"} cap.`);
                 paint();
                 aborter.abort();
                 break;
@@ -1475,17 +1715,17 @@
       aborter = writing = null; saveChats();
       const pane = $("messages"), atEnd = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80, top = pane.scrollTop;
       render(); if (!atEnd) pane.scrollTop = top;
-      Strata.measureContext?.(currentChat(), parseInt($("max").value), $("prompt").value);
-      if (!loopStopped && !thinkCapStopped && !m.stopped) Strata.saveSlot?.(chat);
+      SLMultitasker.measureContext?.(currentChat(), parseInt($("max").value), $("prompt").value);
+      if (!loopStopped && !thinkCapStopped && !m.stopped) SLMultitasker.saveSlot?.(chat);
     }
     function ready() {
       if (writing) return false;
-      if (activeModel && !window.strataLoading && window.strataTelemetry.status !== "GENERATING") return true;
-      Strata.toast(window.strataLoading ? "Wait for the model to load." : activeModel ? "Your model is busy. Try again in a moment." : "Choose a model at the top first."); return false;
+      if (activeModel && !window.slLoading && window.slTelemetry.status !== "GENERATING") return true;
+      SLMultitasker.toast(window.slLoading ? "Wait for the model to load." : activeModel ? "Your model is busy. Try again in a moment." : "Choose a model at the top first."); return false;
     }
     async function runInlineImage(promptText, sizeObj, existingMsg = null, insertAfter = -1) {
-      if (!promptText) { Strata.toast("Enter an image prompt first."); return false; }
-      if (!window.StrataComfy) { Strata.toast("ComfyUI module is still loading."); return false; }
+      if (!promptText) { SLMultitasker.toast("Enter an image prompt first."); return false; }
+      if (!window.SLMultitaskerComfy) { SLMultitasker.toast("ComfyUI module is still loading."); return false; }
       if (!currentChat()) newChat();
       const chat = currentChat();
       const msg = existingMsg || { role: "assistant", content: "", comfyImage: { pending: true, prompt: promptText, status: "Preparing ComfyUI…" } };
@@ -1497,7 +1737,7 @@
       }
       renderMessages();
       try {
-        const im = await window.StrataComfy.runImageJob({
+        const im = await window.SLMultitaskerComfy.runImageJob({
           prompt: promptText,
           size: sizeObj,
           onStatus: st => { if (msg.comfyImage) { msg.comfyImage.status = st; renderMessages(); } },
@@ -1512,9 +1752,9 @@
       return true;
     }
     function say(text) {
-      const imgCmd = window.StrataComfy?.parseImagineCommand?.(text);
+      const imgCmd = window.SLMultitaskerComfy?.parseImagineCommand?.(text);
       if (imgCmd) {
-        if (!imgCmd.prompt) { window.StrataComfy.openChatModal(""); return true; }
+        if (!imgCmd.prompt) { window.SLMultitaskerComfy.openChatModal(""); return true; }
         runInlineImage(imgCmd.prompt);
         return true;
       }
@@ -1532,20 +1772,20 @@
       const imgZoom = e.target.closest('img[data-do="img-zoom"]');
       if (imgZoom) {
         const box = imgZoom.closest(".msg"), m = currentChat()?.messages[+box.dataset.i];
-        if (m?.comfyImage) window.StrataComfy?.openLightbox?.(m.comfyImage);
+        if (m?.comfyImage) window.SLMultitaskerComfy?.openLightbox?.(m.comfyImage);
         return;
       }
       const b = e.target.closest("button"); if (!b) return; const d = b.dataset, chat = currentChat();
       if (d.chat) return openChatWith(d.chat);
       if (d.say) return say(d.say);
-      if (d.do === "code") return navigator.clipboard.writeText(b.nextElementSibling.textContent).then(() => Strata.toast("Copied"));
+      if (d.do === "code") return navigator.clipboard.writeText(b.nextElementSibling.textContent).then(() => SLMultitasker.toast("Copied"));
       const box = b.closest(".msg"), i = +box.dataset.i, m = chat.messages[i];
-      if (d.do === "copy") navigator.clipboard.writeText(m.content).then(() => Strata.toast("Copied"));
-      else if (d.do === "img-dl" && m.comfyImage) window.StrataComfy?.downloadImage?.(m.comfyImage).catch(err => Strata.toast(err.message));
+      if (d.do === "copy") navigator.clipboard.writeText(m.content).then(() => SLMultitasker.toast("Copied"));
+      else if (d.do === "img-dl" && m.comfyImage) window.SLMultitaskerComfy?.downloadImage?.(m.comfyImage).catch(err => SLMultitasker.toast(err.message));
       else if (d.do === "img-regen" && m.comfyImage) runInlineImage(m.comfyImage.prompt, m.comfyImage.width ? { width: m.comfyImage.width, height: m.comfyImage.height } : null, m);
-      else if (d.do === "img-open" && m.comfyImage) window.StrataComfy?.openInImages?.(m.comfyImage);
+      else if (d.do === "img-open" && m.comfyImage) window.SLMultitaskerComfy?.openInImages?.(m.comfyImage);
       else if (d.do === "imagine-scene") {
-        const scene = window.StrataComfy?.extractScenePrompt?.(m.content) || m.content.slice(0, 220);
+        const scene = window.SLMultitaskerComfy?.extractScenePrompt?.(m.content) || m.content.slice(0, 220);
         runInlineImage(scene, null, null, i);
       }
       else if (d.do === "prev") pick(m, m.alt - 1);
@@ -1569,10 +1809,10 @@
     const fmtLookTok = n => `${n.toLocaleString()} ${n === 1 ? "token" : "tokens"}`;
     let rpModalOrig = { name: "", about: "" };
     const syncRpModal = () => {
-      const p = who(currentChat()), g = Strata.me();
+      const p = who(currentChat()), g = SLMultitasker.me();
       const name = $("rp-look-name").value.trim(), about = $("rp-look-about").value.trim();
-      const nTok = Strata.estimateTokens ? Strata.estimateTokens(name) : 0;
-      const aTok = Strata.estimateTokens ? Strata.estimateTokens(about) : 0;
+      const nTok = SLMultitasker.estimateTokens ? SLMultitasker.estimateTokens(name) : 0;
+      const aTok = SLMultitasker.estimateTokens ? SLMultitasker.estimateTokens(about) : 0;
       $("rp-tok-name").textContent = fmtLookTok(nTok);
       $("rp-tok-about").textContent = fmtLookTok(aTok);
       const effName = name || g.name || "you", effAbout = about || g.about;
@@ -1587,8 +1827,8 @@
     };
     const openRpLookModal = (prefill = null) => {
       const p = who(currentChat());
-      if (!Strata.isRoleplayCategory?.(p.category)) return;
-      const saved = Strata.getUserLook(p.id), g = Strata.me();
+      if (!SLMultitasker.isRoleplayCategory?.(p.category)) return;
+      const saved = SLMultitasker.getUserLook(p.id), g = SLMultitasker.me();
       rpModalOrig = { name: saved.name, about: saved.about };
       $("rp-look-title").textContent = `Your look for ${p.name}`;
       $("rp-look-name").value = prefill ? prefill.name : saved.name;
@@ -1598,14 +1838,14 @@
       $("rp-look-copy-def").hidden = !g.name && !g.about;
       $("rp-look-box").showModal();
       syncRpModal();
-      setTimeout(() => Strata.refreshRefMirrors?.(), 20);
+      setTimeout(() => SLMultitasker.refreshRefMirrors?.(), 20);
       $("rp-look-about").focus();
     };
     const syncRpCard = form => {
       if (!form) return;
       const nameVal = form.querySelector("[data-rp-name]")?.value || "";
       const aboutVal = form.querySelector("[data-rp-about]")?.value || "";
-      const tok = Strata.estimateTokens ? Strata.estimateTokens([nameVal.trim(), aboutVal.trim()].filter(Boolean).join(" ")) : 0;
+      const tok = SLMultitasker.estimateTokens ? SLMultitasker.estimateTokens([nameVal.trim(), aboutVal.trim()].filter(Boolean).join(" ")) : 0;
       const tokEl = form.querySelector("[data-rp-tok]");
       if (tokEl) tokEl.textContent = fmtLookTok(tok);
       const dirty = nameVal !== (form.dataset.origName || "") || aboutVal !== (form.dataset.origAbout || "");
@@ -1617,7 +1857,7 @@
     $("profile").onclick = e => {
       const d = e.target.dataset;
       if (d.new) { newChat(d.new); $("prompt").focus(); }
-      else if (d.edit) Strata.edit(d.edit);
+      else if (d.edit) SLMultitasker.edit(d.edit);
       else if (d.id) openChat(d.id);
       else if (d.rpExpand) {
         const form = e.target.closest("[data-rp-look-form]");
@@ -1626,7 +1866,7 @@
           about: form.querySelector("[data-rp-about]")?.value || ""
         } : null);
       }
-      else if (d.rpReset) { Strata.setUserLook?.(d.rpReset, { name: "", about: "" }); Strata.toast?.("Reset to your default profile."); }
+      else if (d.rpReset) { SLMultitasker.setUserLook?.(d.rpReset, { name: "", about: "" }); SLMultitasker.toast?.("Reset to your default profile."); }
     };
     $("profile").addEventListener("input", e => {
       const form = e.target.closest("[data-rp-look-form]");
@@ -1643,11 +1883,11 @@
       if (!form) return;
       e.preventDefault();
       const id = form.dataset.rpLookForm;
-      Strata.setUserLook?.(id, {
+      SLMultitasker.setUserLook?.(id, {
         name: form.querySelector("[data-rp-name]")?.value || "",
         about: form.querySelector("[data-rp-about]")?.value || ""
       });
-      Strata.toast?.("Saved your look for this character.");
+      SLMultitasker.toast?.("Saved your look for this character.");
     });
     $("rp-look-btn").onclick = () => openRpLookModal();
     $("rp-look-name").addEventListener("input", syncRpModal);
@@ -1656,7 +1896,7 @@
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); $("rp-look-form").requestSubmit(); }
     });
     $("rp-look-copy-def").onclick = () => {
-      const g = Strata.me();
+      const g = SLMultitasker.me();
       $("rp-look-name").value = g.name || "";
       $("rp-look-about").value = g.about || "";
       $("rp-look-about").dispatchEvent(new Event("input", { bubbles: true }));
@@ -1666,18 +1906,18 @@
     $("rp-look-cancel").onclick = () => $("rp-look-box").close();
     $("rp-look-reset").onclick = () => {
       const p = who(currentChat());
-      Strata.setUserLook?.(p.id, { name: "", about: "" });
+      SLMultitasker.setUserLook?.(p.id, { name: "", about: "" });
       $("rp-look-box").close();
-      Strata.toast?.("Reset to your default profile.");
+      SLMultitasker.toast?.("Reset to your default profile.");
     };
     $("rp-look-form").onsubmit = e => {
       e.preventDefault();
       const p = who(currentChat());
-      Strata.setUserLook?.(p.id, { name: $("rp-look-name").value, about: $("rp-look-about").value });
+      SLMultitasker.setUserLook?.(p.id, { name: $("rp-look-name").value, about: $("rp-look-about").value });
       $("rp-look-box").close();
-      Strata.toast?.("Saved your look for this character.");
+      SLMultitasker.toast?.("Saved your look for this character.");
     };
-    window.addEventListener("strata-user-look", () => { if (currentChat()) renderMessages(); });
+    window.addEventListener("sl-user-look", () => { if (currentChat()) renderMessages(); });
     $("who").onclick = () => goTo("characters");
     $("new-chat").onclick = () => { newChat(); goTo("chat"); $("sidebar").classList.remove("on"); $("prompt").focus(); };
     $("menu").onclick = e => { e.stopPropagation(); $("sidebar").classList.toggle("on"); };
@@ -1687,7 +1927,7 @@
     $("think-mode").onclick = e => {
       const b = e.target.closest("button[data-mode]"); if (!b) return;
       thinkMode = b.dataset.mode;
-      localStorage.setItem("strata_think_mode", thinkMode);
+      localStorage.setItem("sl_multitasker_think_mode", thinkMode);
       applyThinkUI();
     };
     $("stop-btn").onclick = () => {
@@ -1704,8 +1944,8 @@
       btn.disabled = true; cancel.disabled = true; btn.textContent = "Stopping…";
       st.className = "dim"; st.textContent = "Saving active cache and stopping processes…";
       if (aborter) { try { aborter.abort(); } catch {} }
-      const res = window.Strata?.shutdownStudio
-        ? await Strata.shutdownStudio({ saveCache: true })
+      const res = window.SLMultitasker?.shutdownStudio
+        ? await SLMultitasker.shutdownStudio({ saveCache: true })
         : { ok: false, unreachable: true, error: "Helper script not loaded." };
       if (res.ok) {
         $("stop-box").close();
@@ -1724,15 +1964,15 @@
       st.className = "warn";
       st.textContent = `${res.error || "Could not stop SL Multitasker automatically."} You can also run code-llm -stop in PowerShell.`;
     };
-    $("ctx-antirepeat").checked = localStorage.getItem("strata_antirepeat") !== "off";
-    $("ctx-antirepeat").onchange = e => localStorage.setItem("strata_antirepeat", e.target.checked ? "on" : "off");
+    $("ctx-antirepeat").checked = localStorage.getItem("sl_multitasker_antirepeat") !== "off";
+    $("ctx-antirepeat").onchange = e => localStorage.setItem("sl_multitasker_antirepeat", e.target.checked ? "on" : "off");
     $("send").onclick = send;
     $("temp").oninput = e => $("temp-val").textContent = e.target.value;
     $("max").oninput = e => { $("max-val").textContent = e.target.value; scheduleMeasure(); };
     let measureTimer = 0;
-    const scheduleMeasure = () => { clearTimeout(measureTimer); measureTimer = setTimeout(() => window.Strata?.measureContext?.(currentChat(), parseInt($("max").value), $("prompt").value), 120); };
+    const scheduleMeasure = () => { clearTimeout(measureTimer); measureTimer = setTimeout(() => window.SLMultitasker?.measureContext?.(currentChat(), parseInt($("max").value), $("prompt").value), 120); };
     $("prompt").addEventListener("input", scheduleMeasure);
-    window.addEventListener("strata-model", scheduleMeasure);
+    window.addEventListener("sl-model", scheduleMeasure);
     $("prompt").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!writing) send(); } };
     $("chat-q").oninput = renderSidebar;
     $("hud-reload").onclick = async () => {
@@ -1741,15 +1981,15 @@
       try {
         if (window.caches?.keys) await Promise.all((await caches.keys()).map(k => caches.delete(k))).catch(() => {});
         if (navigator.serviceWorker?.getRegistrations) await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.unregister())).catch(() => {});
-        try { sessionStorage.removeItem("strata_ui_reloaded"); } catch {}
-        await Promise.all(["index.html", "studio-extensions.js", "studio-models.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
+        try { sessionStorage.removeItem("sl_multitasker_ui_reloaded"); } catch {}
+        await Promise.all(["index.html", "studio-extensions.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
       } finally {
         const u = new URL(location.href);
         u.searchParams.set("v", String(Date.now()));
         location.replace(u.toString());
       }
     };
-    $("comfy-chat-btn")?.addEventListener("click", () => window.StrataComfy?.openChatModal?.(""));
+    $("comfy-chat-btn")?.addEventListener("click", () => window.SLMultitaskerComfy?.openChatModal?.(""));
     $("cm-chat-form")?.addEventListener("submit", e => {
       e.preventDefault();
       const promptText = $("cm-chat-prompt").value.trim();
@@ -1759,8 +1999,8 @@
     });
     $("cm-chat-cancel")?.addEventListener("click", () => $("cm-chat-box").close());
     // Characters were loaded or changed: draw the page again, but leave an open message editor alone.
-    window.addEventListener("strata-characters", () => { if (!currentChat()) newChat(); else if (!$("messages").querySelector("textarea")) render(); });
-    window.addEventListener("strata-people", () => { if (!$("messages").querySelector("textarea")) render(); });
+    window.addEventListener("sl-characters", () => { if (!currentChat()) newChat(); else if (!$("messages").querySelector("textarea")) render(); });
+    window.addEventListener("sl-people", () => { if (!$("messages").querySelector("textarea")) render(); });
   </script>
   <dialog id="cm-lightbox" aria-label="Image preview">
     <img id="cm-lb-img" alt="">
@@ -1856,7 +2096,287 @@
   </dialog>
   <div id="cm-tag-pop" hidden role="listbox" aria-label="Tag suggestions"></div>
   <script>
-    for (const file of ["studio-extensions.js", "studio-models.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js"]) {
+    (() => {
+      const NAMES = { chat: "Chat", images: "Images", coding: "Coding", models: "Models" };
+      const state = {};
+      let curView = "chat";
+      let chatWasGen = false;
+
+      const clampPct = v => Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+      const escAttr = s => String(s || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+
+      function getCurrentView() {
+        const sel = document.querySelector('#views button[aria-selected="true"]');
+        return sel?.dataset?.view || curView;
+      }
+
+      function renderTab(view) {
+        const btn = document.querySelector(`#views button[data-view="${view}"]`);
+        if (!btn) return;
+        const t = state[view];
+        let badge = btn.querySelector(".tab-prog");
+        const active = Boolean(t?.active);
+        const done = !active && Boolean(t?.done);
+        const error = !active && Boolean(t?.error);
+        const show = active || done || error;
+
+        btn.classList.toggle("has-prog", show);
+        btn.classList.toggle("is-indet", active && Boolean(t?.indet));
+        btn.classList.toggle("is-done", done);
+        btn.classList.toggle("is-err", error);
+
+        if (!show) {
+          btn.style.removeProperty("--tab-pct");
+          btn.removeAttribute("title");
+          if (badge) badge.remove();
+          return;
+        }
+        const pct = clampPct(t.percent);
+        if (active && !t.indet) btn.style.setProperty("--tab-pct", pct + "%");
+        else if (done || error) btn.style.setProperty("--tab-pct", "100%");
+        else btn.style.removeProperty("--tab-pct");
+
+        if (!badge) {
+          badge = document.createElement("span");
+          badge.className = "tab-prog";
+          badge.setAttribute("aria-hidden", "true");
+          btn.appendChild(badge);
+        }
+        const label = t.label || (active ? (t.indet ? "Running" : pct + "%") : done ? "Done" : "Failed");
+        badge.textContent = label;
+        btn.title = t.detail ? `${NAMES[view] || view}: ${t.detail}` : `${NAMES[view] || view}: ${label}`;
+      }
+
+      function renderHud() {
+        const box = document.getElementById("hud-tasks");
+        if (!box) return;
+        curView = getCurrentView();
+        const entries = Object.keys(state).filter(v => {
+          const t = state[v];
+          if (!t || v === curView) return false;
+          return Boolean(t.active || t.done || t.error);
+        });
+        if (!entries.length) {
+          box.hidden = true;
+          box.innerHTML = "";
+          return;
+        }
+        box.hidden = false;
+        box.innerHTML = entries.map((v, i) => {
+          const t = state[v];
+          const pct = clampPct(t.percent);
+          const active = Boolean(t.active);
+          const done = !active && Boolean(t.done);
+          const err = !active && Boolean(t.error);
+          const cls = `hud-task-btn${active && t.indet ? " is-indet" : ""}${done ? " is-done" : ""}${err ? " is-err" : ""}`;
+          const label = t.label || (active ? (t.indet ? "Running" : pct + "%") : done ? "Done" : "Failed");
+          const barStyle = active && !t.indet ? ` style="--hud-pct:${pct}%"` : done ? ` style="--hud-pct:100%"` : "";
+          const tip = escAttr(t.detail ? `${NAMES[v] || v}: ${t.detail} — click to open` : `Open ${NAMES[v] || v}`);
+          return `${i ? '<span class="hud-task-sep" aria-hidden="true">·</span>' : ""}<button type="button" class="${cls}" data-go="${escAttr(v)}" title="${tip}"><span>${escAttr(NAMES[v] || v)}</span><span class="hud-task-bar"${barStyle} aria-hidden="true"><i></i></span><span class="hud-task-val">${escAttr(label)}</span></button>`;
+        }).join("");
+      }
+
+      function renderAll() {
+        for (const v of Object.keys(NAMES)) renderTab(v);
+        renderHud();
+      }
+
+      const api = {
+        set(view, info = {}) {
+          if (!view) return;
+          const isCur = getCurrentView() === view;
+          const active = Boolean(info.active);
+          const done = !active && Boolean(info.done);
+          const error = !active && Boolean(info.error);
+          // Avoid leaving stale Done/Failed badges on the tab the user is already looking at.
+          if (!active && isCur && (done || error)) {
+            delete state[view];
+          } else if (!active && !done && !error) {
+            delete state[view];
+          } else {
+            state[view] = {
+              active,
+              done,
+              error,
+              indet: Boolean(info.indet),
+              percent: clampPct(info.percent),
+              label: info.label ? String(info.label) : "",
+              detail: info.detail ? String(info.detail) : "",
+            };
+          }
+          renderTab(view);
+          renderHud();
+        },
+        clear(view) {
+          if (!state[view]) return;
+          delete state[view];
+          renderTab(view);
+          renderHud();
+        },
+        get(view) { return state[view] ? { ...state[view] } : null; },
+        snapshot() { return JSON.parse(JSON.stringify(state)); },
+      };
+
+      window.SLMultitaskerTasks = api;
+
+      document.getElementById("hud-tasks")?.addEventListener("click", e => {
+        const b = e.target.closest("button[data-go]");
+        if (!b) return;
+        const v = b.dataset.go;
+        if (window.SLMultitaskerModels?.show) window.SLMultitaskerModels.show(v);
+        else document.querySelector(`#views button[data-view="${v}"]`)?.click();
+      });
+
+      window.addEventListener("sl-view", e => {
+        curView = e.detail || getCurrentView();
+        const t = state[curView];
+        if (t && !t.active && (t.done || t.error)) delete state[curView];
+        renderAll();
+      });
+
+      window.addEventListener("sl-tick", () => {
+        const tele = window.slTelemetry;
+        if (!tele) return;
+        const gen = tele.status === "GENERATING";
+        if (gen) {
+          chatWasGen = true;
+          const toks = Math.max(0, Number(tele.tokens) || 0);
+          api.set("chat", {
+            active: true,
+            indet: true,
+            label: toks ? `${toks} tok` : "…",
+            detail: toks ? `Generating (${toks} tokens · ${tele.tokPerSec || "0.0"} tok/s)` : "Generating reply…",
+          });
+        } else if (chatWasGen) {
+          chatWasGen = false;
+          if (getCurrentView() !== "chat") api.set("chat", { active: false, done: true, percent: 100, label: "Done", detail: "Reply finished" });
+          else api.clear("chat");
+        }
+      });
+    })();
+  </script>
+  <dialog id="cm-compare-box" aria-label="Before and after image comparison">
+    <div class="row">
+      <h3 class="grow" style="margin:0">Compare images</h3>
+      <button type="button" id="cm-cmp-close" class="quiet">Close</button>
+    </div>
+    <div class="row" style="margin-top:8px;gap:8px">
+      <label class="grow dim">Image A (left)<select id="cm-cmp-a" style="width:100%;margin-top:3px"></select></label>
+      <label class="grow dim">Image B (right)<select id="cm-cmp-b" style="width:100%;margin-top:3px"></select></label>
+    </div>
+    <div id="cm-cmp-stage">
+      <img id="cm-cmp-img-b" alt="Image B">
+      <div id="cm-cmp-top-wrap"><img id="cm-cmp-img-a" alt="Image A"></div>
+      <div id="cm-cmp-line"></div>
+      <div id="cm-cmp-knob" aria-hidden="true">↔</div>
+      <span class="cm-cmp-tag a">A</span>
+      <span class="cm-cmp-tag b">B</span>
+      <input id="cm-cmp-range" type="range" min="0" max="100" value="50" aria-label="Comparison slider">
+    </div>
+    <div id="cm-cmp-cap" class="dim" style="font-size:12px"></div>
+  </dialog>
+
+  <dialog id="qol-pal-box" aria-label="Command palette">
+    <input id="qol-pal-input" type="text" placeholder="Type a command, tab, template, character, or image prompt…" autocomplete="off" spellcheck="false" aria-label="Search commands">
+    <div id="qol-pal-list" role="listbox"></div>
+    <div id="qol-pal-foot"><span>↑↓ navigate</span><span>Enter run</span><span>Esc close</span><span>? shortcuts</span></div>
+  </dialog>
+
+  <dialog id="qol-prefs-box" class="qol-prefs-wide" aria-label="Preferences">
+    <div class="qol-dlg-body">
+      <div class="row"><h2 class="grow">Preferences</h2><button type="button" id="qol-prefs-close" class="quiet">Close</button></div>
+      <div>
+        <div class="qol-style-head">
+          <div class="dim">Interface style</div>
+          <div class="qol-style-filter" role="group" aria-label="Filter styles by tone">
+            <button type="button" data-qol-st-filter="all" aria-pressed="true">All (12)</button>
+            <button type="button" data-qol-st-filter="dark" aria-pressed="false">Dark (9)</button>
+            <button type="button" data-qol-st-filter="light" aria-pressed="false">Light (3)</button>
+          </div>
+        </div>
+        <div id="qol-style-grid" role="group" aria-label="Interface styles"></div>
+      </div>
+      <div>
+        <div class="dim" style="margin-bottom:6px">Accent theme</div>
+        <div class="qol-seg" role="group" aria-label="Accent theme">
+          <button type="button" data-qol-accent="mint" aria-pressed="true"><span class="qol-swatch" style="background:#2ee59d"></span>Mint</button>
+          <button type="button" data-qol-accent="sky" aria-pressed="false"><span class="qol-swatch" style="background:#38bdf8"></span>Sky</button>
+          <button type="button" data-qol-accent="amber" aria-pressed="false"><span class="qol-swatch" style="background:#fbbf24"></span>Amber</button>
+          <button type="button" data-qol-accent="violet" aria-pressed="false"><span class="qol-swatch" style="background:#a78bfa"></span>Violet</button>
+        </div>
+        <div id="qol-accent-note" hidden>Picking an accent switches back to Default Studio.</div>
+      </div>
+      <div>
+        <div class="dim" style="margin-bottom:6px">Interface density</div>
+        <div class="qol-seg" role="group" aria-label="Interface density">
+          <button type="button" data-qol-density="comfortable" aria-pressed="true">Comfortable</button>
+          <button type="button" data-qol-density="compact" aria-pressed="false">Compact</button>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <label class="cm-check"><input id="qol-notify-desk" type="checkbox">Desktop notifications when off-tab jobs finish</label>
+        <div class="row">
+          <label class="cm-check grow"><input id="qol-notify-sound" type="checkbox">Completion chime (Web Audio)</label>
+          <button type="button" id="qol-test-sound" class="quiet">Test sound</button>
+        </div>
+      </div>
+      <div class="row">
+        <label class="grow dim">Auto-unload idle LLM
+          <select id="qol-idle-min" style="margin-left:8px">
+            <option value="0">Off</option>
+            <option value="5">After 5 min</option>
+            <option value="15">After 15 min</option>
+            <option value="30">After 30 min</option>
+            <option value="60">After 60 min</option>
+          </select>
+        </label>
+        <button type="button" id="qol-prefs-vram">Free VRAM now</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="qol-tpl-box" aria-label="Prompt templates">
+    <div class="qol-dlg-body">
+      <div class="row"><h2 class="grow">Prompt templates</h2><button type="button" id="qol-tpl-close" class="quiet">Close</button></div>
+      <input id="qol-tpl-q" type="text" placeholder="Search saved templates…" aria-label="Search templates">
+      <div id="qol-tpl-list"></div>
+      <form id="qol-tpl-form" style="display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--line);padding-top:12px">
+        <div class="row">
+          <input id="qol-tpl-title" type="text" class="grow" placeholder="Template name" required>
+          <select id="qol-tpl-target" aria-label="Target tab">
+            <option value="chat">Chat</option>
+            <option value="images">Images</option>
+            <option value="coding">Coding</option>
+          </select>
+        </div>
+        <textarea id="qol-tpl-text" rows="2" placeholder="Prompt text…" required></textarea>
+        <input id="qol-tpl-neg" type="text" placeholder="Optional negative prompt (Images only)">
+        <div class="row" style="justify-content:flex-end"><button type="submit" class="main-btn">Save template</button></div>
+      </form>
+    </div>
+  </dialog>
+
+  <dialog id="qol-keys-box" aria-label="Keyboard shortcuts">
+    <div class="qol-dlg-body">
+      <div class="row"><h2 class="grow">Keyboard shortcuts</h2><button type="button" id="qol-keys-close" class="quiet">Close</button></div>
+      <div class="qol-key-grid">
+        <kbd>Ctrl+K</kbd><span>Open Command Palette (tabs, actions, templates, history)</span>
+        <kbd>Ctrl+Shift+F</kbd><span>Search text across Coding workspace</span>
+        <kbd>Ctrl+Shift+T</kbd><span>Open Prompt Templates</span>
+        <kbd>Ctrl+Enter</kbd><span>Generate image in Images tab</span>
+        <kbd>Ctrl+S</kbd><span>Save active file in Coding tab (diff preview)</span>
+        <kbd>?</kbd><span>Show this shortcut sheet</span>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="qol-drop-overlay" hidden aria-hidden="true">
+    <strong>Drop files to open</strong>
+    <span id="qol-drop-hint"></span>
+  </div>
+
+  <script>
+    for (const file of ["studio-extensions.js", "studio-safety.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js"]) {
       const ext = document.createElement("script");
       ext.src = file + "?t=" + Date.now();
       ext.async = false; // keep this order

@@ -1,0 +1,79 @@
+const assert = require("assert");
+const S = require("../webui/studio-safety.js");
+
+// 1. Huihui / Heretic / Abliterated
+const a1 = S.classifyModel({ name: "Huihui-Qwythos-9B-abliterated", author: "huihui-ai", tags: ["gguf"] });
+assert.strictEqual(a1.group, "abliterated");
+assert.strictEqual(a1.emoji, "🔞");
+assert.ok(a1.subs.includes("heretic"));
+assert.ok(a1.reasons.includes("huihui"));
+assert.ok(a1.reasons.includes("abliterated"));
+
+// 2. Heretic + Roleplay + MoE
+const a2 = S.classifyModel({ name: "Mixtral-8x7B-Heretic-Roleplay", description: "creative writing SillyTavern tune", architecture: "moe" });
+assert.strictEqual(a2.group, "abliterated");
+assert.ok(a2.subs.includes("heretic"));
+assert.ok(a2.subs.includes("roleplay"));
+assert.ok(a2.subs.includes("moe"));
+
+// 3. Dolphin / Uncensored + Vision
+const a3 = S.classifyModel({ name: "dolphin-2.9-vision-uncensored", tags: ["uncensored"], pipelineTag: "image-text-to-text" });
+assert.strictEqual(a3.group, "abliterated");
+assert.ok(a3.subs.includes("uncensored"));
+assert.ok(a3.subs.includes("vision"));
+
+// 4. Civitai NSFW boolean flag
+const a4 = S.classifyModel({ name: "CleanPortraitXL", author: "artist", nsfw: true });
+assert.strictEqual(a4.group, "abliterated");
+assert.ok(a4.subs.includes("uncensored"));
+
+// 5. Standard Censored Instruct / Coding / Reasoning / Vision / MoE
+const c1 = S.classifyModel({ name: "Qwen2.5-Coder-7B-Instruct-GGUF", author: "Qwen" });
+assert.strictEqual(c1.group, "censored");
+assert.strictEqual(c1.emoji, "🍼");
+assert.ok(c1.subs.includes("coding"));
+assert.ok(c1.subs.includes("instruct"));
+
+const c2 = S.classifyModel({ name: "DeepSeek-R1-Distill-Llama-8B", author: "deepseek-ai", tags: ["reasoning"] });
+assert.strictEqual(c2.group, "censored");
+assert.ok(c2.subs.includes("reasoning"));
+
+const c3 = S.classifyModel({ name: "Llama-3.2-11B-Vision-Instruct", pipelineTag: "image-text-to-text" });
+assert.strictEqual(c3.group, "censored");
+assert.ok(c3.subs.includes("vision"));
+
+// 6. Plain fallback defaults to censored + instruct
+const c4 = S.classifyModel({ name: "MysteryModel-7B" });
+assert.strictEqual(c4.group, "censored");
+assert.deepStrictEqual(c4.subs, ["instruct"]);
+
+// 7. Filter state transitions
+const st = S.createFilterState();
+assert.strictEqual(S.hasActiveSafetyFilter(st), false);
+assert.strictEqual(S.matchesSafetyFilter(a1, st), true);
+
+S.toggleSafetyGroup(st, "abliterated");
+assert.strictEqual(S.matchesSafetyFilter(a1, st), true);
+assert.strictEqual(S.matchesSafetyFilter(c1, st), false);
+
+S.toggleSafetySub(st, "roleplay");
+assert.strictEqual(S.matchesSafetyFilter(a1, st), false);
+assert.strictEqual(S.matchesSafetyFilter(a2, st), true);
+
+S.toggleSafetyGroup(st, "censored");
+assert.strictEqual(st.subs.size, 0);
+assert.strictEqual(S.matchesSafetyFilter(c1, st), true);
+
+S.clearSafetyFilter(st);
+assert.strictEqual(S.hasActiveSafetyFilter(st), false);
+
+// 8. Filter bar & badge HTML
+S.toggleSafetyGroup(st, "abliterated");
+const html = S.buildFilterBarHTML([a1, a2, c1], st);
+assert.ok(html.includes("🍼 CENSORED"));
+assert.ok(html.includes("🔞 ABLITERATED"));
+assert.ok(html.includes("Heretic / Huihui"));
+assert.ok(S.safetyBadgeHTML(a1).includes("🔞 ABLITERATED"));
+assert.ok(S.safetySubsText(c1).includes("Coding"));
+
+console.log("safety.test.js: all checks passed");

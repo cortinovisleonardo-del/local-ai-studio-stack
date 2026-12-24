@@ -333,7 +333,7 @@
   if (typeof document === "undefined") return;
 
   // ---------- browser helpers: Inpaint canvas + Tag autocomplete ----------
-  window.StrataComfyTools = {
+  window.SLMultitaskerComfyTools = {
     compileStudioWorkflow,
     parsePngMetadata,
     parseA1111Parameters,

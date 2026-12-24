@@ -167,9 +167,9 @@
   // ---------- browser UI ----------
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-  const SETTINGS_KEY = "strata_comfy_settings";
-  const PRESETS_KEY = "strata_comfy_presets";
-  const GALLERY_KEY = "strata_comfy_gallery";
+  const SETTINGS_KEY = "sl_multitasker_comfy_settings";
+  const PRESETS_KEY = "sl_multitasker_comfy_presets";
+  const GALLERY_KEY = "sl_multitasker_comfy_gallery";
   const DEFAULT_SETTINGS = {
     mode: "simple", // simple | graph | json
     prompt: "",
@@ -215,15 +215,25 @@
   const savePresets = () => { try { localStorage.setItem(PRESETS_KEY, JSON.stringify(presets)); } catch {} };
   const saveGallery = () => { try { localStorage.setItem(GALLERY_KEY, JSON.stringify(gallery.slice(0, 60))); } catch {} };
 
-  const helperBase = () => window.StrataModels?.HELPER || "http://127.0.0.1:8081";
-  const helper = (p, body) => window.StrataModels ? window.StrataModels.helper(p, body) : Promise.reject(new Error("Models helper not ready"));
-  const toast = msg => window.Strata?.toast?.(msg);
+  const helperBase = () => window.SLMultitaskerModels?.HELPER || "http://127.0.0.1:8081";
+  const helper = (p, body) => window.SLMultitaskerModels ? window.SLMultitaskerModels.helper(p, body) : Promise.reject(new Error("Models helper not ready"));
+  const toast = msg => window.SLMultitasker?.toast?.(msg);
   const viewUrl = im => `${helperBase()}/comfy/view?filename=${encodeURIComponent(im.filename)}&subfolder=${encodeURIComponent(im.subfolder || "")}&type=${encodeURIComponent(im.type || "output")}`;
 
   let lastDisc = null, lastStatus = null, generatingJob = false, activePromptId = "", timerTick = 0, jobStart = 0;
   let logTimer = 0, queueTimer = 0;
   let inpaintPad = null, graphEditor = null, cnImageDataUrl = "";
   let lastParsedMeta = null;
+  let activeFamilyFilter = "all";
+  let editingMetaOpen = false;
+  let identifyingCkpt = false;
+  const Fams = () => window.SLMultitaskerComfyFamilies || window.SLMultitaskerComfyFamilies || null;
+  const modelMetaMap = () => lastDisc?.modelMeta || {};
+  const activeCkptMeta = () => {
+    const f = Fams();
+    if (!f || !settings.checkpoint) return null;
+    return f.resolveModelMeta("checkpoints", settings.checkpoint, modelMetaMap());
+  };
 
   function mergedLists() {
     const off = lastDisc?.offlineModels || {};
@@ -271,7 +281,7 @@
         ? `Tag autocomplete active · ${lastDisc.tagFile.split(/[\\/]/).pop()}`
         : "No local danbooru_tags.txt detected";
     }
-    window.dispatchEvent(new CustomEvent("strata-comfy-state", { detail: { disc: lastDisc, status: lastStatus } }));
+    window.dispatchEvent(new CustomEvent("sl-comfy-state", { detail: { disc: lastDisc, status: lastStatus } }));
     return { disc: lastDisc, status: lastStatus };
   }
 
@@ -320,7 +330,7 @@
         ${installPicker}
         ${launcherPicker}
         ${info.state === "online" ? `<button type="button" id="cm-free" title="Unload ComfyUI models and free GPU memory">Free VRAM</button>` : ""}
-        ${info.state === "online" && lastStatus?.startedByStrata ? `<button type="button" id="cm-stop-srv" class="quiet">Stop ComfyUI</button>` : ""}
+        ${info.state === "online" && lastStatus?.startedBySL ? `<button type="button" id="cm-stop-srv" class="quiet">Stop ComfyUI</button>` : ""}
         ${info.state === "sleeping" ? `<button type="button" id="cm-start-srv" class="main-btn">Start ComfyUI</button>` : ""}
         <button type="button" id="cm-toggle-log" class="quiet">Startup Log</button>
         <button type="button" id="cm-rescan" class="quiet" title="Scan PC for ComfyUI installs and models">Rescan PC</button>
@@ -336,8 +346,8 @@
       toast(lastDisc?.installed ? `Found ComfyUI · ${cnt} checkpoints indexed` : "ComfyUI not found");
     });
     $("cm-find-models")?.addEventListener("click", () => {
-      window.StrataModels?.show("models");
-      setTimeout(() => window.StrataSources?.focusComfy?.(), 80);
+      window.SLMultitaskerModels?.show("models");
+      setTimeout(() => window.SLMultitaskerSources?.focusComfy?.(), 80);
     });
     $("cm-free")?.addEventListener("click", async () => {
       try { await helper("/comfy/free", {}); toast("ComfyUI VRAM freed"); refreshDiscovery(false); }
@@ -378,8 +388,125 @@
     });
   }
 
+  function renderFamilyChips(counts) {
+    const bar = $("cm-family-chips");
+    const f = Fams();
+    if (!bar || !f) return;
+    if (!counts || counts.all === 0) { bar.innerHTML = ""; bar.hidden = true; return; }
+    const chips = [{ id: "all", label: "All", count: counts.all }];
+    for (const fid of f.FAMILY_ORDER) {
+      if (counts[fid] > 0) chips.push({ id: fid, label: f.MODEL_FAMILIES[fid].label, count: counts[fid] });
+    }
+    if (chips.length <= 2) { bar.innerHTML = ""; bar.hidden = true; return; }
+    bar.hidden = false;
+    bar.innerHTML = chips.map(c =>
+      `<button type="button" class="chipbtn cm-fam-chip" data-fam="${esc(c.id)}" aria-pressed="${String(activeFamilyFilter === c.id)}">${esc(c.label)} <span class="mono dim">${c.count}</span></button>`
+    ).join("");
+  }
+
+  function renderGroupedOptions(selectEl, groups, current, includeEmptyLabel = "") {
+    if (!selectEl) return;
+    const parts = [];
+    if (includeEmptyLabel) parts.push(`<option value="">${esc(includeEmptyLabel)}</option>`);
+    let foundCur = false;
+    for (const g of groups) {
+      const opts = g.items.map(it => {
+        if (current && it.name === current) foundCur = true;
+        const vp = it.meta?.prediction === "vpred" ? " [V-Pred]" : it.meta?.variant === "schnell" ? " [Schnell]" : "";
+        return `<option value="${esc(it.name)}" ${current === it.name ? "selected" : ""}>${esc(it.name)}${vp}</option>`;
+      }).join("");
+      parts.push(`<optgroup label="${esc(g.label)} (${g.items.length})">${opts}</optgroup>`);
+    }
+    if (current && !foundCur && !includeEmptyLabel) {
+      parts.unshift(`<option value="${esc(current)}" selected>${esc(current)}</option>`);
+    }
+    selectEl.innerHTML = parts.join("");
+  }
+
+  function renderPromptGuide() {
+    const box = $("cm-prompt-guide");
+    const f = Fams();
+    if (!box || !f) return;
+    const ckpt = settings.checkpoint || "";
+    if (!ckpt) { box.hidden = true; return; }
+    const meta = activeCkptMeta() || { family: "other", prediction: "", variant: "", source: "unknown" };
+    const fam = f.getFamily(meta.family);
+    const rec = f.getRecommendedSettings(meta);
+    const srcLabel = ({ manual: "Manual", civitai: "Civitai", header: "Header", filename: "Filename", unknown: "Unknown" })[meta.source] || meta.source;
+    const predTag = meta.prediction === "vpred" ? " · V-Pred" : meta.variant === "schnell" ? " · Schnell" : meta.variant === "dev" && fam.id === "flux" ? " · Dev" : "";
+    const cfgLabel = meta.prediction === "vpred" && fam.vpredCfgRange ? fam.vpredCfgRange : fam.cfgRange;
+    const civitaiLink = meta.civitaiUrl ? ` · <a href="${esc(meta.civitaiUrl)}" target="_blank" rel="noopener noreferrer">Civitai</a>` : "";
+    const vpredNote = meta.prediction === "vpred"
+      ? `<div class="cm-guide-warn">V-Prediction checkpoint: keep CFG at ${esc(fam.vpredCfgRange || "1.5 - 2.5")} and avoid Karras/SDE schedulers.</div>`
+      : "";
+    const editForm = editingMetaOpen ? `
+      <div id="cm-meta-edit" class="cm-meta-edit">
+        <select id="cm-meta-fam" aria-label="Base model family">
+          ${f.FAMILY_ORDER.map(fid => `<option value="${esc(fid)}" ${meta.family === fid ? "selected" : ""}>${esc(f.MODEL_FAMILIES[fid].label)}</option>`).join("")}
+        </select>
+        <select id="cm-meta-pred" aria-label="Prediction type">
+          <option value="" ${!meta.prediction ? "selected" : ""}>Auto / Default</option>
+          <option value="epsilon" ${meta.prediction === "epsilon" ? "selected" : ""}>Epsilon</option>
+          <option value="vpred" ${meta.prediction === "vpred" ? "selected" : ""}>V-Prediction</option>
+          <option value="flow" ${meta.prediction === "flow" ? "selected" : ""}>Flow Match</option>
+        </select>
+        <button type="button" id="cm-meta-save" class="main-btn">Save</button>
+        <button type="button" id="cm-meta-cancel" class="quiet">Cancel</button>
+      </div>` : "";
+    box.hidden = false;
+    box.innerHTML = `
+      <div class="cm-guide-head">
+        <strong>${esc(fam.label)}${predTag}</strong>
+        <span class="dim mono">${esc(srcLabel)}${civitaiLink}</span>
+        <span class="grow"></span>
+        <button type="button" class="quiet" id="cm-meta-edit-btn">Edit type</button>
+        <button type="button" class="quiet" id="cm-meta-identify-btn" ${identifyingCkpt ? "disabled" : ""}>${identifyingCkpt ? "Hashing…" : "Civitai ID"}</button>
+      </div>
+      <div class="cm-guide-style"><b>Best prompting:</b> ${esc(fam.promptStyle)}</div>
+      <div class="dim" style="font-size:11.5px">${esc(fam.summary)}</div>
+      <div class="cm-guide-rec mono">CFG ${esc(cfgLabel)} · ${rec.steps} steps · ${esc(rec.sampler)} / ${esc(rec.scheduler)} · CLIP skip ${rec.clipSkip} · ${rec.width}x${rec.height}</div>
+      ${vpredNote}
+      <div class="cm-guide-acts">
+        <button type="button" id="cm-apply-rec">Apply settings</button>
+        <button type="button" id="cm-ins-qual" ${fam.qualityPreset ? "" : "disabled title=\"No quality tag prefix needed for this model\""}>+ Quality tags</button>
+        <button type="button" id="cm-ins-neg" ${fam.supportsNegative && fam.negativePreset ? "" : "disabled title=\"This model ignores negative prompts\""}>+ Negative</button>
+      </div>
+      ${editForm}
+    `;
+  }
+
+  function renderPromptLint() {
+    const box = $("cm-prompt-lint");
+    const f = Fams();
+    if (!box || !f) return;
+    const meta = activeCkptMeta();
+    const warnings = f.lintPromptForModel(settings.prompt, settings.negative, meta, {
+      cfg: settings.cfg,
+      steps: settings.steps,
+      sampler: settings.sampler,
+      scheduler: settings.scheduler,
+      width: settings.width,
+      height: settings.height,
+    });
+    if (!warnings.length) { box.hidden = true; box.innerHTML = ""; return; }
+    const fixLabels = {
+      "quality": "Add quality tags",
+      "strip-score": "Remove score tags",
+      "clear-neg": "Clear negative",
+      "apply-rec": "Apply recommended",
+    };
+    box.hidden = false;
+    box.innerHTML = warnings.map(w => `
+      <div class="cm-lint-row ${w.severity === "warn" ? "is-warn" : ""}">
+        <span class="grow">${esc(w.text)}</span>
+        ${w.fix && fixLabels[w.fix] ? `<button type="button" class="quiet" data-lint-fix="${esc(w.fix)}">${esc(fixLabels[w.fix])}</button>` : ""}
+      </div>`).join("");
+  }
+
   function populateSelectors() {
     const lists = mergedLists();
+    const f = Fams();
+    const meta = modelMetaMap();
     const fill = (id, opts, current, emptyLabel) => {
       const node = $(id); if (!node) return;
       const merged = current && !opts.includes(current) && current !== "default" ? [current, ...opts] : opts;
@@ -388,7 +515,23 @@
         : `<option value="">${esc(emptyLabel)}</option>`;
     };
     const offTag = lastStatus?.reachable ? "" : " (offline scan)";
-    fill("cm-ckpt", lists.checkpoints, settings.checkpoint, `No checkpoints found${offTag}`);
+    if (f) {
+      const ckGrouped = f.groupModelsByFamily(lists.checkpoints, "checkpoints", meta, activeFamilyFilter);
+      renderFamilyChips(ckGrouped.counts);
+      const ckEl = $("cm-ckpt");
+      if (lists.checkpoints.length) {
+        if (!ckGrouped.groups.length && activeFamilyFilter !== "all") {
+          activeFamilyFilter = "all";
+          renderFamilyChips(ckGrouped.counts);
+        }
+        const effGroups = activeFamilyFilter === "all" ? f.groupModelsByFamily(lists.checkpoints, "checkpoints", meta, "all").groups : ckGrouped.groups;
+        renderGroupedOptions(ckEl, effGroups, settings.checkpoint);
+      } else {
+        fill("cm-ckpt", [], "", `No checkpoints found${offTag}`);
+      }
+    } else {
+      fill("cm-ckpt", lists.checkpoints, settings.checkpoint, `No checkpoints found${offTag}`);
+    }
     if (lists.checkpoints.length && (!settings.checkpoint || !lists.checkpoints.includes(settings.checkpoint))) {
       settings.checkpoint = lists.checkpoints[0];
       const ck = $("cm-ckpt"); if (ck) ck.value = lists.checkpoints[0];
@@ -405,9 +548,18 @@
     fill("cm-up-model", lists.upscaleModels, settings.upscaleModel, "No upscale models found");
     const loraAdd = $("cm-lora-add-select");
     if (loraAdd) {
-      loraAdd.innerHTML = lists.loras.length
-        ? `<option value="">Add LoRA (${lists.loras.length} found)…</option>` + lists.loras.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join("")
-        : `<option value="">No LoRAs found on disk</option>`;
+      if (lists.loras.length && f) {
+        const lg = f.groupModelsByFamily(lists.loras, "loras", meta, activeFamilyFilter);
+        const visibleCount = lg.groups.reduce((s, g) => s + g.items.length, 0);
+        const emptyLbl = activeFamilyFilter !== "all" && visibleCount === 0
+          ? `No ${f.getFamily(activeFamilyFilter).short} LoRAs (switch filter to All)`
+          : `Add LoRA (${visibleCount}${activeFamilyFilter !== "all" ? `/${lists.loras.length}` : ""} found)…`;
+        renderGroupedOptions(loraAdd, lg.groups, "", emptyLbl);
+      } else {
+        loraAdd.innerHTML = lists.loras.length
+          ? `<option value="">Add LoRA (${lists.loras.length} found)…</option>` + lists.loras.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join("")
+          : `<option value="">No LoRAs found on disk</option>`;
+      }
     }
     const ckHint = $("cm-offline-hint");
     if (ckHint) {
@@ -416,6 +568,9 @@
         ? `Live · ${c} ckpt · ${l} LoRA · ${v} VAE`
         : (c || l || v) ? `Indexed offline · ${c} ckpt · ${l} LoRA · ${v} VAE` : "";
     }
+    renderPromptGuide();
+    renderPromptLint();
+    renderLoraStack();
   }
 
   function renderLoraStack() {
@@ -425,18 +580,28 @@
       box.innerHTML = `<div class="dim" style="font-size:12px">No LoRAs active. Pick one above to stack it.</div>`;
       return;
     }
-    box.innerHTML = settings.loras.map((l, i) => `
+    const f = Fams();
+    const ckMeta = activeCkptMeta();
+    box.innerHTML = settings.loras.map((l, i) => {
+      const lm = f ? f.resolveModelMeta("loras", l.name, modelMetaMap()) : null;
+      const compat = f ? f.checkLoraCompatibility(ckMeta, lm) : null;
+      const famTag = lm && lm.family !== "other" ? `<span class="dim mono" style="font-size:10.5px;flex:none">${esc(f.getFamily(lm.family).short)}</span>` : "";
+      const warnHtml = compat ? `<div class="cm-lora-compat ${compat.level === "warn" ? "is-warn" : ""}">${esc(compat.message)}</div>` : "";
+      return `
       <div class="cm-lora-row" data-li="${i}">
         <div class="row" style="flex-wrap:nowrap">
           <input type="checkbox" data-lora-en="${i}" ${l.enabled !== false ? "checked" : ""} aria-label="Enable LoRA">
           <span class="mono grow" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(l.name)}">${esc(l.name)}</span>
+          ${famTag}
           <button type="button" class="quiet danger" data-lora-del="${i}" style="padding:2px 6px">×</button>
         </div>
+        ${warnHtml}
         <div class="cm-grid2" style="gap:6px">
           <label style="font-size:11px">Model <span class="mono">${Number(l.strengthModel ?? 0.8).toFixed(2)}</span><input type="range" min="-2" max="2" step="0.05" value="${l.strengthModel ?? 0.8}" data-lora-sm="${i}"></label>
           <label style="font-size:11px">CLIP <span class="mono">${Number(l.strengthClip ?? 0.8).toFixed(2)}</span><input type="range" min="-2" max="2" step="0.05" value="${l.strengthClip ?? 0.8}" data-lora-sc="${i}"></label>
         </div>
-      </div>`).join("");
+      </div>`;
+    }).join("");
   }
 
   function renderQueuePanel() {
@@ -508,16 +673,52 @@
       presets.map(p => `<option value="${esc(p.id)}" ${settings.activePresetId === p.id ? "selected" : ""}>${esc(p.name)}</option>`).join("");
   }
 
+  const galFilter = { query: "", favoritesOnly: false, family: "all", orientation: "all", sort: "newest" };
+  let cmpA = 0, cmpB = 1;
+  let lastPromptBeforeEnhance = "";
+
+  function refreshGalleryFamilyOptions() {
+    const sel = $("cm-gal-family"); if (!sel) return;
+    const fams = [...new Set(gallery.map(im => im.family).filter(Boolean))];
+    const cur = galFilter.family;
+    sel.innerHTML = `<option value="all">All models</option>` + fams.map(f => `<option value="${esc(f)}" ${cur === f ? "selected" : ""}>${esc(Fams()?.getFamily?.(f)?.label || f)}</option>`).join("");
+  }
+
   function renderGallery() {
     const grid = $("cm-gallery");
     if (!grid) return;
-    grid.innerHTML = gallery.length
-      ? gallery.map((im, idx) => `
+    refreshGalleryFamilyOptions();
+    const list = window.SLMultitaskerQoL?.filterGallery
+      ? window.SLMultitaskerQoL.filterGallery(gallery, galFilter)
+      : gallery.map((item, idx) => ({ item, idx }));
+    if (!gallery.length) {
+      const ico = window.SLMultitaskerQoL?.emptyStateSvg?.("images") || "";
+      grid.innerHTML = `<div class="sl-empty">${ico}<strong>No images generated yet</strong><p>Pick a checkpoint, describe your scene, and click Generate — or drag a PNG here to inspect its metadata.</p></div>`;
+      return;
+    }
+    if (!list.length) {
+      grid.innerHTML = `<div class="sl-empty"><strong>No images match your filters</strong><p>Try clearing the search query or switching off Favorites.</p><button type="button" id="cm-gal-reset">Clear filters</button></div>`;
+      $("cm-gal-reset")?.addEventListener("click", () => {
+        galFilter.query = ""; galFilter.favoritesOnly = false; galFilter.family = "all"; galFilter.orientation = "all";
+        if ($("cm-gal-q")) $("cm-gal-q").value = "";
+        if ($("cm-gal-fav-btn")) $("cm-gal-fav-btn").setAttribute("aria-pressed", "false");
+        if ($("cm-gal-family")) $("cm-gal-family").value = "all";
+        if ($("cm-gal-orient")) $("cm-gal-orient").value = "all";
+        renderGallery();
+      });
+      return;
+    }
+    grid.innerHTML = list.map(({ item: im, idx }) => {
+      const famLbl = im.family ? (Fams()?.getFamily?.(im.family)?.label || im.family) : "";
+      const cmpTag = idx === cmpA ? "A" : idx === cmpB ? "B" : "";
+      return `
         <figure class="cm-card" data-idx="${idx}">
+          <button type="button" class="cm-card-fav${im.favorite ? " on" : ""}" data-fav="${idx}" title="${im.favorite ? "Remove favorite" : "Favorite image"}" aria-label="Favorite">${im.favorite ? "★" : "☆"}</button>
+          <button type="button" class="cm-card-cmp${cmpTag ? " on" : ""}" data-cmp="${idx}" title="Pick for A/B compare">${cmpTag || "A/B"}</button>
           <img src="${esc(viewUrl(im))}" alt="${esc(im.prompt || "Generated image")}" loading="lazy" data-zoom="${idx}">
           <figcaption>
             <div class="cm-cap">${esc((im.prompt || "").slice(0, 90) || im.filename)}</div>
-            <div class="cm-meta">${im.width || "?"}×${im.height || "?"} · seed ${esc(im.seed ?? "–")}</div>
+            <div class="cm-meta">${im.width || "?"}×${im.height || "?"} · seed ${esc(im.seed ?? "–")}${famLbl ? ` · ${esc(famLbl)}` : ""}</div>
             <div class="row">
               <button type="button" class="quiet" data-dl="${idx}">Download</button>
               <button type="button" class="quiet" data-i2i="${idx}">Img2img</button>
@@ -526,8 +727,127 @@
               <button type="button" class="quiet" data-portrait="${idx}">Portrait</button>
             </div>
           </figcaption>
-        </figure>`).join("")
-      : `<div class="dim cm-empty">Generated images appear here (and inline images from chat too).</div>`;
+        </figure>`;
+    }).join("");
+  }
+
+  function updateCompareView() {
+    const imgA = $("cm-cmp-img-a"), imgB = $("cm-cmp-img-b"), cap = $("cm-cmp-cap");
+    const a = gallery[cmpA], b = gallery[cmpB];
+    if (imgA && a) imgA.src = viewUrl(a);
+    if (imgB && b) imgB.src = viewUrl(b);
+    const pct = Number($("cm-cmp-range")?.value ?? 50);
+    if ($("cm-cmp-top-wrap")) $("cm-cmp-top-wrap").style.clipPath = `inset(0 ${100 - pct}% 0 0)`;
+    if ($("cm-cmp-line")) $("cm-cmp-line").style.left = pct + "%";
+    if ($("cm-cmp-knob")) $("cm-cmp-knob").style.left = pct + "%";
+    if (cap) cap.textContent = `A: ${a ? (a.prompt || a.filename).slice(0, 48) : "–"}  |  B: ${b ? (b.prompt || b.filename).slice(0, 48) : "–"}`;
+  }
+
+  function openCompare() {
+    if (gallery.length < 2) { toast("Generate at least 2 images to compare."); return; }
+    if (cmpA >= gallery.length) cmpA = 0;
+    if (cmpB >= gallery.length || cmpB === cmpA) cmpB = cmpA === 0 ? 1 : 0;
+    const opts = gallery.map((im, i) => `<option value="${i}">#${i + 1} · ${esc((im.prompt || im.filename).slice(0, 44))} (${im.width || "?"}×${im.height || "?"})</option>`).join("");
+    if ($("cm-cmp-a")) { $("cm-cmp-a").innerHTML = opts; $("cm-cmp-a").value = String(cmpA); }
+    if ($("cm-cmp-b")) { $("cm-cmp-b").innerHTML = opts; $("cm-cmp-b").value = String(cmpB); }
+    if ($("cm-cmp-range")) $("cm-cmp-range").value = "50";
+    updateCompareView();
+    $("cm-compare-box")?.showModal();
+  }
+
+  function exportWorkflowBundle() {
+    let wf = null;
+    try { wf = buildWorkflowFromUI().workflow; } catch {}
+    const bundle = window.SLMultitaskerQoL?.buildWorkflowBundle
+      ? window.SLMultitaskerQoL.buildWorkflowBundle({ settings, presets, workflow: wf })
+      : { format: "sl-multitasker-workflow", version: 1, settings, presets, workflow: wf };
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" }));
+    a.download = "sl-multitasker-workflow.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toast("Exported ComfyUI workflow bundle");
+  }
+
+  function importWorkflowBundle(data) {
+    const res = window.SLMultitaskerQoL?.validateWorkflowBundle
+      ? window.SLMultitaskerQoL.validateWorkflowBundle(data)
+      : { ok: false, error: "QoL module not loaded." };
+    if (!res.ok) { toast(res.error || "Invalid workflow file."); return; }
+    if (res.kind === "bundle") {
+      if (res.settings) settings = { ...settings, ...res.settings };
+      if (res.presets?.length) {
+        for (const p of res.presets) {
+          if (!presets.some(x => x.name === p.name && x.json === p.json)) {
+            presets.push({ id: "wf_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: p.name.slice(0, 60), json: p.json });
+          }
+        }
+        savePresets();
+      }
+      if (res.workflow && $("cm-json-text")) $("cm-json-text").value = JSON.stringify(res.workflow, null, 2);
+      saveSettings(); syncForm();
+      toast("Imported workflow bundle");
+    } else if (res.workflow) {
+      if ($("cm-json-text")) $("cm-json-text").value = JSON.stringify(res.workflow, null, 2);
+      settings.mode = "json"; saveSettings(); syncForm();
+      toast("Imported ComfyUI API workflow JSON");
+    }
+  }
+
+  async function enhancePromptWithLLM() {
+    const ta = $("cm-prompt"); if (!ta) return;
+    const raw = ta.value.trim();
+    if (!raw) { toast("Type a short image idea first."); return; }
+    const model = window.SLMultitaskerModels?.getActiveModel?.();
+    if (!model) { toast("Load a local LLM at the top first to enhance prompts."); return; }
+    const btn = $("cm-enhance-btn");
+    const meta = activeCkptMeta?.() || { family: "sdxl" };
+    const fam = Fams()?.getFamily?.(meta.family) || { label: "SDXL", promptStyle: "mixed" };
+    const messages = window.SLMultitaskerQoL?.buildPromptEnhanceMessages
+      ? window.SLMultitaskerQoL.buildPromptEnhanceMessages(raw, fam)
+      : [{ role: "system", content: `Refine this image prompt for ${fam.label}. Return only the refined prompt.` }, { role: "user", content: raw }];
+    lastPromptBeforeEnhance = ta.value;
+    btn.disabled = true; btn.textContent = "Enhancing…";
+    try {
+      const url = window.SLMultitaskerModels.apiUrl("/v1/chat/completions");
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model, messages, temperature: 0.65, max_tokens: 260 }),
+      });
+      const d = await resp.json();
+      if (!resp.ok) throw new Error(d.error?.message || `HTTP ${resp.status}`);
+      const next = (d.choices?.[0]?.message?.content || "").trim().replace(/^["'`]+|["'`]+$/g, "");
+      if (!next) throw new Error("Model returned an empty prompt.");
+      ta.value = next;
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+      if ($("cm-enhance-undo")) $("cm-enhance-undo").hidden = false;
+      toast(`Prompt enhanced for ${fam.label}`);
+    } catch (err) {
+      toast("Enhance failed: " + err.message);
+    } finally {
+      btn.disabled = false; btn.textContent = "Enhance prompt";
+    }
+  }
+
+  async function handleDroppedImage(file, asInit = false) {
+    if (!file) return;
+    if (asInit || !/\.png$/i.test(file.name)) {
+      const url = URL.createObjectURL(file);
+      try {
+        await inpaintPad?.loadFromUrl(url, file.name);
+        settings.mode = "simple"; settings.img2imgEnabled = true; saveSettings(); syncForm();
+        if ($("cm-i2i-details")) $("cm-i2i-details").open = true;
+        toast(`Loaded ${file.name} into img2img`);
+      } catch (err) { toast(err.message); }
+      finally { setTimeout(() => URL.revokeObjectURL(url), 2000); }
+      return;
+    }
+    const inp = $("cm-png-file");
+    if (inp) {
+      const dt = new DataTransfer(); dt.items.add(file); inp.files = dt.files;
+      inp.dispatchEvent(new Event("change"));
+    }
   }
 
   async function ensureComfyReady(onStatus) {
@@ -591,8 +911,8 @@
       const raw = $("cm-json-text")?.value || presets.find(p => p.id === settings.activePresetId)?.json || "";
       return { workflow: applyWorkflowPlaceholders(raw, params), params };
     }
-    if (window.StrataComfyTools?.compileStudioWorkflow) {
-      const compiled = window.StrataComfyTools.compileStudioWorkflow(params);
+    if (window.SLMultitaskerComfyTools?.compileStudioWorkflow) {
+      const compiled = window.SLMultitaskerComfyTools.compileStudioWorkflow(params);
       return { workflow: compiled.graph, params: { ...params, seed: compiled.seed } };
     }
     return { workflow: buildSimpleWorkflow(params), params };
@@ -614,27 +934,61 @@
     activePromptId = "";
     jobStart = Date.now();
     const progBar = $("cm-prog-bar");
+    let jobPct = 4;
+    let genPhase = "prep";
+    let genPhaseStart = 0;
+    const estSteps = Math.max(1, Number(settings.steps) || 24);
+    const estBatch = Math.max(1, Number(settings.batchSize) || 1);
+    const estTotalSec = Math.max(8, estSteps * 0.85 * Math.sqrt(estBatch));
+    const reportProg = (pct, detail) => {
+      jobPct = Math.max(jobPct, Math.min(99, Math.round(pct)));
+      if (progBar) progBar.value = jobPct;
+      window.SLMultitaskerTasks?.set("images", {
+        active: true,
+        percent: jobPct,
+        label: `${jobPct}%`,
+        detail: detail || `Generating image… ~${jobPct}%`,
+      });
+    };
+    const wrapStatus = msg => {
+      onStatus(msg);
+      if (msg) reportProg(jobPct, msg);
+    };
+    let finishedOk = false;
+    let finishedErr = "";
     const setRunBtn = () => {
       const btn = $("cm-gen"), stop = $("cm-stop-job");
       if (btn) btn.disabled = generatingJob;
       if (stop) stop.hidden = !generatingJob;
-      if (progBar) progBar.hidden = !generatingJob;
+      if (progBar) {
+        progBar.hidden = !generatingJob;
+        if (!generatingJob) progBar.value = 0;
+      }
     };
     setRunBtn();
+    reportProg(4, "Preparing ComfyUI job…");
     clearInterval(timerTick);
     timerTick = setInterval(() => {
       const s = Math.floor((Date.now() - jobStart) / 1000);
       if (opts.onTick) opts.onTick(s);
+      if (generatingJob && genPhase === "render") {
+        const gs = Math.max(0, (Date.now() - genPhaseStart) / 1000);
+        // Smooth asymptotic curve from 20% -> 95% scaled by steps & batch size (never hits 100% until done).
+        const est = 20 + 75 * (1 - Math.exp((-gs * 1.45) / estTotalSec));
+        reportProg(est, `Generating image · ~${Math.round(Math.max(jobPct, est))}% (${s}s, est. from steps)`);
+      }
       const stEl = $("cm-job-status");
-      if (stEl && generatingJob) stEl.textContent = `Generating… ${s}s`;
+      if (stEl && generatingJob) stEl.textContent = `Generating… ${jobPct}% · ${s}s`;
     }, 1000);
 
     try {
-      if (settings.unloadLlmFirst && window.StrataModels?.getActiveModel?.() && window.StrataModels?.isRouter?.()) {
-        onStatus("Unloading LLM to free VRAM…");
-        await window.StrataModels.unloadActiveModel().catch(() => {});
+      if (settings.unloadLlmFirst && window.SLMultitaskerModels?.getActiveModel?.() && window.SLMultitaskerModels?.isRouter?.()) {
+        reportProg(6, "Unloading LLM to free VRAM…");
+        wrapStatus("Unloading LLM to free VRAM…");
+        await window.SLMultitaskerModels.unloadActiveModel().catch(() => {});
       }
-      const st = await ensureComfyReady(onStatus);
+      reportProg(10, "Connecting to ComfyUI…");
+      const st = await ensureComfyReady(wrapStatus);
       lastStatus = st;
       if (!settings.checkpoint && st.checkpoints?.length) {
         settings.checkpoint = st.checkpoints[0];
@@ -643,20 +997,26 @@
       const uploaded = {};
       if (settings.mode === "simple" && !opts.skipAttachments) {
         if (settings.img2imgEnabled && inpaintPad?.hasImage()) {
-          onStatus("Uploading init/mask image to ComfyUI…");
+          reportProg(14, "Uploading init/mask image…");
+          wrapStatus("Uploading init/mask image to ComfyUI…");
           uploaded.img2img = await uploadDataUrl(inpaintPad.exportDataUrl(), "init");
           uploaded.hasMask = inpaintPad.hasMask();
         }
         if (settings.controlNetEnabled && cnImageDataUrl) {
-          onStatus("Uploading ControlNet image to ComfyUI…");
+          reportProg(16, "Uploading ControlNet image…");
+          wrapStatus("Uploading ControlNet image to ComfyUI…");
           uploaded.controlNet = await uploadDataUrl(cnImageDataUrl, "cnet");
         }
       }
       const { workflow, params } = buildWorkflowFromUI(opts.prompt, opts.size, uploaded);
-      onStatus("Queueing workflow in ComfyUI…");
+      reportProg(18, "Queueing workflow in ComfyUI…");
+      wrapStatus("Queueing workflow in ComfyUI…");
       const gen = await helper("/comfy/generate", { prompt: workflow });
       if (!gen.promptId) throw new Error("ComfyUI did not return a prompt id.");
       activePromptId = gen.promptId;
+      genPhase = "render";
+      genPhaseStart = Date.now();
+      reportProg(20, "Rendering in ComfyUI…");
       refreshQueueLive();
       const deadline = Date.now() + 8 * 60 * 1000;
       while (Date.now() < deadline && generatingJob) {
@@ -664,6 +1024,7 @@
         const h = await helper(`/comfy/history?id=${encodeURIComponent(activePromptId)}`);
         if (h.error) throw new Error(h.error);
         if (h.done && h.images?.length) {
+          const curMeta = activeCkptMeta?.() || {};
           const added = h.images.map(img => ({
             ...img,
             prompt: params.prompt,
@@ -671,23 +1032,37 @@
             seed: params.seed,
             width: params.width,
             height: params.height,
+            model: params.checkpoint || settings.checkpoint || "",
+            family: curMeta.family || "",
+            favorite: false,
             at: Date.now(),
           }));
           gallery = [...added, ...gallery.filter(x => !added.some(a => a.filename === x.filename && a.subfolder === x.subfolder))].slice(0, 60);
           saveGallery();
           renderGallery();
+          finishedOk = true;
           return added[0];
         }
         if (h.done && !h.images?.length) throw new Error("Workflow finished without producing an image.");
       }
       if (!generatingJob) throw new Error("Cancelled.");
       throw new Error("Timed out waiting for ComfyUI.");
+    } catch (err) {
+      finishedErr = err?.message || "Image generation failed.";
+      throw err;
     } finally {
       generatingJob = false;
       activePromptId = "";
       clearInterval(timerTick);
       setRunBtn();
       refreshQueueLive();
+      if (finishedOk) {
+        window.SLMultitaskerTasks?.set("images", { active: false, done: true, percent: 100, label: "Done", detail: "Image ready" });
+      } else if (finishedErr && finishedErr !== "Cancelled.") {
+        window.SLMultitaskerTasks?.set("images", { active: false, error: true, label: "Failed", detail: finishedErr });
+      } else {
+        window.SLMultitaskerTasks?.clear("images");
+      }
     }
   }
 
@@ -718,11 +1093,11 @@
   }
 
   function openPortraitPicker(im) {
-    const list = (window.Strata?.list?.() || []).filter(p => p.id !== "default");
+    const list = (window.SLMultitasker?.list?.() || []).filter(p => p.id !== "default");
     const dlg = $("cm-portrait-box");
     if (!dlg) return;
     $("cm-portrait-list").innerHTML = list.length
-      ? list.map(p => `<button type="button" class="cm-pick-char" data-cid="${esc(p.id)}">${window.Strata.face(p)}<span>${esc(p.name)}</span></button>`).join("")
+      ? list.map(p => `<button type="button" class="cm-pick-char" data-cid="${esc(p.id)}">${window.SLMultitasker.face(p)}<span>${esc(p.name)}</span></button>`).join("")
       : `<div class="dim">Create a character first in the Characters tab.</div>`;
     dlg.dataset.filename = im.filename;
     dlg.dataset.subfolder = im.subfolder || "";
@@ -732,7 +1107,7 @@
 
   // ---------- Danbooru tag autocomplete ----------
   function attachTagAutocomplete(textarea) {
-    if (!textarea || !window.StrataComfyTools) return;
+    if (!textarea || !window.SLMultitaskerComfyTools) return;
     const popup = $("cm-tag-pop");
     if (!popup) return;
     let deb = 0, activeIdx = 0, items = [], activeTa = null, tokRange = null;
@@ -741,7 +1116,7 @@
     const apply = idx => {
       const it = items[idx];
       if (!it || !activeTa || !tokRange) return;
-      const res = window.StrataComfyTools.replacePromptToken(activeTa.value, tokRange.start, tokRange.end, it.tag);
+      const res = window.SLMultitaskerComfyTools.replacePromptToken(activeTa.value, tokRange.start, tokRange.end, it.tag);
       activeTa.value = res.text;
       activeTa.setSelectionRange(res.cursor, res.cursor);
       activeTa.dispatchEvent(new Event("input"));
@@ -771,7 +1146,7 @@
     textarea.addEventListener("input", () => {
       if (!lastDisc?.tagFile) return;
       clearTimeout(deb);
-      const tok = window.StrataComfyTools.getPromptTokenAtCursor(textarea.value, textarea.selectionStart);
+      const tok = window.SLMultitaskerComfyTools.getPromptTokenAtCursor(textarea.value, textarea.selectionStart);
       if (tok.token.length < 2) { close(); return; }
       deb = setTimeout(async () => {
         try {
@@ -798,12 +1173,12 @@
 
   // ---------- PNG Metadata Inspector ----------
   async function handlePngFile(file) {
-    if (!file || !window.StrataComfyTools) return;
+    if (!file || !window.SLMultitaskerComfyTools) return;
     const dlg = $("cm-meta-box");
     const body = $("cm-meta-body");
     try {
       const buf = await file.arrayBuffer();
-      const res = window.StrataComfyTools.parsePngMetadata(buf);
+      const res = window.SLMultitaskerComfyTools.parsePngMetadata(buf);
       lastParsedMeta = res;
       if (!res.ok) {
         body.innerHTML = `<div class="note-warn">${esc(res.error)}</div>`;
@@ -845,8 +1220,105 @@
         if (id === "cm-clip-skip") $("cm-clip-skip-val").textContent = node.value;
         if (id === "cm-denoise") $("cm-denoise-val").textContent = Number(node.value).toFixed(2);
         saveSettings();
+        if (id === "cm-ckpt") { editingMetaOpen = false; renderPromptGuide(); renderLoraStack(); renderPromptLint(); }
+        else if (id === "cm-prompt" || id === "cm-negative" || id === "cm-cfg" || id === "cm-steps" || id === "cm-scheduler" || id === "cm-sampler" || id === "cm-width" || id === "cm-height") {
+          renderPromptLint();
+        }
       });
     };
+    const applyRecommendedForActive = () => {
+      const f = Fams(); if (!f) return;
+      const meta = activeCkptMeta();
+      const rec = f.getRecommendedSettings(meta);
+      settings.cfg = rec.cfg;
+      settings.steps = rec.steps;
+      settings.sampler = rec.sampler;
+      settings.scheduler = rec.scheduler;
+      settings.clipSkip = rec.clipSkip;
+      settings.width = rec.width;
+      settings.height = rec.height;
+      saveSettings();
+      syncForm();
+      populateSelectors();
+      toast(`Applied recommended ${f.getFamily(meta?.family).label} settings`);
+    };
+    const applyQualityPreset = () => {
+      const f = Fams(); if (!f) return;
+      const fam = f.getFamily(activeCkptMeta()?.family);
+      if (!fam.qualityPreset) return;
+      settings.prompt = f.insertPresetTags(settings.prompt, fam.qualityPreset);
+      $("cm-prompt").value = settings.prompt;
+      saveSettings(); renderPromptLint();
+      toast(`Added ${fam.label} quality tags`);
+    };
+    const applyNegativePreset = () => {
+      const f = Fams(); if (!f) return;
+      const fam = f.getFamily(activeCkptMeta()?.family);
+      if (!fam.supportsNegative || !fam.negativePreset) return;
+      settings.negative = f.insertPresetTags(settings.negative, fam.negativePreset);
+      $("cm-negative").value = settings.negative;
+      saveSettings(); renderPromptLint();
+      toast(`Added ${fam.label} negative preset`);
+    };
+    $("cm-family-chips")?.addEventListener("click", e => {
+      const b = e.target.closest("[data-fam]"); if (!b) return;
+      activeFamilyFilter = b.dataset.fam;
+      populateSelectors();
+    });
+    $("cm-prompt-guide")?.addEventListener("click", async e => {
+      const id = e.target.id;
+      if (id === "cm-apply-rec") applyRecommendedForActive();
+      else if (id === "cm-ins-qual") applyQualityPreset();
+      else if (id === "cm-ins-neg") applyNegativePreset();
+      else if (id === "cm-meta-edit-btn") { editingMetaOpen = !editingMetaOpen; renderPromptGuide(); }
+      else if (id === "cm-meta-cancel") { editingMetaOpen = false; renderPromptGuide(); }
+      else if (id === "cm-meta-save") {
+        const fam = $("cm-meta-fam")?.value || "other";
+        const pred = $("cm-meta-pred")?.value || "";
+        const ck = settings.checkpoint;
+        try {
+          const res = await helper("/comfy/model-meta", { category: "checkpoints", name: ck, family: fam, prediction: pred });
+          if (lastDisc && res?.key && res?.meta) {
+            lastDisc.modelMeta = lastDisc.modelMeta || {};
+            lastDisc.modelMeta[res.key] = res.meta;
+          }
+          editingMetaOpen = false;
+          populateSelectors();
+          toast("Model type saved");
+        } catch (err) { toast(err.message); }
+      } else if (id === "cm-meta-identify-btn") {
+        const ck = settings.checkpoint; if (!ck || identifyingCkpt) return;
+        identifyingCkpt = true; renderPromptGuide();
+        try {
+          const res = await helper("/comfy/identify", { category: "checkpoints", name: ck });
+          if (res?.ok && res?.key && res?.meta) {
+            lastDisc.modelMeta = lastDisc.modelMeta || {};
+            lastDisc.modelMeta[res.key] = res.meta;
+            toast(`Identified as ${Fams()?.getFamily(res.meta.family).label || res.meta.family}`);
+          } else {
+            toast(res?.error || "Could not identify model on Civitai");
+          }
+        } catch (err) { toast(err.message); }
+        finally { identifyingCkpt = false; populateSelectors(); }
+      }
+    });
+    $("cm-prompt-lint")?.addEventListener("click", e => {
+      const fix = e.target.dataset?.lintFix; if (!fix) return;
+      const f = Fams(); if (!f) return;
+      if (fix === "quality") applyQualityPreset();
+      else if (fix === "apply-rec") applyRecommendedForActive();
+      else if (fix === "strip-score") {
+        settings.prompt = f.stripPonyScoreTags(settings.prompt);
+        $("cm-prompt").value = settings.prompt;
+        saveSettings(); renderPromptLint();
+        toast("Removed Pony score tags");
+      } else if (fix === "clear-neg") {
+        settings.negative = "";
+        $("cm-negative").value = "";
+        saveSettings(); renderPromptLint();
+        toast("Cleared negative prompt");
+      }
+    });
     bindInput("cm-prompt", "prompt");
     bindInput("cm-negative", "negative");
     bindInput("cm-ckpt", "checkpoint");
@@ -922,8 +1394,8 @@
     });
 
     // Inpaint pad
-    if (window.StrataComfyTools?.createInpaintPad) {
-      inpaintPad = window.StrataComfyTools.createInpaintPad({
+    if (window.SLMultitaskerComfyTools?.createInpaintPad) {
+      inpaintPad = window.SLMultitaskerComfyTools.createInpaintPad({
         canvas: $("cm-i2i-canvas"),
         imgInput: $("cm-i2i-file"),
         brushInput: $("cm-i2i-brush"),
@@ -952,8 +1424,8 @@
     attachTagAutocomplete($("cm-negative"));
 
     // Interactive Node Graph editor
-    if (window.StrataComfyGraph?.createGraphEditor && $("cm-graph-stage")) {
-      graphEditor = window.StrataComfyGraph.createGraphEditor({
+    if (window.SLMultitaskerComfyGraph?.createGraphEditor && $("cm-graph-stage")) {
+      graphEditor = window.SLMultitaskerComfyGraph.createGraphEditor({
         stageEl: $("cm-graph-stage"),
         getModelLists: mergedLists,
         onChange: wf => { if ($("cm-json-text")) $("cm-json-text").value = JSON.stringify(wf, null, 2); },
@@ -961,7 +1433,7 @@
       const addSel = $("cm-ng-add");
       if (addSel) {
         addSel.innerHTML = `<option value="">+ Add node…</option>` +
-          Object.entries(window.StrataComfyGraph.NODE_DEFS).map(([cls, def]) => `<option value="${esc(cls)}">${esc(def.category)} · ${esc(def.title)}</option>`).join("");
+          Object.entries(window.SLMultitaskerComfyGraph.NODE_DEFS).map(([cls, def]) => `<option value="${esc(cls)}">${esc(def.category)} · ${esc(def.title)}</option>`).join("");
         addSel.addEventListener("change", e => {
           if (e.target.value) { graphEditor.addNode(e.target.value); e.target.value = ""; }
         });
@@ -1091,9 +1563,21 @@
       try { await helper("/comfy/interrupt", {}); toast("Stopping ComfyUI job…"); } catch {}
     });
     $("cm-gallery")?.addEventListener("click", async e => {
-      const b = e.target.closest("[data-dl],[data-i2i],[data-seed],[data-copy],[data-portrait],[data-zoom]");
+      const b = e.target.closest("[data-fav],[data-cmp],[data-dl],[data-i2i],[data-seed],[data-copy],[data-portrait],[data-zoom]");
       if (!b) return;
       const d = b.dataset;
+      if (d.fav != null) {
+        const im = gallery[+d.fav];
+        if (im) { im.favorite = !im.favorite; saveGallery(); renderGallery(); }
+        return;
+      }
+      if (d.cmp != null) {
+        const idx = +d.cmp;
+        if (cmpA !== idx) { cmpB = cmpA; cmpA = idx; }
+        renderGallery();
+        toast(`Compare slot A: #${cmpA + 1}${gallery[cmpB] ? ` · B: #${cmpB + 1}` : ""}`);
+        return;
+      }
       if (d.zoom != null) return openLightbox(gallery[+d.zoom]);
       if (d.dl != null) return downloadImage(gallery[+d.dl]).catch(err => toast(err.message));
       if (d.i2i != null) {
@@ -1108,6 +1592,42 @@
       if (d.copy != null) navigator.clipboard?.writeText(gallery[+d.copy].prompt || "").then(() => toast("Prompt copied"));
       if (d.portrait != null) openPortraitPicker(gallery[+d.portrait]);
     });
+    // Smart gallery filter bar
+    $("cm-gal-q")?.addEventListener("input", e => { galFilter.query = e.target.value; renderGallery(); });
+    $("cm-gal-fav-btn")?.addEventListener("click", e => {
+      galFilter.favoritesOnly = !galFilter.favoritesOnly;
+      e.currentTarget.setAttribute("aria-pressed", String(galFilter.favoritesOnly));
+      renderGallery();
+    });
+    $("cm-gal-family")?.addEventListener("change", e => { galFilter.family = e.target.value; renderGallery(); });
+    $("cm-gal-orient")?.addEventListener("change", e => { galFilter.orientation = e.target.value; renderGallery(); });
+    $("cm-gal-sort")?.addEventListener("change", e => { galFilter.sort = e.target.value; renderGallery(); });
+
+    // Prompt enhance & undo
+    $("cm-enhance-btn")?.addEventListener("click", enhancePromptWithLLM);
+    $("cm-enhance-undo")?.addEventListener("click", () => {
+      if (!lastPromptBeforeEnhance) return;
+      const ta = $("cm-prompt");
+      if (ta) { ta.value = lastPromptBeforeEnhance; ta.dispatchEvent(new Event("input", { bubbles: true })); }
+      $("cm-enhance-undo").hidden = true;
+      toast("Restored previous prompt");
+    });
+
+    // Workflow bundle export / import
+    $("cm-wf-export")?.addEventListener("click", exportWorkflowBundle);
+    $("cm-wf-import")?.addEventListener("change", async e => {
+      const f = e.target.files?.[0]; e.target.value = ""; if (!f) return;
+      try { importWorkflowBundle(JSON.parse(await f.text())); }
+      catch (err) { toast("Invalid JSON: " + err.message); }
+    });
+
+    // Compare A/B slider modal
+    $("cm-cmp-open")?.addEventListener("click", openCompare);
+    $("cm-cmp-close")?.addEventListener("click", () => $("cm-compare-box")?.close());
+    $("cm-cmp-range")?.addEventListener("input", updateCompareView);
+    $("cm-cmp-a")?.addEventListener("change", e => { cmpA = Number(e.target.value) || 0; updateCompareView(); });
+    $("cm-cmp-b")?.addEventListener("change", e => { cmpB = Number(e.target.value) || 0; updateCompareView(); });
+
     $("cm-portrait-list")?.addEventListener("click", async e => {
       const b = e.target.closest("[data-cid]"); if (!b) return;
       const dlg = $("cm-portrait-box");
@@ -1115,7 +1635,7 @@
         const resp = await fetch(viewUrl({ filename: dlg.dataset.filename, subfolder: dlg.dataset.subfolder, type: dlg.dataset.type }));
         if (!resp.ok) throw new Error("Could not fetch image from ComfyUI.");
         const blob = await resp.blob();
-        await window.Strata.setCharacterAvatar(b.dataset.cid, blob);
+        await window.SLMultitasker.setCharacterAvatar(b.dataset.cid, blob);
         dlg.close(); toast("Character portrait updated");
       } catch (err) { toast(err.message); }
     });
@@ -1133,7 +1653,7 @@
     $("cm-chat-prompt").focus();
   }
 
-  window.addEventListener("strata-view", e => {
+  window.addEventListener("sl-view", e => {
     clearInterval(queueTimer);
     if (e.detail === "images") {
       refreshDiscovery(false);
@@ -1142,11 +1662,11 @@
       clearInterval(logTimer);
     }
   });
-  window.addEventListener("strata-downloads-done", e => {
+  window.addEventListener("sl-downloads-done", e => {
     if ((e.detail || []).some(j => j.subfolder && j.subfolder !== "strata")) refreshDiscovery(true);
   });
 
-  window.StrataComfy = {
+  window.SLMultitaskerComfy = {
     viewUrl,
     refreshDiscovery,
     parseImagineCommand,
@@ -1157,13 +1677,18 @@
     openChatModal,
     openInImages: im => {
       if (im?.prompt) { settings.prompt = im.prompt; saveSettings(); syncForm(); }
-      window.StrataModels?.show("images");
+      window.SLMultitaskerModels?.show("images");
     },
     useCheckpoint: name => {
       settings.checkpoint = name; saveSettings();
-      window.StrataModels?.show("images");
+      window.SLMultitaskerModels?.show("images");
       setTimeout(() => populateSelectors(), 80);
     },
+    openCompare,
+    exportWorkflowBundle,
+    importWorkflowBundle,
+    handleDroppedImage,
+    getGallery: () => gallery,
     getState: () => ({ disc: lastDisc, status: lastStatus, settings }),
   };
 

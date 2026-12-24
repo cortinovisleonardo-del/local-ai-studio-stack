@@ -300,7 +300,7 @@ function Select-BestLlamaAssets {
 # 1. Clone/update repo files into C:\Tools\llama-cpp
 $s = [char]47
 $repoUrl = "https:" + $s + $s + "github.com" + $s + "cortinovisleonardo-del" + $s + "local-ai-studio-stack.git"
-$tmp = Join-Path $env:TEMP ("strata-setup-" + (Get-Random))
+$tmp = Join-Path $env:TEMP ("sl-multitasker-setup-" + (Get-Random))
 git clone --depth 1 $repoUrl $tmp
 Copy-Item "$tmp\*" "$base\" -Recurse -Force
 Remove-Item $tmp -Recurse -Force
@@ -366,7 +366,7 @@ if (-not $needsInstall) {
             $installedAssets += $asset.name
             Write-Host "Downloading $($asset.name) ($([math]::Round($asset.size / 1MB)) MB)..." -ForegroundColor Cyan
             $zip = Join-Path $env:TEMP $asset.name
-            $stage = Join-Path $env:TEMP ("strata-llama-" + (Get-Random))
+            $stage = Join-Path $env:TEMP ("sl-multitasker-llama-" + (Get-Random))
             Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip
             Expand-Archive -Path $zip -DestinationPath $stage -Force
             $nestedExe = Get-ChildItem -Path $stage -Filter "llama-server.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -541,4 +541,4 @@ if ($env:Path -notlike "*$base*") {
     $env:Path += ";$base"
 }
 
-Write-Host "`n[OK] STRATA setup complete ($($targetBackend.ToUpper()) build)! Open a new terminal and run 'hf-get <url>' or 'code-llm -chat'." -ForegroundColor Green
+Write-Host "`n[OK] SL Multitasker setup complete ($($targetBackend.ToUpper()) build)! Open a new terminal and run 'hf-get <url>' or 'code-llm -chat'." -ForegroundColor Green

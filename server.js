@@ -341,8 +341,9 @@ app.get("/comfy/discover", (_req, res) => {
     extraModelDirs: {},
     subfolders: {},
     offlineModels: {},
+    modelMeta: {},
     port: 8188,
-    startedByStrata: false,
+    startedBySL: false,
     unsupported: true,
     error: "ComfyUI PC scanning requires the local Windows helper (studio.py)."
   });
@@ -369,7 +370,7 @@ app.get("/comfy/status", (_req, res) => {
     unetModels: [],
     samplers: [],
     schedulers: [],
-    startedByStrata: false,
+    startedBySL: false,
     unsupported: true
   });
 });
@@ -389,7 +390,7 @@ app.get("/comfy/tags", (_req, res) => {
   return res.json({ tagFile: "", total: 0, items: [], unsupported: true });
 });
 
-app.post(["/comfy/start", "/comfy/stop", "/comfy/generate", "/comfy/upload", "/comfy/interrupt", "/comfy/queue/delete", "/comfy/free", "/comfy/models/delete"], (_req, res) => {
+app.post(["/comfy/start", "/comfy/stop", "/comfy/generate", "/comfy/upload", "/comfy/interrupt", "/comfy/queue/delete", "/comfy/free", "/comfy/models/delete", "/comfy/model-meta", "/comfy/identify"], (_req, res) => {
   setNoStore(res);
   return res.status(501).json({
     ok: false,

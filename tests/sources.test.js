@@ -1,4 +1,4 @@
-// Unit tests for STRATA multi-source model searcher helpers
+// Unit tests for SL Multitasker multi-source model searcher helpers
 const assert = require("node:assert/strict");
 const {
   classifyModelFormat,

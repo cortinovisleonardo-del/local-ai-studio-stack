@@ -233,9 +233,9 @@
   // ---------- browser UI ----------
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-  const helper = (p, body) => window.StrataModels ? window.StrataModels.helper(p, body) : Promise.reject(new Error("Local helper unavailable"));
-  const toast = msg => window.Strata?.toast?.(msg);
-  const estTok = s => window.Strata?.estimateTokens ? window.Strata.estimateTokens(s) : Math.ceil(String(s || "").length / 4);
+  const helper = (p, body) => window.SLMultitaskerModels ? window.SLMultitaskerModels.helper(p, body) : Promise.reject(new Error("Local helper unavailable"));
+  const toast = msg => window.SLMultitasker?.toast?.(msg);
+  const estTok = s => window.SLMultitasker?.estimateTokens ? window.SLMultitasker.estimateTokens(s) : Math.ceil(String(s || "").length / 4);
 
   const state = {
     workspace: { root: "", name: "", recent: [], scripts: {}, isGit: false, unsupported: false },
@@ -259,8 +259,8 @@
     pendingCmd: "",
   };
 
-  try { state.cmdHistory = JSON.parse(localStorage.getItem("strata_code_cmd_hist") || "[]").slice(0, 40); } catch {}
-  const saveCmdHist = () => { try { localStorage.setItem("strata_code_cmd_hist", JSON.stringify(state.cmdHistory.slice(0, 40))); } catch {} };
+  try { state.cmdHistory = JSON.parse(localStorage.getItem("sl_multitasker_code_cmd_hist") || "[]").slice(0, 40); } catch {}
+  const saveCmdHist = () => { try { localStorage.setItem("sl_multitasker_code_cmd_hist", JSON.stringify(state.cmdHistory.slice(0, 40))); } catch {} };
 
   function ensureScratchpad() {
     if (!state.tabs.length) {
@@ -387,6 +387,35 @@
     $("cd-cmd-box").showModal();
   }
 
+  let execStartAt = 0, execCmdLabel = "";
+  function syncCodingTask(outcome) {
+    if (!window.SLMultitaskerTasks) return;
+    if (state.execJobId) {
+      const s = execStartAt ? Math.max(0, Math.floor((Date.now() - execStartAt) / 1000)) : 0;
+      window.SLMultitaskerTasks.set("coding", {
+        active: true,
+        indet: true,
+        label: `${s}s`,
+        detail: `Running "${execCmdLabel}" (${s}s)`,
+      });
+      return;
+    }
+    if (state.chatWriting) {
+      const last = state.chat[state.chat.length - 1];
+      const toks = last?.role === "assistant" ? Math.round((last.content || "").length / 3.8) : 0;
+      window.SLMultitaskerTasks.set("coding", {
+        active: true,
+        indet: true,
+        label: toks ? `${toks} tok` : "…",
+        detail: toks ? `AI coding reply (${toks} tokens)` : "AI coding reply…",
+      });
+      return;
+    }
+    if (outcome === "done") window.SLMultitaskerTasks.set("coding", { active: false, done: true, percent: 100, label: "Done", detail: "Task finished" });
+    else if (outcome === "error") window.SLMultitaskerTasks.set("coding", { active: false, error: true, label: "Failed", detail: "Command or AI task failed" });
+    else window.SLMultitaskerTasks.clear("coding");
+  }
+
   async function executeConfirmedCommand(cmd) {
     state.cmdHistory = [cmd, ...state.cmdHistory.filter(x => x !== cmd)].slice(0, 40);
     saveCmdHist();
@@ -396,9 +425,12 @@
     badge.textContent = "Running…";
     badge.style.color = "#38bdf8";
     stopBtn.hidden = false;
+    execCmdLabel = cmd.length > 36 ? cmd.slice(0, 35) + "…" : cmd;
+    execStartAt = Date.now();
     try {
       const res = await helper("/code/exec/start", { command: cmd });
       state.execJobId = res.id;
+      syncCodingTask();
       clearInterval(state.execTimer);
       state.execTimer = setInterval(async () => {
         try {
@@ -412,12 +444,17 @@
             const ok = poll.state === "done" && poll.exitCode === 0;
             badge.textContent = poll.state === "stopped" ? "Stopped" : `Exit ${poll.exitCode ?? "?"}`;
             badge.style.color = ok ? "#2ee59d" : poll.state === "stopped" ? "#fbbf24" : "#f87171";
+            syncCodingTask(poll.state === "stopped" ? "clear" : ok ? "done" : "error");
             refreshTree();
             refreshGit();
+          } else {
+            syncCodingTask();
           }
         } catch {
           clearInterval(state.execTimer);
+          state.execJobId = "";
           stopBtn.hidden = true;
+          syncCodingTask("error");
         }
       }, 350);
     } catch (err) {
@@ -425,6 +462,8 @@
       badge.textContent = "Failed";
       badge.style.color = "#f87171";
       stopBtn.hidden = true;
+      state.execJobId = "";
+      syncCodingTask("error");
     }
   }
 
@@ -439,6 +478,12 @@
     if (presets) {
       const entries = Object.keys(state.workspace.scripts || {});
       presets.innerHTML = entries.map(k => `<button type="button" class="chipbtn" data-preset="${esc(k)}">${esc(k)}</button>`).join("");
+    }
+    const qrun = $("cd-quick-run");
+    if (qrun) {
+      const scripts = state.workspace.scripts || {};
+      const preferred = ["test", "lint", "build", "dev"].filter(k => scripts[k]);
+      qrun.innerHTML = preferred.map(k => `<button type="button" class="quiet" data-qrun="${esc(k)}" title="Run ${esc(k)} (confirm first)">${esc(k[0].toUpperCase() + k.slice(1))}</button>`).join("");
     }
   }
 
@@ -633,7 +678,7 @@
 
   async function askCodingAI(question, action = "") {
     if (state.chatWriting) return;
-    const model = window.StrataModels?.getActiveModel?.() || "";
+    const model = window.SLMultitaskerModels?.getActiveModel?.() || "";
     if (!model) { toast("Choose a model at the top first."); return; }
     const q = String(question || "").trim();
     if (!q) return;
@@ -657,9 +702,12 @@
     state.chat.push(reply);
     state.chatWriting = true;
     $("cd-ai-send").disabled = true;
+    syncCodingTask();
     renderChat();
+    let aiFailed = false;
+    let lastProgPush = 0;
     try {
-      const url = window.StrataModels.apiUrl("/v1/chat/completions");
+      const url = window.SLMultitaskerModels.apiUrl("/v1/chat/completions");
       const resp = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -682,16 +730,23 @@
           try {
             const j = JSON.parse(payload);
             const delta = j.choices?.[0]?.delta?.content || "";
-            if (delta) { reply.content += delta; renderChat(); }
+            if (delta) {
+              reply.content += delta;
+              renderChat();
+              const now = Date.now();
+              if (now - lastProgPush > 350) { lastProgPush = now; syncCodingTask(); }
+            }
           } catch {}
         }
       }
     } catch (err) {
+      aiFailed = true;
       reply.content = `Error: ${err.message}`;
       renderChat();
     } finally {
       state.chatWriting = false;
       $("cd-ai-send").disabled = false;
+      syncCodingTask(aiFailed ? "error" : "done");
     }
   }
 
@@ -1027,14 +1082,57 @@
         });
       }
     });
+    $("cd-quick-run")?.addEventListener("click", e => {
+      const b = e.target.closest("button[data-qrun]"); if (!b) return;
+      const name = b.dataset.qrun;
+      const cmd = state.workspace.scripts?.[name];
+      if (!cmd) return;
+      if ($("cd-term-cmd")) $("cd-term-cmd").value = cmd;
+      askConfirmCommand(cmd);
+    });
     renderAll();
   }
 
-  window.addEventListener("strata-view", e => {
+  function openSearch() {
+    state.railTab = "search";
+    renderRail();
+    setTimeout(() => $("cd-search-q")?.focus(), 40);
+  }
+
+  function openDroppedFile(name, text) {
+    const safeName = String(name || "dropped.txt").slice(0, 120);
+    const existing = state.tabs.find(t => t.path === safeName);
+    if (existing) {
+      existing.content = text;
+      existing.dirty = existing.content !== existing.original;
+      state.activePath = existing.path;
+    } else {
+      state.tabs.push({ path: safeName, content: text, original: text, dirty: false, scratch: true });
+      state.activePath = safeName;
+    }
+    state.centerTab = "code";
+    renderEditor();
+  }
+
+  function runScript(name) {
+    const cmd = state.workspace.scripts?.[name];
+    if (!cmd) return;
+    if ($("cd-term-cmd")) $("cd-term-cmd").value = cmd;
+    askConfirmCommand(cmd);
+  }
+
+  window.addEventListener("sl-view", e => {
     if (e.detail === "coding") refreshWorkspace();
   });
 
-  window.StrataCoding = { refreshWorkspace, openFile };
+  window.SLMultitaskerCoding = {
+    refreshWorkspace,
+    openFile,
+    openSearch,
+    openDroppedFile,
+    runScript,
+    getScripts: () => Object.keys(state.workspace.scripts || {}),
+  };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", wireUI);
   else wireUI();
 })();

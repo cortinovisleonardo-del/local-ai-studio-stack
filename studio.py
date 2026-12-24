@@ -1,6 +1,6 @@
-"""STRATA helper: hardware stats + Hugging Face downloads for the web UI. Standard library only (Windows).
+"""SL Multitasker helper: hardware stats + Hugging Face downloads for the web UI. Standard library only (Windows).
 
-Listens on 127.0.0.1 and only answers the STRATA page (Host + Origin checks), so other sites can't start downloads.
+Listens on 127.0.0.1 and only answers the SL Multitasker page (Host + Origin checks), so other sites can't start downloads.
 """
 import argparse, ctypes, glob, hashlib, ipaddress, json, os, re, shutil, socket, subprocess, threading, time, uuid, winreg
 from ctypes import wintypes as W
@@ -22,6 +22,7 @@ MODELS = os.path.join(A.base, "models")
 INI = os.path.join(A.base, "models.ini")
 PROFILE = os.path.join(A.base, "device-profile.json")
 CONFIG_PATH = os.path.join(A.base, "studio-config.json")
+MODEL_META_CACHE_PATH = os.path.join(A.base, "model-meta-cache.json")
 COMFY_LOG = os.path.join(A.base, "comfy.log")
 SLOTS_DIR = os.path.join(A.base, "cache", "slots")
 SLOTS_INDEX = os.path.join(SLOTS_DIR, "index.json")
@@ -291,7 +292,7 @@ def verify_sha256(job, path, expected, base_done, file_size):
 
 def download_urllib(job, url, part_path, base_done, fsize):
     """Fallback streaming HTTPS downloader using Windows native socket stack & system proxy."""
-    headers = {"User-Agent": "STRATA/1.0"}
+    headers = {"User-Agent": "SL-Multitasker/1.0"}
     if os.environ.get("HF_TOKEN"):
         headers["Authorization"] = "Bearer " + os.environ["HF_TOKEN"].strip()
     existing = os.path.getsize(part_path) if os.path.isfile(part_path) and not os.path.exists(part_path + ".aria2") else 0
@@ -681,7 +682,7 @@ def shutdown_all(save_cache=True):
 
     stopped_comfy = False
     try:
-        if comfy_state.get("started_by_strata") and comfy_state.get("proc") is not None:
+        if comfy_state.get("started_by_sl") and comfy_state.get("proc") is not None:
             res = stop_comfyui()
             stopped_comfy = bool(res.get("stopped"))
     except Exception:
@@ -773,7 +774,7 @@ def _comfy_base_url(port=None):
 comfy_lock = threading.Lock()
 comfy_state = {
     "proc": None,
-    "started_by_strata": False,
+    "started_by_sl": False,
     "detected_port": None,
     "last_scan": None,
     "last_scan_at": 0.0,
@@ -781,6 +782,9 @@ comfy_state = {
     "tag_cache_mtime": 0.0,
     "tag_cache": [],
 }
+meta_cache_lock = threading.Lock()
+_VALID_FAMILIES = ("illustrious", "noobai", "pony", "sdxl", "flux", "sd3", "sd15", "other")
+_MAX_ST_HEADER_BYTES = 4 * 1024 * 1024
 
 
 def parse_extra_model_paths(yaml_path, base_dir=""):
@@ -1437,7 +1441,7 @@ def discover_comfyui(force=False):
         if not force and comfy_state["last_scan"] and (now - comfy_state["last_scan_at"] < 30):
             cached = dict(comfy_state["last_scan"])
             cached["running"] = _check_comfy_http(cached.get("port")) is not None
-            cached["startedByStrata"] = bool(comfy_state["started_by_strata"])
+            cached["startedBySL"] = bool(comfy_state["started_by_sl"])
             return cached
 
     installs = []
@@ -1485,6 +1489,7 @@ def discover_comfyui(force=False):
     models_dir = cfg.get("comfyModelsDir") or (selected.get("modelsDir") if selected else "") or ""
     extra_dirs = selected.get("extraModelDirs", {}) if selected else {}
     offline_by_cat = _scan_offline_by_category(models_dir, extra_dirs) if models_dir or extra_dirs else {}
+    model_meta = _build_offline_model_meta(models_dir, extra_dirs, offline_by_cat) if offline_by_cat else {}
     running = _check_comfy_http(port, timeout=1.2) is not None
     result = {
         "installed": bool(selected),
@@ -1501,7 +1506,8 @@ def discover_comfyui(force=False):
         "extraModelDirs": extra_dirs,
         "subfolders": selected.get("subfolders", {}) if selected else {},
         "offlineModels": offline_by_cat,
-        "startedByStrata": bool(comfy_state["started_by_strata"]),
+        "modelMeta": model_meta,
+        "startedBySL": bool(comfy_state["started_by_sl"]),
         "autoStartComfy": bool(cfg.get("autoStartComfy", False)),
     }
     with comfy_lock:
@@ -1625,6 +1631,309 @@ def _scan_offline_by_category(models_dir, extra_dirs):
     return by_cat
 
 
+def _classify_model_filename(rel_path):
+    s = str(rel_path or "").replace("\\", "/").lower()
+    is_vpred = bool(re.search(r"(?:^|[^a-z])(?:v[-_ ]?pred|vpred|v[-_ ]?prediction)(?:[^a-z]|$)", s))
+    is_schnell = "schnell" in s
+    if re.search(r"\bnoob(?:ai)?\b|noob[_-]?ai|noobxl|nai[-_]?xl|rouwei|hassaku.*noob", s):
+        return {"family": "noobai", "prediction": "vpred" if is_vpred else "epsilon", "variant": "", "source": "filename", "confidence": "high"}
+    if re.search(r"illustrious|ilxl|\bil[-_ ]?v?\d|\bilsdxl|wai[-_ ]?(?:nsfw[-_ ]?)?(?:illust|il)|hassaku.*xl", s):
+        return {"family": "illustrious", "prediction": "vpred" if is_vpred else "epsilon", "variant": "", "source": "filename", "confidence": "high"}
+    if re.search(r"\bpony\b|pdxl|autismmix|ebara[_-]?pony|ponyrealism|cyberrealistic[_-]?pony|pony[-_ ]?diff", s):
+        return {"family": "pony", "prediction": "epsilon", "variant": "", "source": "filename", "confidence": "high"}
+    if re.search(r"\bflux\b|flux\.?1|flux1|kontext|chroma", s):
+        return {"family": "flux", "prediction": "flow", "variant": "schnell" if is_schnell else "dev", "source": "filename", "confidence": "high"}
+    if re.search(r"\bsd[-_ ]?3(?:\.?5)?\b|stable[-_ ]?diffusion[-_ ]?3", s):
+        return {"family": "sd3", "prediction": "flow", "variant": "", "source": "filename", "confidence": "high"}
+    if re.search(r"\bsd[-_ ]?xl\b|juggernaut|realvisxl|animagine|dreamshaper[_-]?xl|protovision|albedo|epicrealism[_-]?xl|\bxl[_-]?(?:base|turbo|lightning|v\d)", s):
+        return {"family": "sdxl", "prediction": "vpred" if is_vpred else "epsilon", "variant": "", "source": "filename", "confidence": "medium"}
+    if re.search(r"\bsd[-_ ]?1\.?5\b|v1[-_ ]?5|dreamshaper[_-]?8|realisticvision|rev[-_ ]?animated|anything[-_ ]?v[345]|counterfeit|majicmix", s):
+        return {"family": "sd15", "prediction": "epsilon", "variant": "", "source": "filename", "confidence": "medium"}
+    if is_vpred:
+        return {"family": "noobai", "prediction": "vpred", "variant": "", "source": "filename", "confidence": "low"}
+    return {"family": "other", "prediction": "", "variant": "", "source": "unknown", "confidence": "low"}
+
+
+def _map_civitai_base_model(base_model, base_model_type=""):
+    bm = str(base_model or "").strip().lower()
+    bmt = str(base_model_type or "").strip().lower()
+    is_vpred = "vpred" in bmt or "v-pred" in bmt or "vpred" in bm
+    if "noobai" in bm or "noob" in bm:
+        return {"family": "noobai", "prediction": "vpred" if is_vpred else "epsilon", "variant": ""}
+    if "illustrious" in bm:
+        return {"family": "illustrious", "prediction": "vpred" if is_vpred else "epsilon", "variant": ""}
+    if "pony" in bm:
+        return {"family": "pony", "prediction": "epsilon", "variant": ""}
+    if "flux" in bm:
+        var = "schnell" if "flux.1 s" in bm or "schnell" in bm else "dev"
+        return {"family": "flux", "prediction": "flow", "variant": var}
+    if "sd 3" in bm or "sd3" in bm:
+        return {"family": "sd3", "prediction": "flow", "variant": ""}
+    if "sdxl" in bm or "xl" in bm:
+        return {"family": "sdxl", "prediction": "vpred" if is_vpred else "epsilon", "variant": ""}
+    if "sd 1.5" in bm or "sd 1.4" in bm or "sd1.5" in bm:
+        return {"family": "sd15", "prediction": "epsilon", "variant": ""}
+    return {"family": "other", "prediction": "", "variant": ""}
+
+
+def _inspect_safetensors_header(file_path):
+    """Read ONLY the 8-byte length + capped JSON header from a .safetensors file."""
+    if not file_path or not file_path.lower().endswith(".safetensors") or not os.path.isfile(file_path):
+        return None
+    try:
+        with open(file_path, "rb") as f:
+            raw_len = f.read(8)
+            if len(raw_len) != 8:
+                return None
+            hlen = int.from_bytes(raw_len, "little", signed=False)
+            if hlen < 2 or hlen > _MAX_ST_HEADER_BYTES:
+                return None
+            raw_json = f.read(hlen)
+            if len(raw_json) != hlen:
+                return None
+        header = json.loads(raw_json.decode("utf-8", errors="replace"))
+        if not isinstance(header, dict):
+            return None
+    except Exception:
+        return None
+
+    meta = header.get("__metadata__") if isinstance(header.get("__metadata__"), dict) else {}
+    parts = [
+        str(meta.get("ss_base_model_version") or ""),
+        str(meta.get("modelspec.architecture") or ""),
+        str(meta.get("ss_sd_model_name") or ""),
+        str(meta.get("ss_output_name") or ""),
+        str(meta.get("modelspec.title") or ""),
+        str(meta.get("modelspec.prediction_type") or ""),
+        str(meta.get("v_pred") or ""),
+    ]
+    joined = " ".join(parts).lower()
+    is_vpred = ("v-pred" in joined or "vpred" in joined or "v_prediction" in joined or str(meta.get("ss_v2") or "").lower() == "true" and "vpred" in joined)
+    if "v-pred" in str(meta.get("modelspec.prediction_type") or "").lower() or str(meta.get("modelspec.prediction_type") or "").lower() == "v":
+        is_vpred = True
+
+    if "noobai" in joined or "noob_ai" in joined or "noobxl" in joined:
+        return {"family": "noobai", "prediction": "vpred" if is_vpred else "epsilon", "variant": "", "source": "header", "confidence": "high"}
+    if "illustrious" in joined or "ilxl" in joined:
+        return {"family": "illustrious", "prediction": "vpred" if is_vpred else "epsilon", "variant": "", "source": "header", "confidence": "high"}
+    if "pony" in joined or "pdxl" in joined:
+        return {"family": "pony", "prediction": "epsilon", "variant": "", "source": "header", "confidence": "high"}
+    if "flux" in joined:
+        return {"family": "flux", "prediction": "flow", "variant": "schnell" if "schnell" in joined else "dev", "source": "header", "confidence": "high"}
+    if "sd3" in joined or "stable-diffusion-3" in joined:
+        return {"family": "sd3", "prediction": "flow", "variant": "", "source": "header", "confidence": "high"}
+    if "sdxl" in joined or "sd_xl" in joined or "xl_base" in joined:
+        return {"family": "sdxl", "prediction": "vpred" if is_vpred else "epsilon", "variant": "", "source": "header", "confidence": "high"}
+    if "sd_v1" in joined or "stable-diffusion-v1" in joined or "sd15" in joined or "v1-5" in joined:
+        return {"family": "sd15", "prediction": "epsilon", "variant": "", "source": "header", "confidence": "high"}
+
+    # Fallback: structural tensor key fingerprinting (sample first 150 keys)
+    keys = [k for k in header.keys() if k != "__metadata__"][:200]
+    kblob = "\n".join(keys).lower()
+    if "double_blocks" in kblob or "single_blocks" in kblob:
+        return {"family": "flux", "prediction": "flow", "variant": "dev", "source": "header", "confidence": "medium"}
+    if "joint_blocks" in kblob:
+        return {"family": "sd3", "prediction": "flow", "variant": "", "source": "header", "confidence": "medium"}
+    if "lora_te1_" in kblob or "lora_te2_" in kblob or "conditioner.embedders.1" in kblob or "down_blocks.2.attentions" in kblob:
+        return {"family": "sdxl", "prediction": "vpred" if is_vpred else "epsilon", "variant": "", "source": "header", "confidence": "medium"}
+    if "lora_unet_down_blocks_3" in kblob or ("lora_te_text_model" in kblob and "lora_te1_" not in kblob):
+        return {"family": "sd15", "prediction": "epsilon", "variant": "", "source": "header", "confidence": "medium"}
+    if "input_blocks.8" in kblob and "conditioner.embedders.1" not in kblob:
+        return {"family": "sd15", "prediction": "epsilon", "variant": "", "source": "header", "confidence": "low"}
+    return None
+
+
+def _load_model_meta_cache():
+    try:
+        if os.path.isfile(MODEL_META_CACHE_PATH):
+            with open(MODEL_META_CACHE_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+                return data if isinstance(data, dict) else {}
+    except Exception:
+        pass
+    return {}
+
+
+def _save_model_meta_cache(cache):
+    tmp = MODEL_META_CACHE_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cache, f, indent=2)
+    os.replace(tmp, MODEL_META_CACHE_PATH)
+
+
+def _find_model_file(models_dir, extra_dirs, category, rel_path):
+    if category not in COMFY_SUBFOLDERS:
+        return ""
+    rel_clean = str(rel_path or "").replace("\\", "/").lstrip("/")
+    if not rel_clean or "\x00" in rel_clean or ".." in rel_clean.split("/"):
+        return ""
+    roots = []
+    primary = os.path.join(models_dir, category) if models_dir else ""
+    if primary and os.path.isdir(primary):
+        roots.append(primary)
+    for ex in (extra_dirs or {}).get(category, []):
+        if os.path.isdir(ex):
+            roots.append(ex)
+    for r in roots:
+        r_real = os.path.realpath(r)
+        cand = os.path.realpath(os.path.join(r, rel_clean.replace("/", os.sep)))
+        if (cand == r_real or cand.startswith(r_real + os.sep)) and os.path.isfile(cand):
+            return cand
+    return ""
+
+
+def _build_offline_model_meta(models_dir, extra_dirs, offline_by_cat):
+    """Classify checkpoints & LoRAs using cache, filename/folder rules, and bounded safetensors headers."""
+    out = {}
+    with meta_cache_lock:
+        cache = _load_model_meta_cache()
+    dirty = False
+    for cat in ("checkpoints", "loras"):
+        for rel in (offline_by_cat or {}).get(cat, []):
+            key = f"{cat}:{rel}"
+            fp = _find_model_file(models_dir, extra_dirs, cat, rel)
+            sig = None
+            if fp:
+                try:
+                    st = os.stat(fp)
+                    sig = [int(st.st_size), int(st.st_mtime)]
+                except OSError:
+                    sig = None
+            cached = cache.get(key)
+            if isinstance(cached, dict) and cached.get("family") in _VALID_FAMILIES:
+                src = cached.get("source")
+                # Manual overrides always win; Civitai & header entries stay valid while file signature matches
+                if src == "manual" or (sig and cached.get("sig") == sig):
+                    out[key] = {k: v for k, v in cached.items() if k != "sig"}
+                    continue
+            fn_info = _classify_model_filename(rel)
+            hdr_info = _inspect_safetensors_header(fp) if fp else None
+            # Prefer specific filename sub-family (illustrious/noobai/pony) over generic header "sdxl"
+            chosen = fn_info
+            if hdr_info:
+                if fn_info["family"] in ("other", "sdxl") and hdr_info["family"] != "other":
+                    chosen = hdr_info
+                elif fn_info["family"] == "noobai" and hdr_info.get("prediction") == "vpred":
+                    chosen = dict(fn_info, prediction="vpred")
+            entry = {
+                "family": chosen.get("family", "other"),
+                "prediction": chosen.get("prediction", ""),
+                "variant": chosen.get("variant", ""),
+                "source": chosen.get("source", "unknown"),
+                "confidence": chosen.get("confidence", "low"),
+            }
+            out[key] = entry
+            if sig:
+                cache[key] = dict(entry, sig=sig)
+                dirty = True
+    if dirty:
+        with meta_cache_lock:
+            try:
+                _save_model_meta_cache(cache)
+            except Exception:
+                pass
+    return out
+
+
+def set_model_meta_override(category, rel_path, family, prediction="", variant=""):
+    cat = str(category or "").strip()
+    rel = str(rel_path or "").replace("\\", "/").strip()
+    fam = str(family or "").strip().lower()
+    if cat not in ("checkpoints", "loras") or not rel:
+        raise ValueError("Valid category and model name are required")
+    if fam not in _VALID_FAMILIES:
+        raise ValueError("Invalid base model family")
+    pred = str(prediction or "").strip().lower()
+    if pred not in ("", "epsilon", "vpred", "flow"):
+        pred = ""
+    if fam in ("flux", "sd3"):
+        pred = "flow"
+    disc = discover_comfyui(force=False)
+    fp = _find_model_file(disc.get("modelsDir", ""), disc.get("extraModelDirs", {}), cat, rel)
+    sig = None
+    if fp:
+        try:
+            st = os.stat(fp)
+            sig = [int(st.st_size), int(st.st_mtime)]
+        except OSError:
+            pass
+    key = f"{cat}:{rel}"
+    entry = {
+        "family": fam,
+        "prediction": pred,
+        "variant": str(variant or "").strip().lower()[:20],
+        "source": "manual",
+        "confidence": "high",
+    }
+    with meta_cache_lock:
+        cache = _load_model_meta_cache()
+        cache[key] = dict(entry, sig=sig) if sig else entry
+        _save_model_meta_cache(cache)
+    with comfy_lock:
+        if comfy_state.get("last_scan") and isinstance(comfy_state["last_scan"].get("modelMeta"), dict):
+            comfy_state["last_scan"]["modelMeta"][key] = entry
+    return {"ok": True, "key": key, "meta": entry}
+
+
+def identify_model_via_civitai(category, rel_path):
+    cat = str(category or "").strip()
+    rel = str(rel_path or "").replace("\\", "/").strip()
+    if cat not in ("checkpoints", "loras") or not rel:
+        raise ValueError("Valid category and model name are required")
+    disc = discover_comfyui(force=False)
+    fp = _find_model_file(disc.get("modelsDir", ""), disc.get("extraModelDirs", {}), cat, rel)
+    if not fp:
+        raise ValueError("Model file not found inside configured ComfyUI folders")
+    h = hashlib.sha256()
+    with open(fp, "rb") as f:
+        while True:
+            chunk = f.read(4 * 1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    sha = h.hexdigest().upper()
+    url = f"https://civitai.com/api/v1/model-versions/by-hash/{sha}"
+    headers = {"User-Agent": "SL-Multitasker/1.0", "Accept": "application/json"}
+    api_key = _get_secret("civitaiApiKey", "CIVITAI_API_KEY")
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    try:
+        with urlopen(Request(url, headers=headers), timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except HTTPError as e:
+        if e.code == 404:
+            return {"ok": False, "notFound": True, "sha256": sha, "error": "No matching model found on Civitai for this file hash."}
+        return {"ok": False, "error": f"Civitai lookup failed (HTTP {e.code})."}
+    except Exception as e:
+        return {"ok": False, "error": f"Civitai lookup failed: {e}"}
+    base_model = str(data.get("baseModel") or "")
+    base_type = str(data.get("baseModelType") or "")
+    mapped = _map_civitai_base_model(base_model, base_type)
+    model_id = data.get("modelId")
+    ver_id = data.get("id")
+    label = str((data.get("model") or {}).get("name") or data.get("name") or "")[:120]
+    st = os.stat(fp)
+    entry = {
+        "family": mapped["family"],
+        "prediction": mapped["prediction"],
+        "variant": mapped["variant"],
+        "source": "civitai",
+        "confidence": "high",
+        "label": label,
+        "civitaiBase": base_model[:60],
+        "civitaiUrl": f"https://civitai.com/models/{model_id}?modelVersionId={ver_id}" if model_id and ver_id else "",
+    }
+    key = f"{cat}:{rel}"
+    with meta_cache_lock:
+        cache = _load_model_meta_cache()
+        cache[key] = dict(entry, sig=[int(st.st_size), int(st.st_mtime)])
+        _save_model_meta_cache(cache)
+    with comfy_lock:
+        if comfy_state.get("last_scan") and isinstance(comfy_state["last_scan"].get("modelMeta"), dict):
+            comfy_state["last_scan"]["modelMeta"][key] = entry
+    return {"ok": True, "key": key, "sha256": sha, "meta": entry}
+
+
 def _comfy_log_tail(max_lines=140):
     n = max(10, min(400, int(max_lines or 140)))
     if not os.path.isfile(COMFY_LOG):
@@ -1727,24 +2036,24 @@ def start_comfyui(wait_secs=25, launcher_id="", extra_args=""):
         log_fp.close()
     with comfy_lock:
         comfy_state["proc"] = proc
-        comfy_state["started_by_strata"] = True
+        comfy_state["started_by_sl"] = True
         comfy_state["last_scan_at"] = 0.0
     deadline = time.monotonic() + max(1, min(60, int(wait_secs or 25)))
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             raise RuntimeError(f"ComfyUI exited early (code {proc.returncode}). Open Startup Log for details.")
         if _check_comfy_http(port, timeout=1.0) is not None:
-            return {"ok": True, "started": True, "startedByStrata": True, "launcherId": launcher["id"], "url": _comfy_base_url(port), "pid": proc.pid}
+            return {"ok": True, "started": True, "startedBySL": True, "launcherId": launcher["id"], "url": _comfy_base_url(port), "pid": proc.pid}
         time.sleep(0.8)
-    return {"ok": True, "starting": True, "startedByStrata": True, "launcherId": launcher["id"], "url": _comfy_base_url(port), "pid": proc.pid}
+    return {"ok": True, "starting": True, "startedBySL": True, "launcherId": launcher["id"], "url": _comfy_base_url(port), "pid": proc.pid}
 
 
 def stop_comfyui():
     with comfy_lock:
         proc = comfy_state.get("proc")
-        owned = comfy_state.get("started_by_strata")
+        owned = comfy_state.get("started_by_sl")
         comfy_state["proc"] = None
-        comfy_state["started_by_strata"] = False
+        comfy_state["started_by_sl"] = False
         comfy_state["last_scan_at"] = 0.0
     if not owned or proc is None:
         return {"ok": True, "stopped": False, "reason": "ComfyUI was not started by SL Multitasker"}
@@ -1808,7 +2117,7 @@ def comfy_status():
         "samplers": [],
         "schedulers": [],
         "offline": True,
-        "startedByStrata": bool(comfy_state["started_by_strata"]),
+        "startedBySL": bool(comfy_state["started_by_sl"]),
     }
     try:
         st = _comfy_json("GET", "/system_stats", timeout=2)
@@ -1865,7 +2174,7 @@ def comfy_generate(body):
     workflow = body.get("prompt")
     if not isinstance(workflow, dict) or not workflow:
         raise ValueError("Missing ComfyUI workflow graph")
-    client_id = str(body.get("client_id") or ("strata-" + uuid.uuid4().hex[:10]))[:64]
+    client_id = str(body.get("client_id") or ("sl-" + uuid.uuid4().hex[:10]))[:64]
     res = _comfy_json("POST", "/prompt", {"prompt": workflow, "client_id": client_id}, timeout=15)
     return {
         "ok": True,
@@ -1992,7 +2301,7 @@ _EXT_OPENER = build_opener(_SafeRedirectHandler())
 def _ext_get_json(url, timeout=12):
     if not _is_allowed_ext_url(url, allow_cdn=False):
         raise ValueError("Blocked external URL host")
-    headers = {"User-Agent": "STRATA/1.0", "Accept": "application/json"}
+    headers = {"User-Agent": "SL-Multitasker/1.0", "Accept": "application/json"}
     headers.update(_auth_header_for_url(url))
     with _EXT_OPENER.open(Request(url, headers=headers), timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8", errors="replace") or "{}"), dict(resp.headers)
@@ -2328,7 +2637,7 @@ def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, so
             if job["state"] != "downloading":
                 return
             job["speed"], job["eta"] = "downloading", ""
-            headers = {"User-Agent": "STRATA/1.0"}
+            headers = {"User-Agent": "SL-Multitasker/1.0"}
             headers.update(auth_hdrs)
             existing = os.path.getsize(part_path) if os.path.isfile(part_path) and not os.path.exists(part_path + ".aria2") else 0
             if fsize > 0 and 0 < existing < fsize:
@@ -2633,6 +2942,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"ok": True})
             if self.path == "/comfy/models/delete":
                 return self.reply(200, delete_comfy_model(body.get("path")))
+            if self.path == "/comfy/model-meta":
+                return self.reply(200, set_model_meta_override(
+                    body.get("category"),
+                    body.get("name"),
+                    body.get("family"),
+                    body.get("prediction", ""),
+                    body.get("variant", ""),
+                ))
+            if self.path == "/comfy/identify":
+                return self.reply(200, identify_model_via_civitai(
+                    body.get("category"),
+                    body.get("name"),
+                ))
             if self.path == "/sources/config":
                 with config_lock:
                     cfg = _load_config()

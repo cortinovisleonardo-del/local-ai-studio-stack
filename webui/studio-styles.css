@@ -1,0 +1,1345 @@
+/* SL Multitasker: 12 Inspired Interface Shells (9 dark + 3 light)
+   Pure CSS + offline-safe system font stacks + zero external assets.
+   All layout coordinates remain identical across shells; geometry, texture,
+   typography, borders, shadows, and surface palettes transform completely. */
+
+:root {
+  --bg-code: #08090c;
+  --hud-bg: #0d1015;
+  --raise-hover: #1f2530;
+  --line-strong: #3b4453;
+  --toast-bg: #e2e8f0;
+  --toast-ink: #0b0d10;
+  --overlay-bg: #0b0d10e6;
+  --backdrop: #04060acc;
+  --scroll-thumb: #2b323f;
+  --scroll-hover: #3b4453;
+  --placeholder: #7d8aa0;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --radius-ui: 8px;
+  --radius-card: 10px;
+  --radius-dlg: 12px;
+  --border-w: 1px;
+  --shadow-card: none;
+  --shadow-dlg: 0 24px 70px #000b;
+  --shadow-btn: none;
+  --term-ink: #cbd5e1;
+  --diff-add-bg: #14532d66;
+  --diff-add-ink: #86efac;
+  --diff-hunk-bg: #1e293b;
+  --diff-hunk-ink: #7dd3fc;
+}
+
+/* Snappy compositor-only swap cross-fade */
+html.sl-style-swap body {
+  animation: sl-style-in 190ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes sl-style-in {
+  from { opacity: .82; filter: saturate(.92); }
+  to { opacity: 1; filter: saturate(1); }
+}
+
+/* Shared semantic wiring for non-default shells (zero !important hacks) */
+:root[data-style]:not([data-style="studio"]) body {
+  font-family: var(--font-ui);
+}
+:root[data-style]:not([data-style="studio"]) #hud {
+  background: var(--hud-bg);
+  border-bottom: var(--border-w) solid var(--line);
+}
+:root[data-style]:not([data-style="studio"]) button {
+  border-radius: var(--radius-ui);
+  border-width: var(--border-w);
+  box-shadow: var(--shadow-btn);
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+:root[data-style]:not([data-style="studio"]) button:hover:not(:disabled) {
+  background: var(--raise-hover);
+  border-color: var(--line-strong);
+}
+:root[data-style]:not([data-style="studio"]) input[type=text],
+:root[data-style]:not([data-style="studio"]) input[type=number],
+:root[data-style]:not([data-style="studio"]) select,
+:root[data-style]:not([data-style="studio"]) textarea {
+  border-radius: var(--radius-ui);
+  border-width: var(--border-w);
+}
+:root[data-style]:not([data-style="studio"]) ::placeholder {
+  color: var(--placeholder);
+}
+:root[data-style]:not([data-style="studio"]) .main-btn {
+  background: var(--mint);
+  border-color: var(--mint);
+  color: var(--mint-ink);
+}
+:root[data-style]:not([data-style="studio"]) .main-btn:hover:not(:disabled) {
+  background: var(--mint-hover);
+  border-color: var(--mint-hover);
+}
+:root[data-style]:not([data-style="studio"]) #toast {
+  background: var(--toast-bg);
+  color: var(--toast-ink);
+  border-radius: var(--radius-ui);
+}
+:root[data-style]:not([data-style="studio"]) .hud-task-bar {
+  background: var(--line);
+}
+:root[data-style]:not([data-style="studio"]) #views button.has-prog:not([aria-selected=true]) {
+  background: var(--mint-soft);
+}
+:root[data-style]:not([data-style="studio"]) #dock-inner,
+:root[data-style]:not([data-style="studio"]) .pop > div,
+:root[data-style]:not([data-style="studio"]) #ref-popup,
+:root[data-style]:not([data-style="studio"]) #cm-tag-pop {
+  border-color: var(--line-strong);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+}
+:root[data-style]:not([data-style="studio"]) .text pre,
+:root[data-style]:not([data-style="studio"]) #cd-code-wrap,
+:root[data-style]:not([data-style="studio"]) #cd-diff-wrap,
+:root[data-style]:not([data-style="studio"]) #cd-term,
+:root[data-style]:not([data-style="studio"]) #cd-diff-body,
+:root[data-style]:not([data-style="studio"]) #cd-cmd-text,
+:root[data-style]:not([data-style="studio"]) .cd-code-card,
+:root[data-style]:not([data-style="studio"]) #cm-log-drawer,
+:root[data-style]:not([data-style="studio"]) #cm-meta-body pre,
+:root[data-style]:not([data-style="studio"]) #cm-graph-stage,
+:root[data-style]:not([data-style="studio"]) #cd-preview-stage,
+:root[data-style]:not([data-style="studio"]) #cm-cmp-stage {
+  background: var(--bg-code);
+  border-color: var(--line);
+  border-radius: var(--radius-ui);
+}
+:root[data-style]:not([data-style="studio"]) #cd-gutter,
+:root[data-style]:not([data-style="studio"]) .cm-ng-bar,
+:root[data-style]:not([data-style="studio"]) #cd-preview-wrap {
+  background: var(--panel);
+  border-color: var(--line);
+  color: var(--muted);
+}
+:root[data-style]:not([data-style="studio"]) #cd-term-out,
+:root[data-style]:not([data-style="studio"]) #cm-log-out,
+:root[data-style]:not([data-style="studio"]) .cm-lint-row {
+  color: var(--term-ink);
+}
+:root[data-style]:not([data-style="studio"]) .cm-lint-row {
+  background: var(--raise);
+  border-color: var(--line);
+}
+:root[data-style]:not([data-style="studio"]) .ng-node {
+  background: var(--panel);
+  border-color: var(--line-strong);
+  border-radius: var(--radius-ui);
+  box-shadow: var(--shadow-card);
+}
+:root[data-style]:not([data-style="studio"]) .ng-head {
+  background: var(--raise);
+  border-bottom-color: var(--line);
+  border-radius: var(--radius-ui) var(--radius-ui) 0 0;
+}
+:root[data-style]:not([data-style="studio"]) .ng-w {
+  background: var(--bg-code);
+  border-color: var(--line);
+  border-radius: var(--radius-ui);
+}
+:root[data-style]:not([data-style="studio"]) .df-add {
+  background: var(--diff-add-bg);
+  color: var(--diff-add-ink);
+}
+:root[data-style]:not([data-style="studio"]) .df-hunk {
+  background: var(--diff-hunk-bg);
+  color: var(--diff-hunk-ink);
+}
+:root[data-style]:not([data-style="studio"]) #cm-gallery .cm-card,
+:root[data-style]:not([data-style="studio"]) .qol-tpl-row,
+:root[data-style]:not([data-style="studio"]) .rp-look-card,
+:root[data-style]:not([data-style="studio"]) .sl-empty {
+  border-radius: var(--radius-card);
+  border-width: var(--border-w);
+  box-shadow: var(--shadow-card);
+}
+:root[data-style]:not([data-style="studio"]) #qol-pal-box,
+:root[data-style]:not([data-style="studio"]) #qol-prefs-box,
+:root[data-style]:not([data-style="studio"]) #qol-tpl-box,
+:root[data-style]:not([data-style="studio"]) #qol-keys-box,
+:root[data-style]:not([data-style="studio"]) #cm-compare-box {
+  background: var(--panel);
+  color: var(--text);
+  border: var(--border-w) solid var(--line-strong);
+  border-radius: var(--radius-dlg);
+  box-shadow: var(--shadow-dlg);
+}
+:root[data-style]:not([data-style="studio"]) #qol-pal-box::backdrop,
+:root[data-style]:not([data-style="studio"]) #qol-prefs-box::backdrop,
+:root[data-style]:not([data-style="studio"]) #qol-tpl-box::backdrop,
+:root[data-style]:not([data-style="studio"]) #qol-keys-box::backdrop,
+:root[data-style]:not([data-style="studio"]) #cm-compare-box::backdrop {
+  background: var(--backdrop);
+}
+:root[data-style]:not([data-style="studio"]) #qol-drop-overlay {
+  background: var(--overlay-bg);
+  border-radius: var(--radius-dlg);
+}
+:root[data-style]:not([data-style="studio"]) #send {
+  background: var(--mint);
+  color: var(--mint-ink);
+  border-radius: var(--radius-ui);
+}
+:root[data-style]:not([data-style="studio"]) #send:hover:not(:disabled) {
+  background: var(--mint-hover);
+}
+:root[data-style]:not([data-style="studio"]) .pick[aria-pressed=true] {
+  background: var(--text);
+  border-color: var(--text);
+  color: var(--bg);
+}
+:root[data-style]:not([data-style="studio"]) .safety-chip:hover,
+:root[data-style]:not([data-style="studio"]) .safety-sub-chip:hover,
+:root[data-style]:not([data-style="studio"]) .cm-fam-chip:hover {
+  border-color: var(--line-strong);
+}
+:root[data-style]:not([data-style="studio"]) .cm-fam-chip[aria-pressed="true"],
+:root[data-style]:not([data-style="studio"]) #think-mode button[aria-pressed=true],
+:root[data-style]:not([data-style="studio"]) .cd-tab.active,
+:root[data-style]:not([data-style="studio"]) .cd-tree-row.active,
+:root[data-style]:not([data-style="studio"]) .cm-tag-opt:hover,
+:root[data-style]:not([data-style="studio"]) .cm-tag-opt.active {
+  background: var(--mint-soft);
+  border-color: var(--mint-ring);
+  color: var(--mint);
+}
+:root[data-style]:not([data-style="studio"]) .ref-pill,
+:root[data-style]:not([data-style="studio"]) .ref-chip {
+  background: var(--mint-soft);
+  border-color: var(--mint-ring);
+}
+:root[data-style]:not([data-style="studio"]) * {
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+:root[data-style]:not([data-style="studio"]) ::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: var(--radius-ui);
+}
+:root[data-style]:not([data-style="studio"]) ::-webkit-scrollbar-thumb:hover {
+  background: var(--scroll-hover);
+}
+
+/* =====================================================================
+   2. PHANTOM ZINE (Persona 5 inspired — stark ink, razor crimson, bone)
+   ===================================================================== */
+:root[data-style="phantom"] {
+  color-scheme: dark;
+  --bg: #0b0a0c;
+  --panel: #141216;
+  --raise: #1e191f;
+  --raise-hover: #2d1419;
+  --line: #3a3036;
+  --line-strong: #f4f1ea;
+  --text: #f4f1ea;
+  --muted: #c2b8bd;
+  --placeholder: #8e8289;
+  --mint: #e60012;
+  --mint-ink: #ffffff;
+  --mint-hover: #ff2637;
+  --mint-soft: #e6001228;
+  --mint-ring: #e60012aa;
+  --bg-code: #070608;
+  --hud-bg: #050406;
+  --toast-bg: #e60012;
+  --toast-ink: #ffffff;
+  --overlay-bg: #0b0a0ceb;
+  --backdrop: #000000d9;
+  --scroll-thumb: #e60012;
+  --scroll-hover: #ff2637;
+  --term-ink: #f4f1ea;
+  --display: "Bahnschrift", "Arial Narrow", "Impact", "Segoe UI", sans-serif;
+  --font-ui: "Segoe UI", system-ui, sans-serif;
+  --radius-ui: 0px;
+  --radius-card: 0px;
+  --radius-dlg: 0px;
+  --border-w: 2px;
+  --shadow-card: 4px 4px 0 #e60012;
+  --shadow-dlg: 8px 8px 0 #e60012, 0 24px 60px #000d;
+  --shadow-btn: 2px 2px 0 #000;
+}
+:root[data-style="phantom"] body {
+  background-color: var(--bg);
+  background-image: radial-gradient(#e6001220 1px, transparent 1.2px);
+  background-size: 14px 14px;
+}
+:root[data-style="phantom"] #hud {
+  border-bottom: 2px solid #e60012;
+}
+:root[data-style="phantom"] #sidebar {
+  border-right: 2px solid #f4f1ea;
+  background: #100e12;
+}
+:root[data-style="phantom"] #views button {
+  clip-path: polygon(0 0, 100% 0, 96% 100%, 2% 100%);
+  transform: skewX(-6deg);
+  margin: 0 3px;
+  font-family: var(--display);
+  letter-spacing: .03em;
+}
+:root[data-style="phantom"] #views button[aria-selected=true] {
+  background: #e60012;
+  color: #ffffff;
+  border-color: #f4f1ea;
+  box-shadow: 3px 3px 0 #f4f1ea;
+  transform: skewX(-6deg) translateX(3px);
+}
+:root[data-style="phantom"] #views button[aria-selected=true] svg {
+  color: #ffffff;
+}
+:root[data-style="phantom"] #new-chat,
+:root[data-style="phantom"] .main-btn,
+:root[data-style="phantom"] #send {
+  clip-path: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%);
+  font-family: var(--display);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+:root[data-style="phantom"] #new-chat {
+  background: #f4f1ea;
+  color: #0b0a0c;
+  border-color: #f4f1ea;
+  font-weight: 800;
+}
+:root[data-style="phantom"] #new-chat:hover:not(:disabled) {
+  background: #e60012;
+  color: #ffffff;
+  border-color: #e60012;
+}
+:root[data-style="phantom"] .msg.user .text {
+  background: #f4f1ea;
+  color: #0b0a0c;
+  border: 2px solid #0b0a0c;
+  border-radius: 0;
+  box-shadow: 4px 4px 0 #e60012;
+}
+:root[data-style="phantom"] #view-chat { --accent: #ff4757; }
+:root[data-style="phantom"] .person {
+  border: 2px solid #f4f1ea;
+  border-radius: 0;
+  box-shadow: 4px 4px 0 #e60012;
+}
+:root[data-style="phantom"] .safety-chip,
+:root[data-style="phantom"] .safety-sub-chip,
+:root[data-style="phantom"] .cm-fam-chip {
+  border-radius: 0;
+  transform: skewX(-6deg);
+}
+:root[data-style="phantom"] h1,
+:root[data-style="phantom"] h2 {
+  font-family: var(--display);
+  letter-spacing: .02em;
+}
+:root[data-style="phantom"] #toast {
+  border: 2px solid #f4f1ea;
+  box-shadow: 5px 5px 0 #000;
+  font-weight: 700;
+}
+
+/* =====================================================================
+   3. OVERGROWN FIELD (The Last of Us inspired — moss, bone, grain, rust)
+   ===================================================================== */
+:root[data-style="overgrown"] {
+  color-scheme: dark;
+  --bg: #121613;
+  --panel: #181e19;
+  --raise: #212922;
+  --raise-hover: #2b352c;
+  --line: #344035;
+  --line-strong: #6b7d63;
+  --text: #e6dfd1;
+  --muted: #a9ad9d;
+  --placeholder: #7a8172;
+  --mint: #9eb878;
+  --mint-ink: #10160d;
+  --mint-hover: #b4cc91;
+  --mint-soft: #9eb87822;
+  --mint-ring: #9eb87877;
+  --bg-code: #0c100d;
+  --hud-bg: #0f1310;
+  --toast-bg: #e6dfd1;
+  --toast-ink: #121613;
+  --overlay-bg: #121613eb;
+  --backdrop: #070907d4;
+  --scroll-thumb: #4b5946;
+  --scroll-hover: #6b7d63;
+  --term-ink: #d5cfc1;
+  --display: "Georgia", "Palatino Linotype", "Book Antiqua", serif;
+  --font-ui: "Segoe UI", "Trebuchet MS", system-ui, sans-serif;
+  --radius-ui: 3px 7px 4px 6px;
+  --radius-card: 4px 9px 5px 8px;
+  --radius-dlg: 5px 10px 6px 9px;
+  --border-w: 1px;
+  --shadow-card: 0 6px 20px #00000055;
+  --shadow-dlg: 0 22px 60px #00000088;
+  --shadow-btn: 0 1px 0 #00000066;
+}
+:root[data-style="overgrown"] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse at 18% 0%, #31402833 0%, transparent 55%),
+    radial-gradient(ellipse at 85% 100%, #5c3d2226 0%, transparent 50%),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='.045'/%3E%3C/svg%3E");
+}
+:root[data-style="overgrown"] #sidebar {
+  border-right: 1px dashed #4a5747;
+  background: #141915;
+}
+:root[data-style="overgrown"] #topbar,
+:root[data-style="overgrown"] #hud {
+  border-bottom-style: dashed;
+  border-bottom-color: #424f3f;
+}
+:root[data-style="overgrown"] #views button[aria-selected=true] {
+  background: #273026;
+  border: 1px solid #6b7d63;
+  color: #f0eadc;
+}
+:root[data-style="overgrown"] .msg.user .text {
+  background: #242b23;
+  border: 1px solid #485444;
+  border-radius: 5px 12px 3px 12px;
+}
+:root[data-style="overgrown"] #view-chat { --accent: #c9884a; }
+:root[data-style="overgrown"] h1,
+:root[data-style="overgrown"] h2,
+:root[data-style="overgrown"] .intro h1 {
+  font-family: var(--display);
+  letter-spacing: .01em;
+}
+:root[data-style="overgrown"] .person {
+  border: 1px solid #495645;
+  border-radius: 4px 10px 5px 8px;
+}
+:root[data-style="overgrown"] .danger:hover:not(:disabled) {
+  color: #d97a4a;
+}
+
+/* =====================================================================
+   4. AMBER CRT (Alien / Fallout inspired — warm phosphor terminal)
+   ===================================================================== */
+:root[data-style="crt"] {
+  color-scheme: dark;
+  --bg: #0c0803;
+  --panel: #130d05;
+  --raise: #1d1407;
+  --raise-hover: #2c1e09;
+  --line: #5b3f10;
+  --line-strong: #ffb000;
+  --text: #ffbf3f;
+  --muted: #c28e2b;
+  --placeholder: #805b16;
+  --mint: #ffb000;
+  --mint-ink: #0c0803;
+  --mint-hover: #ffd166;
+  --mint-soft: #ffb00024;
+  --mint-ring: #ffb000aa;
+  --bg-code: #080502;
+  --hud-bg: #090602;
+  --toast-bg: #ffb000;
+  --toast-ink: #0c0803;
+  --overlay-bg: #0c0803f0;
+  --backdrop: #000000dc;
+  --scroll-thumb: #805810;
+  --scroll-hover: #ffb000;
+  --term-ink: #ffca57;
+  --diff-add-bg: #3b2d07;
+  --diff-add-ink: #ffe08a;
+  --diff-hunk-bg: #261b06;
+  --diff-hunk-ink: #ffb000;
+  --display: "Cascadia Code", "Consolas", "Courier New", monospace;
+  --font-ui: "Cascadia Code", "Consolas", "Courier New", monospace;
+  --mono: "Cascadia Code", "Consolas", "Courier New", monospace;
+  --radius-ui: 0px;
+  --radius-card: 0px;
+  --radius-dlg: 0px;
+  --border-w: 1px;
+  --shadow-card: inset 0 0 0 1px #ffb00028;
+  --shadow-dlg: 0 0 0 2px #ffb000, 0 0 36px #ffb00028;
+  --shadow-btn: none;
+}
+:root[data-style="crt"] body {
+  background-color: var(--bg);
+  background-image:
+    repeating-linear-gradient(0deg, rgba(255, 176, 0, .035) 0 1px, transparent 1px 3px),
+    radial-gradient(ellipse at center, transparent 58%, rgba(0, 0, 0, .55) 100%);
+  letter-spacing: .01em;
+}
+:root[data-style="crt"] #sidebar,
+:root[data-style="crt"] #hud,
+:root[data-style="crt"] #topbar {
+  border-color: #7a5514;
+}
+:root[data-style="crt"] #views button[aria-selected=true] {
+  background: #ffb000;
+  color: #0c0803;
+  font-weight: 700;
+}
+:root[data-style="crt"] #views button[aria-selected=true] svg,
+:root[data-style="crt"] #views button[aria-selected=true] .tab-prog {
+  color: #0c0803;
+}
+:root[data-style="crt"] #dock-inner,
+:root[data-style="crt"] #qol-pal-box,
+:root[data-style="crt"] #qol-prefs-box,
+:root[data-style="crt"] #qol-tpl-box,
+:root[data-style="crt"] #qol-keys-box {
+  outline: 1px solid #ffb00040;
+  outline-offset: -4px;
+}
+:root[data-style="crt"] .msg.user .text {
+  background: #241908;
+  border: 1px solid #ffb00088;
+  border-radius: 0;
+}
+:root[data-style="crt"] #view-chat { --accent: #ffd166; }
+:root[data-style="crt"] .person {
+  border: 1px solid #805810;
+  border-radius: 0;
+}
+:root[data-style="crt"] .person .face {
+  filter: sepia(.35) contrast(1.06);
+}
+:root[data-style="crt"] .safety-chip,
+:root[data-style="crt"] .safety-sub-chip,
+:root[data-style="crt"] .cm-fam-chip {
+  border-radius: 0;
+}
+
+/* =====================================================================
+   5. TACTICAL HUD (Halo / Star Citizen inspired — chamfered ice-cyan)
+   ===================================================================== */
+:root[data-style="tactical"] {
+  color-scheme: dark;
+  --bg: #080e14;
+  --panel: #0e1620;
+  --raise: #14202e;
+  --raise-hover: #1b2c3f;
+  --line: #23384d;
+  --line-strong: #5ad8e6;
+  --text: #e3f4fa;
+  --muted: #8cb2c7;
+  --placeholder: #5a7f96;
+  --mint: #5ad8e6;
+  --mint-ink: #041317;
+  --mint-hover: #8be8f2;
+  --mint-soft: #5ad8e61e;
+  --mint-ring: #5ad8e688;
+  --bg-code: #060b10;
+  --hud-bg: #070d14;
+  --toast-bg: #5ad8e6;
+  --toast-ink: #041317;
+  --overlay-bg: #080e14eb;
+  --backdrop: #020509d4;
+  --scroll-thumb: #2b4a61;
+  --scroll-hover: #5ad8e6;
+  --term-ink: #ccebf5;
+  --display: "Bahnschrift", "DIN Alternate", "Segoe UI Variable Display", sans-serif;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --radius-ui: 0px;
+  --radius-card: 0px;
+  --radius-dlg: 0px;
+  --border-w: 1px;
+  --shadow-card: inset 0 0 0 1px #5ad8e622;
+  --shadow-dlg: 0 0 0 1px #5ad8e688, 0 24px 64px #000b;
+  --shadow-btn: none;
+}
+:root[data-style="tactical"] body {
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(#5ad8e60a 1px, transparent 1px),
+    linear-gradient(90deg, #5ad8e60a 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+:root[data-style="tactical"] #views button {
+  clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 9px 100%, 0 calc(100% - 9px));
+}
+:root[data-style="tactical"] #views button[aria-selected=true] {
+  background: linear-gradient(90deg, #5ad8e62e, #5ad8e60a);
+  color: #e9fbff;
+  border-color: #5ad8e688;
+}
+:root[data-style="tactical"] .main-btn,
+:root[data-style="tactical"] #new-chat,
+:root[data-style="tactical"] #send {
+  clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
+  font-family: var(--display);
+  letter-spacing: .04em;
+}
+:root[data-style="tactical"] #dock-inner,
+:root[data-style="tactical"] #qol-pal-box,
+:root[data-style="tactical"] #qol-prefs-box,
+:root[data-style="tactical"] #qol-tpl-box,
+:root[data-style="tactical"] #qol-keys-box {
+  clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px);
+}
+:root[data-style="tactical"] .msg.user .text {
+  background: #122334;
+  border: 1px solid #3c738f;
+  border-radius: 0;
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 0 100%);
+}
+:root[data-style="tactical"] #view-chat { --accent: #7de6f2; }
+:root[data-style="tactical"] .person {
+  border: 1px solid #2e566e;
+  border-radius: 0;
+  clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
+}
+:root[data-style="tactical"] .safety-chip,
+:root[data-style="tactical"] .safety-sub-chip,
+:root[data-style="tactical"] .cm-fam-chip {
+  border-radius: 0;
+  clip-path: polygon(5px 0, 100% 0, calc(100% - 5px) 100%, 0 100%);
+}
+
+/* =====================================================================
+   6. BLUEPRINT DESK (Architectural drafting board — Prussian navy)
+   ===================================================================== */
+:root[data-style="blueprint"] {
+  color-scheme: dark;
+  --bg: #0c2238;
+  --panel: #102b47;
+  --raise: #163759;
+  --raise-hover: #1d4670;
+  --line: #336794;
+  --line-strong: #d8ecff;
+  --text: #eaf4ff;
+  --muted: #a6cbec;
+  --placeholder: #739ec4;
+  --mint: #89d0ff;
+  --mint-ink: #07192c;
+  --mint-hover: #bce5ff;
+  --mint-soft: #89d0ff24;
+  --mint-ring: #d8ecffaa;
+  --bg-code: #08192a;
+  --hud-bg: #091d30;
+  --toast-bg: #eaf4ff;
+  --toast-ink: #0c2238;
+  --overlay-bg: #0c2238ec;
+  --backdrop: #04101cd0;
+  --scroll-thumb: #3c73a3;
+  --scroll-hover: #89d0ff;
+  --term-ink: #d8ecff;
+  --display: "Bahnschrift", "Segoe UI", system-ui, sans-serif;
+  --font-ui: "Segoe UI", system-ui, sans-serif;
+  --radius-ui: 0px;
+  --radius-card: 0px;
+  --radius-dlg: 0px;
+  --border-w: 1px;
+  --shadow-card: inset 0 0 0 1px #d8ecff20;
+  --shadow-dlg: 0 0 0 3px #102b47, 0 0 0 4px #d8ecff;
+  --shadow-btn: none;
+}
+:root[data-style="blueprint"] body {
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(#d8ecff12 1px, transparent 1px),
+    linear-gradient(90deg, #d8ecff12 1px, transparent 1px),
+    linear-gradient(#d8ecff09 1px, transparent 1px),
+    linear-gradient(90deg, #d8ecff09 1px, transparent 1px);
+  background-size: 80px 80px, 80px 80px, 16px 16px, 16px 16px;
+}
+:root[data-style="blueprint"] #sidebar {
+  border-right: 1px solid #9fd2fa;
+}
+:root[data-style="blueprint"] #views button[aria-selected=true] {
+  background: #eaf4ff;
+  color: #0c2238;
+  font-weight: 700;
+}
+:root[data-style="blueprint"] #views button[aria-selected=true] svg,
+:root[data-style="blueprint"] #views button[aria-selected=true] .tab-prog {
+  color: #0c2238;
+}
+:root[data-style="blueprint"] .msg.user .text {
+  background: #173a5e;
+  border: 1px solid #9fd2fa;
+  border-radius: 0;
+}
+:root[data-style="blueprint"] #view-chat { --accent: #b8e1ff; }
+:root[data-style="blueprint"] .person {
+  border: 1px solid #9fd2fa;
+  border-radius: 0;
+}
+:root[data-style="blueprint"] .safety-chip,
+:root[data-style="blueprint"] .safety-sub-chip,
+:root[data-style="blueprint"] .cm-fam-chip {
+  border-radius: 0;
+}
+
+/* =====================================================================
+   7. CASSETTEPUNK (Alien / NASA Apollo / Teenage Engineering hardware)
+   ===================================================================== */
+:root[data-style="cassette"] {
+  color-scheme: dark;
+  --bg: #171614;
+  --panel: #211f1c;
+  --raise: #2e2b26;
+  --raise-hover: #3a362f;
+  --line: #464139;
+  --line-strong: #877f70;
+  --text: #e6dfd0;
+  --muted: #b0a897;
+  --placeholder: #7a7265;
+  --mint: #ec5b2a;
+  --mint-ink: #1a0b05;
+  --mint-hover: #ff794b;
+  --mint-soft: #ec5b2a24;
+  --mint-ring: #ec5b2a88;
+  --bg-code: #100f0d;
+  --hud-bg: #12110f;
+  --toast-bg: #e6dfd0;
+  --toast-ink: #171614;
+  --overlay-bg: #171614ec;
+  --backdrop: #080706d8;
+  --scroll-thumb: #595348;
+  --scroll-hover: #877f70;
+  --term-ink: #dad3c4;
+  --display: "Bahnschrift", "Segoe UI", system-ui, sans-serif;
+  --font-ui: "Segoe UI", system-ui, sans-serif;
+  --radius-ui: 4px;
+  --radius-card: 6px;
+  --radius-dlg: 8px;
+  --border-w: 1px;
+  --shadow-card: inset 0 1px 0 #ffffff14, 0 3px 0 #0b0a09;
+  --shadow-dlg: inset 0 1px 0 #ffffff18, 0 6px 0 #0b0a09, 0 24px 60px #000b;
+  --shadow-btn: inset 0 1px 0 #ffffff24, 0 2px 0 #090807;
+}
+:root[data-style="cassette"] button:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: inset 0 1px 2px #00000080;
+}
+:root[data-style="cassette"] #sidebar {
+  border-right: 2px solid #0e0d0b;
+  box-shadow: inset -1px 0 0 #ffffff12;
+}
+:root[data-style="cassette"] #views button[aria-selected=true] {
+  background: #36322c;
+  color: #f4eee1;
+  border: 1px solid #6b6456;
+  box-shadow: inset 0 1px 0 #ffffff24, 0 2px 0 #0d0c0a;
+}
+:root[data-style="cassette"] input[type=text],
+:root[data-style="cassette"] input[type=number],
+:root[data-style="cassette"] select,
+:root[data-style="cassette"] textarea {
+  background: #100f0d;
+  box-shadow: inset 0 2px 4px #00000066;
+}
+:root[data-style="cassette"] .msg.user .text {
+  background: #2b2823;
+  border: 1px solid #595246;
+  border-radius: 5px;
+  box-shadow: 0 2px 0 #0b0a09;
+}
+:root[data-style="cassette"] #view-chat { --accent: #d9a441; }
+:root[data-style="cassette"] .person {
+  border: 1px solid #595246;
+  box-shadow: 0 3px 0 #0b0a09;
+}
+:root[data-style="cassette"] .main-btn,
+:root[data-style="cassette"] #send {
+  box-shadow: inset 0 1px 0 #ffd0bd66, 0 2px 0 #75270b;
+}
+
+/* =====================================================================
+   8. RAPTURE DECO (BioShock / Metropolis — sea-emerald & burnished brass)
+   ===================================================================== */
+:root[data-style="deco"] {
+  color-scheme: dark;
+  --bg: #071516;
+  --panel: #0c1f20;
+  --raise: #122a2c;
+  --raise-hover: #19373a;
+  --line: #3c5750;
+  --line-strong: #dfc07a;
+  --text: #efe6d4;
+  --muted: #b5aa91;
+  --placeholder: #7a7360;
+  --mint: #dfc07a;
+  --mint-ink: #0e1714;
+  --mint-hover: #f0d79c;
+  --mint-soft: #dfc07a22;
+  --mint-ring: #dfc07a88;
+  --bg-code: #050f10;
+  --hud-bg: #051011;
+  --toast-bg: #dfc07a;
+  --toast-ink: #071516;
+  --overlay-bg: #071516ee;
+  --backdrop: #020809dc;
+  --scroll-thumb: #6b5b36;
+  --scroll-hover: #dfc07a;
+  --term-ink: #e8dcc4;
+  --display: "Palatino Linotype", "Book Antiqua", "Georgia", serif;
+  --font-ui: "Segoe UI", "Trebuchet MS", system-ui, sans-serif;
+  --radius-ui: 2px;
+  --radius-card: 2px;
+  --radius-dlg: 2px;
+  --border-w: 1px;
+  --shadow-card: inset 0 0 0 1px #dfc07a33, 0 10px 26px #00000066;
+  --shadow-dlg: inset 0 0 0 1px #dfc07a55, 0 0 0 2px #0c1f20, 0 0 0 3px #dfc07a;
+  --shadow-btn: inset 0 0 0 1px #dfc07a22;
+}
+:root[data-style="deco"] body {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse at 50% 0%, #1d4e4b44 0%, transparent 60%),
+    repeating-linear-gradient(45deg, #dfc07a07 0 1px, transparent 1px 28px),
+    repeating-linear-gradient(-45deg, #dfc07a07 0 1px, transparent 1px 28px);
+}
+:root[data-style="deco"] #sidebar {
+  border-right: 3px double #b89852;
+}
+:root[data-style="deco"] #hud,
+:root[data-style="deco"] #topbar {
+  border-bottom: 3px double #8a7340;
+}
+:root[data-style="deco"] #views button[aria-selected=true] {
+  background: #dfc07a22;
+  color: #f6e7c1;
+  border: 1px solid #dfc07a99;
+}
+:root[data-style="deco"] h1,
+:root[data-style="deco"] h2,
+:root[data-style="deco"] .intro h1 {
+  font-family: var(--display);
+  letter-spacing: .04em;
+}
+:root[data-style="deco"] .msg.user .text {
+  background: #102a2b;
+  border: 3px double #b89852;
+  border-radius: 2px;
+}
+:root[data-style="deco"] #view-chat { --accent: #ebd08c; }
+:root[data-style="deco"] .person {
+  border: 3px double #b89852;
+  border-radius: 2px;
+}
+
+/* =====================================================================
+   9. ACID DECK (WipEout / Cyberpunk / Designers Republic — carbon & volt)
+   ===================================================================== */
+:root[data-style="acid"] {
+  color-scheme: dark;
+  --bg: #0c0d0a;
+  --panel: #131510;
+  --raise: #1c1f16;
+  --raise-hover: #282c1d;
+  --line: #343927;
+  --line-strong: #d8f838;
+  --text: #f1f2ea;
+  --muted: #b0b59c;
+  --placeholder: #727860;
+  --mint: #d8f838;
+  --mint-ink: #0c0d0a;
+  --mint-hover: #e7ff6e;
+  --mint-soft: #d8f83820;
+  --mint-ring: #d8f838aa;
+  --bg-code: #080907;
+  --hud-bg: #090a07;
+  --toast-bg: #d8f838;
+  --toast-ink: #0c0d0a;
+  --overlay-bg: #0c0d0aed;
+  --backdrop: #000000dc;
+  --scroll-thumb: #d8f838;
+  --scroll-hover: #e7ff6e;
+  --term-ink: #e4e8d2;
+  --display: "Bahnschrift", "Impact", "Arial Narrow", sans-serif;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --radius-ui: 0px;
+  --radius-card: 0px;
+  --radius-dlg: 0px;
+  --border-w: 1px;
+  --shadow-card: 3px 3px 0 #d8f838;
+  --shadow-dlg: 6px 6px 0 #d8f838, 0 24px 60px #000c;
+  --shadow-btn: none;
+}
+:root[data-style="acid"] #hud {
+  border-bottom: 2px solid #d8f838;
+}
+:root[data-style="acid"] #sidebar {
+  border-right: 1px solid #d8f83866;
+}
+:root[data-style="acid"] #views button[aria-selected=true] {
+  background: #d8f838;
+  color: #0c0d0a;
+  font-family: var(--display);
+  font-weight: 700;
+  clip-path: polygon(0 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
+}
+:root[data-style="acid"] #views button[aria-selected=true] svg,
+:root[data-style="acid"] #views button[aria-selected=true] .tab-prog {
+  color: #0c0d0a;
+}
+:root[data-style="acid"] .main-btn,
+:root[data-style="acid"] #new-chat,
+:root[data-style="acid"] #send {
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%);
+  font-family: var(--display);
+  font-weight: 700;
+  letter-spacing: .04em;
+}
+:root[data-style="acid"] .msg.user .text {
+  background: #1f2414;
+  border: 1px solid #d8f838aa;
+  border-radius: 0;
+}
+:root[data-style="acid"] #view-chat { --accent: #d8f838; }
+:root[data-style="acid"] .person {
+  border: 1px solid #d8f83899;
+  border-radius: 0;
+}
+:root[data-style="acid"] .safety-chip,
+:root[data-style="acid"] .safety-sub-chip,
+:root[data-style="acid"] .cm-fam-chip {
+  border-radius: 0;
+}
+
+/* =====================================================================
+   10. YORHA ARCHIVE (NieR: Automata — LIGHT desert parchment & olive ink)
+   ===================================================================== */
+:root[data-style="yorha"] {
+  color-scheme: light;
+  --bg: #dbd5c4;
+  --panel: #e4dfd0;
+  --raise: #cfc8b5;
+  --raise-hover: #c3bba6;
+  --line: #a49c87;
+  --line-strong: #2d2a23;
+  --text: #2a2720;
+  --muted: #565146;
+  --placeholder: #736d60;
+  --mint: #2d2a23;
+  --mint-ink: #ebe6d7;
+  --mint-hover: #474237;
+  --mint-soft: #2d2a231c;
+  --mint-ring: #2d2a2377;
+  --bg-code: #d1cab7;
+  --hud-bg: #ccc5b2;
+  --toast-bg: #2a2720;
+  --toast-ink: #ebe6d7;
+  --overlay-bg: #dbd5c4f0;
+  --backdrop: #2a272088;
+  --scroll-thumb: #8f8772;
+  --scroll-hover: #4f4a3f;
+  --term-ink: #2a2720;
+  --diff-add-bg: #6b8e5e33;
+  --diff-add-ink: #214019;
+  --diff-hunk-bg: #c9c1ad;
+  --diff-hunk-ink: #2a2720;
+  --display: "Georgia", "Palatino Linotype", serif;
+  --font-ui: "Segoe UI", system-ui, sans-serif;
+  --radius-ui: 0px;
+  --radius-card: 0px;
+  --radius-dlg: 0px;
+  --border-w: 1px;
+  --shadow-card: 3px 3px 0 #a9a18c;
+  --shadow-dlg: 0 0 0 1px #2d2a23, 8px 8px 0 #9f9782;
+  --shadow-btn: none;
+}
+:root[data-style="yorha"] body {
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(#2d2a2308 1px, transparent 1px),
+    linear-gradient(90deg, #2d2a2308 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+:root[data-style="yorha"] #sidebar {
+  border-right: 3px double #736c5b;
+}
+:root[data-style="yorha"] #hud,
+:root[data-style="yorha"] #topbar {
+  border-bottom: 3px double #736c5b;
+}
+:root[data-style="yorha"] #views button[aria-selected=true] {
+  background: #2d2a23;
+  color: #ebe6d7;
+}
+:root[data-style="yorha"] #views button[aria-selected=true] svg,
+:root[data-style="yorha"] #views button[aria-selected=true] .tab-prog {
+  color: #ebe6d7;
+}
+:root[data-style="yorha"] #views button[aria-selected=true]::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  background: #ebe6d7;
+  flex: none;
+}
+:root[data-style="yorha"] .msg.user .text {
+  background: #cfc8b5;
+  border: 1px solid #8a826f;
+  border-radius: 0;
+}
+:root[data-style="yorha"] #view-chat { --accent: #52432a; }
+:root[data-style="yorha"] .person {
+  border: 1px solid #5b5548;
+  border-radius: 0;
+}
+:root[data-style="yorha"] .person .who b,
+:root[data-style="yorha"] .person .who span { color: #f4efe4; }
+:root[data-style="yorha"] .safety-chip,
+:root[data-style="yorha"] .safety-sub-chip,
+:root[data-style="yorha"] .cm-fam-chip {
+  border-radius: 0;
+}
+:root[data-style="yorha"] h1,
+:root[data-style="yorha"] h2 {
+  font-family: var(--display);
+  letter-spacing: .04em;
+}
+:root[data-style="yorha"] #toast {
+  border: 1px solid #2a2720;
+}
+
+/* =====================================================================
+   11. CRITERION PRESS (Swiss print / Braun — LIGHT museum paper & vermilion)
+   ===================================================================== */
+:root[data-style="editorial"] {
+  color-scheme: light;
+  --bg: #f4f2ec;
+  --panel: #faf9f5;
+  --raise: #e9e6de;
+  --raise-hover: #dedad0;
+  --line: #d1ccc0;
+  --line-strong: #141413;
+  --text: #141413;
+  --muted: #525049;
+  --placeholder: #7a766d;
+  --mint: #d6361c;
+  --mint-ink: #ffffff;
+  --mint-hover: #b82c16;
+  --mint-soft: #d6361c18;
+  --mint-ring: #d6361c88;
+  --bg-code: #eae7df;
+  --hud-bg: #ebe8e0;
+  --toast-bg: #141413;
+  --toast-ink: #f4f2ec;
+  --overlay-bg: #f4f2ecf2;
+  --backdrop: #14141366;
+  --scroll-thumb: #b5b0a4;
+  --scroll-hover: #5c5952;
+  --term-ink: #1e1d1a;
+  --diff-add-bg: #16a34a20;
+  --diff-add-ink: #14532d;
+  --diff-hunk-bg: #e2dfd7;
+  --diff-hunk-ink: #141413;
+  --display: "Georgia", "Palatino Linotype", serif;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --radius-ui: 2px;
+  --radius-card: 2px;
+  --radius-dlg: 2px;
+  --border-w: 1px;
+  --shadow-card: none;
+  --shadow-dlg: 0 18px 50px #14141328;
+  --shadow-btn: none;
+}
+:root[data-style="editorial"] #sidebar {
+  border-right: 1px solid #141413;
+}
+:root[data-style="editorial"] #hud,
+:root[data-style="editorial"] #topbar {
+  border-bottom: 1px solid #141413;
+}
+:root[data-style="editorial"] #views button[aria-selected=true] {
+  background: #e9e6de;
+  color: #141413;
+  font-weight: 700;
+  box-shadow: inset 3px 0 0 #d6361c;
+}
+:root[data-style="editorial"] .msg.user .text {
+  background: #e9e6de;
+  border: 1px solid #c9c3b6;
+  border-radius: 2px;
+}
+:root[data-style="editorial"] #view-chat { --accent: #b82c16; }
+:root[data-style="editorial"] h1,
+:root[data-style="editorial"] h2,
+:root[data-style="editorial"] .intro h1 {
+  font-family: var(--display);
+}
+:root[data-style="editorial"] .person {
+  border: 1px solid #141413;
+  border-radius: 0;
+}
+:root[data-style="editorial"] .person .who b,
+:root[data-style="editorial"] .person .who span { color: #f8f7f3; }
+
+/* =====================================================================
+   12. SHŌNEN PANEL (Spider-Verse / Manga — LIGHT comic ink & cobalt pop)
+   ===================================================================== */
+:root[data-style="manga"] {
+  color-scheme: light;
+  --bg: #f8f6f0;
+  --panel: #fffdf8;
+  --raise: #ebe7dc;
+  --raise-hover: #dbeafe;
+  --line: #111111;
+  --line-strong: #111111;
+  --text: #111111;
+  --muted: #45433e;
+  --placeholder: #6b6860;
+  --mint: #1d4ed8;
+  --mint-ink: #ffffff;
+  --mint-hover: #e11d48;
+  --mint-soft: #1d4ed81a;
+  --mint-ring: #1d4ed899;
+  --bg-code: #efece3;
+  --hud-bg: #111111;
+  --toast-bg: #e11d48;
+  --toast-ink: #ffffff;
+  --overlay-bg: #f8f6f0f0;
+  --backdrop: #11111199;
+  --scroll-thumb: #111111;
+  --scroll-hover: #1d4ed8;
+  --term-ink: #111111;
+  --diff-add-bg: #22c55e28;
+  --diff-add-ink: #14532d;
+  --diff-hunk-bg: #dbeafe;
+  --diff-hunk-ink: #1e3a8a;
+  --display: "Bahnschrift", "Impact", "Arial Narrow", sans-serif;
+  --font-ui: "Segoe UI", system-ui, sans-serif;
+  --radius-ui: 2px;
+  --radius-card: 2px;
+  --radius-dlg: 2px;
+  --border-w: 2px;
+  --shadow-card: 4px 4px 0 #111111;
+  --shadow-dlg: 7px 7px 0 #111111;
+  --shadow-btn: 2px 2px 0 #111111;
+}
+:root[data-style="manga"] body {
+  background-color: var(--bg);
+  background-image: radial-gradient(#1111111a 1px, transparent 1.2px);
+  background-size: 10px 10px;
+}
+:root[data-style="manga"] #hud {
+  color: #e5e7eb;
+  border-bottom: 2px solid #111111;
+}
+:root[data-style="manga"] #hud b,
+:root[data-style="manga"] #hud .live,
+:root[data-style="manga"] .hud-task-btn .hud-task-val {
+  color: #60a5fa;
+}
+:root[data-style="manga"] .hud-task-btn { color: #f3f4f6; }
+:root[data-style="manga"] #hud-reload { color: #d1d5db; }
+:root[data-style="manga"] #sidebar {
+  border-right: 2px solid #111111;
+}
+:root[data-style="manga"] #views button[aria-selected=true] {
+  background: #1d4ed8;
+  color: #ffffff;
+  border: 2px solid #111111;
+  box-shadow: 3px 3px 0 #111111;
+  font-family: var(--display);
+}
+:root[data-style="manga"] #views button[aria-selected=true] svg,
+:root[data-style="manga"] #views button[aria-selected=true] .tab-prog {
+  color: #ffffff;
+}
+:root[data-style="manga"] button:active:not(:disabled) {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0 #111111;
+}
+:root[data-style="manga"] .msg.user .text {
+  background: #fffdf8;
+  border: 2px solid #111111;
+  border-radius: 2px;
+  box-shadow: 4px 4px 0 #1d4ed8;
+}
+:root[data-style="manga"] #view-chat { --accent: #e11d48; }
+:root[data-style="manga"] h1,
+:root[data-style="manga"] h2 {
+  font-family: var(--display);
+  letter-spacing: .02em;
+}
+:root[data-style="manga"] .person {
+  border: 2px solid #111111;
+  border-radius: 0;
+  box-shadow: 4px 4px 0 #111111;
+}
+:root[data-style="manga"] .person .who b,
+:root[data-style="manga"] .person .who span { color: #ffffff; }
+:root[data-style="manga"] #toast {
+  border: 2px solid #111111;
+  box-shadow: 4px 4px 0 #111111;
+  font-weight: 700;
+}
+
+/* =====================================================================
+   Preferences — Visual 12-Shell Gallery Picker
+   ===================================================================== */
+#qol-prefs-box.qol-prefs-wide {
+  width: min(720px, 95vw);
+  max-height: 90vh;
+}
+.qol-style-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.qol-style-filter {
+  display: inline-flex;
+  gap: 3px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 2px;
+}
+.qol-style-filter button {
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  font-size: 11.5px;
+  padding: 3px 9px;
+  color: var(--muted);
+  box-shadow: none;
+}
+.qol-style-filter button[aria-pressed=true] {
+  background: var(--mint-soft);
+  border-color: var(--mint-ring);
+  color: var(--mint);
+  font-weight: 600;
+}
+#qol-style-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  max-height: 310px;
+  overflow-y: auto;
+  padding: 2px 4px 4px 2px;
+}
+.qol-style-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  padding: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+  box-shadow: none;
+}
+.qol-style-card:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  transform: translateY(-1px);
+}
+.qol-style-card[aria-pressed=true] {
+  border-color: var(--mint);
+  box-shadow: 0 0 0 1px var(--mint);
+  background: var(--mint-soft);
+}
+.qol-style-prev {
+  position: relative;
+  height: 46px;
+  width: 100%;
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid #0004;
+  display: flex;
+  background: var(--pv-bg, #0b0d10);
+}
+.qol-style-prev i {
+  display: block;
+}
+.qol-style-prev .pv-rail {
+  width: 28%;
+  height: 100%;
+  background: var(--pv-panel, #141820);
+  border-right: 1px solid var(--pv-line, #2a313d);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 5px;
+}
+.qol-style-prev .pv-tab {
+  height: 6px;
+  border-radius: var(--pv-r, 2px);
+  background: var(--pv-accent, #2ee59d);
+}
+.qol-style-prev .pv-tab.dim {
+  background: var(--pv-line, #334);
+  width: 78%;
+}
+.qol-style-prev .pv-main {
+  flex: 1;
+  padding: 7px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.qol-style-prev .pv-box {
+  height: 16px;
+  width: 76%;
+  background: var(--pv-panel, #181c24);
+  border: var(--pv-bw, 1px) solid var(--pv-line, #2a313d);
+  border-radius: var(--pv-r, 2px);
+  box-shadow: var(--pv-sh, none);
+}
+.qol-style-prev .pv-btn {
+  align-self: flex-end;
+  height: 7px;
+  width: 34%;
+  background: var(--pv-accent, #2ee59d);
+  border-radius: var(--pv-r, 2px);
+}
+.qol-style-card[data-pv="phantom"] .pv-tab,
+.qol-style-card[data-pv="phantom"] .pv-btn { transform: skewX(-12deg); }
+.qol-style-card[data-pv="tactical"] .pv-box { clip-path: polygon(0 0, calc(100% - 5px) 0, 100% 5px, 100% 100%, 5px 100%, 0 calc(100% - 5px)); }
+.qol-style-card[data-pv="acid"] .pv-btn { clip-path: polygon(0 0, calc(100% - 4px) 0, 100% 4px, 100% 100%, 0 100%); }
+.qol-style-card[data-pv="blueprint"] .qol-style-prev {
+  background-image: linear-gradient(#d8ecff22 1px, transparent 1px), linear-gradient(90deg, #d8ecff22 1px, transparent 1px);
+  background-size: 9px 9px;
+}
+.qol-style-card[data-pv="crt"] .qol-style-prev {
+  background-image: repeating-linear-gradient(0deg, #ffb00018 0 1px, transparent 1px 3px);
+}
+.qol-style-card[data-pv="manga"] .qol-style-prev {
+  background-image: radial-gradient(#11111126 1px, transparent 1.2px);
+  background-size: 6px 6px;
+}
+.qol-style-card[data-pv="phantom"] .qol-style-prev {
+  background-image: radial-gradient(#e6001235 1px, transparent 1.2px);
+  background-size: 7px 7px;
+}
+.qol-style-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.qol-style-meta b {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.qol-style-meta small {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#qol-accent-note {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 5px;
+}
+@media (max-width: 620px) {
+  #qol-style-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  html.sl-style-swap body { animation: none !important; }
+  :root[data-style]:not([data-style="studio"]) button { transition: none !important; }
+}

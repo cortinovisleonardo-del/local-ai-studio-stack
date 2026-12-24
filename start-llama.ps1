@@ -207,7 +207,7 @@ function Stop-Studio {
 if ($stop) {
     $stopped = @(Stop-Studio)
     if ($stopped.Count) {
-        Write-Host "Saved active cache (if any) and stopped STRATA (PID $($stopped -join ', ')) on port $port." -ForegroundColor Green
+        Write-Host "Saved active cache (if any) and stopped SL Multitasker (PID $($stopped -join ', ')) on port $port." -ForegroundColor Green
     } else {
         Write-Host "No active server found on port $port." -ForegroundColor Yellow
     }
@@ -250,7 +250,7 @@ if (-not $restart -and -not $bench -and -not $delete -and ($chat -or $code -or (
         if (-not (Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue)) {
             Start-HelperDaemon | Out-Null
         }
-        Write-Host "[OK] STRATA is already running in the background at http://localhost:$port (use -restart to reload, -stop to shut down)." -ForegroundColor Green
+        Write-Host "[OK] SL Multitasker is already running in the background at http://localhost:$port (use -restart to reload, -stop to shut down)." -ForegroundColor Green
         if ($chat) {
             $uiBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
             Start-Process "http://localhost:$port/?v=$uiBust"
@@ -278,7 +278,7 @@ if ($mode -eq "chat" -and -not $restart -and (Test-ServerOnline)) {
     if (-not (Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue)) {
         Start-HelperDaemon | Out-Null
     }
-    Write-Host "[OK] Reattached to running STRATA daemon at http://localhost:$port." -ForegroundColor Green
+    Write-Host "[OK] Reattached to running SL Multitasker daemon at http://localhost:$port." -ForegroundColor Green
     $uiBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     Start-Process "http://localhost:$port/?v=$uiBust"
     exit
@@ -518,7 +518,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(out)))
             self.end_headers(); self.wfile.write(out)
 
-print(f"STRATA Bridge ready on http://127.0.0.1:$port ({MODEL_ID})", flush=True)
+print(f"SL Multitasker Bridge ready on http://127.0.0.1:$port ({MODEL_ID})", flush=True)
 ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
 "@
     Set-Content -Path $bridgePy -Value $pyCode -Encoding UTF8
@@ -599,7 +599,7 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
         }
         [System.IO.File]::WriteAllText($iniPath, $ini, (New-Object System.Text.UTF8Encoding $false))
         $serverArgs += "--models-preset", "`"$iniPath`"", "--models-max", "1", "--cors-origins", "localhost"
-        Write-Host "`nStarting detached STRATA service on http://localhost:$port ..." -ForegroundColor Cyan
+        Write-Host "`nStarting detached SL Multitasker service on http://localhost:$port ..." -ForegroundColor Cyan
     } else {
         $serverArgs += "-c", $ctxSize, "-m", "`"$($selected.Path)`"", "--alias", "`"$cleanName`""
         Write-Host "`nStarting detached Local Model [$cleanName] on http://localhost:$port ..." -ForegroundColor Cyan

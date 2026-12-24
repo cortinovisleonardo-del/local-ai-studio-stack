@@ -1,4 +1,4 @@
-// Unit tests for STRATA ComfyUI pure helpers
+// Unit tests for SL Multitasker ComfyUI pure helpers
 const assert = require("node:assert/strict");
 const {
   validateComfyViewParams,
@@ -11,7 +11,7 @@ const {
 const { isExcludedTurn, filterHistory } = require("../webui/studio-extensions.js");
 
 // validateComfyViewParams blocks traversal and invalid types
-assert.equal(validateComfyViewParams({ filename: "STRATA_00001_.png", subfolder: "", type: "output" }), true);
+assert.equal(validateComfyViewParams({ filename: "SLMultitasker_00001_.png", subfolder: "", type: "output" }), true);
 assert.equal(validateComfyViewParams({ filename: "img.png", subfolder: "sub", type: "temp" }), true);
 assert.equal(validateComfyViewParams({ filename: "../secret.png", subfolder: "", type: "output" }), false);
 assert.equal(validateComfyViewParams({ filename: "a/b.png", subfolder: "", type: "output" }), false);

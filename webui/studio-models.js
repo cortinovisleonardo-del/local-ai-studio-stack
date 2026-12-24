@@ -1,4 +1,4 @@
-// STRATA: model switcher, online model search with fit tags, PC usage tab.
+// SL Multitasker: model switcher, online model search with fit tags, PC usage tab.
 (() => {
   const GB = 2 ** 30;
   const TAGS = {
@@ -187,19 +187,19 @@
     } catch { return null; }
   };
   let serverUrl = "";
-  try { serverUrl = normalizeServerUrl(localStorage.getItem("strata_server_url")) || ""; } catch { serverUrl = ""; }
+  try { serverUrl = normalizeServerUrl(localStorage.getItem("sl_multitasker_server_url")) || ""; } catch { serverUrl = ""; }
   const apiUrl = path => serverUrl ? serverUrl + path : path;
-  window.strataApiUrl = apiUrl;
+  window.slApiUrl = apiUrl;
   let ctxOverride = 0;
-  try { const v = Number(localStorage.getItem("strata_ctx_override") || 0); if (Number.isInteger(v) && v >= 1024 && v <= 262144) ctxOverride = v; } catch { ctxOverride = 0; }
-  window.strataCtxOverride = ctxOverride;
-  window.strataServerCtx = 0;
-  window.strataModelCtx = ctxOverride || 8192;
+  try { const v = Number(localStorage.getItem("sl_multitasker_ctx_override") || 0); if (Number.isInteger(v) && v >= 1024 && v <= 262144) ctxOverride = v; } catch { ctxOverride = 0; }
+  window.slCtxOverride = ctxOverride;
+  window.slServerCtx = 0;
+  window.slModelCtx = ctxOverride || 8192;
   const fmtCtx = n => n >= 1024 && n % 1024 === 0 ? `${n / 1024}k` : n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
   const updateCtxBtn = () => {
     const b = el("ctx-btn"); if (!b) return;
-    const eff = window.strataModelCtx || 8192, boosted = ctxOverride > 0 && eff > 8192;
-    const snap = window.strataContext;
+    const eff = window.slModelCtx || 8192, boosted = ctxOverride > 0 && eff > 8192;
+    const snap = window.slContext;
     const pct = snap?.ctx === eff ? snap.pct : (snap ? Math.min(100, Math.round((snap.totalUsed || 0) / Math.max(1, eff) * 100)) : 0);
     b.textContent = snap ? `Context ${fmtCtx(eff)} · ${pct}%` : `Context ${fmtCtx(eff)}`;
     b.style.setProperty("--ctx-pct", `${pct}%`);
@@ -223,7 +223,7 @@
   }
   const helper = (path, body) => api(HELPER + path, body);
   let hw = null;
-  const tele = () => window.strataTelemetry || { status: "IDLE", tokPerSec: "0.0" };
+  const tele = () => window.slTelemetry || { status: "IDLE", tokPerSec: "0.0" };
   const generating = () => tele().status === "GENERATING";
 
   // ---------- views ----------
@@ -232,7 +232,7 @@
     document.querySelectorAll("#views button").forEach(b => b.setAttribute("aria-selected", b.dataset.view === view));
     if (view === "models") openModels();
     if (view === "usage") { sampleSoon(); drawUsage(); }
-    window.dispatchEvent(new CustomEvent("strata-view", { detail: view }));
+    window.dispatchEvent(new CustomEvent("sl-view", { detail: view }));
   }
   const visible = v => !el("view-" + v).hidden && !document.hidden;
   document.querySelectorAll("#views button").forEach(b => b.onclick = () => show(b.dataset.view));
@@ -271,15 +271,15 @@
         runtimeCtx = Number(Array.isArray(slots) ? slots[0]?.n_ctx : 0) || 0;
       }
     }
-    window.strataServerCtx = runtimeCtx >= 256 ? Math.floor(runtimeCtx) : 0;
-    if (window.strataServerCtx) {
-      window.strataModelCtx = ctxOverride >= 1024 ? Math.min(ctxOverride, window.strataServerCtx) : window.strataServerCtx;
-      window.Strata?.rememberModelCtx?.(window.strataServerCtx, activeModel);
+    window.slServerCtx = runtimeCtx >= 256 ? Math.floor(runtimeCtx) : 0;
+    if (window.slServerCtx) {
+      window.slModelCtx = ctxOverride >= 1024 ? Math.min(ctxOverride, window.slServerCtx) : window.slServerCtx;
+      window.SLMultitasker?.rememberModelCtx?.(window.slServerCtx, activeModel);
     } else {
-      window.strataModelCtx = ctxOverride >= 1024 ? ctxOverride : 8192;
+      window.slModelCtx = ctxOverride >= 1024 ? ctxOverride : 8192;
     }
     updateCtxBtn();
-    window.dispatchEvent(new Event("strata-model"));
+    window.dispatchEvent(new Event("sl-model"));
     const name = m => m.id.startsWith("sha256-") ? (m.meta?.general?.name || m.id.slice(0, 16)) : m.id.split(/[\\/]/).pop();
     sel.innerHTML = (on || loading ? "" : `<option value="">${local.length ? "Choose a model to load" : "No models yet: open the Models tab"}</option>`) +
       local.map(m => `<option value="${esc(m.id)}">${esc(name(m))}</option>`).join("");
@@ -290,7 +290,7 @@
   function lock() {
     const g = generating();
     sel.disabled = !router || busy || g; eject.hidden = !router; eject.disabled = busy || g || !activeModel;
-    window.strataLoading = busy;
+    window.slLoading = busy;
   }
   async function until(test) {
     const t0 = Date.now();
@@ -326,7 +326,7 @@
     el("srv-btn").onclick = () => { srvInput.value = serverUrl; srvStatus.textContent = ""; srvBox.showModal(); srvInput.focus(); };
     el("srv-cancel").onclick = () => srvBox.close();
     el("srv-reset").onclick = () => {
-      serverUrl = ""; srvInput.value = ""; localStorage.removeItem("strata_server_url");
+      serverUrl = ""; srvInput.value = ""; localStorage.removeItem("sl_multitasker_server_url");
       updateServerBtn(); srvStatus.textContent = "Using default server.";
       refreshLocal().then(renderInstalled);
     };
@@ -347,8 +347,8 @@
       const raw = srvInput.value.trim(), norm = raw ? normalizeServerUrl(raw) : "";
       if (raw && !norm) { srvStatus.textContent = "Enter a valid http:// or https:// URL."; return; }
       serverUrl = norm || "";
-      if (serverUrl) localStorage.setItem("strata_server_url", serverUrl);
-      else localStorage.removeItem("strata_server_url");
+      if (serverUrl) localStorage.setItem("sl_multitasker_server_url", serverUrl);
+      else localStorage.removeItem("sl_multitasker_server_url");
       updateServerBtn(); srvBox.close();
       await refreshLocal(); renderInstalled();
     };
@@ -359,13 +359,13 @@
   const ctxSummary = el("ctx-summary"), ctxFlagWrap = el("ctx-flag-wrap"), ctxFlag = el("ctx-flag");
   let ctxDraft = ctxOverride;
   const syncCtxUI = () => {
-    const srv = window.strataServerCtx || 0, eff = window.strataModelCtx || 8192;
+    const srv = window.slServerCtx || 0, eff = window.slModelCtx || 8192;
     if (ctxSummary) {
       ctxSummary.textContent = srv
         ? `Server limit: ${srv.toLocaleString()} tokens · Active budget: ${eff.toLocaleString()} tokens${ctxOverride ? ` · Target: ${ctxOverride.toLocaleString()}` : ""}`
         : `Active budget: ${eff.toLocaleString()} tokens (server limit not reported)`;
     }
-    const snap = window.strataContext;
+    const snap = window.slContext;
     const bar = el("ctx-bar"), legend = el("ctx-legend"), sav = el("ctx-savings"), calText = el("ctx-cal-text");
     if (bar && legend && snap) {
       const s = snap.segments || {}, total = Math.max(1, snap.ctx || eff);
@@ -387,7 +387,7 @@
       if (sv.compactedTurns) bits.push(`${sv.compactedTurns} compacted`);
       if (sav) { sav.hidden = !bits.length; sav.textContent = bits.length ? `Saved: ${bits.join(" · ")}` : ""; }
       const cc = snap.chunkCache;
-      const cal = snap.calibration || window.Strata?.getCalibration?.() || { samples: 0, charsPerTok: 3.3, lastErrorPct: null };
+      const cal = snap.calibration || window.SLMultitasker?.getCalibration?.() || { samples: 0, charsPerTok: 3.3, lastErrorPct: null };
       if (calText) {
         if (cc && cc.total > 0 && cc.hits > 0) {
           calText.textContent = `Exact cache · ${cc.hits}/${cc.total} chunks (${cc.pct}% hit)${cc.exact ? " · lossless" : ""}`;
@@ -417,15 +417,15 @@
   };
   const saveCtxOverride = val => {
     ctxOverride = val;
-    window.strataCtxOverride = val;
+    window.slCtxOverride = val;
     try {
-      if (val) localStorage.setItem("strata_ctx_override", String(val));
-      else localStorage.removeItem("strata_ctx_override");
+      if (val) localStorage.setItem("sl_multitasker_ctx_override", String(val));
+      else localStorage.removeItem("sl_multitasker_ctx_override");
     } catch { /* ignore storage errors */ }
-    const srv = window.strataServerCtx || 0;
-    window.strataModelCtx = srv ? (val ? Math.min(val, srv) : srv) : (val || 8192);
+    const srv = window.slServerCtx || 0;
+    window.slModelCtx = srv ? (val ? Math.min(val, srv) : srv) : (val || 8192);
     updateCtxBtn();
-    window.dispatchEvent(new Event("strata-model"));
+    window.dispatchEvent(new Event("sl-model"));
   };
   async function applyContext(target) {
     if (busy || generating()) { ctxStatus.textContent = "Wait for the current action to finish."; return; }
@@ -443,12 +443,12 @@
         await helper("/context", { model: modelId, ctx: cleanTarget });
         helperWorked = true;
         saveCtxOverride(cleanTarget);
-        window.Strata?.clearModelCtx?.(modelId);
+        window.SLMultitasker?.clearModelCtx?.(modelId);
         const wasLoaded = local.some(m => m.id === modelId && m.status?.value === "loaded");
         if (wasLoaded) await change(modelId, false);
         await api(apiUrl("/models?reload=1")).catch(() => {});
         if (wasLoaded) await change(modelId, true);
-        window.Strata?.clearModelCtx?.(modelId);
+        window.SLMultitasker?.clearModelCtx?.(modelId);
         await refreshLocal();
         el("ctx-apply").disabled = false;
         syncCtxUI();
@@ -456,12 +456,12 @@
           ctxStatus.textContent = `Could not reload model with ${label} context. It may need more free VRAM/RAM — try a smaller size or Reset to Auto.`;
           return;
         }
-        if (cleanTarget && window.strataServerCtx && window.strataServerCtx < cleanTarget) {
-          ctxStatus.textContent = `Model reloaded, but the server is still locked at ${fmtCtx(window.strataServerCtx)} (it may have been started with -c ${window.strataServerCtx}). Restart SL Multitasker to apply ${label}.`;
+        if (cleanTarget && window.slServerCtx && window.slServerCtx < cleanTarget) {
+          ctxStatus.textContent = `Model reloaded, but the server is still locked at ${fmtCtx(window.slServerCtx)} (it may have been started with -c ${window.slServerCtx}). Restart SL Multitasker to apply ${label}.`;
           return;
         }
-        ctxStatus.textContent = cleanTarget ? `Applied ${fmtCtx(window.strataModelCtx)} context.` : "Reset to server default.";
-        window.Strata?.toast?.(cleanTarget ? `Context set to ${fmtCtx(window.strataModelCtx)}` : "Context reset to Auto");
+        ctxStatus.textContent = cleanTarget ? `Applied ${fmtCtx(window.slModelCtx)} context.` : "Reset to server default.";
+        window.SLMultitasker?.toast?.(cleanTarget ? `Context set to ${fmtCtx(window.slModelCtx)}` : "Context reset to Auto");
         ctxBox.close();
         return;
       } catch (err) {
@@ -474,37 +474,37 @@
     }
     saveCtxOverride(cleanTarget);
     syncCtxUI();
-    const srv = window.strataServerCtx || 0;
+    const srv = window.slServerCtx || 0;
     if (cleanTarget && srv && cleanTarget > srv) {
       ctxStatus.textContent = `Saved ${label} target, but this server is currently capped at ${fmtCtx(srv)}. Restart it with -c ${cleanTarget} to expand it.`;
     } else {
       ctxStatus.textContent = "";
-      window.Strata?.toast?.(cleanTarget ? `Context window set to ${fmtCtx(cleanTarget)}` : "Context window reset to Auto");
+      window.SLMultitasker?.toast?.(cleanTarget ? `Context window set to ${fmtCtx(cleanTarget)}` : "Context window reset to Auto");
       ctxBox.close();
     }
   }
   if (el("ctx-btn") && ctxBox) {
     el("ctx-btn").onclick = async () => {
-      window.Strata?.measureContext?.(typeof currentChat === "function" ? currentChat() : null, parseInt(el("max")?.value || "2048"), el("prompt")?.value || "");
+      window.SLMultitasker?.measureContext?.(typeof currentChat === "function" ? currentChat() : null, parseInt(el("max")?.value || "2048"), el("prompt")?.value || "");
       ctxDraft = ctxOverride; ctxStatus.textContent = ""; syncCtxUI(); ctxBox.showModal();
-      const sc = await window.Strata?.getSlotCacheInfo?.();
-      if (sc && window.strataContext) { window.strataContext.slotCache = sc; syncCtxUI(); }
+      const sc = await window.SLMultitasker?.getSlotCacheInfo?.();
+      if (sc && window.slContext) { window.slContext.slotCache = sc; syncCtxUI(); }
       else if (el("ctx-slot-text")) el("ctx-slot-text").textContent = "KV cache · local helper offline";
     };
     el("ctx-cancel").onclick = () => ctxBox.close();
     el("ctx-reset").onclick = () => { ctxDraft = 0; if (ctxCustom) ctxCustom.value = ""; syncCtxUI(); applyContext(0); };
     el("ctx-cal-reset").onclick = () => {
-      window.Strata?.resetCalibration?.();
-      window.Strata?.clearChunkCache?.();
-      window.Strata?.measureContext?.(typeof currentChat === "function" ? currentChat() : null, parseInt(el("max")?.value || "2048"), el("prompt")?.value || "");
+      window.SLMultitasker?.resetCalibration?.();
+      window.SLMultitasker?.clearChunkCache?.();
+      window.SLMultitasker?.measureContext?.(typeof currentChat === "function" ? currentChat() : null, parseInt(el("max")?.value || "2048"), el("prompt")?.value || "");
       syncCtxUI();
-      window.Strata?.toast?.("Token cache & calibration reset");
+      window.SLMultitasker?.toast?.("Token cache & calibration reset");
     };
     el("ctx-slot-save")?.addEventListener("click", async () => {
       const c = typeof currentChat === "function" ? currentChat() : null;
       if (!c) return;
       ctxStatus.textContent = "Saving KV slot to disk…";
-      const res = await window.Strata?.saveSlot?.(c, true);
+      const res = await window.SLMultitasker?.saveSlot?.(c, true);
       if (res?.ok) {
         ctxStatus.textContent = `Saved slot (${(res.bytes / 2 ** 20).toFixed(1)} MB).`;
         syncCtxUI();
@@ -513,7 +513,7 @@
       }
     });
     el("ctx-slot-clear")?.addEventListener("click", async () => {
-      const res = await window.Strata?.clearSlotCache?.();
+      const res = await window.SLMultitasker?.clearSlotCache?.();
       if (res?.ok) {
         ctxStatus.textContent = `Cleared ${res.removed || 0} cached slot(s).`;
         syncCtxUI();
@@ -526,9 +526,9 @@
       if (!c) return;
       delete c.summary; delete c.summaryUpTo; delete c.summaryMode;
       if (typeof saveChats === "function") saveChats();
-      window.Strata?.measureContext?.(c, parseInt(el("max")?.value || "2048"), el("prompt")?.value || "");
+      window.SLMultitasker?.measureContext?.(c, parseInt(el("max")?.value || "2048"), el("prompt")?.value || "");
       syncCtxUI();
-      window.Strata?.toast?.("Rolling summary cleared");
+      window.SLMultitasker?.toast?.("Rolling summary cleared");
     };
     el("ctx-compact").onclick = async () => {
       const c = typeof currentChat === "function" ? currentChat() : null;
@@ -536,9 +536,9 @@
       if (!c || !btn) return;
       btn.disabled = true; btn.textContent = "Compacting…"; ctxStatus.textContent = "Summarizing older messages…";
       try {
-        await window.Strata.compactChatWithModel(c);
+        await window.SLMultitasker.compactChatWithModel(c);
         if (typeof saveChats === "function") saveChats();
-        window.Strata?.measureContext?.(c, parseInt(el("max")?.value || "2048"), el("prompt")?.value || "");
+        window.SLMultitasker?.measureContext?.(c, parseInt(el("max")?.value || "2048"), el("prompt")?.value || "");
         ctxStatus.textContent = "Memory summary updated.";
         syncCtxUI();
       } catch (err) {
@@ -550,7 +550,7 @@
     el("ctx-presets").onclick = e => {
       const btn = e.target.closest("button"); if (!btn) return;
       if (btn.id === "ctx-double") {
-        const base = ctxDraft || window.strataServerCtx || window.strataModelCtx || 8192;
+        const base = ctxDraft || window.slServerCtx || window.slModelCtx || 8192;
         ctxDraft = Math.min(262144, base * 2);
       } else if ("ctx" in btn.dataset) {
         ctxDraft = Number(btn.dataset.ctx) || 0;
@@ -563,15 +563,15 @@
       ctxDraft = raw ? Math.round(Number(raw)) : 0;
       syncCtxUI();
     };
-    el("ctx-copy").onclick = () => navigator.clipboard?.writeText(ctxFlag.textContent).then(() => window.Strata?.toast?.("Copied"));
+    el("ctx-copy").onclick = () => navigator.clipboard?.writeText(ctxFlag.textContent).then(() => window.SLMultitasker?.toast?.("Copied"));
     el("ctx-form").onsubmit = e => {
       e.preventDefault();
       const raw = ctxCustom.value.trim();
       applyContext(raw ? Number(raw) : ctxDraft);
     };
   }
-  window.addEventListener("strata-model", updateCtxBtn);
-  window.addEventListener("strata-context", () => { updateCtxBtn(); if (ctxBox?.open) syncCtxUI(); });
+  window.addEventListener("sl-model", updateCtxBtn);
+  window.addEventListener("sl-context", () => { updateCtxBtn(); if (ctxBox?.open) syncCtxUI(); });
 
   // ---------- models tab ----------
   let repos = [], next = "", token = 0, started = false, filter = new Set();
@@ -610,11 +610,11 @@
   };
   async function search(more) {
     const my = more ? token : ++token;
-    if (!more) { repos = []; next = ""; filter.clear(); }
+    if (!more) { repos = []; next = ""; filter.clear(); window.SLMultitaskerSafety?.clearSafetyFilter?.(safetyFilter); }
     el("m-msg").textContent = "Searching Hugging Face…";
     const p = new URLSearchParams({ filter: "gguf", sort: el("m-sort").value, limit: "20" }), q = el("m-q").value.trim();
     if (q) p.set("search", q);
-    for (const x of ["gguf", "gated", "downloads", "likes", "lastModified", "pipeline_tag"]) p.append("expand[]", x);
+    for (const x of ["gguf", "gated", "downloads", "likes", "lastModified", "pipeline_tag", "tags"]) p.append("expand[]", x);
     try {
       const r = await fetch(more ? next : "https://huggingface.co/api/models?" + p);
       if (!r.ok) throw new Error(r.status === 429 ? "too many requests, wait a few minutes" : `HTTP ${r.status}`);
@@ -658,25 +658,51 @@
     const b = bestFile(pool.length ? pool : g, hw);
     return b ? fitTag(b.size, hw) : "UNKNOWN";
   };
+  const Safety = () => window.SLMultitaskerSafety;
+  const safetyFilter = { group: "", subs: new Set() };
+  const classifyRepo = m => {
+    const s = Safety();
+    if (!s) return null;
+    const [org, ...rest] = String(m.id || "").split("/");
+    return s.classifyModel({
+      name: rest.join("/") || m.id,
+      author: org,
+      tags: Array.isArray(m.tags) ? m.tags : [],
+      architecture: m.gguf?.architecture || "",
+      pipelineTag: m.pipeline_tag || "",
+      description: m.description || "",
+    });
+  };
   function renderRepos() {
+    const s = Safety();
     const rf = readRangeFilter();
     const anyRange = rf.hasSize || rf.hasParam;
+    const anySafety = Boolean(s?.hasActiveSafetyFilter?.(safetyFilter));
     const clearBtn = el("m-clear-filters");
-    if (clearBtn) clearBtn.hidden = !(anyRange || filter.size);
+    if (clearBtn) clearBtn.hidden = !(anyRange || filter.size || anySafety);
 
     const ready = repos.filter(m => trees.has(m.id)), count = {};
     const eligible = ready.filter(m => matchesModelFilter(m, trees.get(m.id), rf));
-    eligible.forEach(m => { const t = repoTag(m, rf); count[t] = (count[t] || 0) + 1; });
+    const clsMap = new Map();
+    repos.forEach(m => clsMap.set(m.id, classifyRepo(m)));
+    const sfBox = el("m-safety-filters");
+    if (sfBox && s) {
+      sfBox.hidden = !repos.length;
+      sfBox.innerHTML = repos.length ? s.buildFilterBarHTML(repos.map(m => clsMap.get(m.id)), safetyFilter) : "";
+    }
+    const eligibleSafety = eligible.filter(m => !s || s.matchesSafetyFilter(clsMap.get(m.id), safetyFilter));
+    eligibleSafety.forEach(m => { const t = repoTag(m, rf); count[t] = (count[t] || 0) + 1; });
     el("m-filters").innerHTML = ORDER.filter(k => count[k]).map(k =>
       `<button class="chip" data-tag="${k}" aria-pressed="${filter.has(k)}" style="--c:${TAGS[k].color}" title="${esc(TAGS[k].tip)}">${TAGS[k].label} ${count[k]}</button>`).join("");
     const shown = repos.filter(m => {
       const g = trees.get(m.id);
       if (rf.hasParam && !matchesModelFilter(m, g, { paramMinB: rf.paramMinB, paramMaxB: rf.paramMaxB })) return false;
       if (rf.hasSize && (!g || !matchesModelFilter(m, g, { sizeMinGB: rf.sizeMinGB, sizeMaxGB: rf.sizeMaxGB }))) return false;
+      if (s && !s.matchesSafetyFilter(clsMap.get(m.id), safetyFilter)) return false;
       if (filter.size && (!g || !filter.has(repoTag(m, rf)))) return false;
       return true;
     });
-    const filterSuffix = anyRange || filter.size ? " matching filters" : "";
+    const filterSuffix = anyRange || filter.size || anySafety ? " matching filters" : "";
     el("m-msg").textContent = ready.length < repos.length
       ? `Checking sizes ${ready.length}/${repos.length}…${shown.length !== repos.length ? ` (${shown.length} shown)` : ""}`
       : repos.length ? `${shown.length} of ${repos.length} models${filterSuffix}` : "No GGUF models found.";
@@ -690,14 +716,21 @@
       const showParams = pInfo && (!best || !pInfo.count || pInfo.inferred || best.size * 8 / pInfo.count < 34);
       const paramText = showParams ? `${pInfo.inferred ? "~" : ""}${compact(pInfo.count)} params · ` : "";
       const [org, ...n] = m.id.split("/");
-      const badges = [m.gated && note("LOGIN NEEDED", "#fb923c"), /image/.test(m.pipeline_tag || "") && note("VISION MODEL"), /moe/i.test(m.gguf?.architecture || "") && note("MoE")].filter(Boolean).join("");
+      const cls = clsMap.get(m.id);
+      const subText = s && cls ? s.safetySubsText(cls) : "";
+      const badges = [
+        cls && s?.safetyBadgeHTML?.(cls),
+        m.gated && note("LOGIN NEEDED", "#fb923c"),
+        /image/.test(m.pipeline_tag || "") && note("VISION MODEL"),
+        /moe/i.test(m.gguf?.architecture || "") && note("MoE"),
+      ].filter(Boolean).join("");
       const bestLabel = rf.hasSize ? "Best match" : (tag === "TOO_BIG" ? "Smallest version" : "Best for this PC");
       const ordered = groups && rf.hasSize ? [...matched, ...groups.filter(g => !matched.includes(g))] : groups;
       const allLabel = rf.hasSize && matched && groups && matched.length < groups.length
         ? `All ${groups.length} versions (${matched.length} in size range)`
         : `All ${groups?.length || 0} versions`;
       return `<article class="card"><div class="row"><div class="grow"><b>${esc(n.join("/"))}</b> <span class="dim">${esc(org)}</span></div>${groups ? tagHTML(tag) : `<span class="dim">checking…</span>`}</div>
-        <div class="row dim"><span class="grow">${paramText}${compact(m.downloads)} downloads · ${compact(m.likes)} likes · ${esc((m.lastModified || "").slice(0, 10))}</span>${badges}</div>
+        <div class="row dim"><span class="grow">${paramText}${compact(m.downloads)} downloads · ${compact(m.likes)} likes · ${esc((m.lastModified || "").slice(0, 10))}${subText ? ` · <span class="safety-subs">${esc(subText)}</span>` : ""}</span>${badges}</div>
         ${best ? fileRow(m, best, bestLabel) : ""}
         ${groups?.length > 1 ? `<button class="link" data-open="${esc(m.id)}">${open.has(m.id) ? "Hide versions" : allLabel}</button>` : ""}
         ${open.has(m.id) && ordered ? ordered.map(g => fileRow(m, g)).join("") : ""}
@@ -722,6 +755,14 @@
     catch (err) { el("m-msg").textContent = "Download not started: " + err.message; e.target.disabled = false; }
   };
   el("m-filters").onclick = e => { const t = e.target.dataset.tag; if (t) { filter.has(t) ? filter.delete(t) : filter.add(t); renderRepos(); } };
+  el("m-safety-filters")?.addEventListener("click", e => {
+    const s = Safety(); if (!s) return;
+    const btn = e.target.closest("[data-safety-group],[data-safety-sub]");
+    if (!btn) return;
+    if (btn.dataset.safetyGroup) s.toggleSafetyGroup(safetyFilter, btn.dataset.safetyGroup);
+    else if (btn.dataset.safetySub) s.toggleSafetySub(safetyFilter, btn.dataset.safetySub);
+    renderRepos();
+  });
   for (const id of ["m-size-preset", "m-param-preset"]) {
     const node = el(id);
     if (node) node.onchange = () => { syncRangeUI(); renderRepos(); };
@@ -732,6 +773,7 @@
   }
   el("m-clear-filters")?.addEventListener("click", () => {
     filter.clear();
+    Safety()?.clearSafetyFilter?.(safetyFilter);
     for (const id of ["m-size-preset", "m-param-preset", "m-size-min", "m-size-max", "m-param-min", "m-param-max"]) {
       const node = el(id);
       if (node) node.value = "";
@@ -745,7 +787,7 @@
   el("m-more").onclick = () => search(true);
 
   let jobs = [], timer = 0;
-  const finished = new Set();
+  const finished = new Set(), failedSeen = new Set();
   async function pollDownloads() {
     clearTimeout(timer);
     try { jobs = await helper("/downloads"); } catch { if (jobs.some(j => j.state === "downloading")) timer = setTimeout(pollDownloads, 3000); return; }
@@ -769,14 +811,38 @@
         if (router) await api(apiUrl("/models?reload=1")).catch(() => {});
         await refreshLocal(); await loadInfo();
       }
-      window.dispatchEvent(new CustomEvent("strata-downloads-done", { detail: fresh }));
+      window.dispatchEvent(new CustomEvent("sl-downloads-done", { detail: fresh }));
+    }
+    const freshFail = jobs.filter(j => j.state === "error" && !failedSeen.has(j.id));
+    if (freshFail.length) freshFail.forEach(j => failedSeen.add(j.id));
+    const activeDl = jobs.filter(j => j.state === "downloading");
+    if (window.SLMultitaskerTasks) {
+      if (activeDl.length) {
+        const sumSize = activeDl.reduce((s, j) => s + (Number(j.size) || 0), 0);
+        const sumDone = activeDl.reduce((s, j) => s + (Number(j.done) || 0), 0);
+        const verifying = activeDl.every(j => j.speed === "verifying");
+        if (sumSize > 0) {
+          const pct = Math.min(99, Math.floor(100 * sumDone / sumSize));
+          const detail = `${verifying ? "Verifying" : "Downloading"} ${activeDl.length} file${activeDl.length === 1 ? "" : "s"} · ${pct}% (${size(sumDone)} / ${size(sumSize)})`;
+          window.SLMultitaskerTasks.set("models", { active: true, percent: pct, label: `${pct}%`, detail });
+        } else {
+          const detail = `Downloading ${activeDl.length} file${activeDl.length === 1 ? "" : "s"} · ${size(sumDone)}`;
+          window.SLMultitaskerTasks.set("models", { active: true, indet: true, label: size(sumDone), detail });
+        }
+      } else if (freshFail.length) {
+        window.SLMultitaskerTasks.set("models", { active: false, error: true, label: "Failed", detail: freshFail[0].error || "Download failed" });
+      } else if (fresh.length) {
+        window.SLMultitaskerTasks.set("models", { active: false, done: true, percent: 100, label: "Done", detail: `Downloaded ${fresh.length} file${fresh.length === 1 ? "" : "s"}` });
+      } else if (window.SLMultitaskerTasks.get("models")?.active) {
+        window.SLMultitaskerTasks.clear("models");
+      }
     }
     const now = jobs.map(j => j.id + j.state).join();
     if (now !== pollDownloads.seen) { pollDownloads.seen = now; renderRepos(); }
-    if (jobs.some(j => j.state === "downloading")) timer = setTimeout(pollDownloads, 1000);
+    if (activeDl.length) timer = setTimeout(pollDownloads, 1000);
   }
   el("m-jobs").onclick = async e => { if (e.target.dataset.cancel) { await helper("/cancel", { id: e.target.dataset.cancel }).catch(() => {}); pollDownloads(); } };
-  window.StrataModels = {
+  window.SLMultitaskerModels = {
     show, helper, api, apiUrl, refreshLocal, loadInfo, pollDownloads,
     getHw: () => hw,
     getActiveModel: () => activeModel,
@@ -803,7 +869,7 @@
     { k: "disk", name: "Disk read", unit: " MB/s", get: s => s.disk.read / 2 ** 20 },
     { k: "tok", name: "Speed", unit: " tok/s", d: 1, get: s => s.tok }
   ];
-  let runs = JSON.parse(localStorage.getItem("strata_runs") || "[]"), run = null, hover = null, tick = 0, helperOk = true;
+  let runs = JSON.parse(localStorage.getItem("sl_multitasker_runs") || "[]"), run = null, hover = null, tick = 0, helperOk = true;
   el("u-tiles").innerHTML = METRICS.map(m => `<div class="tile" data-k="${m.k}"><div class="row"><span class="grow dim">${m.name}</span><span class="dim of"></span></div><div class="val">–</div><svg viewBox="0 0 ${KEEP - 1} 40" preserveAspectRatio="none" aria-hidden="true"></svg></div>`).join("");
   const fmt = (m, v) => v == null ? "–" : v.toFixed(m.d || 0) + m.unit;
   async function sample() {
@@ -826,17 +892,30 @@
     const col = i => run.s.map(r => r[i]).filter(v => v != null), avg = a => a.length ? a.reduce((x, y) => x + y) / a.length : null;
     runs = [{ at: run.at, model: run.model, secs: Math.round((Date.now() - run.at) / 1000), tok: parseFloat(tele().tokPerSec) || 0,
       avg: METRICS.map((_, i) => avg(col(i))), peak: METRICS.map((_, i) => col(i).length ? Math.max(...col(i)) : null) }, ...runs].slice(0, 10);
-    localStorage.setItem("strata_runs", JSON.stringify(runs)); run = null;
+    localStorage.setItem("sl_multitasker_runs", JSON.stringify(runs)); run = null;
   }
   function drawUsage() {
     const last = hist.at(-1), off = KEEP - hist.length, at = hover != null ? hist[hover - off] : null;
     el("u-msg").textContent = !helperOk ? "The local helper is not running. Start the studio with code-llm -chat." : at ? `${Math.round((last.t - at.t) / 1000)} seconds ago${at.gen ? ", while generating" : ""}` : generating() ? "Generating now" : "Live. Shaded areas mark when a reply was being generated.";
     if (last) for (const m of METRICS) {
-      const tile = el("u-tiles").querySelector(`[data-k=${m.k}]`), vals = hist.map(m.get), top = m.max ? m.max(last) : Math.max(1, ...vals.filter(v => v != null)) * 1.1;
-      tile.querySelector(".val").textContent = fmt(m, m.get(at || last)); tile.querySelector(".of").textContent = m.max && m.unit !== " °C" ? "of " + fmt({ ...m, d: 0 }, top) : "";
-      const y = v => (38 - 36 * Math.min(1, v / top)).toFixed(1), pts = vals.map((v, i) => v == null ? "" : `${i + off},${y(v)}`).filter(Boolean).join(" ");
-      tile.querySelector("svg").innerHTML = hist.map((s, i) => s.gen ? `<rect x="${i + off - .5}" y="0" width="1.05" height="40" fill="#1b2430"/>` : "").join("") +
-        `<line x1="0" x2="${KEEP}" y1="38.5" y2="38.5" stroke="#222730" vector-effect="non-scaling-stroke"/><polyline points="${pts}" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` +
+      const tile = el("u-tiles").querySelector(`[data-k=${m.k}]`), vals = hist.map(m.get), valid = vals.filter(v => v != null), top = m.max ? m.max(last) : Math.max(1, ...valid) * 1.1;
+      const curVal = m.get(at || last);
+      const peakVal = valid.length ? Math.max(...valid) : null;
+      tile.querySelector(".val").textContent = fmt(m, curVal);
+      tile.querySelector(".of").textContent = m.max && m.unit !== " °C" ? "of " + fmt({ ...m, d: 0 }, top) : (peakVal != null ? "peak " + fmt(m, peakVal) : "");
+      const yNum = v => Number((38 - 34 * Math.min(1, v / top)).toFixed(1));
+      const ptsArr = vals.map((v, i) => v == null ? null : [i + off, yNum(v)]).filter(Boolean);
+      const pts = ptsArr.map(([x, y]) => `${x},${y}`).join(" ");
+      const strokeCol = (m.k === "temp" && curVal >= 83) ? "#f87171" : (m.k === "gpu" || m.k === "vram" || m.k === "tok" ? "var(--mint)" : "#38bdf8");
+      const gid = `u-grad-${m.k}`;
+      const area = ptsArr.length >= 2 ? `<path d="M ${ptsArr[0][0]},38.5 L ${ptsArr.map(p => `${p[0]},${p[1]}`).join(" L ")} L ${ptsArr.at(-1)[0]},38.5 Z" fill="url(#${gid})"/>` : "";
+      const lastPt = ptsArr.at(-1);
+      const dot = lastPt ? `<circle class="${m.k === "temp" && curVal >= 83 ? "u-dot-hot" : "u-dot"}" cx="${lastPt[0]}" cy="${lastPt[1]}" r="2.1" vector-effect="non-scaling-stroke" style="fill:${strokeCol}"/>` : "";
+      tile.querySelector("svg").innerHTML = `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${strokeCol}" stop-opacity="0.28"/><stop offset="100%" stop-color="${strokeCol}" stop-opacity="0.01"/></linearGradient></defs>` +
+        hist.map((s, i) => s.gen ? `<rect x="${i + off - .5}" y="0" width="1.05" height="40" fill="#1b2430"/>` : "").join("") +
+        `<line x1="0" x2="${KEEP}" y1="19" y2="19" stroke="#1b2029" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>` +
+        `<line x1="0" x2="${KEEP}" y1="38.5" y2="38.5" stroke="#222730" vector-effect="non-scaling-stroke"/>` +
+        area + `<polyline points="${pts}" fill="none" stroke="${strokeCol}" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>` + dot +
         (at ? `<line x1="${hover}" x2="${hover}" y1="0" y2="40" stroke="#94a3b8" vector-effect="non-scaling-stroke"/>` : "");
     }
     const ix = k => METRICS.findIndex(m => m.k === k), pair = (r, k) => { const i = ix(k), m = METRICS[i]; return r.avg[i] == null ? "–" : `${r.avg[i].toFixed(m.d || 0)} / ${r.peak[i].toFixed(m.d || 0)}${m.unit}`; };
@@ -851,7 +930,7 @@
   el("u-tiles").onmouseleave = () => { hover = null; drawUsage(); };
 
   let was = "";
-  window.addEventListener("strata-tick", () => { const s = tele().status; if (s !== was) { was = s; lock(); renderInstalled(); if (s === "GENERATING") sampleSoon(); } });
+  window.addEventListener("sl-tick", () => { const s = tele().status; if (s !== was) { was = s; lock(); renderInstalled(); if (s === "GENERATING") sampleSoon(); } });
   document.addEventListener("visibilitychange", () => visible("usage") && sampleSoon());
   // The launcher may still be loading the model picked in the terminal.
   (async function boot() { const r = await refreshLocal(); if (!r || r.loading) setTimeout(boot, 1000); else renderInstalled(); })();

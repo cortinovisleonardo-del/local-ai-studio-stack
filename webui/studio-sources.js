@@ -1,4 +1,4 @@
-// STRATA: Installed ComfyUI model inventory + multi-source searcher/downloader (Hugging Face, civitai.red, GitHub).
+// SL Multitasker: Installed ComfyUI model inventory + multi-source searcher/downloader (Hugging Face, civitai.red, GitHub).
 (() => {
   // ---------- pure testable helpers ----------
   const PICKLE_EXTS = new Set([".ckpt", ".pt", ".pth", ".bin"]);
@@ -74,6 +74,7 @@
       url: /^https:\/\//i.test(String(raw.url || "")) ? String(raw.url) : "",
       description: String(raw.description || ""),
       triggerWords: Array.isArray(raw.triggerWords) ? raw.triggerWords.slice(0, 12) : [],
+      tags: Array.isArray(raw.tags) ? raw.tags.map(t => String(t || "")) : (Array.isArray(raw.topics) ? raw.topics.map(t => String(t || "")) : []),
       subfolder: String(raw.subfolder || "checkpoints"),
     };
   }
@@ -109,14 +110,14 @@
   const GB = 2 ** 30;
   const size = b => !b ? "size unknown" : b >= GB ? (b / GB).toFixed(2) + " GB" : Math.max(1, Math.round(b / 2 ** 20)) + " MB";
   const compact = n => Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n || 0);
-  const helper = (p, body) => window.StrataModels ? window.StrataModels.helper(p, body) : Promise.reject(new Error("Helper unavailable"));
-  const toast = msg => window.Strata?.toast?.(msg);
+  const helper = (p, body) => window.SLMultitaskerModels ? window.SLMultitaskerModels.helper(p, body) : Promise.reject(new Error("Helper unavailable"));
+  const toast = msg => window.SLMultitasker?.toast?.(msg);
 
   let activeSource = "hf-gguf"; // "hf-gguf" | "hf-image" | "civitai" | "github"
   let items = [], nextCursor = "", details = new Map(), opened = new Set(), blurNsfw = true;
   let invFilter = "all", invData = null;
 
-  try { blurNsfw = localStorage.getItem("strata_blur_nsfw") !== "0"; } catch {}
+  try { blurNsfw = localStorage.getItem("sl_multitasker_blur_nsfw") !== "0"; } catch {}
 
   function syncSourcePanels() {
     const isLegacyHf = activeSource === "hf-gguf";
@@ -212,7 +213,7 @@
   async function searchExt(more = false) {
     if (activeSource === "hf-gguf") return;
     const msg = $("src-msg");
-    if (!more) { items = []; nextCursor = ""; opened.clear(); }
+    if (!more) { items = []; nextCursor = ""; opened.clear(); window.SLMultitaskerSafety?.clearSafetyFilter?.(srcSafetyFilter); }
     msg.textContent = `Searching ${activeSource === "civitai" ? "civitai.red" : activeSource === "github" ? "GitHub" : "Hugging Face"}…`;
     const params = new URLSearchParams();
     const src = activeSource === "civitai" ? "civitai" : activeSource === "github" ? "github" : "hf";
@@ -244,10 +245,31 @@
     }
   }
 
+  const Safety = () => window.SLMultitaskerSafety;
+  const srcSafetyFilter = { group: "", subs: new Set() };
+
   function renderResults() {
     const list = $("src-list");
     if (!list) return;
-    list.innerHTML = items.map(m => {
+    const s = Safety();
+    const clsList = items.map(m => s ? s.classifyModel({
+      name: m.title || m.id,
+      author: m.author,
+      tags: [...(m.tags || []), ...(m.triggerWords || []), m.type, m.baseModel].filter(Boolean),
+      description: m.description,
+      nsfw: m.nsfw,
+    }) : null);
+    const sfBox = $("src-safety-filters");
+    if (sfBox && s) {
+      sfBox.hidden = !items.length;
+      sfBox.innerHTML = items.length ? s.buildFilterBarHTML(clsList, srcSafetyFilter) : "";
+    }
+    const pairs = items.map((m, i) => ({ m, cls: clsList[i] })).filter(({ cls }) => !s || s.matchesSafetyFilter(cls, srcSafetyFilter));
+    const msg = $("src-msg");
+    if (msg && items.length && s?.hasActiveSafetyFilter?.(srcSafetyFilter)) {
+      msg.textContent = `${pairs.length} of ${items.length} results matching filter`;
+    }
+    list.innerHTML = pairs.map(({ m, cls }) => {
       const key = `${m.source}:${m.id}`;
       const isOpen = opened.has(key);
       const det = details.get(key);
@@ -255,7 +277,9 @@
       const thumb = m.thumbnail
         ? `<img class="src-thumb ${blurCls}" src="${esc(m.thumbnail)}" alt="${esc(m.title)}" loading="lazy">`
         : "";
+      const subText = s && cls ? s.safetySubsText(cls) : "";
       const badges = [
+        cls && s?.safetyBadgeHTML?.(cls),
         m.type && `<span class="tag plain" style="--c:#94a3b8">${esc(m.type)}</span>`,
         m.baseModel && `<span class="tag plain" style="--c:#38bdf8">${esc(m.baseModel)}</span>`,
         m.nsfw && `<span class="tag plain" style="--c:#f472b6">18+</span>`,
@@ -279,7 +303,7 @@
           ${thumb}
           <div class="grow">
             <div class="row"><b class="grow">${esc(m.title)}</b>${badges}</div>
-            <div class="dim">${esc(m.author)} · ${m.source === "github" ? `${compact(m.likes)} stars` : `${compact(m.downloads)} downloads · ${compact(m.likes)} likes`} · ${esc(m.updated)}</div>
+            <div class="dim">${esc(m.author)} · ${m.source === "github" ? `${compact(m.likes)} stars` : `${compact(m.downloads)} downloads · ${compact(m.likes)} likes`} · ${esc(m.updated)}${subText ? ` · <span class="safety-subs">${esc(subText)}</span>` : ""}</div>
             ${m.description ? `<div class="dim src-desc">${esc(m.description)}</div>` : ""}
             ${triggers}
             <div class="row" style="margin-top:6px">
@@ -295,9 +319,18 @@
 
   function wireUI() {
     if (!$("src-tabs")) return;
+    $("src-safety-filters")?.addEventListener("click", e => {
+      const s = Safety(); if (!s) return;
+      const btn = e.target.closest("[data-safety-group],[data-safety-sub]");
+      if (!btn) return;
+      if (btn.dataset.safetyGroup) s.toggleSafetyGroup(srcSafetyFilter, btn.dataset.safetyGroup);
+      else if (btn.dataset.safetySub) s.toggleSafetySub(srcSafetyFilter, btn.dataset.safetySub);
+      renderResults();
+    });
     $("src-tabs").onclick = e => {
       const b = e.target.closest("button"); if (!b) return;
       activeSource = b.dataset.src;
+      Safety()?.clearSafetyFilter?.(srcSafetyFilter);
       syncSourcePanels();
       if (activeSource !== "hf-gguf") searchExt(false);
     };
@@ -312,7 +345,7 @@
       blurBtn.checked = blurNsfw;
       blurBtn.onchange = () => {
         blurNsfw = blurBtn.checked;
-        try { localStorage.setItem("strata_blur_nsfw", blurNsfw ? "1" : "0"); } catch {}
+        try { localStorage.setItem("sl_multitasker_blur_nsfw", blurNsfw ? "1" : "0"); } catch {}
         renderResults();
       };
     }
@@ -355,7 +388,7 @@
             repo: det.id || "",
           });
           toast(`Downloading ${f.name} → ${subfolder}/`);
-          window.StrataModels?.pollDownloads?.();
+          window.SLMultitaskerModels?.pollDownloads?.();
         } catch (err) {
           toast("Download failed: " + err.message);
           b.disabled = false; b.textContent = "Download";
@@ -365,14 +398,14 @@
     $("m-comfy-local")?.addEventListener("click", async e => {
       const b = e.target.closest("button"); if (!b) return;
       if (b.dataset.inv) { invFilter = b.dataset.inv; loadInventory(); return; }
-      if (b.dataset.useCkpt) { window.StrataComfy?.useCheckpoint?.(b.dataset.useCkpt); return; }
+      if (b.dataset.useCkpt) { window.SLMultitaskerComfy?.useCheckpoint?.(b.dataset.useCkpt); return; }
       if (b.dataset.delPath) {
         if (!confirm(`Permanently delete "${b.dataset.delName}" from your ComfyUI folder?`)) return;
         try {
           await helper("/comfy/models/delete", { path: b.dataset.delPath });
           toast("Model deleted");
           await loadInventory();
-          window.StrataComfy?.refreshDiscovery?.(true);
+          window.SLMultitaskerComfy?.refreshDiscovery?.(true);
         } catch (err) { toast(err.message); }
       }
     });
@@ -387,7 +420,7 @@
       await helper("/comfy/discover?force=1").catch(() => {});
       await loadConfig();
       await loadInventory();
-      window.StrataComfy?.refreshDiscovery?.(true);
+      window.SLMultitaskerComfy?.refreshDiscovery?.(true);
     });
     $("cfg-form")?.addEventListener("submit", async e => {
       e.preventDefault();
@@ -408,7 +441,7 @@
         $("cfg-civitai-key").value = ""; $("cfg-hf-key").value = ""; $("cfg-gh-key").value = "";
         await loadConfig();
         await loadInventory();
-        window.StrataComfy?.refreshDiscovery?.(true);
+        window.SLMultitaskerComfy?.refreshDiscovery?.(true);
         toast("Settings saved locally");
       } catch (err) {
         $("cfg-status").textContent = err.message;
@@ -426,14 +459,14 @@
     syncSourcePanels();
   }
 
-  window.addEventListener("strata-view", e => {
+  window.addEventListener("sl-view", e => {
     if (e.detail === "models") { loadInventory(); loadConfig(); }
   });
-  window.addEventListener("strata-downloads-done", e => {
+  window.addEventListener("sl-downloads-done", e => {
     if ((e.detail || []).some(j => j.subfolder && j.subfolder !== "strata")) loadInventory();
   });
 
-  window.StrataSources = {
+  window.SLMultitaskerSources = {
     loadInventory,
     loadConfig,
     focusComfy: () => {

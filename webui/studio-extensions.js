@@ -1,4 +1,4 @@
-// STRATA: characters, knowledge libraries and the status bar.
+// SL Multitasker: characters, knowledge libraries and the status bar.
 (() => {
   const CATEGORIES = ["Roleplay", "Companions", "Assistants", "Adventure", "Learning", "Writing"];
   const BUILTIN = [
@@ -567,8 +567,67 @@
   const $ = id => document.getElementById(id);
   const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
   const dbReady = new Promise(done => {
-    const r = indexedDB.open("StrataStudioDB", 1);
-    r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => done(r.result); r.onerror = () => done(null);
+    const r = indexedDB.open("SLMultitaskerDB", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("kv");
+    r.onsuccess = () => {
+      const db = r.result;
+      try {
+        if (localStorage.getItem("sl_multitasker_idb_migrated_v1")) return done(db);
+        // Check if SLMultitaskerDB is empty and migrate legacy StrataStudioDB if present
+        const cntReq = db.transaction("kv").objectStore("kv").count();
+        cntReq.onsuccess = () => {
+          if (cntReq.result > 0) {
+            try { localStorage.setItem("sl_multitasker_idb_migrated_v1", "1"); } catch {}
+            return done(db);
+          }
+          let oldOpened = false;
+          const oldReq = indexedDB.open("StrataStudioDB", 1);
+          oldReq.onupgradeneeded = () => {
+            // Did not exist previously: abort creation cleanly
+            oldReq.transaction.abort();
+          };
+          oldReq.onsuccess = () => {
+            oldOpened = true;
+            const oldDb = oldReq.result;
+            if (!oldDb.objectStoreNames.contains("kv")) {
+              oldDb.close();
+              try { localStorage.setItem("sl_multitasker_idb_migrated_v1", "1"); } catch {}
+              return done(db);
+            }
+            const getAllKeys = oldDb.transaction("kv").objectStore("kv").getAllKeys();
+            const getAllVals = oldDb.transaction("kv").objectStore("kv").getAll();
+            let keys = null, vals = null;
+            const finish = () => {
+              if (!keys || !vals) return;
+              oldDb.close();
+              if (!keys.length) {
+                try { localStorage.setItem("sl_multitasker_idb_migrated_v1", "1"); } catch {}
+                return done(db);
+              }
+              const tx = db.transaction("kv", "readwrite");
+              const st = tx.objectStore("kv");
+              keys.forEach((k, i) => st.put(vals[i], k));
+              tx.oncomplete = () => {
+                try { localStorage.setItem("sl_multitasker_idb_migrated_v1", "1"); } catch {}
+                done(db);
+              };
+              tx.onerror = tx.onabort = () => done(db);
+            };
+            getAllKeys.onsuccess = () => { keys = getAllKeys.result || []; finish(); };
+            getAllVals.onsuccess = () => { vals = getAllVals.result || []; finish(); };
+            getAllKeys.onerror = getAllVals.onerror = () => { oldDb.close(); done(db); };
+          };
+          oldReq.onerror = () => {
+            if (!oldOpened) { try { localStorage.setItem("sl_multitasker_idb_migrated_v1", "1"); } catch {} }
+            done(db);
+          };
+        };
+        cntReq.onerror = () => done(db);
+      } catch {
+        done(db);
+      }
+    };
+    r.onerror = () => done(null);
   });
   async function dbGet(key, fallback) {
     const db = await dbReady; if (!db) return load(fallback, null);
@@ -578,17 +637,17 @@
     const db = await dbReady; if (!db) return localStorage.setItem(fallback, JSON.stringify(value));
     return new Promise((done, fail) => { const t = db.transaction("kv", "readwrite"); t.objectStore("kv").put(value, key); t.oncomplete = done; t.onerror = t.onabort = () => fail(t.error); });
   }
-  let people = BUILTIN.map(clean), libraries = [], activeLibs = load("studio_active_libs", []), me = load("strata_me", { name: "", about: "" });
-  let userLooks = load("strata_user_looks", {});
+  let people = BUILTIN.map(clean), libraries = [], activeLibs = load("studio_active_libs", []), me = load("sl_multitasker_me", { name: "", about: "" });
+  let userLooks = load("sl_multitasker_user_looks", {});
   if (!userLooks || typeof userLooks !== "object" || Array.isArray(userLooks)) userLooks = {};
-  let pinnedChars = load("strata_pinned_chars", []), pinnedLibs = load("strata_pinned_libs", []);
-  const changed = () => { renderPeople(); renderLibs(); window.dispatchEvent(new Event("strata-characters")); };
+  let pinnedChars = load("sl_multitasker_pinned_chars", []), pinnedLibs = load("sl_multitasker_pinned_libs", []);
+  const changed = () => { renderPeople(); renderLibs(); window.dispatchEvent(new Event("sl-characters")); };
   const guard = p => p.catch(e => toast("Could not save: " + (e?.message || "storage is full")));
   const savePeople = () => guard(dbPut("characters", people, "studio_personas")), saveLibs = () => guard(dbPut("libraries", libraries, "studio_libraries"));
   const saveActive = () => localStorage.setItem("studio_active_libs", JSON.stringify(activeLibs));
-  const savePinnedChars = () => localStorage.setItem("strata_pinned_chars", JSON.stringify(pinnedChars));
-  const savePinnedLibs = () => localStorage.setItem("strata_pinned_libs", JSON.stringify(pinnedLibs));
-  const saveUserLooks = () => { try { localStorage.setItem("strata_user_looks", JSON.stringify(userLooks)); } catch { toast("Could not save your look: storage is full"); } };
+  const savePinnedChars = () => localStorage.setItem("sl_multitasker_pinned_chars", JSON.stringify(pinnedChars));
+  const savePinnedLibs = () => localStorage.setItem("sl_multitasker_pinned_libs", JSON.stringify(pinnedLibs));
+  const saveUserLooks = () => { try { localStorage.setItem("sl_multitasker_user_looks", JSON.stringify(userLooks)); } catch { toast("Could not save your look: storage is full"); } };
   const getUserLook = id => {
     const raw = id && userLooks[id];
     return raw && typeof raw === "object" ? { name: String(raw.name || ""), about: String(raw.about || "") } : { name: "", about: "" };
@@ -600,14 +659,14 @@
     if (!name && !about) delete userLooks[id];
     else userLooks[id] = { name, about };
     saveUserLooks();
-    window.dispatchEvent(new Event("strata-user-look"));
+    window.dispatchEvent(new Event("sl-user-look"));
   };
   const effectiveUser = persona => resolveUserLook(persona, me, getUserLook(persona?.id));
   const estTokens = n => Math.ceil((n || 0) / 3);
   const compactTok = n => n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(n);
   const libChars = l => l.files.reduce((n, f) => n + (f.isImage ? 0 : f.text.length), 0);
-  const modelCtx = () => window.strataModelCtx || 8192;
-  const apiUrl = path => window.strataApiUrl ? window.strataApiUrl(path) : path;
+  const modelCtx = () => window.slModelCtx || 8192;
+  const apiUrl = path => window.slApiUrl ? window.slApiUrl(path) : path;
   function toast(text) { const t = $("toast"); t.textContent = text; t.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("on"), 4000); }
 
   // ---------- portraits ----------
@@ -639,7 +698,7 @@
   }
 
   // ---------- adaptive token calibration & context engine ----------
-  const MSG_OVERHEAD = 12, IMG_TOKENS = 512, CAL_KEY = "strata_tok_cal";
+  const MSG_OVERHEAD = 12, IMG_TOKENS = 512, CAL_KEY = "sl_multitasker_tok_cal";
   const knownCtx = new Map(), tokenizeSupport = new Map();
   let calStore = load(CAL_KEY, {});
   const saveCal = () => { try { localStorage.setItem(CAL_KEY, JSON.stringify(calStore)); } catch { /* ignore storage errors */ } };
@@ -649,14 +708,14 @@
     const k = ctxKey(modelId);
     calStore[k] = updateCalibration(calStore[k], predictedBaseTokens, actualTokens, totalChars, weight);
     saveCal();
-    if (window.strataContext) { window.strataContext.calibration = getCalibration(modelId); emitContext(); }
+    if (window.slContext) { window.slContext.calibration = getCalibration(modelId); emitContext(); }
   }
   function resetCalibration(modelId = activeModel) {
     delete calStore[ctxKey(modelId)];
     saveCal();
-    if (window.strataContext) { window.strataContext.calibration = getCalibration(modelId); emitContext(); }
+    if (window.slContext) { window.slContext.calibration = getCalibration(modelId); emitContext(); }
   }
-  const emitContext = () => window.dispatchEvent(new Event("strata-context"));
+  const emitContext = () => window.dispatchEvent(new Event("sl-context"));
   function clearModelCtx(modelId = activeModel) {
     knownCtx.delete(ctxKey(modelId));
   }
@@ -666,10 +725,10 @@
     const val = Math.floor(n);
     knownCtx.set(ctxKey(modelId), val);
     if (modelId === activeModel) {
-      window.strataServerCtx = val;
-      const ov = Number(window.strataCtxOverride) || 0;
-      window.strataModelCtx = ov >= 1024 ? Math.min(ov, val) : val;
-      window.dispatchEvent(new Event("strata-model"));
+      window.slServerCtx = val;
+      const ov = Number(window.slCtxOverride) || 0;
+      window.slModelCtx = ov >= 1024 ? Math.min(ov, val) : val;
+      window.dispatchEvent(new Event("sl-model"));
     }
   }
   async function fetchJsonQuick(path, opts = {}, ms = 1500) {
@@ -712,7 +771,7 @@
       rememberModelCtx(found);
       return found;
     }
-    const ov = Number(window.strataCtxOverride) || 0;
+    const ov = Number(window.slCtxOverride) || 0;
     return ov >= 1024 ? ov : (modelCtx() || 8192);
   }
   async function countServerTokens(text) {
@@ -910,7 +969,7 @@
   }
 
   // ---------- exact chunk-hashed token cache & persistent KV slot client ----------
-  const CHUNK_KEY = "strata_tok_chunks";
+  const CHUNK_KEY = "sl_multitasker_tok_chunks";
   const chunkCache = createTokenChunkCache(600);
   chunkCache.loadJSON(load(CHUNK_KEY, []));
   let saveChunkTimer = 0;
@@ -942,7 +1001,7 @@
     if (!chat || !activeModel || !chat.id) return null;
     const run = async () => {
       const res = await helperJson("/slot-cache/save", slotMetaFor(chat), 15000);
-      if (res?.ok && window.strataContext) { window.strataContext.slotCache = { count: window.strataContext.slotCache?.count || 1, totalBytes: res.totalBytes, capBytes: res.capBytes }; emitContext(); }
+      if (res?.ok && window.slContext) { window.slContext.slotCache = { count: window.slContext.slotCache?.count || 1, totalBytes: res.totalBytes, capBytes: res.capBytes }; emitContext(); }
       return res;
     };
     clearTimeout(saveSlotTimer);
@@ -959,7 +1018,7 @@
   const getSlotCacheInfo = () => helperJson("/slot-cache", null, 2000);
   const clearSlotCache = async () => {
     const res = await helperJson("/slot-cache/clear", {}, 5000);
-    if (res?.ok && window.strataContext) { window.strataContext.slotCache = { count: 0, totalBytes: 0, capBytes: res.capBytes }; emitContext(); }
+    if (res?.ok && window.slContext) { window.slContext.slotCache = { count: 0, totalBytes: 0, capBytes: res.capBytes }; emitContext(); }
     return res;
   };
   async function shutdownStudio(opts = {}) {
@@ -1035,7 +1094,7 @@
     const snap = computeContextBreakdown(chat, history, maxTokens || 2048, draftText, { picCount });
     const cc = exactChunkStats(snap, draftText);
     const used = cc.exact && cc.exactTotal != null ? cc.exactTotal : snap.totalUsed;
-    window.strataContext = {
+    window.slContext = {
       ctx: snap.ctx, totalUsed: used, free: Math.max(0, snap.ctx - used - snap.replyReserve),
       pct: Math.min(100, Math.round(used / Math.max(1, snap.ctx) * 100)),
       segments: snap.segments, savings: snap.savings, calibration: snap.cal,
@@ -1048,7 +1107,7 @@
       lastWarmKey = wk;
       warmChunkCache(chunksFromSnap(snap, draftText)).catch(() => {});
     }
-    return window.strataContext;
+    return window.slContext;
   }
 
   async function prepareRequest(chat, messages, maxTokens, opts = {}) {
@@ -1114,7 +1173,7 @@
     const safeMaxTokens = Math.max(64, Math.min(maxTokens, ctx - estPromptTokens - 64));
     const finalMessages = snap.finalSystem ? [{ role: "system", content: snap.finalSystem }, ...out] : out;
 
-    window.strataContext = {
+    window.slContext = {
       ctx, totalUsed: estPromptTokens, free: Math.max(0, ctx - estPromptTokens - snap.replyReserve),
       pct: Math.min(100, Math.round(estPromptTokens / Math.max(1, ctx) * 100)),
       segments: snap.segments, savings: snap.savings, calibration: getCalibration(),
@@ -1166,7 +1225,7 @@
     const key = [p.id, p.temp, p.max].join(); if (key === slidersFor) return; slidersFor = key;
     for (const [id, v] of [["temp", p.temp], ["max", p.max]]) { $(id).value = v; $(id).dispatchEvent(new Event("input")); }
   }
-  window.Strata = {
+  window.SLMultitasker = {
     get, face, art, fill, prepare, prepareRequest, measureContext, compactChatWithModel,
     rememberModelCtx, clearModelCtx, recordCalibration, resetCalibration, getCalibration,
     saveSlot, restoreSlot, getSlotCacheInfo, clearSlotCache, clearChunkCache, shutdownStudio,
@@ -1187,14 +1246,14 @@
       }
       target.avatar = dataUrl;
       savePeople();
-      window.dispatchEvent(new Event("strata-people"));
+      window.dispatchEvent(new Event("sl-people"));
       return true;
     },
     sliders, toast, usedLibs, edit: id => edit(get(id)), list: () => people, me: () => me
   };
 
   // ---------- speed counter ----------
-  const telemetry = window.strataTelemetry = { status: "IDLE", tokPerSec: "0.0", tokens: 0 }, tick = () => window.dispatchEvent(new Event("strata-tick"));
+  const telemetry = window.slTelemetry = { status: "IDLE", tokPerSec: "0.0", tokens: 0 }, tick = () => window.dispatchEvent(new Event("sl-tick"));
   const origFetch = window.fetch.bind(window);
   window.fetch = async (url, opts = {}) => {
     if (typeof url !== "string" || !url.includes("/v1/chat/completions")) return origFetch(url, opts);
@@ -1222,9 +1281,10 @@
   };
   function bar() {
     const on = telemetry.status === "GENERATING";
-    ($("hud-info") || $("hud")).innerHTML = `<b>≡ SL Multitasker</b><span class="${on ? "live" : ""}">● ${on ? "Generating" : "Idle"}</span><span>${esc(telemetry.tokPerSec)} tok/s</span><span>${telemetry.tokens} tokens</span>`;
+    const mark = window.SLMultitaskerQoL?.logoSvg?.(14) || `<svg class="sl-logo" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="4" width="18" height="4.5" rx="1.6" stroke="currentColor" stroke-width="2"/><rect x="3" y="10.25" width="12.5" height="4" rx="1.4" fill="currentColor" opacity=".9"/><rect x="3" y="16" width="18" height="4" rx="1.5" stroke="currentColor" stroke-width="1.8" opacity=".65"/><circle cx="19" cy="12.25" r="2.1" fill="currentColor"/></svg>`;
+    ($("hud-info") || $("hud")).innerHTML = `<b>${mark}<span>SL Multitasker</span></b><span class="${on ? "live" : ""}">● ${on ? "Generating" : "Idle"}</span><span>${esc(telemetry.tokPerSec)} tok/s</span><span>${telemetry.tokens} tokens</span>`;
   }
-  window.addEventListener("strata-tick", bar); bar();
+  window.addEventListener("sl-tick", bar); bar();
 
   // ---------- character gallery ----------
   let category = "All";
@@ -1252,7 +1312,7 @@
     else openChatWith(b.dataset.chat);
   };
   $("c-me").onclick = () => { $("me-name").value = me.name; $("me-about").value = me.about; $("me-box").showModal(); };
-  $("me-form").onsubmit = () => { me = { name: $("me-name").value.trim().slice(0, 60), about: $("me-about").value.trim().slice(0, 1000) }; localStorage.setItem("strata_me", JSON.stringify(me)); changed(); toast("Saved"); };
+  $("me-form").onsubmit = () => { me = { name: $("me-name").value.trim().slice(0, 60), about: $("me-about").value.trim().slice(0, 1000) }; localStorage.setItem("sl_multitasker_me", JSON.stringify(me)); changed(); toast("Saved"); };
 
   // ---------- character editor ----------
   let draft = null, writing = null, catIdx = -1, catOpen = false, catFilter = "";
@@ -1749,7 +1809,7 @@
     if (tok === "@" || tok === "/") updateRefPopup(ta);
   });
   $("e-libs")?.addEventListener("change", refreshAllRefMirrors);
-  window.addEventListener("strata-change", refreshAllRefMirrors);
+  window.addEventListener("sl-change", refreshAllRefMirrors);
   $("e-cheatsheet")?.addEventListener("click", e => {
     const code = e.target.closest("code[data-insert]");
     if (!code) return;
@@ -1790,7 +1850,7 @@
     const added = []; let libCount = 0, failed = "";
     for (const f of list) try {
       const png = /\.png$/i.test(f.name), j = png ? cardFromPNG(await f.arrayBuffer()) : JSON.parse(await f.text());
-      if (Array.isArray(j?.personas) || Array.isArray(j?.libraries)) { // a STRATA backup: add what is missing, never overwrite
+      if (Array.isArray(j?.personas) || Array.isArray(j?.libraries)) { // a SL Multitasker backup: add what is missing, never overwrite
         const ids = new Map();
         for (const l of j.libraries || []) {
           if (typeof l?.name !== "string" || !Array.isArray(l.files)) continue;
@@ -1814,7 +1874,20 @@
     toast([got && `Added ${got}.`, failed].filter(Boolean).join(" ") || "Nothing new to add");
   }
   $("c-file").onchange = async e => { const f = [...e.target.files]; e.target.value = ""; await importFiles(f); };
-  $("c-backup").onclick = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify({ personas: people, libraries }, null, 1)], { type: "application/json" })); a.download = "strata-backup.json"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
+  $("c-backup").onclick = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify({ personas: people, libraries }, null, 1)], { type: "application/json" })); a.download = "sl-multitasker-backup.json"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
+  $("c-export-pack")?.addEventListener("click", () => {
+    const custom = people.filter(p => p && p.id !== "default");
+    if (!custom.length) { toast("No custom characters to export yet."); return; }
+    const pack = window.SLMultitaskerQoL?.buildCharacterPack
+      ? window.SLMultitaskerQoL.buildCharacterPack(custom, libraries.filter(l => custom.some(p => (p.libs || []).includes(l.id))))
+      : { format: "sl-multitasker-characters", version: 1, personas: custom, libraries: [] };
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(pack, null, 2)], { type: "application/json" }));
+    a.download = "sl-multitasker-character-pack.json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toast(`Exported ${custom.length} character${custom.length === 1 ? "" : "s"}`);
+  });
 
   // ---------- libraries ----------
   let openLib = null, openFile = null, libFilter = "All", libQuery = "", fileQuery = "";
@@ -1923,7 +1996,7 @@
     }
     changed();
   };
-  window.addEventListener("strata-model", renderLibs);
+  window.addEventListener("sl-model", renderLibs);
   $("lib-menu").onclick = e => { if ("manage" in e.target.dataset) { e.target.closest("details").open = false; goTo("libraries"); } };
   document.addEventListener("click", e => document.querySelectorAll("details.pop[open]").forEach(d => { if (!e.composedPath().includes(d)) d.open = false; }));
   for (const [view, take] of [["characters", importFiles], ["libraries", addFiles]]) {
@@ -1940,7 +2013,7 @@
       people = old.map(p => clean({ ...BUILTIN.find(x => x.id === p.id), ...p, name: p.id === "default" && p.name === "Default" ? "Assistant" : p.name }));
       if (!people.some(p => p.id === "default")) people.unshift(clean(BUILTIN[0]));
     }
-    if (!localStorage.getItem("strata_seeded")) { people.push(...STARTERS.filter(s => !people.some(p => p.id === s.id)).map(clean)); await savePeople(); localStorage.setItem("strata_seeded", "1"); }
+    if (!localStorage.getItem("sl_multitasker_seeded")) { people.push(...STARTERS.filter(s => !people.some(p => p.id === s.id)).map(clean)); await savePeople(); localStorage.setItem("sl_multitasker_seeded", "1"); }
     changed();
   })();
 })();

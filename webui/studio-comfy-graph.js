@@ -499,5 +499,5 @@
     };
   }
 
-  window.StrataComfyGraph = { NODE_DEFS, workflowToGraph, graphToWorkflow, autoLayoutGraph, validateLink, createGraphEditor };
+  window.SLMultitaskerComfyGraph = { NODE_DEFS, workflowToGraph, graphToWorkflow, autoLayoutGraph, validateLink, createGraphEditor };
 })();

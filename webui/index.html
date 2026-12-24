@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-24.10" />
+  <meta name="sl-ui-version" content="2026-12-24.12" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -103,8 +103,10 @@
     .hud-task-btn .hud-task-bar > i { display: block; height: 100%; background: var(--mint); width: var(--hud-pct, 0%); transition: width .25s ease; }
     .hud-task-btn.is-err .hud-task-bar > i { background: #f87171; width: 100%; }
     .hud-task-btn.is-indet .hud-task-bar > i { width: 42%; animation: sl-prog-slide 1.25s ease-in-out infinite; }
-    #hud-reload { margin-left: auto; background: none; border: 1px solid transparent; border-radius: 5px; color: var(--muted); font: 11.5px var(--mono); padding: 2px 8px; line-height: 1.2; cursor: pointer; flex: none; }
+    #hud-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; flex: none; }
+    #hud-reload, #stop-btn { background: none; border: 1px solid transparent; border-radius: 5px; color: var(--muted); font: 11.5px var(--mono); padding: 2px 8px; line-height: 1.2; cursor: pointer; flex: none; }
     #hud-reload:hover:not(:disabled) { color: var(--text); border-color: var(--line); background: var(--raise); }
+    #stop-btn:hover:not(:disabled) { color: #f87171; border-color: #f8717155; background: #f8717114; }
     #toast { position: fixed; left: 50%; bottom: 150px; translate: -50% 12px; max-width: min(560px, 90vw); background: #e2e8f0; color: #0b0d10; padding: 9px 16px; border-radius: 10px; opacity: 0; pointer-events: none; transition: opacity .18s, translate .18s; z-index: 20; }
     #toast.on { opacity: 1; translate: -50% 0; }
 
@@ -148,8 +150,6 @@
     #think-mode button { background: none; border: 1px solid transparent; border-radius: 6px; padding: 2px 8px; font-size: 12px; color: var(--muted); line-height: 1.35; }
     #think-mode button:hover:not(:disabled) { color: var(--text); background: var(--raise); border-color: transparent; }
     #think-mode button[aria-pressed=true] { background: #2ee59d1c; border-color: #2ee59d66; color: var(--mint); font-weight: 600; }
-    #stop-btn { font-size: 12.5px; padding: 4px 10px; border-color: transparent; }
-    #stop-btn:hover:not(:disabled) { color: #f87171; border-color: #f8717155; background: #f8717114; }
     #model-select { max-width: 330px; padding: 6px 9px; }
     #menu { display: none; }
     .view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -517,6 +517,7 @@
     .cm-lora-compat { font-size: 11px; color: #94a3b8; }
     .cm-lora-compat.is-warn { color: #fbbf24; }
     #cm-prog-bar { width: 100%; height: 6px; accent-color: var(--mint); border-radius: 4px; }
+    #cm-job-status { font-variant-numeric: tabular-nums; font-size: 12.5px; line-height: 1.4; }
     /* Interactive visual Node Graph */
     #cm-graph-wrap { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 14px; display: flex; flex-direction: column; overflow: hidden; }
     .cm-ng-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 8px 10px; border-bottom: 1px solid var(--line); background: #0e1116; }
@@ -839,7 +840,7 @@
   </style>
 </head>
 <body>
-  <div id="hud"><div id="hud-info"></div><div id="hud-tasks" hidden aria-live="polite"></div><button type="button" id="hud-reload" title="Clear browser cache and reload the latest UI (keeps your chats, characters, and libraries)">Hard reload</button></div>
+  <div id="hud"><div id="hud-info"></div><div id="hud-tasks" hidden aria-live="polite"></div><div id="hud-actions"><button type="button" id="hud-reload" title="Clear browser cache and reload the latest UI (keeps your chats, characters, and libraries)">Hard reload</button><button type="button" id="stop-btn" title="Save cache and safely shut down llama-server and studio.py">Shut down</button></div></div>
   <aside id="sidebar">
     <button id="new-chat">New chat</button>
     <nav id="views" role="tablist" aria-orientation="vertical">
@@ -881,7 +882,6 @@
         <label title="Low is focused, high is inventive">Creativity <span id="temp-val">0.7</span><input id="temp" type="range" min="0" max="2" step="0.1" value="0.7"></label>
         <label title="Upper limit for a reply, in tokens. The model stops naturally when done and does not need to reach this limit.">Max reply <span id="max-val">2048</span><input id="max" type="range" min="256" max="8192" step="256" value="2048"></label>
         <button id="ctx-btn" title="Amplify or change the context window">Context 8k</button>
-        <button id="stop-btn" class="quiet" title="Save cache and safely shut down llama-server and studio.py">Shut down</button>
       </div>
     </header>
     <div id="view-chat" class="view">
@@ -1770,8 +1770,8 @@
         const im = await window.SLMultitaskerComfy.runImageJob({
           prompt: promptText,
           size: sizeObj,
-          onStatus: st => { if (msg.comfyImage) { msg.comfyImage.status = st; renderMessages(); } },
-          onTick: s => { if (msg.comfyImage?.pending) { msg.comfyImage.status = `Generating image… ${s}s`; renderMessages(); } },
+          onStatus: st => { if (msg.comfyImage?.pending && st) { msg.comfyImage.status = st; renderMessages(); } },
+          onTick: (s, summary) => { if (msg.comfyImage?.pending) { msg.comfyImage.status = summary || `Generating image… ${s}s`; renderMessages(); } },
         });
         msg.comfyImage = im;
         saveChats(); renderMessages();

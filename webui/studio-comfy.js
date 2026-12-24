@@ -143,12 +143,64 @@
       const q = (st.queueRunning || st.queuePending) ? ` · ${st.queueRunning} running, ${st.queuePending} queued` : "";
       return { state: "online", label: `Connected · 127.0.0.1:${st.port || disc?.port || 8188}${vram}${q}` };
     }
+    if (st?.starting || disc?.starting) {
+      return { state: "starting", label: `Starting ComfyUI on 127.0.0.1:${st?.port || disc?.port || 8188}…` };
+    }
     if (disc?.installed && disc.selected) {
       const v = disc.selected.variant ? ` (${disc.selected.variant})` : "";
       const cnt = disc.selected.totalModels ? ` · ${disc.selected.totalModels} models indexed` : "";
       return { state: "sleeping", label: `Found ComfyUI${v} at ${disc.selected.installDir}${cnt} · Not running` };
     }
     return { state: "missing", label: "ComfyUI not found yet on this PC" };
+  }
+
+  function formatComfyProgress(p = {}, elapsedSec = 0) {
+    const s = Math.max(0, Math.round(Number(elapsedSec) || 0));
+    const phase = String(p.phase || "");
+    const step = Math.max(0, Number(p.step) || 0);
+    const maxSteps = Math.max(0, Number(p.maxSteps) || 0);
+    const completedNodes = Math.max(0, Number(p.completedNodes) || 0);
+    const totalNodes = Math.max(0, Number(p.totalNodes) || 0);
+    const qPos = Math.max(0, Number(p.queuePosition) || 0);
+    const label = String(p.nodeLabel || "").trim();
+    const detail = String(p.nodeDetail || "").trim();
+    const eta = Number.isFinite(Number(p.etaSec)) && Number(p.etaSec) > 0 ? Math.round(Number(p.etaSec)) : null;
+
+    let text = label || "Processing workflow…";
+    let pct = Number.isFinite(Number(p.fallbackPct)) ? Math.round(Number(p.fallbackPct)) : 20;
+
+    if (phase === "queued" && qPos > 0) {
+      text = `Waiting in queue (#${qPos} ahead)`;
+      pct = 18;
+    } else if (step > 0 && maxSteps > 0) {
+      const stepPct = Math.round((step / maxSteps) * 100);
+      pct = 20 + Math.round((step / maxSteps) * 72);
+      const rate = Number(p.secPerStep) > 0 ? ` · ${Number(p.secPerStep).toFixed(1)}s/step` : "";
+      text = `${label || "Sampling"} · step ${step}/${maxSteps} (${stepPct}%)${rate}`;
+    } else if (phase === "sampling") {
+      text = `${label || "Sampling"}${detail ? ` (${detail})` : ""} · starting steps…`;
+      pct = Math.max(pct, 22);
+    } else if (label) {
+      const nodePos = totalNodes > 0 ? ` (${Math.min(completedNodes + 1, totalNodes)}/${totalNodes})` : "";
+      text = `${label}${detail ? `: ${detail}` : ""}${nodePos}`;
+      if (totalNodes > 0) {
+        const cls = String(p.currentNodeType || "");
+        if (/VAEDecode|SaveImage|PreviewImage|Upscale|ImageScale/.test(cls)) {
+          pct = Math.max(pct, /SaveImage|PreviewImage/.test(cls) ? 98 : /Upscale/.test(cls) ? 96 : 94);
+        } else {
+          pct = Math.max(18, Math.min(24, 18 + Math.round(((completedNodes + 1) / totalNodes) * 6)));
+        }
+      }
+    }
+
+    const etaStr = eta ? ` · ~${eta}s left` : "";
+    const pctClamp = Math.max(1, Math.min(99, pct));
+    return {
+      pct: pctClamp,
+      summary: `${text} · ${pctClamp}% · ${s}s${etaStr}`,
+      shortLabel: text,
+      etaSec: eta,
+    };
   }
 
   if (typeof module !== "undefined" && module.exports) {
@@ -160,6 +212,7 @@
       parseImagineCommand,
       extractScenePrompt,
       formatComfyStatus,
+      formatComfyProgress,
     };
   }
   if (typeof document === "undefined") return;
@@ -268,6 +321,7 @@
       if (typeof lastDisc.autoStartComfy === "boolean") {
         settings.autoStartComfy = lastDisc.autoStartComfy;
         saveSettings();
+        if ($("cm-autostart")) $("cm-autostart").checked = settings.autoStartComfy;
       }
     } catch { lastDisc = null; }
     try { lastStatus = await helper("/comfy/status"); } catch { lastStatus = null; }
@@ -320,7 +374,7 @@
     const bar = $("cm-status-bar");
     if (!bar) return;
     const info = formatComfyStatus(lastDisc, lastStatus);
-    const dotColor = info.state === "online" ? "#2ee59d" : info.state === "sleeping" ? "#fbbf24" : "#f87171";
+    const dotColor = info.state === "online" ? "#2ee59d" : info.state === "starting" ? "#38bdf8" : info.state === "sleeping" ? "#fbbf24" : "#f87171";
     const installs = lastDisc?.installs || [];
     const installPicker = installs.length > 1
       ? `<select id="cm-install-pick" aria-label="Select ComfyUI installation">${installs.map(x => `<option value="${esc(x.installDir)}" ${lastDisc?.selected?.installDir === x.installDir ? "selected" : ""}>${esc(x.variant)} · ${esc(x.installDir)}</option>`).join("")}</select>`
@@ -337,8 +391,9 @@
         ${installPicker}
         ${launcherPicker}
         ${info.state === "online" ? `<button type="button" id="cm-free" title="Unload ComfyUI models and free GPU memory">Free VRAM</button>` : ""}
-        ${info.state === "online" && lastStatus?.startedBySL ? `<button type="button" id="cm-stop-srv" class="quiet">Stop ComfyUI</button>` : ""}
+        ${(info.state === "online" || info.state === "starting") && lastStatus?.startedBySL ? `<button type="button" id="cm-stop-srv" class="quiet">Stop ComfyUI</button>` : ""}
         ${info.state === "sleeping" ? `<button type="button" id="cm-start-srv" class="main-btn">Start ComfyUI</button>` : ""}
+        ${info.state === "starting" ? `<button type="button" id="cm-start-srv" class="main-btn" disabled>Starting…</button>` : ""}
         <button type="button" id="cm-toggle-log" class="quiet">Startup Log</button>
         <button type="button" id="cm-rescan" class="quiet" title="Scan PC for ComfyUI installs and models">Rescan PC</button>
         <button type="button" id="cm-find-models" class="quiet">Find Models</button>
@@ -365,12 +420,19 @@
       toggleLogDrawer(true);
       try {
         const lid = $("cm-launcher-pick")?.value || lastDisc?.launcherId || "";
-        const res = await helper("/comfy/start", { waitSecs: 40, launcherId: lid });
-        toast(res.started || res.alreadyRunning ? "ComfyUI is ready" : "ComfyUI is starting… watch Startup Log");
+        const res = await helper("/comfy/start", { waitSecs: 2, launcherId: lid });
+        if (res.started || res.alreadyRunning) {
+          toast("ComfyUI is ready");
+        } else {
+          toast("Starting ComfyUI… streaming boot log");
+          await waitForComfyBoot(null, 150000);
+          toast("ComfyUI is ready");
+        }
         await refreshDiscovery(false);
         await refreshLog();
       } catch (err) {
         toast("Start failed: " + err.message);
+        await refreshDiscovery(false);
         await refreshLog();
       } finally {
         renderStatusBar();
@@ -858,18 +920,70 @@
     }
   }
 
+  async function waitForComfyBoot(onStatus, maxMs = 150000) {
+    const port = lastDisc?.port || lastStatus?.port || 8188;
+    const deadline = Date.now() + maxMs;
+    let notStartingStreak = 0;
+    let i = 0;
+    while (Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 800));
+      let st = null;
+      try { st = await helper("/comfy/status"); } catch {}
+      if (st) lastStatus = st;
+      if (st?.reachable) return st;
+      if (st?.exited || st?.lastError) {
+        throw new Error(st.lastError || `ComfyUI exited early (code ${st.exitCode ?? "?"}). Open Startup Log for details.`);
+      }
+      if (st && !st.starting) {
+        notStartingStreak++;
+        if (notStartingStreak >= 5) {
+          throw new Error("ComfyUI stopped booting before the server became reachable. Check Startup Log for details.");
+        }
+      } else {
+        notStartingStreak = 0;
+      }
+      try {
+        const logRes = await helper("/comfy/log?lines=10");
+        const lastLine = String(logRes?.text || "")
+          .split(/\r?\n/)
+          .map(l => l.trim())
+          .filter(Boolean)
+          .reverse()
+          .find(l => !/^---/.test(l));
+        const cue = lastLine ? ` — ${lastLine.slice(0, 56)}${lastLine.length > 56 ? "…" : ""}` : ` — waiting for port ${port}`;
+        onStatus?.(`Starting ComfyUI${cue}`, 8 + Math.min(8, Math.floor(i / 4)));
+      } catch {
+        onStatus?.(`Starting ComfyUI — waiting for port ${port}…`, 10);
+      }
+      i++;
+    }
+    throw new Error(`Timed out waiting for ComfyUI on port ${port}. Open Startup Log to check progress.`);
+  }
+
   async function ensureComfyReady(onStatus) {
     let st = null;
     try { st = await helper("/comfy/status"); } catch {}
     if (st?.reachable) return st;
     if (!lastDisc) await refreshDiscovery(false);
-    if (lastDisc?.installed && (settings.autoStartComfy || lastDisc.autoStartComfy)) {
-      onStatus?.("Starting ComfyUI automatically…");
+    if (st?.starting) {
+      const port = lastDisc?.port || st.port || 8188;
+      onStatus?.(`Waiting for ComfyUI startup on port ${port}…`, 8);
       toggleLogDrawer(true);
-      await helper("/comfy/start", { waitSecs: 45, launcherId: lastDisc?.launcherId || "" });
-      for (let i = 0; i < 25; i++) {
-        await new Promise(r => setTimeout(r, 1200));
-        try { st = await helper("/comfy/status"); if (st?.reachable) break; } catch {}
+      st = await waitForComfyBoot(onStatus, 150000);
+      lastStatus = st;
+      renderStatusBar();
+      populateSelectors();
+      return st;
+    }
+    if (lastDisc?.installed && (settings.autoStartComfy || lastDisc.autoStartComfy)) {
+      const port = lastDisc?.port || 8188;
+      onStatus?.(`Starting ComfyUI on port ${port}…`, 8);
+      toggleLogDrawer(true);
+      const startRes = await helper("/comfy/start", { waitSecs: 2, launcherId: lastDisc?.launcherId || "" });
+      if (startRes.started || startRes.alreadyRunning) {
+        st = await helper("/comfy/status");
+      } else {
+        st = await waitForComfyBoot(onStatus, 150000);
       }
       if (st?.reachable) {
         lastStatus = st;
@@ -943,25 +1057,41 @@
     jobStart = Date.now();
     const progBar = $("cm-prog-bar");
     let jobPct = 4;
+    let stageLabel = "Preparing workflow…";
+    let stageEta = null;
     let genPhase = "prep";
     let genPhaseStart = 0;
+    let lastLiveProg = null;
     const estSteps = Math.max(1, Number(settings.steps) || 24);
     const estBatch = Math.max(1, Number(settings.batchSize) || 1);
     const estTotalSec = Math.max(8, estSteps * 0.85 * Math.sqrt(estBatch));
-    const reportProg = (pct, detail) => {
-      jobPct = Math.max(jobPct, Math.min(99, Math.round(pct)));
+
+    const elapsedSec = () => Math.max(0, Math.floor((Date.now() - jobStart) / 1000));
+    const renderStageUI = () => {
+      const s = elapsedSec();
+      const etaTxt = stageEta && stageEta > 0 ? ` · ~${stageEta}s left` : "";
+      const summary = `${stageLabel} · ${jobPct}% · ${s}s${etaTxt}`;
       if (progBar) progBar.value = jobPct;
+      const stEl = $("cm-job-status");
+      if (stEl && generatingJob) stEl.textContent = summary;
       window.SLMultitaskerTasks?.set("images", {
         active: true,
         percent: jobPct,
         label: `${jobPct}%`,
-        detail: detail || `Generating image… ~${jobPct}%`,
+        detail: summary,
       });
+      if (opts.onTick) opts.onTick(s, summary);
+      else onStatus(summary);
+      return summary;
     };
-    const wrapStatus = msg => {
-      onStatus(msg);
-      if (msg) reportProg(jobPct, msg);
+    const setStage = (label, pct = jobPct, etaSec = null) => {
+      if (label) stageLabel = label;
+      if (Number.isFinite(Number(pct))) jobPct = Math.max(jobPct, Math.min(99, Math.round(Number(pct))));
+      stageEta = Number.isFinite(Number(etaSec)) && Number(etaSec) > 0 ? Math.round(Number(etaSec)) : null;
+      return renderStageUI();
     };
+    const wrapStatus = (msg, pct) => setStage(msg, pct ?? jobPct, null);
+
     let finishedOk = false;
     let finishedErr = "";
     const setRunBtn = () => {
@@ -974,28 +1104,28 @@
       }
     };
     setRunBtn();
-    reportProg(4, "Preparing ComfyUI job…");
+    setStage("Preparing ComfyUI job…", 4);
     clearInterval(timerTick);
     timerTick = setInterval(() => {
-      const s = Math.floor((Date.now() - jobStart) / 1000);
-      if (opts.onTick) opts.onTick(s);
-      if (generatingJob && genPhase === "render") {
+      if (!generatingJob) return;
+      if (genPhase === "render" && !lastLiveProg?.wsConnected) {
         const gs = Math.max(0, (Date.now() - genPhaseStart) / 1000);
-        // Smooth asymptotic curve from 20% -> 95% scaled by steps & batch size (never hits 100% until done).
-        const est = 20 + 75 * (1 - Math.exp((-gs * 1.45) / estTotalSec));
-        reportProg(est, `Generating image · ~${Math.round(Math.max(jobPct, est))}% (${s}s, est. from steps)`);
+        const est = 20 + 72 * (1 - Math.exp((-gs * 1.45) / estTotalSec));
+        const pctNow = Math.max(jobPct, Math.round(est));
+        jobPct = Math.min(94, pctNow);
+        if (!lastLiveProg?.nodeLabel) {
+          stageLabel = `Processing workflow (est. from ${estSteps} steps)`;
+        }
       }
-      const stEl = $("cm-job-status");
-      if (stEl && generatingJob) stEl.textContent = `Generating… ${jobPct}% · ${s}s`;
+      renderStageUI();
     }, 1000);
 
     try {
       if (settings.unloadLlmFirst && window.SLMultitaskerModels?.getActiveModel?.() && window.SLMultitaskerModels?.isRouter?.()) {
-        reportProg(6, "Unloading LLM to free VRAM…");
-        wrapStatus("Unloading LLM to free VRAM…");
+        setStage("Unloading local LLM from VRAM…", 6);
         await window.SLMultitaskerModels.unloadActiveModel().catch(() => {});
       }
-      reportProg(10, "Connecting to ComfyUI…");
+      setStage("Checking ComfyUI connection…", 8);
       const st = await ensureComfyReady(wrapStatus);
       lastStatus = st;
       if (!settings.checkpoint && st.checkpoints?.length) {
@@ -1005,32 +1135,51 @@
       const uploaded = {};
       if (settings.mode === "simple" && !opts.skipAttachments) {
         if (settings.img2imgEnabled && inpaintPad?.hasImage()) {
-          reportProg(14, "Uploading init/mask image…");
-          wrapStatus("Uploading init/mask image to ComfyUI…");
+          setStage("Uploading init/mask image to ComfyUI…", 14);
           uploaded.img2img = await uploadDataUrl(inpaintPad.exportDataUrl(), "init");
           uploaded.hasMask = inpaintPad.hasMask();
         }
         if (settings.controlNetEnabled && cnImageDataUrl) {
-          reportProg(16, "Uploading ControlNet image…");
-          wrapStatus("Uploading ControlNet image to ComfyUI…");
+          setStage("Uploading ControlNet image to ComfyUI…", 16);
           uploaded.controlNet = await uploadDataUrl(cnImageDataUrl, "cnet");
         }
       }
       const { workflow, params } = buildWorkflowFromUI(opts.prompt, opts.size, uploaded);
-      reportProg(18, "Queueing workflow in ComfyUI…");
-      wrapStatus("Queueing workflow in ComfyUI…");
+      setStage("Submitting workflow to ComfyUI queue…", 18);
       const gen = await helper("/comfy/generate", { prompt: workflow });
       if (!gen.promptId) throw new Error("ComfyUI did not return a prompt id.");
       activePromptId = gen.promptId;
       genPhase = "render";
       genPhaseStart = Date.now();
-      reportProg(20, "Rendering in ComfyUI…");
+      setStage("Queued in ComfyUI — waiting to start…", 20);
       refreshQueueLive();
+      let useHistoryOnly = false;
       const deadline = Date.now() + 8 * 60 * 1000;
       while (Date.now() < deadline && generatingJob) {
-        await new Promise(r => setTimeout(r, 1200));
-        const h = await helper(`/comfy/history?id=${encodeURIComponent(activePromptId)}`);
+        await new Promise(r => setTimeout(r, 500));
+        if (!generatingJob) break;
+        let h = null;
+        if (!useHistoryOnly) {
+          try {
+            h = await helper(`/comfy/progress?id=${encodeURIComponent(activePromptId)}`);
+          } catch (err) {
+            if (/404|not implemented|unknown/i.test(err?.message || "")) useHistoryOnly = true;
+            else h = await helper(`/comfy/history?id=${encodeURIComponent(activePromptId)}`);
+          }
+        }
+        if (!h) {
+          h = await helper(`/comfy/history?id=${encodeURIComponent(activePromptId)}`);
+        }
         if (h.error) throw new Error(h.error);
+        if (!h.done) {
+          lastLiveProg = h;
+          const gs = Math.max(0, (Date.now() - genPhaseStart) / 1000);
+          const fallbackPct = h.wsConnected
+            ? jobPct
+            : Math.max(jobPct, Math.min(92, Math.round(20 + 72 * (1 - Math.exp((-gs * 1.45) / estTotalSec)))));
+          const fmt = formatComfyProgress({ ...h, fallbackPct }, elapsedSec());
+          setStage(fmt.shortLabel, fmt.pct, fmt.etaSec);
+        }
         if (h.done && h.images?.length) {
           const curMeta = activeCkptMeta?.() || {};
           const added = h.images.map(img => ({
@@ -1704,6 +1853,7 @@
     bindInput("cm-unload-llm", "unloadLlmFirst");
     $("cm-autostart")?.addEventListener("change", async e => {
       settings.autoStartComfy = e.target.checked; saveSettings();
+      if (lastDisc) lastDisc.autoStartComfy = settings.autoStartComfy;
       try { await helper("/sources/config", { autoStartComfy: settings.autoStartComfy }); } catch {}
     });
     $("cm-seed-rand")?.addEventListener("click", () => { settings.seed = ""; $("cm-seed").value = ""; saveSettings(); });

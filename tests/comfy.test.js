@@ -7,6 +7,7 @@ const {
   parseImagineCommand,
   extractScenePrompt,
   formatComfyStatus,
+  formatComfyProgress,
 } = require("../webui/studio-comfy.js");
 const { isExcludedTurn, filterHistory } = require("../webui/studio-extensions.js");
 
@@ -80,7 +81,22 @@ assert.ok(!scene.includes("Where are we heading"));
 // formatComfyStatus
 assert.equal(formatComfyStatus({ installed: false }, { reachable: false }).state, "missing");
 assert.equal(formatComfyStatus({ installed: true, selected: { variant: "portable", installDir: "D:\\ComfyUI" } }, { reachable: false }).state, "sleeping");
+assert.equal(formatComfyStatus({ installed: true, port: 8188 }, { reachable: false, starting: true, port: 8188 }).state, "starting");
 assert.equal(formatComfyStatus({ installed: true, port: 8188 }, { reachable: true, port: 8188, vramFree: 6 * 2 ** 30 }).state, "online");
+
+// formatComfyProgress
+{
+  const q = formatComfyProgress({ phase: "queued", queuePosition: 2 }, 5);
+  assert.match(q.summary, /Waiting in queue \(#2 ahead\).*18% · 5s/);
+  const ck = formatComfyProgress({ phase: "executing", currentNodeType: "CheckpointLoaderSimple", nodeLabel: "Loading checkpoint", nodeDetail: "sdxl.safetensors", completedNodes: 0, totalNodes: 7 }, 9);
+  assert.match(ck.summary, /Loading checkpoint: sdxl\.safetensors \(1\/7\)/);
+  const samp = formatComfyProgress({ phase: "sampling", nodeLabel: "Sampling", step: 14, maxSteps: 28, secPerStep: 1.5, etaSec: 21 }, 23);
+  assert.equal(samp.pct, 56);
+  assert.match(samp.summary, /Sampling · step 14\/28 \(50%\) · 1\.5s\/step · 56% · 23s · ~21s left/);
+  const vae = formatComfyProgress({ phase: "executing", currentNodeType: "VAEDecode", nodeLabel: "Decoding latent image (VAE)", completedNodes: 5, totalNodes: 7 }, 45);
+  assert.equal(vae.pct, 94);
+  assert.match(vae.summary, /Decoding latent image \(VAE\) \(6\/7\) · 94% · 45s/);
+}
 
 // Inline comfyImage messages are excluded from LLM context history
 const imgMsg = { role: "assistant", content: "", comfyImage: { filename: "x.png", prompt: "cat" } };

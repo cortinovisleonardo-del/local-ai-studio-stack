@@ -2,7 +2,7 @@
 
 Listens on 127.0.0.1 and only answers the SL Multitasker page (Host + Origin checks), so other sites can't start downloads.
 """
-import argparse, csv, ctypes, glob, hashlib, io, ipaddress, json, os, re, shutil, socket, subprocess, threading, time, uuid, winreg
+import argparse, base64, csv, ctypes, glob, hashlib, io, ipaddress, json, os, re, shutil, socket, struct, subprocess, threading, time, uuid, winreg
 from ctypes import wintypes as W
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
@@ -789,6 +789,7 @@ comfy_lock = threading.Lock()
 comfy_state = {
     "proc": None,
     "started_by_sl": False,
+    "last_error": "",
     "detected_port": None,
     "last_scan": None,
     "last_scan_at": 0.0,
@@ -798,6 +799,11 @@ comfy_state = {
     "tag_prefix2": {},
     "tag_query_cache": {},
     "tag_warming": False,
+    "ws_client_id": "sl-" + uuid.uuid4().hex[:10],
+    "ws_thread": None,
+    "ws_connected": False,
+    "ws_port": None,
+    "jobs": {},
 }
 meta_cache_lock = threading.Lock()
 _VALID_FAMILIES = ("illustrious", "noobai", "pony", "sdxl", "flux", "sd3", "sd15", "other")
@@ -887,6 +893,50 @@ def _extract_port_from_bat(bat_path):
     except OSError:
         pass
     return None
+
+
+def _extract_bat_launch_args(bat_path):
+    """Extract CLI flags passed after main.py in a portable ComfyUI .bat launcher."""
+    import shlex
+    try:
+        with open(bat_path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.read(8192).splitlines()
+    except OSError:
+        return []
+    args_out = []
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.lower().startswith(("rem ", "@rem ", "::")):
+            continue
+        m = re.search(r"main\.py[\"']?\s+(.*)$", line, re.IGNORECASE)
+        if not m:
+            continue
+        tail = m.group(1)
+        tail = re.sub(r"\s+%[\*0-9].*$", "", tail).strip()
+        try:
+            tokens = shlex.split(tail, posix=False)
+        except ValueError:
+            tokens = tail.split()
+        skip_next = False
+        for tok in tokens:
+            t = tok.strip().strip('"').strip("'")
+            if skip_next:
+                skip_next = False
+                continue
+            low = t.lower()
+            if not t or low in ("pause", ">", ">>", "2>&1") or low.startswith((">", "2>")):
+                if low.startswith((">", "2>")):
+                    break
+                continue
+            if low in ("--port", "--listen"):
+                skip_next = True
+                continue
+            if low.startswith(("--port=", "--listen=")) or low == "--auto-launch":
+                continue
+            args_out.append(t)
+        if args_out:
+            break
+    return args_out
 
 
 def _looks_like_comfy_dir(path):
@@ -2063,8 +2113,13 @@ def discover_comfyui(force=False):
         now = time.monotonic()
         if not force and comfy_state["last_scan"] and (now - comfy_state["last_scan_at"] < 30):
             cached = dict(comfy_state["last_scan"])
+            cfg_live = _load_config()
             cached["running"] = _check_comfy_http(cached.get("port")) is not None
+            proc = comfy_state.get("proc")
+            cached["starting"] = bool(proc is not None and proc.poll() is None and not cached["running"])
             cached["startedBySL"] = bool(comfy_state["started_by_sl"])
+            cached["autoStartComfy"] = bool(cfg_live.get("autoStartComfy", False))
+            cached["extraArgs"] = str(cfg_live.get("comfyExtraArgs") or "")
             return cached
 
     installs = []
@@ -2121,9 +2176,12 @@ def discover_comfyui(force=False):
         tag_file = TAGS_FALLBACK_FILE
     if tag_file:
         _ensure_tag_cache_warm(tag_file)
+    proc_cur = comfy_state.get("proc")
+    is_starting = bool(proc_cur is not None and proc_cur.poll() is None and not running)
     result = {
         "installed": bool(selected),
         "running": running,
+        "starting": is_starting,
         "port": port,
         "url": _comfy_base_url(port),
         "selected": selected,
@@ -2617,12 +2675,34 @@ def _comfy_upload_image(body):
     return {"ok": True, "name": res.get("name") or clean_name, "subfolder": res.get("subfolder") or "", "type": res.get("type") or "input"}
 
 
-def start_comfyui(wait_secs=25, launcher_id="", extra_args=""):
+def _last_comfy_log_line():
+    tail = _comfy_log_tail(24)
+    for ln in reversed(tail.get("lines") or []):
+        clean = str(ln or "").strip()
+        if clean and not clean.startswith("---"):
+            return clean
+    return ""
+
+
+def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
     import shlex
     disc = discover_comfyui(force=False)
     port = disc.get("port") or 8188
     if _check_comfy_http(port, timeout=1.0) is not None:
         return {"ok": True, "alreadyRunning": True, "startedBySL": bool(comfy_state["started_by_sl"]), "url": _comfy_base_url(port)}
+    with comfy_lock:
+        existing_proc = comfy_state.get("proc")
+    if existing_proc is not None and existing_proc.poll() is None:
+        wait_limit = max(0, min(60, int(wait_secs if wait_secs is not None else 2)))
+        deadline = time.monotonic() + wait_limit
+        while time.monotonic() < deadline:
+            if existing_proc.poll() is not None:
+                break
+            if _check_comfy_http(port, timeout=0.8) is not None:
+                return {"ok": True, "started": True, "startedBySL": True, "url": _comfy_base_url(port), "pid": existing_proc.pid}
+            time.sleep(0.4)
+        if existing_proc.poll() is None:
+            return {"ok": True, "starting": True, "alreadyStarting": True, "startedBySL": True, "url": _comfy_base_url(port), "pid": existing_proc.pid}
     sel = disc.get("selected")
     if not sel:
         raise ValueError("ComfyUI was not found on this PC. Click Rescan PC or set your ComfyUI folder.")
@@ -2635,24 +2715,37 @@ def start_comfyui(wait_secs=25, launcher_id="", extra_args=""):
         port = int(launcher["portHint"])
         with comfy_lock:
             comfy_state["detected_port"] = port
-    if launcher["kind"] == "python":
+    raw_extra = str(extra_args if extra_args != "" else cfg.get("comfyExtraArgs") or "").strip()
+    extra_tokens = shlex.split(raw_extra, posix=(os.name != "nt")) if (raw_extra and len(raw_extra) <= 400 and "\x00" not in raw_extra) else []
+    launch_desc = launcher["label"]
+    if launcher["kind"] == "bat":
+        emb_py = _find_embedded_python(launcher["cwd"])
+        main_py = os.path.join(os.path.realpath(sel["installDir"]), "main.py")
+        if emb_py and os.path.isfile(main_py):
+            bat_flags = _extract_bat_launch_args(launcher["exe"])
+            cmd = [os.path.realpath(emb_py), "-s", main_py, "--listen", "127.0.0.1", "--port", str(port)]
+            cmd.extend(bat_flags)
+            cmd.extend(extra_tokens)
+            launch_desc = f"{launcher['label']} via embedded Python"
+        else:
+            cmd = ["cmd.exe", "/d", "/c", launcher["exe"]]
+    elif launcher["kind"] == "python":
         cmd = [launcher["exe"]]
         if launcher.get("embedded"):
             cmd.append("-s")
         cmd.extend([launcher["script"], "--listen", "127.0.0.1", "--port", str(port)])
-        raw_extra = str(extra_args if extra_args != "" else cfg.get("comfyExtraArgs") or "").strip()
-        if raw_extra and len(raw_extra) <= 400 and "\x00" not in raw_extra:
-            cmd.extend(shlex.split(raw_extra, posix=(os.name != "nt")))
-    elif launcher["kind"] == "bat":
-        cmd = ["cmd.exe", "/c", launcher["exe"]]
+        if launcher.get("embedded") and "--windows-standalone-build" not in [x.lower() for x in extra_tokens]:
+            cmd.append("--windows-standalone-build")
+        cmd.extend(extra_tokens)
     else:
         cmd = [launcher["exe"]]
     flags = NOWIN if os.name == "nt" else 0
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     log_fp = open(COMFY_LOG, "a", encoding="utf-8", errors="replace")
     try:
-        log_fp.write(f"\n--- SL Multitasker starting ComfyUI via {launcher['label']} ({time.strftime('%Y-%m-%d %H:%M:%S')}) ---\n")
+        log_fp.write(f"\n--- SL Multitasker starting ComfyUI via {launch_desc} on port {port} ({time.strftime('%Y-%m-%d %H:%M:%S')}) ---\n")
         log_fp.flush()
         proc = subprocess.Popen(
             cmd,
@@ -2668,14 +2761,23 @@ def start_comfyui(wait_secs=25, launcher_id="", extra_args=""):
     with comfy_lock:
         comfy_state["proc"] = proc
         comfy_state["started_by_sl"] = True
+        comfy_state["last_error"] = ""
         comfy_state["last_scan_at"] = 0.0
-    deadline = time.monotonic() + max(1, min(60, int(wait_secs or 25)))
+    wait_limit = max(0, min(60, int(wait_secs if wait_secs is not None else 2)))
+    deadline = time.monotonic() + max(0.35, float(wait_limit))
     while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            raise RuntimeError(f"ComfyUI exited early (code {proc.returncode}). Open Startup Log for details.")
-        if _check_comfy_http(port, timeout=1.0) is not None:
+        rc = proc.poll()
+        if rc is not None:
+            tail = _last_comfy_log_line()
+            msg = f"ComfyUI exited early (code {rc})." + (f" {tail}" if tail else " Open Startup Log for details.")
+            with comfy_lock:
+                comfy_state["proc"] = None
+                comfy_state["started_by_sl"] = False
+                comfy_state["last_error"] = msg
+            raise RuntimeError(msg)
+        if _check_comfy_http(port, timeout=0.8) is not None:
             return {"ok": True, "started": True, "startedBySL": True, "launcherId": launcher["id"], "url": _comfy_base_url(port), "pid": proc.pid}
-        time.sleep(0.8)
+        time.sleep(0.35)
     return {"ok": True, "starting": True, "startedBySL": True, "launcherId": launcher["id"], "url": _comfy_base_url(port), "pid": proc.pid}
 
 
@@ -2730,6 +2832,8 @@ def comfy_status():
     base = _comfy_base_url(port)
     out = {
         "reachable": False,
+        "starting": False,
+        "lastError": "",
         "url": base,
         "port": port,
         "queueRunning": 0,
@@ -2754,11 +2858,33 @@ def comfy_status():
         st = _comfy_json("GET", "/system_stats", timeout=2)
         out["reachable"] = True
         out["offline"] = False
+        with comfy_lock:
+            comfy_state["last_error"] = ""
         devs = st.get("devices") or []
         if devs:
             out["vramFree"] = int(devs[0].get("vram_free") or 0)
             out["vramTotal"] = int(devs[0].get("vram_total") or 0)
     except Exception:
+        with comfy_lock:
+            proc = comfy_state.get("proc")
+            last_err = str(comfy_state.get("last_error") or "")
+        if proc is not None:
+            rc = proc.poll()
+            if rc is None:
+                out["starting"] = True
+                out["bootPid"] = proc.pid
+            else:
+                tail = _last_comfy_log_line()
+                err = last_err or (f"ComfyUI exited early (code {rc})." + (f" {tail}" if tail else ""))
+                with comfy_lock:
+                    comfy_state["proc"] = None
+                    comfy_state["started_by_sl"] = False
+                    comfy_state["last_error"] = err
+                out["exited"] = True
+                out["exitCode"] = rc
+                out["lastError"] = err
+        elif last_err:
+            out["lastError"] = last_err
         return out
     try:
         q = _comfy_json("GET", "/queue", timeout=2)
@@ -2801,17 +2927,360 @@ def comfy_status():
     return out
 
 
+_COMFY_NODE_LABELS = {
+    "CheckpointLoaderSimple": "Loading checkpoint",
+    "CheckpointLoader": "Loading checkpoint",
+    "UNETLoader": "Loading diffusion model",
+    "DiffusionModelLoader": "Loading diffusion model",
+    "VAELoader": "Loading VAE",
+    "LoraLoader": "Loading LoRA",
+    "LoraLoaderModelOnly": "Loading LoRA",
+    "CLIPLoader": "Loading text encoder",
+    "DualCLIPLoader": "Loading text encoders",
+    "CLIPSetLastLayer": "Applying CLIP skip",
+    "CLIPTextEncode": "Encoding prompt",
+    "CLIPTextEncodeSDXL": "Encoding SDXL prompt",
+    "EmptyLatentImage": "Creating latent canvas",
+    "EmptySD3LatentImage": "Creating SD3 latent canvas",
+    "LoadImage": "Loading image",
+    "VAEEncode": "Encoding image to latent",
+    "VAEEncodeForInpaint": "Encoding mask for inpaint",
+    "ControlNetLoader": "Loading ControlNet",
+    "ControlNetApply": "Applying ControlNet",
+    "ControlNetApplyAdvanced": "Applying ControlNet",
+    "KSampler": "Sampling",
+    "KSamplerAdvanced": "Sampling",
+    "SamplerCustom": "Sampling",
+    "SamplerCustomAdvanced": "Sampling",
+    "VAEDecode": "Decoding latent image (VAE)",
+    "VAEDecodeTiled": "Decoding tiled latent (VAE)",
+    "UpscaleModelLoader": "Loading upscale model",
+    "ImageUpscaleWithModel": "Upscaling image",
+    "ImageScale": "Resizing image",
+    "ImageScaleBy": "Resizing image",
+    "SaveImage": "Saving output image",
+    "PreviewImage": "Preparing preview",
+}
+_COMFY_SAMPLER_NODES = ("KSampler", "KSamplerAdvanced", "SamplerCustom", "SamplerCustomAdvanced")
+
+
+def _describe_workflow_nodes(workflow):
+    out = {}
+    if not isinstance(workflow, dict):
+        return out
+    for nid, node in workflow.items():
+        if not isinstance(node, dict):
+            continue
+        cls = str(node.get("class_type") or "").strip()
+        inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+        label = _COMFY_NODE_LABELS.get(cls) or (re.sub(r"([a-z])([A-Z])", r"\1 \2", cls) if cls else "Running step")
+        detail = ""
+        for k in ("ckpt_name", "lora_name", "vae_name", "control_net_name", "model_name", "unet_name", "sampler_name"):
+            val = inputs.get(k)
+            if isinstance(val, str) and val.strip():
+                detail = os.path.basename(val.strip().replace("\\", "/"))[:60]
+                break
+        if not detail and isinstance(inputs.get("steps"), (int, float)):
+            detail = f"{int(inputs['steps'])} steps"
+        out[str(nid)] = {"classType": cls, "label": label, "detail": detail}
+    return out
+
+
+def _ws_read_exact(sock, buf, n):
+    while len(buf) < n:
+        chunk = sock.recv(max(4096, n - len(buf)))
+        if not chunk:
+            raise EOFError("WebSocket closed")
+        buf.extend(chunk)
+    out = bytes(buf[:n])
+    del buf[:n]
+    return out
+
+
+def _ws_send_frame(sock, opcode, payload=b""):
+    mask = os.urandom(4)
+    plen = len(payload)
+    hdr = bytearray([0x80 | (opcode & 0x0F)])
+    if plen < 126:
+        hdr.append(0x80 | plen)
+    elif plen < 65536:
+        hdr.append(0x80 | 126)
+        hdr.extend(struct.pack("!H", plen))
+    else:
+        hdr.append(0x80 | 127)
+        hdr.extend(struct.pack("!Q", plen))
+    hdr.extend(mask)
+    masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    sock.sendall(bytes(hdr) + masked)
+
+
+def _handle_comfy_ws_event(ev):
+    if not isinstance(ev, dict):
+        return
+    etype = ev.get("type")
+    data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+    pid = str(data.get("prompt_id") or "").strip()
+    now = time.monotonic()
+
+    with comfy_lock:
+        jobs_map = comfy_state["jobs"]
+        if not pid and etype in ("progress", "executing"):
+            node_hint = str(data.get("node") or "")
+            candidates = [j for j in jobs_map.values() if not j.get("done")]
+            if node_hint:
+                for j in reversed(candidates):
+                    if node_hint in j.get("nodes", {}):
+                        pid = j["promptId"]
+                        break
+            if not pid and candidates:
+                pid = candidates[-1]["promptId"]
+        job = jobs_map.get(pid)
+        if not job:
+            return
+        if etype == "execution_start":
+            job["phase"] = "executing"
+            job["startedAt"] = now
+            job["executedNodes"] = []
+            job["step"] = 0
+            job["maxSteps"] = 0
+            job["etaSec"] = None
+            job["secPerStep"] = None
+            job["nodeLabel"] = "Starting workflow"
+        elif etype == "execution_cached":
+            cached = [str(x) for x in (data.get("nodes") or [])]
+            job["cachedNodes"] = cached
+            if cached and not job.get("currentNode"):
+                job["nodeLabel"] = f"Reusing {len(cached)} cached node{'s' if len(cached) != 1 else ''}"
+        elif etype == "executing":
+            raw_node = data.get("node")
+            if raw_node is None:
+                if job.get("currentNode") and job["currentNode"] not in job["executedNodes"]:
+                    job["executedNodes"].append(job["currentNode"])
+                job["phase"] = "finishing"
+                job["currentNode"] = ""
+                job["nodeLabel"] = "Finalizing outputs"
+                job["nodeDetail"] = ""
+                job["etaSec"] = 0
+                job["done"] = True
+            else:
+                nid = str(raw_node)
+                prev = job.get("currentNode")
+                if prev and prev != nid and prev not in job["executedNodes"]:
+                    job["executedNodes"].append(prev)
+                if prev != nid:
+                    job["step"] = 0
+                    job["maxSteps"] = 0
+                    job["firstStepAt"] = 0.0
+                    job["firstStepVal"] = 0
+                    job["etaSec"] = None
+                    job["secPerStep"] = None
+                job["currentNode"] = nid
+                info = job.get("nodes", {}).get(nid) or {}
+                cls = info.get("classType", "")
+                job["currentNodeType"] = cls
+                job["nodeLabel"] = info.get("label") or (cls or "Running node")
+                job["nodeDetail"] = info.get("detail") or ""
+                job["phase"] = "sampling" if cls in _COMFY_SAMPLER_NODES else "executing"
+        elif etype == "progress":
+            val = int(data.get("value") or 0)
+            mx = int(data.get("max") or 0)
+            job["step"] = val
+            job["maxSteps"] = mx
+            if data.get("node"):
+                nid = str(data["node"])
+                job["currentNode"] = nid
+                info = job.get("nodes", {}).get(nid) or {}
+                if info:
+                    job["currentNodeType"] = info.get("classType", "")
+                    job["nodeLabel"] = info.get("label") or "Sampling"
+                    job["nodeDetail"] = info.get("detail") or ""
+            job["phase"] = "sampling"
+            if val >= 1 and mx > 0:
+                if not job.get("firstStepAt") or val <= int(job.get("firstStepVal") or 0):
+                    job["firstStepAt"] = now
+                    job["firstStepVal"] = val
+                elif val > int(job.get("firstStepVal") or 0):
+                    sec_per_step = (now - job["firstStepAt"]) / max(1, val - job["firstStepVal"])
+                    job["secPerStep"] = round(sec_per_step, 2)
+                    job["etaSec"] = max(0, int(round((mx - val) * sec_per_step)))
+        elif etype == "execution_error":
+            job["phase"] = "error"
+            job["done"] = True
+            err = str(data.get("exception_message") or "ComfyUI execution error")[:400]
+            job["error"] = err
+            if data.get("node_type"):
+                job["nodeLabel"] = f"Error in {data['node_type']}"
+
+
+def _comfy_ws_loop(sock, port, initial_buf):
+    buf = bytearray(initial_buf)
+    frag_buf = bytearray()
+    frag_opcode = 0
+    try:
+        sock.settimeout(20.0)
+        while True:
+            try:
+                b1, b2 = _ws_read_exact(sock, buf, 2)
+            except (TimeoutError, socket.timeout):
+                with comfy_lock:
+                    if comfy_state.get("ws_port") != port:
+                        break
+                continue
+            fin = (b1 & 0x80) != 0
+            opcode = b1 & 0x0F
+            masked = (b2 & 0x80) != 0
+            length = b2 & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", _ws_read_exact(sock, buf, 2))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", _ws_read_exact(sock, buf, 8))[0]
+            if length > (4 * 1024 * 1024):
+                break
+            mask_key = _ws_read_exact(sock, buf, 4) if masked else None
+            payload = _ws_read_exact(sock, buf, length) if length else b""
+            if mask_key:
+                payload = bytes(b ^ mask_key[i % 4] for i, b in enumerate(payload))
+
+            if opcode == 0x8:  # Close
+                break
+            if opcode == 0x9:  # Ping
+                try:
+                    _ws_send_frame(sock, 0xA, payload[:125])
+                except Exception:
+                    break
+                continue
+            if opcode == 0xA:  # Pong
+                continue
+            if opcode in (0x1, 0x2):
+                frag_buf = bytearray(payload)
+                frag_opcode = opcode
+                if not fin:
+                    continue
+            elif opcode == 0x0:
+                if len(frag_buf) + len(payload) > (4 * 1024 * 1024):
+                    break
+                frag_buf.extend(payload)
+                if not fin:
+                    continue
+            else:
+                continue
+
+            if frag_opcode == 0x1:
+                try:
+                    text = bytes(frag_buf).decode("utf-8", errors="replace")
+                    _handle_comfy_ws_event(json.loads(text))
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    finally:
+        try:
+            sock.close()
+        except Exception:
+            pass
+        with comfy_lock:
+            if comfy_state.get("ws_port") == port:
+                comfy_state["ws_connected"] = False
+
+
+def _ensure_comfy_ws(port=None):
+    port = int(port or _effective_comfy_port())
+    with comfy_lock:
+        if comfy_state.get("ws_connected") and comfy_state.get("ws_port") == port:
+            return comfy_state["ws_client_id"]
+        client_id = comfy_state["ws_client_id"]
+    sock = None
+    try:
+        sock = socket.create_connection(("127.0.0.1", port), timeout=1.5)
+        ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
+        req_bytes = (
+            f"GET /ws?clientId={quote(client_id)} HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Upgrade: websocket\r\n"
+            f"Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {ws_key}\r\n"
+            f"Sec-WebSocket-Version: 13\r\n\r\n"
+        ).encode("ascii")
+        sock.sendall(req_bytes)
+        raw = bytearray()
+        while b"\r\n\r\n" not in raw:
+            chunk = sock.recv(4096)
+            if not chunk or len(raw) > 16384:
+                raise EOFError("Invalid WebSocket handshake")
+            raw.extend(chunk)
+        sep = raw.index(b"\r\n\r\n") + 4
+        head = bytes(raw[:sep]).decode("latin-1", errors="replace")
+        rest = bytes(raw[sep:])
+        status_line = head.splitlines()[0] if head.splitlines() else ""
+        if "101" not in status_line:
+            raise ValueError(f"WebSocket upgrade failed: {status_line}")
+        expected = base64.b64encode(
+            hashlib.sha1((ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()
+        ).decode("ascii")
+        m_acc = re.search(r"(?im)^Sec-WebSocket-Accept:\s*(\S+)", head)
+        if not m_acc or m_acc.group(1).strip() != expected:
+            raise ValueError("Invalid Sec-WebSocket-Accept")
+        with comfy_lock:
+            comfy_state["ws_connected"] = True
+            comfy_state["ws_port"] = port
+            t = threading.Thread(target=_comfy_ws_loop, args=(sock, port, rest), daemon=True)
+            comfy_state["ws_thread"] = t
+            t.start()
+        return client_id
+    except Exception:
+        if sock:
+            try:
+                sock.close()
+            except Exception:
+                pass
+        return client_id
+
+
 def comfy_generate(body):
     workflow = body.get("prompt")
     if not isinstance(workflow, dict) or not workflow:
         raise ValueError("Missing ComfyUI workflow graph")
-    client_id = str(body.get("client_id") or ("sl-" + uuid.uuid4().hex[:10]))[:64]
+    port = _effective_comfy_port()
+    client_id = _ensure_comfy_ws(port)
     res = _comfy_json("POST", "/prompt", {"prompt": workflow, "client_id": client_id}, timeout=15)
+    pid = str(res.get("prompt_id") or "")
+    nodes_meta = _describe_workflow_nodes(workflow)
+    if pid:
+        with comfy_lock:
+            jobs_map = comfy_state["jobs"]
+            if len(jobs_map) >= 24:
+                oldest = list(jobs_map.keys())[:-23]
+                for k in oldest:
+                    jobs_map.pop(k, None)
+            jobs_map[pid] = {
+                "promptId": pid,
+                "nodes": nodes_meta,
+                "totalNodes": len(nodes_meta),
+                "executedNodes": [],
+                "cachedNodes": [],
+                "currentNode": "",
+                "currentNodeType": "",
+                "nodeLabel": "Queued in ComfyUI",
+                "nodeDetail": "",
+                "phase": "queued",
+                "step": 0,
+                "maxSteps": 0,
+                "firstStepAt": 0.0,
+                "firstStepVal": 0,
+                "secPerStep": None,
+                "etaSec": None,
+                "queueNumber": res.get("number"),
+                "queuedAt": time.monotonic(),
+                "startedAt": 0.0,
+                "done": False,
+                "error": "",
+            }
     return {
         "ok": True,
-        "promptId": res.get("prompt_id") or "",
+        "promptId": pid,
         "queueNumber": res.get("number"),
         "nodeErrors": res.get("node_errors") or {},
+        "wsConnected": bool(comfy_state.get("ws_connected")),
     }
 
 
@@ -2834,6 +3303,102 @@ def comfy_history(prompt_id):
             if tp in ("output", "temp", "input") and _valid_comfy_part(fn, False) and _valid_comfy_part(sf, True):
                 images.append({"filename": fn, "subfolder": sf, "type": tp})
     return {"done": bool(images or status.get("completed")), "images": images, "error": ""}
+
+
+def comfy_progress(prompt_id):
+    pid = str(prompt_id or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{6,80}", pid):
+        raise ValueError("Invalid prompt id")
+    with comfy_lock:
+        ws_up = bool(comfy_state.get("ws_connected"))
+        raw = comfy_state["jobs"].get(pid)
+        snap = dict(raw) if raw else None
+    hist = comfy_history(pid)
+    if hist.get("done") or hist.get("error"):
+        with comfy_lock:
+            if pid in comfy_state["jobs"]:
+                comfy_state["jobs"][pid]["done"] = True
+                if hist.get("error"):
+                    comfy_state["jobs"][pid]["error"] = hist["error"]
+                    comfy_state["jobs"][pid]["phase"] = "error"
+        return {
+            "promptId": pid,
+            "done": bool(hist.get("done")),
+            "images": hist.get("images") or [],
+            "error": hist.get("error") or "",
+            "phase": "error" if hist.get("error") else "done",
+            "nodeLabel": "Error" if hist.get("error") else "Finished",
+            "nodeDetail": "",
+            "step": snap.get("maxSteps", 0) if snap else 0,
+            "maxSteps": snap.get("maxSteps", 0) if snap else 0,
+            "etaSec": 0,
+            "secPerStep": snap.get("secPerStep") if snap else None,
+            "completedNodes": snap.get("totalNodes", 0) if snap else 0,
+            "totalNodes": snap.get("totalNodes", 0) if snap else 0,
+            "queuePosition": 0,
+            "wsConnected": ws_up,
+        }
+
+    queue_pos = 0
+    if not snap or snap.get("phase") == "queued" or not ws_up:
+        try:
+            q = _comfy_json("GET", "/queue", timeout=1.5)
+            qr = q.get("queue_running") or []
+            qp = q.get("queue_pending") or []
+            is_running = any(isinstance(it, list) and len(it) >= 2 and str(it[1]) == pid for it in qr)
+            if not is_running:
+                for idx, it in enumerate(qp):
+                    if isinstance(it, list) and len(it) >= 2 and str(it[1]) == pid:
+                        queue_pos = idx + 1
+                        break
+        except Exception:
+            pass
+
+    if not snap:
+        return {
+            "promptId": pid,
+            "done": False,
+            "images": [],
+            "error": "",
+            "phase": "queued" if queue_pos > 0 else "executing",
+            "nodeLabel": f"Queued (#{queue_pos} in ComfyUI queue)" if queue_pos > 0 else "Executing workflow",
+            "nodeDetail": "",
+            "step": 0,
+            "maxSteps": 0,
+            "etaSec": None,
+            "secPerStep": None,
+            "completedNodes": 0,
+            "totalNodes": 0,
+            "queuePosition": queue_pos,
+            "wsConnected": ws_up,
+        }
+
+    phase = snap.get("phase") or "queued"
+    if queue_pos > 0 and phase == "queued":
+        label = f"Waiting in queue (#{queue_pos} pending)"
+    else:
+        label = snap.get("nodeLabel") or "Executing workflow"
+
+    return {
+        "promptId": pid,
+        "done": False,
+        "images": [],
+        "error": snap.get("error") or "",
+        "phase": phase,
+        "currentNode": snap.get("currentNode") or "",
+        "currentNodeType": snap.get("currentNodeType") or "",
+        "nodeLabel": label,
+        "nodeDetail": snap.get("nodeDetail") or "",
+        "step": int(snap.get("step") or 0),
+        "maxSteps": int(snap.get("maxSteps") or 0),
+        "secPerStep": snap.get("secPerStep"),
+        "etaSec": snap.get("etaSec"),
+        "completedNodes": len(snap.get("executedNodes") or []),
+        "cachedNodes": len(snap.get("cachedNodes") or []),
+        "totalNodes": int(snap.get("totalNodes") or 0),
+        "queuePosition": queue_pos,
+        "wsConnected": ws_up,
+    }
 
 
 # ---------- external source search & download (HF, civitai.red, GitHub) ----------
@@ -3430,6 +3995,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, scan_comfy_models())
             if route == "/comfy/history":
                 return self.reply(200, comfy_history((qs.get("id", [""])[0] or "").strip()))
+            if route == "/comfy/progress":
+                return self.reply(200, comfy_progress((qs.get("id", [""])[0] or "").strip()))
             if route == "/comfy/log":
                 lines = int((qs.get("lines", ["140"])[0] or "140"))
                 return self.reply(200, _comfy_log_tail(lines))
@@ -3570,7 +4137,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, slot_cache_clear())
             if route == "/comfy/start":
                 return self.reply(200, start_comfyui(
-                    wait_secs=body.get("waitSecs", 25),
+                    wait_secs=body.get("waitSecs", 2),
                     launcher_id=body.get("launcherId", ""),
                     extra_args=body.get("extraArgs", ""),
                 ))

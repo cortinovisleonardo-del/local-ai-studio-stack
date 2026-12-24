@@ -10,7 +10,8 @@ param(
     [switch]$verbose,
     [switch]$bench,
     [switch]$delete,
-    [switch]$noUpdate
+    [switch]$noUpdate,
+    [switch]$systemBrowser
 )
 
 $ErrorActionPreference = "SilentlyContinue"
@@ -935,6 +936,97 @@ function Stop-Studio {
     return $found
 }
 
+function Find-ChromiumAppBrowser {
+    $candidates = New-Object System.Collections.Generic.List[object]
+    $pf86 = ${env:ProgramFiles(x86)}
+    $pf   = $env:ProgramFiles
+    $lad  = $env:LOCALAPPDATA
+
+    $specs = @(
+        @{ Name = "Edge";   Exe = "msedge.exe"; Paths = @(
+            $(if ($pf86) { Join-Path $pf86 "Microsoft\Edge\Application\msedge.exe" }),
+            $(if ($pf)   { Join-Path $pf   "Microsoft\Edge\Application\msedge.exe" }),
+            $(if ($lad)  { Join-Path $lad  "Microsoft\Edge\Application\msedge.exe" })
+        )},
+        @{ Name = "Chrome"; Exe = "chrome.exe"; Paths = @(
+            $(if ($pf)   { Join-Path $pf   "Google\Chrome\Application\chrome.exe" }),
+            $(if ($pf86) { Join-Path $pf86 "Google\Chrome\Application\chrome.exe" }),
+            $(if ($lad)  { Join-Path $lad  "Google\Chrome\Application\chrome.exe" })
+        )},
+        @{ Name = "Brave";  Exe = "brave.exe";  Paths = @(
+            $(if ($pf)   { Join-Path $pf   "BraveSoftware\Brave-Browser\Application\brave.exe" }),
+            $(if ($pf86) { Join-Path $pf86 "BraveSoftware\Brave-Browser\Application\brave.exe" }),
+            $(if ($lad)  { Join-Path $lad  "BraveSoftware\Brave-Browser\Application\brave.exe" })
+        )}
+    )
+
+    foreach ($sp in $specs) {
+        foreach ($p in $sp.Paths) {
+            if ($p -and (Test-Path $p)) {
+                return @{ Name = $sp.Name; Path = $p }
+            }
+        }
+        foreach ($regRoot in @(
+            "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$($sp.Exe)",
+            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\$($sp.Exe)",
+            "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$($sp.Exe)"
+        )) {
+            try {
+                $val = (Get-ItemProperty -Path $regRoot -ErrorAction SilentlyContinue).'(default)'
+                if ($val) {
+                    $clean = $val.Trim('"')
+                    if (Test-Path $clean) {
+                        return @{ Name = $sp.Name; Path = $clean }
+                    }
+                }
+            } catch {}
+        }
+        $cmd = (Get-Command $sp.Exe -ErrorAction SilentlyContinue).Source
+        if ($cmd -and (Test-Path $cmd)) {
+            return @{ Name = $sp.Name; Path = $cmd }
+        }
+    }
+    return $null
+}
+
+function Open-StudioAppWindow {
+    param([string]$Url)
+    if ($systemBrowser) {
+        Start-Process $Url
+        Write-StatusLine -Kind INFO -Message "Opened SL Multitasker in system default browser."
+        return
+    }
+    $browser = Find-ChromiumAppBrowser
+    if ($browser -and $browser.Path) {
+        $baseLocal = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $llamaDir }
+        $appProfile = Join-Path $baseLocal "SLMultitasker\AppProfile"
+        $isFirstRun = -not (Test-Path $appProfile)
+        New-Item -ItemType Directory -Force -Path $appProfile | Out-Null
+        $bArgs = @(
+            "--app=`"$Url`"",
+            "--user-data-dir=`"$appProfile`"",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-extensions",
+            "--disable-sync",
+            "--disable-background-networking",
+            "--disable-gpu",
+            "--disable-gpu-compositing",
+            "--disable-gpu-shader-disk-cache"
+        )
+        if ($isFirstRun) {
+            $bArgs += "--window-size=1400,900"
+        }
+        try {
+            Start-Process -FilePath $browser.Path -ArgumentList ($bArgs -join " ")
+            Write-StatusLine -Kind OK -Message "Opened dedicated $($browser.Name) App window (isolated profile, GPU compositing disabled to save VRAM)."
+            return
+        } catch {}
+    }
+    Start-Process $Url
+    Write-StatusLine -Kind WARN -Message "Edge/Chrome/Brave not found; opened in default browser."
+}
+
 # ============================================================================
 # Framed Banner, Status Card, Summary Card & Doctor Diagnostics
 # ============================================================================
@@ -1678,7 +1770,7 @@ function Start-UnifiedStudio {
         Show-LaunchSummary -ModelLabel "(already running)" -BackendLabel ($(if ($st -and $st.backend) { $st.backend } else { Get-BackendLabel })) -ContextSize "" -FlagsText ($(if ($st -and $st.flags) { $st.flags } else { "" })) -HelperOnline ([bool](Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue))
         if (-not $NoBrowser) {
             $uiBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-            Start-Process "http://localhost:$port/?v=$uiBust"
+            Open-StudioAppWindow -Url "http://localhost:$port/?v=$uiBust"
         }
         return
     }
@@ -1915,7 +2007,7 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
 
     if (-not $NoBrowser) {
         $uiBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-        Start-Process "http://localhost:$port/?v=$uiBust"
+        Open-StudioAppWindow -Url "http://localhost:$port/?v=$uiBust"
     }
 }
 
@@ -1994,7 +2086,7 @@ if ($chat -or $code -or $restart -or $moe) {
         Show-LaunchSummary -ModelLabel "(already running)" -BackendLabel ($(if ($st -and $st.backend) { $st.backend } else { Get-BackendLabel })) -ContextSize "" -FlagsText ($(if ($st -and $st.flags) { $st.flags } else { "" })) -HelperOnline ([bool](Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue))
         if (-not $headless) {
             $uiBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-            Start-Process "http://localhost:$port/?v=$uiBust"
+            Open-StudioAppWindow -Url "http://localhost:$port/?v=$uiBust"
         }
         exit
     }
@@ -2025,7 +2117,7 @@ while ($keepLooping) {
     Show-Banner
     $isOnline = Test-ServerOnline
     $launchLabel = if ($isOnline) { "Open SL Multitasker (running)" } else { "Launch SL Multitasker" }
-    $launchHint  = if ($isOnline) { "Reattach & open browser" } else { "Open Web UI + /v1 API (default)" }
+    $launchHint  = if ($isOnline) { "Reattach & open App window" } else { "Open App window + /v1 API (default)" }
 
     $hubItems = @(
         @{ Label = $launchLabel;               Hint = $launchHint;                              Value = "launch" },

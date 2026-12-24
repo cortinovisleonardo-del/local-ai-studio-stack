@@ -1133,7 +1133,8 @@ html.sl-style-swap body {
   color: #60a5fa;
 }
 :root[data-style="manga"] .hud-task-btn { color: #f3f4f6; }
-:root[data-style="manga"] #hud-reload { color: #d1d5db; }
+:root[data-style="manga"] #hud-reload,
+:root[data-style="manga"] #stop-btn { color: #d1d5db; }
 :root[data-style="manga"] #sidebar {
   border-right: 2px solid #111111;
 }

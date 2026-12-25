@@ -4633,13 +4633,190 @@ def _sources_detail(qs):
     return {"source": "hf", "id": item_id, "title": item_id, "files": files}
 
 
+def _parse_a1111_parameters(text):
+    """Best-effort parser for Automatic1111-style `parameters` metadata strings."""
+    out = {}
+    s = str(text or "").strip()
+    if not s:
+        return out
+    neg_idx = s.find("\nNegative prompt:")
+    steps_match = re.search(r"(?:^|\n)(Steps:\s*\d[^\n]*)", s)
+    if neg_idx >= 0:
+        out["prompt"] = s[:neg_idx].strip()
+        rest = s[neg_idx + len("\nNegative prompt:"):]
+        if steps_match and steps_match.start() > neg_idx:
+            out["negativePrompt"] = s[neg_idx + len("\nNegative prompt:"):steps_match.start()].strip()
+        else:
+            out["negativePrompt"] = rest.strip()
+    elif steps_match:
+        out["prompt"] = s[:steps_match.start()].strip()
+    else:
+        out["prompt"] = s
+    if steps_match:
+        kv_line = steps_match.group(1)
+        for m in re.finditer(r"([A-Za-z][A-Za-z0-9 _/-]{1,28}):\s*(\"[^\"]*\"|[^,]+)", kv_line):
+            k = m.group(1).strip().lower()
+            v = m.group(2).strip().strip('"')
+            if k == "steps":
+                out.setdefault("steps", v)
+            elif k == "sampler":
+                out.setdefault("sampler", v)
+            elif k in ("cfg scale", "cfg"):
+                out.setdefault("cfgScale", v)
+            elif k == "seed":
+                out.setdefault("seed", v)
+            elif k == "size":
+                out.setdefault("size", v)
+            elif k == "model":
+                out.setdefault("model", v)
+            elif k == "clip skip":
+                out.setdefault("clipSkip", v)
+            elif k in ("schedule type", "scheduler"):
+                out.setdefault("scheduler", v)
+    return out
+
+
+def _extract_comfy_prompt_texts(comfy_raw):
+    """Best-effort extraction of positive/negative prompts from embedded ComfyUI JSON."""
+    if not comfy_raw:
+        return "", ""
+    data = comfy_raw
+    if isinstance(comfy_raw, str):
+        try:
+            data = json.loads(comfy_raw)
+        except Exception:
+            return "", ""
+    if not isinstance(data, dict):
+        return "", ""
+    graph = data.get("prompt") if isinstance(data.get("prompt"), dict) else data
+    if isinstance(graph, str):
+        try:
+            graph = json.loads(graph)
+        except Exception:
+            return "", ""
+    if not isinstance(graph, dict):
+        return "", ""
+    pos_texts, neg_texts = [], []
+    # Map sampler node inputs to identify positive vs negative node ids when available
+    pos_ids, neg_ids = set(), set()
+    for node in graph.values():
+        if not isinstance(node, dict):
+            continue
+        inps = node.get("inputs")
+        if not isinstance(inps, dict):
+            continue
+        if isinstance(inps.get("positive"), list) and inps["positive"]:
+            pos_ids.add(str(inps["positive"][0]))
+        if isinstance(inps.get("negative"), list) and inps["negative"]:
+            neg_ids.add(str(inps["negative"][0]))
+    for nid, node in graph.items():
+        if not isinstance(node, dict):
+            continue
+        ctype = str(node.get("class_type") or "").lower()
+        if not any(k in ctype for k in ("cliptextencode", "textencode", "prompt", "string")):
+            continue
+        inps = node.get("inputs")
+        if not isinstance(inps, dict):
+            continue
+        txt = ""
+        for key in ("text", "prompt", "text_g", "text_l", "value"):
+            val = inps.get(key)
+            if isinstance(val, str) and val.strip():
+                txt = val.strip()
+                break
+        if not txt or len(txt) < 3:
+            continue
+        title = str((node.get("_meta") or {}).get("title") or "").lower()
+        sid = str(nid)
+        if sid in neg_ids or "negative" in title or "neg" == title.strip():
+            neg_texts.append(txt)
+        elif sid in pos_ids or "positive" in title or "cliptextencode" in ctype:
+            pos_texts.append(txt)
+    # Deduplicate while preserving order
+    pos = next((t for t in pos_texts if t not in neg_texts), "")
+    neg = neg_texts[0] if neg_texts else ""
+    return pos, neg
+
+
+def _extract_civitai_generation_meta(img):
+    """Extract author prompt and generation settings across Civitai v1, v2 nested, A1111, and ComfyUI meta shapes."""
+    raw_meta = img.get("meta") if isinstance(img.get("meta"), dict) else {}
+    nested = raw_meta.get("meta") if isinstance(raw_meta.get("meta"), dict) else {}
+    sources = (raw_meta, nested, img if isinstance(img, dict) else {})
+
+    def pick_str(*keys):
+        for src in sources:
+            for k in keys:
+                val = src.get(k)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+        return ""
+
+    def pick_val(*keys):
+        for src in sources:
+            for k in keys:
+                val = src.get(k)
+                if val is not None and val != "":
+                    return val
+        return None
+
+    prompt = pick_str("prompt", "Prompt", "positivePrompt", "positive_prompt", "Positive prompt", "positive")
+    neg = pick_str("negativePrompt", "Negative prompt", "negative_prompt", "negative")
+    sampler = pick_str("sampler", "Sampler")
+    scheduler = pick_str("scheduler", "Scheduler", "schedule type", "Schedule type")
+    steps = pick_val("steps", "Steps")
+    cfg = pick_val("cfgScale", "CFG scale", "cfg", "cfg_scale")
+    seed = pick_val("seed", "Seed")
+    model = pick_str("Model", "model", "Model hash")
+    size_str = pick_str("Size", "size")
+    clip_skip = pick_val("Clip skip", "clipSkip", "clip_skip")
+
+    if not prompt:
+        params_txt = pick_str("parameters", "Parameters")
+        if params_txt:
+            parsed = _parse_a1111_parameters(params_txt)
+            prompt = prompt or parsed.get("prompt", "")
+            neg = neg or parsed.get("negativePrompt", "")
+            sampler = sampler or parsed.get("sampler", "")
+            scheduler = scheduler or parsed.get("scheduler", "")
+            if steps is None:
+                steps = parsed.get("steps")
+            if cfg is None:
+                cfg = parsed.get("cfgScale")
+            if seed is None:
+                seed = parsed.get("seed")
+            model = model or parsed.get("model", "")
+            size_str = size_str or parsed.get("size", "")
+            if clip_skip is None:
+                clip_skip = parsed.get("clipSkip")
+
+    if not prompt:
+        comfy_raw = pick_val("comfy", "workflow")
+        if comfy_raw:
+            c_pos, c_neg = _extract_comfy_prompt_texts(comfy_raw)
+            prompt = prompt or c_pos
+            neg = neg or c_neg
+
+    return {
+        "prompt": str(prompt or ""),
+        "negativePrompt": str(neg or ""),
+        "sampler": str(sampler or ""),
+        "scheduler": str(scheduler or ""),
+        "steps": steps,
+        "cfgScale": cfg,
+        "seed": seed,
+        "model": str(model or ""),
+        "size": str(size_str or ""),
+        "clipSkip": clip_skip,
+    }
+
+
 def _normalize_civitai_gallery_item(img, domain):
     u = str(img.get("url") or "").strip()
     if not u or not _is_safe_media_url(u):
         return None
     tp = str(img.get("type") or "").lower()
     is_video = tp == "video" or u.lower().split("?")[0].endswith((".mp4", ".webm", ".mov"))
-    raw_meta = img.get("meta") if isinstance(img.get("meta"), dict) else {}
     nsfw_lvl = img.get("nsfwLevel")
     is_nsfw = bool(img.get("nsfw")) or (
         isinstance(nsfw_lvl, int) and nsfw_lvl >= 4
@@ -4672,17 +4849,7 @@ def _normalize_civitai_gallery_item(img, domain):
             "hearts": int(stats_obj.get("heartCount") or 0),
             "comments": int(stats_obj.get("commentCount") or 0),
         },
-        "meta": {
-            "prompt": str(raw_meta.get("prompt") or ""),
-            "negativePrompt": str(raw_meta.get("negativePrompt") or ""),
-            "sampler": str(raw_meta.get("sampler") or ""),
-            "steps": raw_meta.get("steps"),
-            "cfgScale": raw_meta.get("cfgScale"),
-            "seed": raw_meta.get("seed"),
-            "model": str(raw_meta.get("Model") or raw_meta.get("model") or ""),
-            "size": str(raw_meta.get("Size") or raw_meta.get("size") or ""),
-            "clipSkip": raw_meta.get("Clip skip") or raw_meta.get("clipSkip"),
-        },
+        "meta": _extract_civitai_generation_meta(img),
     }
 
 

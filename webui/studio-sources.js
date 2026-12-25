@@ -676,6 +676,138 @@
     return matched;
   }
 
+  const galLbZoom = { scale: 1, tx: 0, ty: 0, dragging: false, moved: false, startX: 0, startY: 0, baseTx: 0, baseTy: 0 };
+
+  function applyGalLbTransform(reset = false) {
+    const stage = $("src-gal-lb-stage");
+    const img = $("src-gal-lb-img");
+    const pct = $("src-gal-lb-zoom-pct");
+    if (reset) { galLbZoom.scale = 1; galLbZoom.tx = 0; galLbZoom.ty = 0; }
+    galLbZoom.scale = Math.max(1, Math.min(4, galLbZoom.scale));
+    if (galLbZoom.scale <= 1.001) { galLbZoom.scale = 1; galLbZoom.tx = 0; galLbZoom.ty = 0; }
+    if (img) img.style.transform = `translate3d(${galLbZoom.tx}px, ${galLbZoom.ty}px, 0) scale(${galLbZoom.scale})`;
+    if (stage) stage.classList.toggle("is-zoomed", galLbZoom.scale > 1.01);
+    if (pct) pct.textContent = `${Math.round(galLbZoom.scale * 100)}%`;
+  }
+
+  function stepGalLbZoom(delta, centerToggle = false) {
+    const vid = $("src-gal-lb-vid");
+    if (vid && !vid.hidden) return;
+    if (centerToggle) {
+      if (galLbZoom.scale > 1.05) applyGalLbTransform(true);
+      else { galLbZoom.scale = 2; applyGalLbTransform(false); }
+      return;
+    }
+    galLbZoom.scale = Math.round((galLbZoom.scale + delta) * 100) / 100;
+    applyGalLbTransform(false);
+  }
+
+  function buildParamsRows(item) {
+    return [
+      ["Model", item.model],
+      ["Sampler", item.sampler ? `${item.sampler}${item.scheduler ? " / " + item.scheduler : ""}` : ""],
+      ["Steps", item.steps ? String(item.steps) : ""],
+      ["CFG Scale", item.cfg ? String(item.cfg) : ""],
+      ["Seed", item.seed !== "" ? String(item.seed) : ""],
+      ["CLIP Skip", item.clipSkip ? String(item.clipSkip) : ""],
+    ].filter(([, v]) => v);
+  }
+
+  function emptyPromptLabel(item) {
+    return item?.isLocal ? "No prompt recorded for this render." : "No prompt metadata shared by the author.";
+  }
+
+  function formatItemStats(item) {
+    const parts = [];
+    if (item.reactions) parts.push(`♥ ${compact(item.reactions)}`);
+    if (item.comments) parts.push(`💬 ${compact(item.comments)}`);
+    if (item.width && item.height) parts.push(`${item.width}×${item.height}`);
+    return parts.join(" · ");
+  }
+
+  function renderGalleryLightbox() {
+    const dlg = $("src-gal-lightbox");
+    const item = galState.items[galState.selectedIdx];
+    if (!dlg || !item) return;
+
+    const imgEl = $("src-gal-lb-img");
+    const vidEl = $("src-gal-lb-vid");
+    const zoomBar = $("src-gal-lb-zoom-bar");
+    applyGalLbTransform(true);
+    if (item.mediaType === "video") {
+      if (imgEl) { imgEl.hidden = true; imgEl.removeAttribute("src"); }
+      if (vidEl) { vidEl.hidden = false; vidEl.src = item.url; }
+      if (zoomBar) zoomBar.hidden = true;
+    } else {
+      if (vidEl) { try { vidEl.pause(); } catch {} vidEl.hidden = true; vidEl.removeAttribute("src"); }
+      if (imgEl) {
+        imgEl.hidden = false;
+        imgEl.src = item.url;
+        imgEl.alt = galState.ctx?.title || "Gallery image";
+      }
+      if (zoomBar) zoomBar.hidden = false;
+    }
+    if ($("src-gal-lb-title")) $("src-gal-lb-title").textContent = galState.ctx?.title || "Gallery preview";
+    if ($("src-gal-lb-counter")) $("src-gal-lb-counter").textContent = `${galState.selectedIdx + 1} / ${galState.items.length}`;
+    if ($("src-gal-lb-dims")) $("src-gal-lb-dims").textContent = item.width && item.height ? `${item.width}×${item.height}` : "";
+    if ($("src-gal-lb-credit")) $("src-gal-lb-credit").textContent = item.author ? `Author: ${item.author}` : (item.isLocal ? "Your Studio render" : "Community render");
+    if ($("src-gal-lb-stats")) $("src-gal-lb-stats").textContent = formatItemStats(item);
+
+    const rows = buildParamsRows(item);
+    if ($("src-gal-lb-params")) {
+      $("src-gal-lb-params").hidden = !rows.length;
+      $("src-gal-lb-params").innerHTML = rows.map(([k, v]) => `<div><span>${esc(k)}</span><br><b>${esc(v)}</b></div>`).join("");
+    }
+    const trigs = item.triggers?.length ? item.triggers : galState.triggers;
+    if ($("src-gal-lb-trigs")) {
+      if (trigs.length) {
+        $("src-gal-lb-trigs").hidden = false;
+        $("src-gal-lb-trigs").innerHTML = `<span class="src-triggers-lbl">Triggers</span>` +
+          trigs.slice(0, 8).map(t => `<button type="button" class="src-trig-tok" data-copy-trig="${esc(t)}">${esc(t)}</button>`).join("");
+      } else {
+        $("src-gal-lb-trigs").hidden = true;
+        $("src-gal-lb-trigs").innerHTML = "";
+      }
+    }
+    const posEl = $("src-gal-lb-pos");
+    if (posEl) {
+      const hasPrompt = Boolean(item.prompt);
+      posEl.value = hasPrompt ? item.prompt : emptyPromptLabel(item);
+      posEl.classList.toggle("is-empty", !hasPrompt);
+    }
+    if ($("src-gal-lb-neg-wrap") && $("src-gal-lb-neg")) {
+      $("src-gal-lb-neg-wrap").hidden = !item.negative;
+      $("src-gal-lb-neg").value = item.negative || "";
+    }
+    if ($("src-gal-lb-copy")) $("src-gal-lb-copy").disabled = !item.prompt;
+    const extA = $("src-gal-lb-ext");
+    if (extA) {
+      const href = item.postUrl || galState.sourceUrl || "";
+      extA.hidden = !href || item.isLocal;
+      if (href) extA.href = href;
+    }
+    const multi = galState.items.length > 1;
+    if ($("src-gal-lb-prev")) $("src-gal-lb-prev").hidden = !multi;
+    if ($("src-gal-lb-next")) $("src-gal-lb-next").hidden = !multi;
+  }
+
+  function openGalleryLightbox(idx) {
+    if (!galState.items.length) return;
+    const safeIdx = ((idx % galState.items.length) + galState.items.length) % galState.items.length;
+    galState.selectedIdx = safeIdx;
+    renderGalleryGrid();
+    renderGalleryLightbox();
+    const dlg = $("src-gal-lightbox");
+    if (dlg && !dlg.open) dlg.showModal();
+  }
+
+  function stepGalleryLightbox(delta) {
+    if (!galState.items.length) return;
+    galState.selectedIdx = (galState.selectedIdx + delta + galState.items.length) % galState.items.length;
+    renderGalleryGrid();
+    renderGalleryLightbox();
+  }
+
   function renderGalleryInspector() {
     const emptyEl = $("src-gal-empty-ins");
     const detailEl = $("src-gal-detail");
@@ -690,32 +822,23 @@
     detailEl.hidden = false;
     const prev = $("src-gal-prev");
     if (prev) {
+      const zoomBtn = `<button type="button" class="gal-prev-zoom-btn" data-gal-zoom-current="1" title="Zoom & view full prompt">Zoom</button>`;
+      prev.classList.toggle("is-zoomable", item.mediaType !== "video");
       if (item.mediaType === "video") {
-        prev.innerHTML = `<video src="${esc(item.url)}" controls loop playsinline referrerpolicy="no-referrer"></video>`;
+        prev.innerHTML = `${zoomBtn}<video src="${esc(item.url)}" controls loop playsinline referrerpolicy="no-referrer"></video>`;
       } else {
-        prev.innerHTML = `<img src="${esc(item.url)}" alt="${esc(galState.ctx?.title || "Gallery image")}" referrerpolicy="no-referrer" onerror="this.alt='Preview unavailable from remote host';">`;
+        prev.innerHTML = `${zoomBtn}<img src="${esc(item.url)}" data-gal-zoom-current="1" alt="${esc(galState.ctx?.title || "Gallery image")}" title="Click to zoom" referrerpolicy="no-referrer" onerror="this.alt='Preview unavailable from remote host';">`;
       }
     }
     if ($("src-gal-credit")) {
-      $("src-gal-credit").textContent = item.author ? `Creator: ${item.author}` : (item.isLocal ? "Your Studio render" : "Community render");
+      $("src-gal-credit").textContent = item.author ? `Author: ${item.author}` : (item.isLocal ? "Your Studio render" : "Community render");
     }
     if ($("src-gal-stats")) {
-      const parts = [];
-      if (item.reactions) parts.push(`♥ ${compact(item.reactions)}`);
-      if (item.comments) parts.push(`💬 ${compact(item.comments)}`);
-      if (item.width && item.height) parts.push(`${item.width}×${item.height}`);
-      $("src-gal-stats").textContent = parts.join(" · ");
+      $("src-gal-stats").textContent = formatItemStats(item);
     }
     const paramsBox = $("src-gal-params");
     if (paramsBox) {
-      const rows = [
-        ["Model", item.model],
-        ["Sampler", item.sampler ? `${item.sampler}${item.scheduler ? " / " + item.scheduler : ""}` : ""],
-        ["Steps", item.steps ? String(item.steps) : ""],
-        ["CFG Scale", item.cfg ? String(item.cfg) : ""],
-        ["Seed", item.seed !== "" ? String(item.seed) : ""],
-        ["CLIP Skip", item.clipSkip ? String(item.clipSkip) : ""],
-      ].filter(([, v]) => v);
+      const rows = buildParamsRows(item);
       paramsBox.hidden = !rows.length;
       paramsBox.innerHTML = rows.map(([k, v]) => `<div><span>${esc(k)}</span><br><b>${esc(v)}</b></div>`).join("");
     }
@@ -732,8 +855,10 @@
       }
     }
     if ($("src-gal-pos-wrap") && $("src-gal-pos")) {
-      $("src-gal-pos-wrap").hidden = !item.prompt;
-      $("src-gal-pos").value = item.prompt || "";
+      $("src-gal-pos-wrap").hidden = false;
+      const hasPrompt = Boolean(item.prompt);
+      $("src-gal-pos").value = hasPrompt ? item.prompt : emptyPromptLabel(item);
+      $("src-gal-pos").classList.toggle("is-empty", !hasPrompt);
     }
     if ($("src-gal-neg-wrap") && $("src-gal-neg")) {
       $("src-gal-neg-wrap").hidden = !item.negative;
@@ -756,10 +881,13 @@
       const sel = globalIdx === galState.selectedIdx ? "true" : "false";
       const hasPrompt = Boolean(item.prompt);
       const stat = item.isLocal ? "Local" : (item.reactions ? `♥ ${compact(item.reactions)}` : (item.mediaType === "video" ? "Video" : ""));
-      return `<button type="button" class="gal-tile" data-gal-pick="${globalIdx}" aria-selected="${sel}">
-        <img src="${esc(item.thumb)}" alt="" loading="lazy" class="${blurCls}" referrerpolicy="no-referrer" onerror="this.style.opacity='0.2';">
-        <div class="gal-tile-meta"><span>${esc(stat)}</span>${hasPrompt ? `<span class="gal-tile-p" title="Includes prompt & parameters">P</span>` : ""}</div>
-      </button>`;
+      return `<div class="gal-tile-wrap">
+        <button type="button" class="gal-tile" data-gal-pick="${globalIdx}" aria-selected="${sel}" title="Click to inspect · Double-click to zoom">
+          <img src="${esc(item.thumb)}" alt="" loading="lazy" class="${blurCls}" referrerpolicy="no-referrer" onerror="this.style.opacity='0.2';">
+          <div class="gal-tile-meta"><span>${esc(stat)}</span>${hasPrompt ? `<span class="gal-tile-p" title="Includes author prompt & parameters">P</span>` : ""}</div>
+        </button>
+        <button type="button" class="gal-tile-zoom" data-gal-zoom="${globalIdx}" aria-label="Zoom image and view author prompt" title="Zoom & view prompt">Zoom</button>
+      </div>`;
     };
 
     if (!remoteItems.length && !galState.loading) {
@@ -1133,10 +1261,24 @@
     $("src-gal-blur")?.addEventListener("change", e => { galState.blur = e.target.checked; renderGalleryGrid(); });
     $("src-gal-more")?.addEventListener("click", () => fetchGalleryFeed(true));
     $("src-gal-feed")?.addEventListener("click", e => {
+      const zoomBtn = e.target.closest("[data-gal-zoom]");
+      if (zoomBtn) {
+        e.stopPropagation();
+        openGalleryLightbox(+zoomBtn.dataset.galZoom);
+        return;
+      }
       const btn = e.target.closest("[data-gal-pick]");
       if (!btn) return;
       galState.selectedIdx = +btn.dataset.galPick;
       renderGalleryGrid();
+    });
+    $("src-gal-feed")?.addEventListener("dblclick", e => {
+      const btn = e.target.closest("[data-gal-pick]");
+      if (!btn) return;
+      openGalleryLightbox(+btn.dataset.galPick);
+    });
+    $("src-gal-prev")?.addEventListener("click", e => {
+      if (e.target.closest("[data-gal-zoom-current]")) openGalleryLightbox(galState.selectedIdx);
     });
     $("src-gal-trig-ins")?.addEventListener("click", e => {
       const btn = e.target.closest("[data-copy-trig]");
@@ -1152,14 +1294,11 @@
         addLora: ctx.source === "local" && ctx.category === "loras" ? ctx.relPath : undefined,
       });
     });
-    $("src-gal-copy-pos")?.addEventListener("click", () => {
-      const item = galState.items[galState.selectedIdx];
-      if (item?.prompt) copyText(item.prompt, "Prompt copied");
-    });
-    $("src-gal-use-img")?.addEventListener("click", () => {
+    const sendSelectedToImages = () => {
       const item = galState.items[galState.selectedIdx];
       const ctx = galState.ctx || {};
       const trigs = item?.triggers?.length ? item.triggers : galState.triggers;
+      $("src-gal-lightbox")?.close();
       $("src-gallery-box")?.close();
       window.SLMultitaskerComfy?.sendToImages?.({
         prompt: item?.prompt || "",
@@ -1177,6 +1316,79 @@
         checkpoint: ctx.source === "local" && ctx.category === "checkpoints" ? ctx.relPath : undefined,
         addLora: ctx.source === "local" && ctx.category === "loras" ? ctx.relPath : undefined,
       });
+    };
+    $("src-gal-copy-pos")?.addEventListener("click", () => {
+      const item = galState.items[galState.selectedIdx];
+      if (item?.prompt) copyText(item.prompt, "Prompt copied");
+    });
+    $("src-gal-use-img")?.addEventListener("click", sendSelectedToImages);
+
+    // Zoomed gallery lightbox wiring
+    const galLb = $("src-gal-lightbox");
+    const galStage = $("src-gal-lb-stage");
+    const galImg = $("src-gal-lb-img");
+    $("src-gal-lb-close")?.addEventListener("click", () => galLb?.close());
+    galLb?.addEventListener("click", e => { if (e.target === galLb) galLb.close(); });
+    galLb?.addEventListener("close", () => {
+      try { $("src-gal-lb-vid")?.pause(); } catch {}
+      applyGalLbTransform(true);
+    });
+    $("src-gal-lb-prev")?.addEventListener("click", () => stepGalleryLightbox(-1));
+    $("src-gal-lb-next")?.addEventListener("click", () => stepGalleryLightbox(1));
+    $("src-gal-lb-zoom-in")?.addEventListener("click", () => stepGalLbZoom(0.5));
+    $("src-gal-lb-zoom-out")?.addEventListener("click", () => stepGalLbZoom(-0.5));
+    $("src-gal-lb-zoom-fit")?.addEventListener("click", () => applyGalLbTransform(true));
+    $("src-gal-lb-copy")?.addEventListener("click", () => {
+      const item = galState.items[galState.selectedIdx];
+      if (item?.prompt) copyText(item.prompt, "Prompt copied");
+    });
+    $("src-gal-lb-use")?.addEventListener("click", sendSelectedToImages);
+    $("src-gal-lb-trigs")?.addEventListener("click", e => {
+      const btn = e.target.closest("[data-copy-trig]");
+      if (btn) copyText(btn.dataset.copyTrig, "Trigger word copied");
+    });
+    galStage?.addEventListener("wheel", e => {
+      if ($("src-gal-lb-vid") && !$("src-gal-lb-vid").hidden) return;
+      e.preventDefault();
+      stepGalLbZoom(e.deltaY < 0 ? 0.35 : -0.35);
+    }, { passive: false });
+    galImg?.addEventListener("pointerdown", e => {
+      if (e.button !== 0) return;
+      galLbZoom.dragging = true;
+      galLbZoom.moved = false;
+      galLbZoom.startX = e.clientX;
+      galLbZoom.startY = e.clientY;
+      galLbZoom.baseTx = galLbZoom.tx;
+      galLbZoom.baseTy = galLbZoom.ty;
+      galStage?.classList.add("is-panning");
+      try { galImg.setPointerCapture(e.pointerId); } catch {}
+    });
+    galImg?.addEventListener("pointermove", e => {
+      if (!galLbZoom.dragging) return;
+      const dx = e.clientX - galLbZoom.startX;
+      const dy = e.clientY - galLbZoom.startY;
+      if (Math.hypot(dx, dy) > 4) galLbZoom.moved = true;
+      if (galLbZoom.scale > 1.01) {
+        galLbZoom.tx = galLbZoom.baseTx + dx;
+        galLbZoom.ty = galLbZoom.baseTy + dy;
+        applyGalLbTransform(false);
+      }
+    });
+    const endGalDrag = () => {
+      if (!galLbZoom.dragging) return;
+      const wasClick = !galLbZoom.moved;
+      galLbZoom.dragging = false;
+      galStage?.classList.remove("is-panning");
+      if (wasClick) stepGalLbZoom(0, true);
+    };
+    galImg?.addEventListener("pointerup", endGalDrag);
+    galImg?.addEventListener("pointercancel", endGalDrag);
+    galLb?.addEventListener("keydown", e => {
+      if (e.key === "ArrowLeft") { e.preventDefault(); stepGalleryLightbox(-1); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); stepGalleryLightbox(1); }
+      else if (e.key === "+" || e.key === "=") { e.preventDefault(); stepGalLbZoom(0.5); }
+      else if (e.key === "-") { e.preventDefault(); stepGalLbZoom(-0.5); }
+      else if (e.key === "0") { e.preventDefault(); applyGalLbTransform(true); }
     });
 
     // Settings / API keys drawer

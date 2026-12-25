@@ -58,7 +58,10 @@ html.sl-style-swap body {
   border-color: var(--line-strong);
 }
 :root[data-style]:not([data-style="studio"]) input[type=text],
+:root[data-style]:not([data-style="studio"]) input[type=search],
 :root[data-style]:not([data-style="studio"]) input[type=number],
+:root[data-style]:not([data-style="studio"]) input[type=password],
+:root[data-style]:not([data-style="studio"]) input[type=url],
 :root[data-style]:not([data-style="studio"]) select,
 :root[data-style]:not([data-style="studio"]) textarea {
   border-radius: var(--radius-ui);
@@ -157,6 +160,10 @@ html.sl-style-swap body {
   background: var(--diff-hunk-bg);
   color: var(--diff-hunk-ink);
 }
+:root[data-style]:not([data-style="studio"]) .card,
+:root[data-style]:not([data-style="studio"]) .m-hw-cell,
+:root[data-style]:not([data-style="studio"]) #m-local,
+:root[data-style]:not([data-style="studio"]) #m-comfy-local,
 :root[data-style]:not([data-style="studio"]) #cm-gallery .cm-card,
 :root[data-style]:not([data-style="studio"]) .qol-tpl-row,
 :root[data-style]:not([data-style="studio"]) .rp-look-card,
@@ -165,11 +172,26 @@ html.sl-style-swap body {
   border-width: var(--border-w);
   box-shadow: var(--shadow-card);
 }
+:root[data-style]:not([data-style="studio"]) #src-tabs,
+:root[data-style]:not([data-style="studio"]) .src-thumb-wrap,
+:root[data-style]:not([data-style="studio"]) .src-triggers,
+:root[data-style]:not([data-style="studio"]) .gal-tile,
+:root[data-style]:not([data-style="studio"]) .gal-prev-wrap,
+:root[data-style]:not([data-style="studio"]) .gal-params {
+  border-radius: var(--radius-ui);
+  border-width: var(--border-w);
+}
+:root[data-style]:not([data-style="studio"]) #src-tabs button[aria-pressed="true"] {
+  background: var(--mint-soft);
+  color: var(--mint);
+  box-shadow: inset 0 0 0 1px var(--mint-ring);
+}
 :root[data-style]:not([data-style="studio"]) #qol-pal-box,
 :root[data-style]:not([data-style="studio"]) #qol-prefs-box,
 :root[data-style]:not([data-style="studio"]) #qol-tpl-box,
 :root[data-style]:not([data-style="studio"]) #qol-keys-box,
-:root[data-style]:not([data-style="studio"]) #cm-compare-box {
+:root[data-style]:not([data-style="studio"]) #cm-compare-box,
+:root[data-style]:not([data-style="studio"]) #src-gallery-box {
   background: var(--panel);
   color: var(--text);
   border: var(--border-w) solid var(--line-strong);
@@ -180,7 +202,8 @@ html.sl-style-swap body {
 :root[data-style]:not([data-style="studio"]) #qol-prefs-box::backdrop,
 :root[data-style]:not([data-style="studio"]) #qol-tpl-box::backdrop,
 :root[data-style]:not([data-style="studio"]) #qol-keys-box::backdrop,
-:root[data-style]:not([data-style="studio"]) #cm-compare-box::backdrop {
+:root[data-style]:not([data-style="studio"]) #cm-compare-box::backdrop,
+:root[data-style]:not([data-style="studio"]) #src-gallery-box::backdrop {
   background: var(--backdrop);
 }
 :root[data-style]:not([data-style="studio"]) #qol-drop-overlay {
@@ -1417,7 +1440,7 @@ html.sl-style-swap body {
   box-shadow: 3px 3px 0 #111111;
 }
 
-/* Crisp contrast for safety tags on light shells */
+/* Crisp contrast for safety tags & warning callouts on light shells */
 :is(:root[data-style="yorha"], :root[data-style="editorial"], :root[data-style="manga"]) .safety-chip-censored,
 :is(:root[data-style="yorha"], :root[data-style="editorial"], :root[data-style="manga"]) .safety-badge.safety-censored {
   --c: #1d4ed8;
@@ -1429,6 +1452,11 @@ html.sl-style-swap body {
   --c: #be123c;
   color: #881337;
   border-color: #be123c66;
+}
+:is(:root[data-style="yorha"], :root[data-style="editorial"], :root[data-style="manga"]) .m-hw-warn {
+  background: #fef3c7;
+  border-color: #d9770688;
+  color: #78350f;
 }
 
 @media (max-width: 620px) {

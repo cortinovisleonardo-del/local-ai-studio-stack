@@ -2226,6 +2226,10 @@ def scan_comfy_models():
     items = []
     seen = set()
     total = 0
+    meta_map = comfy_state.get("last_scan", {}).get("modelMeta") if isinstance(comfy_state.get("last_scan"), dict) else None
+    if not isinstance(meta_map, dict):
+        meta_cache = _load_model_meta_cache()
+        meta_map = {k: v for k, v in meta_cache.items() if isinstance(v, dict)}
     for sub, dirs in roots.items():
         for d in dirs:
             if not os.path.isdir(d):
@@ -2246,15 +2250,22 @@ def scan_comfy_models():
                         except OSError:
                             sz = 0
                         total += sz
+                        rel_p = os.path.relpath(fp, d).replace("\\", "/")
+                        m_info = meta_map.get(f"{sub}:{rel_p}") or {}
                         items.append({
                             "name": fn,
-                            "relPath": os.path.relpath(fp, d).replace("\\", "/"),
+                            "relPath": rel_p,
                             "path": fp,
                             "subfolder": sub,
                             "size": sz,
                             "ext": ext,
                             "pickle": ext in PICKLE_EXTS,
                             "isExtra": bool(base_models and not rp.startswith(os.path.realpath(base_models) + os.sep)),
+                            "family": str(m_info.get("family") or ""),
+                            "triggerWords": list(m_info.get("triggerWords") or [])[:12],
+                            "civitaiModelId": str(m_info.get("civitaiModelId") or ""),
+                            "civitaiVersionId": str(m_info.get("civitaiVersionId") or ""),
+                            "civitaiUrl": str(m_info.get("civitaiUrl") or ""),
                         })
             except OSError:
                 pass
@@ -2364,6 +2375,99 @@ def _map_civitai_base_model(base_model, base_model_type=""):
     return {"family": "other", "prediction": "", "variant": ""}
 
 
+_GENERIC_ST_TAGS = {
+    "1girl", "1boy", "solo", "2girls", "3girls", "multiple girls", "multiple boys",
+    "highres", "absurdres", "incredibly absurdres", "masterpiece", "best quality",
+    "good quality", "normal quality", "low quality", "worst quality", "newest",
+    "latest", "very aesthetic", "aesthetic", "score_9", "score_8_up", "score_7_up",
+    "score_6_up", "score_5_up", "score_4_up", "source_anime", "source_cartoon",
+    "rating_explicit", "rating_questionable", "rating_safe", "general", "sensitive",
+    "questionable", "explicit", "nsfw", "sfw", "simple background", "white background",
+    "transparent background", "black background", "grey background", "looking at viewer",
+    "open mouth", "closed mouth", "smile", "blush", "breasts", "large breasts",
+    "medium breasts", "small breasts", "long hair", "short hair", "very long hair",
+    "blue eyes", "brown eyes", "green eyes", "red eyes", "blonde hair", "black hair",
+    "brown hair", "white hair", "upper body", "full body", "cowboy shot", "portrait",
+    "solo focus", "female focus", "male focus", "monochrome", "greyscale", "comic",
+}
+
+
+def _extract_triggers_from_st_meta(meta):
+    """Extract clean, deduplicated trigger phrases from safetensors __metadata__."""
+    if not isinstance(meta, dict) or not meta:
+        return []
+    out = []
+    seen = set()
+
+    def _add(tok):
+        clean = re.sub(r"\s+", " ", str(tok or "").strip(" \t\r\n,;"))
+        if not clean or len(clean) < 2 or len(clean) > 80:
+            return
+        low = clean.lower()
+        if low in seen or low in ("none", "n/a", "null", "undefined"):
+            return
+        seen.add(low)
+        out.append(clean)
+
+    for key in (
+        "modelspec.trigger_phrase",
+        "trigger_phrase",
+        "trigger_word",
+        "trigger_words",
+        "activation_text",
+        "ss_trigger_word",
+        "ss_activation_text",
+    ):
+        val = meta.get(key)
+        if not val:
+            continue
+        if isinstance(val, list):
+            for item in val:
+                _add(item)
+        else:
+            for part in re.split(r"[,|\n]+", str(val)):
+                _add(part)
+
+    raw_tf = meta.get("ss_tag_frequency")
+    if raw_tf:
+        tf_obj = None
+        if isinstance(raw_tf, str):
+            try:
+                tf_obj = json.loads(raw_tf)
+            except Exception:
+                tf_obj = None
+        elif isinstance(raw_tf, dict):
+            tf_obj = raw_tf
+        if isinstance(tf_obj, dict):
+            agg = {}
+            for _subset, counts in tf_obj.items():
+                if not isinstance(counts, dict):
+                    continue
+                for tag, cnt in counts.items():
+                    try:
+                        c = int(cnt)
+                    except (TypeError, ValueError):
+                        c = 0
+                    if c <= 0:
+                        continue
+                    t = re.sub(r"\s+", " ", str(tag or "").strip())
+                    if not t or len(t) < 2 or t.isdigit():
+                        continue
+                    low_t = t.lower().replace("_", " ")
+                    if low_t in _GENERIC_ST_TAGS or t.lower() in _GENERIC_ST_TAGS:
+                        continue
+                    agg[t] = agg.get(t, 0) + c
+            if agg:
+                top_c = max(agg.values())
+                ranked = sorted(agg.items(), key=lambda kv: (-kv[1], kv[0].lower()))
+                for tag, cnt in ranked:
+                    if len(out) >= 10:
+                        break
+                    if cnt >= 2 and (len(out) < 4 or cnt >= max(2, int(top_c * 0.25))):
+                        _add(tag)
+    return out[:12]
+
+
 def _inspect_safetensors_header(file_path):
     """Read ONLY the 8-byte length + capped JSON header from a .safetensors file."""
     if not file_path or not file_path.lower().endswith(".safetensors") or not os.path.isfile(file_path):
@@ -2386,6 +2490,7 @@ def _inspect_safetensors_header(file_path):
         return None
 
     meta = header.get("__metadata__") if isinstance(header.get("__metadata__"), dict) else {}
+    triggers = _extract_triggers_from_st_meta(meta)
     parts = [
         str(meta.get("ss_base_model_version") or ""),
         str(meta.get("modelspec.architecture") or ""),
@@ -2400,34 +2505,39 @@ def _inspect_safetensors_header(file_path):
     if "v-pred" in str(meta.get("modelspec.prediction_type") or "").lower() or str(meta.get("modelspec.prediction_type") or "").lower() == "v":
         is_vpred = True
 
+    def _ret(fam, pred, var="", conf="high"):
+        return {"family": fam, "prediction": pred, "variant": var, "source": "header", "confidence": conf, "triggerWords": triggers}
+
     if "noobai" in joined or "noob_ai" in joined or "noobxl" in joined:
-        return {"family": "noobai", "prediction": "vpred" if is_vpred else "epsilon", "variant": "", "source": "header", "confidence": "high"}
+        return _ret("noobai", "vpred" if is_vpred else "epsilon")
     if "illustrious" in joined or "ilxl" in joined:
-        return {"family": "illustrious", "prediction": "vpred" if is_vpred else "epsilon", "variant": "", "source": "header", "confidence": "high"}
+        return _ret("illustrious", "vpred" if is_vpred else "epsilon")
     if "pony" in joined or "pdxl" in joined:
-        return {"family": "pony", "prediction": "epsilon", "variant": "", "source": "header", "confidence": "high"}
+        return _ret("pony", "epsilon")
     if "flux" in joined:
-        return {"family": "flux", "prediction": "flow", "variant": "schnell" if "schnell" in joined else "dev", "source": "header", "confidence": "high"}
+        return _ret("flux", "flow", "schnell" if "schnell" in joined else "dev")
     if "sd3" in joined or "stable-diffusion-3" in joined:
-        return {"family": "sd3", "prediction": "flow", "variant": "", "source": "header", "confidence": "high"}
+        return _ret("sd3", "flow")
     if "sdxl" in joined or "sd_xl" in joined or "xl_base" in joined:
-        return {"family": "sdxl", "prediction": "vpred" if is_vpred else "epsilon", "variant": "", "source": "header", "confidence": "high"}
+        return _ret("sdxl", "vpred" if is_vpred else "epsilon")
     if "sd_v1" in joined or "stable-diffusion-v1" in joined or "sd15" in joined or "v1-5" in joined:
-        return {"family": "sd15", "prediction": "epsilon", "variant": "", "source": "header", "confidence": "high"}
+        return _ret("sd15", "epsilon")
 
     # Fallback: structural tensor key fingerprinting (sample first 150 keys)
     keys = [k for k in header.keys() if k != "__metadata__"][:200]
     kblob = "\n".join(keys).lower()
     if "double_blocks" in kblob or "single_blocks" in kblob:
-        return {"family": "flux", "prediction": "flow", "variant": "dev", "source": "header", "confidence": "medium"}
+        return _ret("flux", "flow", "dev", "medium")
     if "joint_blocks" in kblob:
-        return {"family": "sd3", "prediction": "flow", "variant": "", "source": "header", "confidence": "medium"}
+        return _ret("sd3", "flow", "", "medium")
     if "lora_te1_" in kblob or "lora_te2_" in kblob or "conditioner.embedders.1" in kblob or "down_blocks.2.attentions" in kblob:
-        return {"family": "sdxl", "prediction": "vpred" if is_vpred else "epsilon", "variant": "", "source": "header", "confidence": "medium"}
+        return _ret("sdxl", "vpred" if is_vpred else "epsilon", "", "medium")
     if "lora_unet_down_blocks_3" in kblob or ("lora_te_text_model" in kblob and "lora_te1_" not in kblob):
-        return {"family": "sd15", "prediction": "epsilon", "variant": "", "source": "header", "confidence": "medium"}
+        return _ret("sd15", "epsilon", "", "medium")
     if "input_blocks.8" in kblob and "conditioner.embedders.1" not in kblob:
-        return {"family": "sd15", "prediction": "epsilon", "variant": "", "source": "header", "confidence": "low"}
+        return _ret("sd15", "epsilon", "", "low")
+    if triggers:
+        return _ret("other", "", "", "low")
     return None
 
 
@@ -2471,12 +2581,12 @@ def _find_model_file(models_dir, extra_dirs, category, rel_path):
 
 
 def _build_offline_model_meta(models_dir, extra_dirs, offline_by_cat):
-    """Classify checkpoints & LoRAs using cache, filename/folder rules, and bounded safetensors headers."""
+    """Classify checkpoints, LoRAs & diffusion models using cache, filename/folder rules, and bounded safetensors headers."""
     out = {}
     with meta_cache_lock:
         cache = _load_model_meta_cache()
     dirty = False
-    for cat in ("checkpoints", "loras"):
+    for cat in ("checkpoints", "loras", "diffusion_models"):
         for rel in (offline_by_cat or {}).get(cat, []):
             key = f"{cat}:{rel}"
             fp = _find_model_file(models_dir, extra_dirs, cat, rel)
@@ -2490,8 +2600,8 @@ def _build_offline_model_meta(models_dir, extra_dirs, offline_by_cat):
             cached = cache.get(key)
             if isinstance(cached, dict) and cached.get("family") in _VALID_FAMILIES:
                 src = cached.get("source")
-                # Manual overrides always win; Civitai & header entries stay valid while file signature matches
-                if src == "manual" or (sig and cached.get("sig") == sig):
+                # Manual overrides always win; Civitai & header entries stay valid while file signature matches & triggerWords exist
+                if src == "manual" or (sig and cached.get("sig") == sig and "triggerWords" in cached):
                     out[key] = {k: v for k, v in cached.items() if k != "sig"}
                     continue
             fn_info = _classify_model_filename(rel)
@@ -2503,13 +2613,21 @@ def _build_offline_model_meta(models_dir, extra_dirs, offline_by_cat):
                     chosen = hdr_info
                 elif fn_info["family"] == "noobai" and hdr_info.get("prediction") == "vpred":
                     chosen = dict(fn_info, prediction="vpred")
+            triggers = list((hdr_info or {}).get("triggerWords") or [])
+            if isinstance(cached, dict) and cached.get("triggerWords") and not triggers:
+                triggers = list(cached.get("triggerWords") or [])[:12]
             entry = {
                 "family": chosen.get("family", "other"),
                 "prediction": chosen.get("prediction", ""),
                 "variant": chosen.get("variant", ""),
                 "source": chosen.get("source", "unknown"),
                 "confidence": chosen.get("confidence", "low"),
+                "triggerWords": triggers,
             }
+            if isinstance(cached, dict):
+                for ck in ("civitaiModelId", "civitaiVersionId", "civitaiUrl", "label", "civitaiBase"):
+                    if cached.get(ck):
+                        entry[ck] = cached[ck]
             out[key] = entry
             if sig:
                 cache[key] = dict(entry, sig=sig)
@@ -2566,7 +2684,7 @@ def set_model_meta_override(category, rel_path, family, prediction="", variant="
 def identify_model_via_civitai(category, rel_path):
     cat = str(category or "").strip()
     rel = str(rel_path or "").replace("\\", "/").strip()
-    if cat not in ("checkpoints", "loras") or not rel:
+    if cat not in ("checkpoints", "loras", "diffusion_models", "embeddings") or not rel:
         raise ValueError("Valid category and model name are required")
     disc = discover_comfyui(force=False)
     fp = _find_model_file(disc.get("modelsDir", ""), disc.get("extraModelDirs", {}), cat, rel)
@@ -2580,14 +2698,8 @@ def identify_model_via_civitai(category, rel_path):
                 break
             h.update(chunk)
     sha = h.hexdigest().upper()
-    url = f"https://civitai.com/api/v1/model-versions/by-hash/{sha}"
-    headers = {"User-Agent": "SL-Multitasker/1.0", "Accept": "application/json"}
-    api_key = _get_token("civitaiKey")
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
     try:
-        with urlopen(Request(url, headers=headers), timeout=15) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        data, domain = _civitai_fetch(f"/api/v1/model-versions/by-hash/{sha}", timeout=15)
     except HTTPError as e:
         if e.code == 404:
             return {"ok": False, "notFound": True, "sha256": sha, "error": "No matching model found on Civitai for this file hash."}
@@ -2600,6 +2712,13 @@ def identify_model_via_civitai(category, rel_path):
     model_id = data.get("modelId")
     ver_id = data.get("id")
     label = str((data.get("model") or {}).get("name") or data.get("name") or "")[:120]
+    trained_words = [str(w).strip() for w in (data.get("trainedWords") or []) if str(w).strip()][:16]
+    key = f"{cat}:{rel}"
+    with meta_cache_lock:
+        cache = _load_model_meta_cache()
+        prev = cache.get(key) if isinstance(cache.get(key), dict) else {}
+    if not trained_words and prev.get("triggerWords"):
+        trained_words = list(prev.get("triggerWords") or [])[:16]
     st = os.stat(fp)
     entry = {
         "family": mapped["family"],
@@ -2609,9 +2728,11 @@ def identify_model_via_civitai(category, rel_path):
         "confidence": "high",
         "label": label,
         "civitaiBase": base_model[:60],
-        "civitaiUrl": f"https://civitai.com/models/{model_id}?modelVersionId={ver_id}" if model_id and ver_id else "",
+        "civitaiModelId": str(model_id or ""),
+        "civitaiVersionId": str(ver_id or ""),
+        "civitaiUrl": f"https://{domain}/models/{model_id}?modelVersionId={ver_id}" if model_id and ver_id else "",
+        "triggerWords": trained_words,
     }
-    key = f"{cat}:{rel}"
     with meta_cache_lock:
         cache = _load_model_meta_cache()
         cache[key] = dict(entry, sig=[int(st.st_size), int(st.st_mtime)])
@@ -3541,6 +3662,55 @@ def _suggest_comfy_subfolder(model_type, filename=""):
     return "checkpoints"
 
 
+def _is_safe_media_url(url):
+    try:
+        p = urlparse(str(url or "").strip())
+    except Exception:
+        return False
+    if p.scheme != "https" or not p.hostname:
+        return False
+    host = p.hostname.lower()
+    if host in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
+    except ValueError:
+        pass
+    return host in EXT_ALLOWED_HOSTS or any(host.endswith(suf) for suf in EXT_CDN_SUFFIXES)
+
+
+def _pick_civitai_thumb(vers):
+    for v in (vers or [])[:4]:
+        for im in (v.get("images") or []):
+            u = str(im.get("url") or "").strip()
+            tp = str(im.get("type") or "").lower()
+            if not u or not _is_safe_media_url(u):
+                continue
+            if tp == "video" or u.lower().split("?")[0].endswith((".mp4", ".webm", ".mov")):
+                continue
+            return u
+    return ""
+
+
+def _collect_civitai_triggers(vers, limit=12):
+    out = []
+    seen = set()
+    for v in (vers or [])[:6]:
+        for w in (v.get("trainedWords") or []):
+            s = str(w or "").strip()
+            if not s:
+                continue
+            low = s.lower()
+            if low in seen:
+                continue
+            seen.add(low)
+            out.append(s)
+            if len(out) >= limit:
+                return out
+    return out
+
+
 def _sources_search(qs):
     source = (qs.get("source", ["hf"])[0] or "hf").lower()
     q = (qs.get("q", [""])[0] or "").strip()[:160]
@@ -3568,11 +3738,12 @@ def _sources_search(qs):
         for m in data.get("items") or []:
             vers = m.get("modelVersions") or []
             v0 = vers[0] if vers else {}
-            imgs = v0.get("images") or []
-            thumb = imgs[0].get("url", "") if imgs else ""
+            thumb = _pick_civitai_thumb(vers)
+            triggers = _collect_civitai_triggers(vers, limit=12)
             stats_obj = m.get("stats") or {}
             items.append({
                 "id": str(m.get("id", "")),
+                "versionId": str(v0.get("id") or ""),
                 "source": "civitai",
                 "title": m.get("name") or "",
                 "author": (m.get("creator") or {}).get("username") or "",
@@ -3585,7 +3756,7 @@ def _sources_search(qs):
                 "nsfw": bool(m.get("nsfw")),
                 "url": f"https://{domain}/models/{m.get('id', '')}",
                 "versionsCount": len(vers),
-                "triggerWords": list(v0.get("trainedWords") or [])[:12],
+                "triggerWords": triggers,
                 "subfolder": _suggest_comfy_subfolder(m.get("type")),
             })
         next_cursor = (data.get("metadata") or {}).get("nextCursor") or ""
@@ -3682,8 +3853,9 @@ def _sources_detail(qs):
         data, domain = _civitai_fetch(f"/api/v1/models/{item_id}")
         mtype = data.get("type") or ""
         files = []
+        all_triggers = _collect_civitai_triggers(data.get("modelVersions") or [], limit=16)
         for v in (data.get("modelVersions") or [])[:12]:
-            triggers = list(v.get("trainedWords") or [])[:20]
+            triggers = [str(w).strip() for w in (v.get("trainedWords") or []) if str(w).strip()][:20]
             base_m = v.get("baseModel") or ""
             for f in v.get("files") or []:
                 fname = os.path.basename(str(f.get("name") or ""))
@@ -3696,6 +3868,7 @@ def _sources_detail(qs):
                 files.append({
                     "name": fname,
                     "version": v.get("name") or "",
+                    "versionId": str(v.get("id") or ""),
                     "baseModel": base_m,
                     "size": int(float(f.get("sizeKB") or 0) * 1024),
                     "url": dl_url,
@@ -3705,7 +3878,7 @@ def _sources_detail(qs):
                     "triggerWords": triggers,
                     "subfolder": _suggest_comfy_subfolder(mtype, fname),
                 })
-        return {"source": "civitai", "apiDomain": domain, "id": item_id, "title": data.get("name") or "", "type": mtype, "files": files}
+        return {"source": "civitai", "apiDomain": domain, "id": item_id, "title": data.get("name") or "", "type": mtype, "triggerWords": all_triggers, "files": files}
 
     if source == "github":
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", item_id):
@@ -3761,6 +3934,224 @@ def _sources_detail(qs):
             "subfolder": "strata" if ext == ".gguf" else _suggest_comfy_subfolder("", fp),
         })
     return {"source": "hf", "id": item_id, "title": item_id, "files": files}
+
+
+def _normalize_civitai_gallery_item(img, domain):
+    u = str(img.get("url") or "").strip()
+    if not u or not _is_safe_media_url(u):
+        return None
+    tp = str(img.get("type") or "").lower()
+    is_video = tp == "video" or u.lower().split("?")[0].endswith((".mp4", ".webm", ".mov"))
+    raw_meta = img.get("meta") if isinstance(img.get("meta"), dict) else {}
+    nsfw_lvl = img.get("nsfwLevel")
+    is_nsfw = bool(img.get("nsfw")) or (
+        isinstance(nsfw_lvl, int) and nsfw_lvl >= 4
+    ) or (
+        isinstance(nsfw_lvl, str) and nsfw_lvl.strip().lower() in ("mature", "x", "xxx", "r")
+    )
+    stats_obj = img.get("stats") if isinstance(img.get("stats"), dict) else {}
+    reactions = (
+        int(stats_obj.get("likeCount") or 0)
+        + int(stats_obj.get("heartCount") or 0)
+        + int(stats_obj.get("laughCount") or 0)
+        + int(stats_obj.get("cryCount") or 0)
+    )
+    img_id = str(img.get("id") or "")
+    return {
+        "id": img_id,
+        "url": u,
+        "mediaType": "video" if is_video else "image",
+        "width": int(img.get("width") or 0),
+        "height": int(img.get("height") or 0),
+        "nsfw": is_nsfw,
+        "nsfwLevel": str(nsfw_lvl or ""),
+        "username": str(img.get("username") or ""),
+        "postId": str(img.get("postId") or ""),
+        "postUrl": f"https://{domain}/images/{img_id}" if img_id else "",
+        "createdAt": str(img.get("createdAt") or "")[:10],
+        "stats": {
+            "reactions": reactions,
+            "likes": int(stats_obj.get("likeCount") or 0),
+            "hearts": int(stats_obj.get("heartCount") or 0),
+            "comments": int(stats_obj.get("commentCount") or 0),
+        },
+        "meta": {
+            "prompt": str(raw_meta.get("prompt") or ""),
+            "negativePrompt": str(raw_meta.get("negativePrompt") or ""),
+            "sampler": str(raw_meta.get("sampler") or ""),
+            "steps": raw_meta.get("steps"),
+            "cfgScale": raw_meta.get("cfgScale"),
+            "seed": raw_meta.get("seed"),
+            "model": str(raw_meta.get("Model") or raw_meta.get("model") or ""),
+            "size": str(raw_meta.get("Size") or raw_meta.get("size") or ""),
+            "clipSkip": raw_meta.get("Clip skip") or raw_meta.get("clipSkip"),
+        },
+    }
+
+
+def _fetch_civitai_gallery(model_id, version_id="", sort="Most Reactions", period="AllTime", nsfw=True, cursor="", limit=24):
+    params = {
+        "limit": str(max(1, min(40, int(limit or 24)))),
+        "sort": sort if sort in ("Most Reactions", "Most Comments", "Newest") else "Most Reactions",
+        "period": period if period in ("AllTime", "Year", "Month", "Week", "Day") else "AllTime",
+    }
+    if version_id and re.fullmatch(r"\d{1,12}", str(version_id)):
+        params["modelVersionId"] = str(version_id)
+    elif model_id and re.fullmatch(r"\d{1,12}", str(model_id)):
+        params["modelId"] = str(model_id)
+    else:
+        raise ValueError("Valid Civitai modelId or modelVersionId required")
+    if nsfw:
+        params["nsfw"] = "true"
+    else:
+        params["nsfw"] = "false"
+    if cursor:
+        params["cursor"] = str(cursor)
+    data, domain = _civitai_fetch("/api/v1/images?" + urlencode(params), timeout=14)
+    raw_items = data.get("items") or []
+    items = []
+    for im in raw_items:
+        norm = _normalize_civitai_gallery_item(im, domain)
+        if norm:
+            items.append(norm)
+    next_cursor = str((data.get("metadata") or {}).get("nextCursor") or "")
+    # Fallback: if /api/v1/images returned empty on first page, pull model showcase images directly
+    if not items and not cursor and model_id and re.fullmatch(r"\d{1,12}", str(model_id)):
+        try:
+            mdata, domain = _civitai_fetch(f"/api/v1/models/{model_id}", timeout=12)
+            for v in (mdata.get("modelVersions") or [])[:4]:
+                if version_id and str(v.get("id") or "") != str(version_id):
+                    continue
+                for im in (v.get("images") or []):
+                    norm = _normalize_civitai_gallery_item(im, domain)
+                    if norm and (nsfw or not norm["nsfw"]):
+                        items.append(norm)
+                if items:
+                    break
+        except Exception:
+            pass
+    return {"apiDomain": domain, "items": items, "next": next_cursor}
+
+
+def _sources_gallery(qs):
+    source = (qs.get("source", ["civitai"])[0] or "civitai").lower()
+    item_id = (qs.get("id", [""])[0] or "").strip()
+    version_id = (qs.get("versionId", [""])[0] or "").strip()
+    sort = (qs.get("sort", ["Most Reactions"])[0] or "Most Reactions").strip()
+    period = (qs.get("period", ["AllTime"])[0] or "AllTime").strip()
+    nsfw = (qs.get("nsfw", ["true"])[0] or "true").lower() in ("true", "1", "yes")
+    cursor = (qs.get("cursor", [""])[0] or "").strip()
+    limit = max(1, min(40, int(qs.get("limit", ["24"])[0] or 24)))
+
+    if source == "civitai":
+        res = _fetch_civitai_gallery(item_id, version_id=version_id, sort=sort, period=period, nsfw=nsfw, cursor=cursor, limit=limit)
+        return {"source": "civitai", "id": item_id, "versionId": version_id, "matched": True, **res}
+
+    if source == "local":
+        cat = (qs.get("category", ["checkpoints"])[0] or "checkpoints").strip()
+        rel_path = (qs.get("relPath", [""])[0] or "").replace("\\", "/").strip()
+        if not rel_path:
+            raise ValueError("Missing local model relPath")
+        disc = discover_comfyui(force=False)
+        key = f"{cat}:{rel_path}"
+        meta = (disc.get("modelMeta") or {}).get(key) or {}
+        mid = str(meta.get("civitaiModelId") or "")
+        vid = str(meta.get("civitaiVersionId") or "")
+        note = ""
+        if not mid and cat in ("checkpoints", "loras", "diffusion_models", "embeddings"):
+            ident = identify_model_via_civitai(cat, rel_path)
+            if ident.get("ok"):
+                meta = ident.get("meta") or meta
+                mid = str(meta.get("civitaiModelId") or "")
+                vid = str(meta.get("civitaiVersionId") or "")
+            else:
+                note = ident.get("error") or "No Civitai hash match found for this file."
+        if mid:
+            res = _fetch_civitai_gallery(mid, version_id=vid, sort=sort, period=period, nsfw=nsfw, cursor=cursor, limit=limit)
+            return {
+                "source": "local",
+                "matched": True,
+                "civitaiModelId": mid,
+                "civitaiVersionId": vid,
+                "modelMeta": meta,
+                "triggerWords": list(meta.get("triggerWords") or [])[:16],
+                "note": note,
+                **res,
+            }
+        return {
+            "source": "local",
+            "matched": False,
+            "items": [],
+            "next": "",
+            "modelMeta": meta,
+            "triggerWords": list(meta.get("triggerWords") or [])[:16],
+            "note": note or "This custom file was not matched by hash on Civitai.",
+        }
+
+    if source == "hf":
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", item_id):
+            raise ValueError("Invalid Hugging Face repository id")
+        tree, _hdrs = _ext_get_json(f"{HF}/api/models/{quote(item_id, safe='/')}/tree/main?recursive=true")
+        img_exts = (".png", ".jpg", ".jpeg", ".webp")
+        imgs = []
+        for f in (tree if isinstance(tree, list) else []):
+            fp = str(f.get("path") or "")
+            if not fp or ".." in fp.split("/"):
+                continue
+            low = fp.lower()
+            if not low.endswith(img_exts):
+                continue
+            rank = 0 if any(k in low for k in ("sample", "preview", "example", "showcase", "grid", "output")) else 1
+            imgs.append((rank, fp))
+        imgs.sort(key=lambda x: (x[0], x[1].lower()))
+        items = []
+        for idx, (_r, fp) in enumerate(imgs[:limit]):
+            u = f"{HF}/{quote(item_id, safe='/')}/resolve/main/{quote(fp, safe='/')}"
+            items.append({
+                "id": f"hf-{idx}-{os.path.basename(fp)}",
+                "url": u,
+                "mediaType": "image",
+                "width": 0,
+                "height": 0,
+                "nsfw": False,
+                "nsfwLevel": "None",
+                "username": item_id.split("/")[0],
+                "postId": "",
+                "postUrl": f"{HF}/{item_id}",
+                "createdAt": "",
+                "stats": {"reactions": 0, "likes": 0, "hearts": 0, "comments": 0},
+                "meta": {"prompt": "", "negativePrompt": "", "sampler": "", "steps": None, "cfgScale": None, "seed": None, "model": item_id, "size": fp, "clipSkip": None},
+            })
+        return {"source": "hf", "id": item_id, "matched": bool(items), "items": items, "next": "", "note": "" if items else "No preview images stored in this Hugging Face repository."}
+
+    if source == "github":
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", item_id):
+            raise ValueError("Invalid GitHub repository")
+        data, _hdrs = _ext_get_json(f"https://api.github.com/repos/{quote(item_id, safe='/')}/contents")
+        img_exts = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+        items = []
+        for idx, f in enumerate(data if isinstance(data, list) else []):
+            name = str(f.get("name") or "")
+            dl = str(f.get("download_url") or "")
+            if name.lower().endswith(img_exts) and _is_safe_media_url(dl):
+                items.append({
+                    "id": f"gh-{idx}-{name}",
+                    "url": dl,
+                    "mediaType": "image",
+                    "width": 0,
+                    "height": 0,
+                    "nsfw": False,
+                    "nsfwLevel": "None",
+                    "username": item_id.split("/")[0],
+                    "postId": "",
+                    "postUrl": f"https://github.com/{item_id}",
+                    "createdAt": "",
+                    "stats": {"reactions": 0, "likes": 0, "hearts": 0, "comments": 0},
+                    "meta": {"prompt": "", "negativePrompt": "", "sampler": "", "steps": None, "cfgScale": None, "seed": None, "model": item_id, "size": name, "clipSkip": None},
+                })
+        return {"source": "github", "id": item_id, "matched": bool(items), "items": items, "next": "", "note": "" if items else "No preview images found in the root of this GitHub repository."}
+
+    raise ValueError("Unsupported gallery source")
 
 
 def _resolve_ext_target(subfolder, filename):
@@ -4035,6 +4426,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, _sources_search(qs))
             if route == "/sources/detail":
                 return self.reply(200, _sources_detail(qs))
+            if route == "/sources/gallery":
+                return self.reply(200, _sources_gallery(qs))
             if route == "/code/workspace":
                 return self.reply(200, code_workspace_info())
             if route == "/code/tree":

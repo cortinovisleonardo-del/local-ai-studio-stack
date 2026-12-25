@@ -8,6 +8,7 @@ const {
   extractScenePrompt,
   formatComfyStatus,
   formatComfyProgress,
+  mergeTriggersIntoPrompt,
 } = require("../webui/studio-comfy.js");
 const { isExcludedTurn, filterHistory } = require("../webui/studio-extensions.js");
 
@@ -104,5 +105,11 @@ assert.equal(isExcludedTurn(imgMsg), true);
 const filtered = filterHistory([{ role: "user", content: "hi" }, imgMsg, { role: "assistant", content: "hello" }]);
 assert.equal(filtered.kept.length, 2);
 assert.equal(filtered.skippedStopped, 0);
+
+// mergeTriggersIntoPrompt appends unique triggers cleanly
+assert.equal(mergeTriggersIntoPrompt("", ["cyber_look", "neon visor"]), "cyber_look, neon visor");
+assert.equal(mergeTriggersIntoPrompt("portrait, Cyber_Look, ", ["cyber_look", "neon visor", "NEON VISOR"]), "portrait, Cyber_Look, neon visor");
+assert.equal(mergeTriggersIntoPrompt("1girl, solo", ""), "1girl, solo");
+assert.equal(mergeTriggersIntoPrompt("", []), "");
 
 console.log("comfy tests ok");

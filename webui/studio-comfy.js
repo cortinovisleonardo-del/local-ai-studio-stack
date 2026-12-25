@@ -203,6 +203,25 @@
     };
   }
 
+  function mergeTriggersIntoPrompt(promptStr, triggers) {
+    const base = String(promptStr || "").trim();
+    const list = Array.isArray(triggers)
+      ? triggers
+      : String(triggers || "").split(/[,\n]+/);
+    const clean = list.map(t => String(t || "").trim()).filter(Boolean);
+    if (!clean.length) return base;
+    const existing = new Set(base.split(",").map(s => s.trim().toLowerCase()).filter(Boolean));
+    const added = [];
+    for (const tok of clean) {
+      const low = tok.toLowerCase();
+      if (existing.has(low)) continue;
+      existing.add(low);
+      added.push(tok);
+    }
+    if (!added.length) return base;
+    return base ? `${base.replace(/,\s*$/, "")}, ${added.join(", ")}` : added.join(", ");
+  }
+
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
       ASPECT_PRESETS,
@@ -213,6 +232,7 @@
       extractScenePrompt,
       formatComfyStatus,
       formatComfyProgress,
+      mergeTriggersIntoPrompt,
     };
   }
   if (typeof document === "undefined") return;
@@ -2180,6 +2200,59 @@
     if ((e.detail || []).some(j => j.subfolder && j.subfolder !== "strata")) refreshDiscovery(true);
   });
 
+  function matchInstalledModel(candidates, query) {
+    const q = String(query || "").trim();
+    if (!q || !Array.isArray(candidates) || !candidates.length) return "";
+    const low = q.toLowerCase();
+    const stem = s => String(s || "").split(/[\\/]/).pop().replace(/\.[^.]+$/, "").toLowerCase();
+    return candidates.find(c => c.toLowerCase() === low)
+      || candidates.find(c => c.split(/[\\/]/).pop().toLowerCase() === low)
+      || candidates.find(c => stem(c) === stem(q))
+      || "";
+  }
+
+  function sendToImages(opts = {}) {
+    const lists = mergedLists();
+    const actions = [];
+    if (opts.replacePrompt || opts.prompt != null) {
+      settings.prompt = String(opts.prompt ?? "");
+      actions.push("prompt");
+    }
+    if (opts.appendTriggers) {
+      const nextP = mergeTriggersIntoPrompt(settings.prompt, opts.appendTriggers);
+      if (nextP !== settings.prompt) {
+        settings.prompt = nextP;
+        if (!actions.includes("triggers")) actions.push("triggers");
+      }
+    }
+    if (opts.negative != null) settings.negative = String(opts.negative);
+    if (opts.checkpoint) {
+      const ck = matchInstalledModel(lists.checkpoints, opts.checkpoint);
+      if (ck) { settings.checkpoint = ck; actions.push("checkpoint"); }
+    }
+    if (opts.addLora) {
+      const loraName = matchInstalledModel(lists.loras, opts.addLora) || opts.addLora;
+      const existing = settings.loras.find(l => l.name.toLowerCase() === loraName.toLowerCase());
+      if (existing) existing.enabled = true;
+      else settings.loras.push({ name: loraName, strengthModel: 0.8, strengthClip: 0.8, enabled: true });
+      actions.push("LoRA");
+    }
+    if (opts.seed != null && opts.seed !== "" && Number.isFinite(Number(opts.seed))) settings.seed = Math.floor(Number(opts.seed));
+    if (opts.steps != null && Number.isFinite(Number(opts.steps))) settings.steps = clampInt(opts.steps, 1, 150, settings.steps);
+    if (opts.cfg != null && Number.isFinite(Number(opts.cfg))) settings.cfg = clampNum(opts.cfg, 0.1, 30, settings.cfg);
+    if (opts.clipSkip != null && Number.isFinite(Number(opts.clipSkip))) settings.clipSkip = clampInt(opts.clipSkip, 1, 12, settings.clipSkip);
+    if (opts.width != null && Number.isFinite(Number(opts.width))) settings.width = clampInt(opts.width, 64, 4096, settings.width);
+    if (opts.height != null && Number.isFinite(Number(opts.height))) settings.height = clampInt(opts.height, 64, 4096, settings.height);
+    if (opts.sampler && lists.samplers.includes(opts.sampler)) settings.sampler = opts.sampler;
+    if (opts.scheduler && lists.schedulers.includes(opts.scheduler)) settings.scheduler = opts.scheduler;
+    settings.mode = "simple";
+    saveSettings();
+    syncForm();
+    window.SLMultitaskerModels?.show("images");
+    setTimeout(() => { populateSelectors(); syncForm(); }, 80);
+    toast(actions.length ? `Loaded ${actions.join(" + ")} into Images` : "Sent to Images tab");
+  }
+
   window.SLMultitaskerComfy = {
     viewUrl,
     refreshDiscovery,
@@ -2189,6 +2262,7 @@
     downloadImage,
     openLightbox,
     openChatModal,
+    sendToImages,
     openInImages: im => {
       if (im?.prompt) { settings.prompt = im.prompt; saveSettings(); syncForm(); }
       window.SLMultitaskerModels?.show("images");

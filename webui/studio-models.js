@@ -587,21 +587,24 @@
     const backendLabel = hw?.backend ? String(hw.backend).toUpperCase() : (hw?.gpuEngine ? "GPU" : "CPU");
     const recBackend = hw?.recommendedBackend || "";
     const mismatch = hw && recBackend && hw.backend && recBackend !== hw.backend;
-    const gpuSummary = hw?.gpu ? `<b>${esc(hw.gpu)}</b> ${hw.vram ? size(hw.vram) + " VRAM" : ""}` : "<b>No dedicated GPU</b>";
-    const recLine = hw?.recommendedBackend ? ` · Backend: <b>${esc(backendLabel)}</b>${hw.arch ? ` (${esc(hw.arch)})` : ""}` : "";
     const mismatchWarn = mismatch
-      ? `<div class="warn">Best build for this device is <b>${esc(recBackend.toUpperCase())}</b>${hw.recommendedReason ? ` (${esc(hw.recommendedReason)})` : ""}, but <b>${esc(backendLabel)}</b> is installed. Re-run <code>install.ps1</code> to auto-switch.</div>`
-      : (hw?.vram && !hw?.gpuEngine ? `<div class="warn">Your llama.cpp is the CPU-only build, so models do not use the GPU yet. Re-run <code>install.ps1</code> to install the best GPU build automatically.</div>` : "");
+      ? `<div class="m-hw-warn">Best build for this device is <b>${esc(recBackend.toUpperCase())}</b>${hw.recommendedReason ? ` (${esc(hw.recommendedReason)})` : ""}, but <b>${esc(backendLabel)}</b> is installed. Re-run <code>install.ps1</code> to auto-switch.</div>`
+      : (hw?.vram && !hw?.gpuEngine ? `<div class="m-hw-warn">Your llama.cpp is the CPU-only build, so models do not use the GPU yet. Re-run <code>install.ps1</code> to install the best GPU build automatically.</div>` : "");
     el("m-hw").innerHTML = hw
-      ? `${gpuSummary} · <b>${size(hw.ram)}</b> RAM · ${esc(hw.cpu)} · ${size(hw.diskFree)} free on disk${recLine}` + mismatchWarn
-      : `<div class="warn">The local helper is not running, so fit tags and downloads are off. Start the studio with <code>code-llm -chat</code>.</div>`;
+      ? `<div class="m-hw-grid">
+          <div class="m-hw-cell"><span class="m-hw-k">GPU &amp; VRAM</span><span class="m-hw-v" title="${esc(hw.gpu || "No dedicated GPU")}">${esc(hw.gpu || "No dedicated GPU")}</span><span class="m-hw-sub">${hw.vram ? size(hw.vram) + " dedicated VRAM" : "Integrated / CPU fallback"}</span></div>
+          <div class="m-hw-cell"><span class="m-hw-k">System RAM</span><span class="m-hw-v">${size(hw.ram)}</span><span class="m-hw-sub" title="${esc(hw.cpu || "")}">${esc(hw.cpu || "Host CPU")}</span></div>
+          <div class="m-hw-cell"><span class="m-hw-k">Free Disk</span><span class="m-hw-v">${size(hw.diskFree)}</span><span class="m-hw-sub">${hw.installed?.length || 0} local GGUF file${(hw.installed?.length || 0) === 1 ? "" : "s"}</span></div>
+          <div class="m-hw-cell"><span class="m-hw-k">LLM Engine</span><span class="m-hw-v">${esc(backendLabel)}${hw.arch ? ` · ${esc(hw.arch)}` : ""}</span><span class="m-hw-sub">${hw.gpuEngine ? "GPU offload active" : "CPU execution"}</span></div>
+        </div>` + mismatchWarn
+      : `<div class="m-hw-warn">The local helper is not running, so fit tags and downloads are off. Start the studio with <code>code-llm -chat</code>.</div>`;
     renderInstalled();
   }
   function renderInstalled() {
     if (!started) return;
     el("m-local").innerHTML = local.length ? local.map(m => {
       const on = !router || m.status?.value === "loaded";
-      return `<div class="row"><span class="grow">${esc(m.id)}</span>${on ? note("LOADED", "#2ee59d") : ""}${router ? `<button data-${on ? "unload" : "load"}="${esc(m.id)}" ${busy || generating() ? "disabled" : ""}>${on ? "Unload" : "Load"}</button>` : ""}</div>`;
+      return `<div class="m-local-row"><span class="m-local-name grow" title="${esc(m.id)}">${esc(m.id)}</span>${on ? `<span class="m-local-state">● LOADED</span>` : ""}${router ? `<button type="button" data-${on ? "unload" : "load"}="${esc(m.id)}" ${busy || generating() ? "disabled" : ""}>${on ? "Unload" : "Load"}</button>` : ""}</div>`;
     }).join("") : `<div class="dim">No models installed yet. Pick one below.</div>`;
   }
   el("m-local").onclick = e => {
@@ -733,9 +736,13 @@
       return `<article class="card"><div class="row"><div class="grow"><b>${esc(n.join("/"))}</b> <span class="dim">${esc(org)}</span></div>${groups ? tagHTML(tag) : `<span class="dim">checking…</span>`}</div>
         <div class="row dim"><span class="grow">${paramText}${compact(m.downloads)} downloads · ${compact(m.likes)} likes · ${esc((m.lastModified || "").slice(0, 10))}${subText ? ` · <span class="safety-subs">${esc(subText)}</span>` : ""}</span>${badges}</div>
         ${best ? fileRow(m, best, bestLabel) : ""}
-        ${groups?.length > 1 ? `<button class="link" data-open="${esc(m.id)}">${open.has(m.id) ? "Hide versions" : allLabel}</button>` : ""}
+        <div class="row" style="gap:8px;margin-top:2px">
+          ${groups?.length > 1 ? `<button type="button" class="quiet" data-open="${esc(m.id)}">${open.has(m.id) ? "Hide versions" : allLabel}</button>` : ""}
+          <button type="button" data-open-gallery="${esc(m.id)}">Gallery</button>
+          <a class="dim" style="margin-left:auto" href="https://huggingface.co/${esc(m.id)}" target="_blank" rel="noopener">Open source</a>
+        </div>
         ${open.has(m.id) && ordered ? ordered.map(g => fileRow(m, g)).join("") : ""}
-        <a class="dim" href="https://huggingface.co/${esc(m.id)}" target="_blank" rel="noopener">Open on Hugging Face</a></article>`;
+        </article>`;
     }).join("");
   }
   function fileRow(m, g, label) {
@@ -746,16 +753,28 @@
         : `<button data-repo="${esc(m.id)}" data-file="${esc(g.files[0].path)}" ${hw ? "" : "disabled"}>Download</button>`) + `</div>`;
   }
   el("m-list").onclick = async e => {
-    const d = e.target.dataset;
-    if (d.open) { open.has(d.open) ? open.delete(d.open) : open.add(d.open); renderRepos(); }
+    const b = e.target.closest("button"); if (!b) return;
+    const d = b.dataset;
+    if (d.openGallery) {
+      const [org, ...rest] = d.openGallery.split("/");
+      window.SLMultitaskerSources?.openGallery?.({
+        source: "hf",
+        id: d.openGallery,
+        title: rest.join("/") || d.openGallery,
+        author: org || "",
+        url: `https://huggingface.co/${d.openGallery}`,
+      });
+      return;
+    }
+    if (d.open) { open.has(d.open) ? open.delete(d.open) : open.add(d.open); renderRepos(); return; }
     if (!d.repo) return;
     const g = trees.get(d.repo)?.find(x => x.files?.[0]?.path === d.file);
     if (!g) return;
     const tag = fitTag(g.size, hw);
     if (["TOO_BIG", "NEEDS_GPU"].includes(tag) && !confirm(`${TAGS[tag].label}: ${TAGS[tag].tip}\n\nDownload ${size(g.size)} anyway?`)) return;
-    e.target.disabled = true;
+    b.disabled = true;
     try { await helper("/download", { repo: d.repo, files: g.files }); await pollDownloads(); }
-    catch (err) { el("m-msg").textContent = "Download not started: " + err.message; e.target.disabled = false; }
+    catch (err) { el("m-msg").textContent = "Download not started: " + err.message; b.disabled = false; }
   };
   el("m-filters").onclick = e => { const t = e.target.dataset.tag; if (t) { filter.has(t) ? filter.delete(t) : filter.add(t); renderRepos(); } };
   el("m-safety-filters")?.addEventListener("click", e => {

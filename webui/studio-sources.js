@@ -1,4 +1,4 @@
-// SL Multitasker: Installed ComfyUI model inventory + multi-source searcher/downloader (Hugging Face, civitai.red, GitHub).
+// SL Multitasker: Installed ComfyUI model inventory + multi-source showcase searcher & user gallery explorer.
 (() => {
   // ---------- pure testable helpers ----------
   const PICKLE_EXTS = new Set([".ckpt", ".pt", ".pth", ".bin"]);
@@ -57,10 +57,27 @@
     }
   }
 
+  function normalizeTriggerList(raw, limit = 16) {
+    const list = Array.isArray(raw) ? raw : String(raw || "").split(/[,\n]+/);
+    const out = [];
+    const seen = new Set();
+    for (const item of list) {
+      const s = String(item || "").trim();
+      if (!s || s.length > 90) continue;
+      const low = s.toLowerCase();
+      if (seen.has(low)) continue;
+      seen.add(low);
+      out.push(s);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
   function normalizeSourceResult(raw = {}, source = "hf") {
     return {
       id: String(raw.id || ""),
       source: raw.source || source,
+      versionId: String(raw.versionId || ""),
       title: String(raw.title || raw.name || raw.id || ""),
       author: String(raw.author || ""),
       type: String(raw.type || ""),
@@ -73,9 +90,51 @@
       gated: Boolean(raw.gated),
       url: /^https:\/\//i.test(String(raw.url || "")) ? String(raw.url) : "",
       description: String(raw.description || ""),
-      triggerWords: Array.isArray(raw.triggerWords) ? raw.triggerWords.slice(0, 12) : [],
+      triggerWords: normalizeTriggerList(raw.triggerWords, 14),
       tags: Array.isArray(raw.tags) ? raw.tags.map(t => String(t || "")) : (Array.isArray(raw.topics) ? raw.topics.map(t => String(t || "")) : []),
       subfolder: String(raw.subfolder || "checkpoints"),
+    };
+  }
+
+  function normalizeGalleryItem(raw = {}) {
+    const safeUrl = u => /^https:\/\//i.test(String(u || "")) ? String(u) : "";
+    const meta = raw.meta && typeof raw.meta === "object" ? raw.meta : {};
+    const stats = raw.stats && typeof raw.stats === "object" ? raw.stats : {};
+    let width = Number(raw.width) || 0;
+    let height = Number(raw.height) || 0;
+    if ((!width || !height) && typeof meta.size === "string") {
+      const m = meta.size.match(/^(\d{2,4})\s*[x×]\s*(\d{2,4})$/i);
+      if (m) {
+        if (!width) width = Number(m[1]) || 0;
+        if (!height) height = Number(m[2]) || 0;
+      }
+    }
+    const rawSeed = raw.seed !== undefined && raw.seed !== null && raw.seed !== ""
+      ? raw.seed
+      : (meta.seed !== undefined && meta.seed !== null ? meta.seed : "");
+    return {
+      id: String(raw.id || ""),
+      url: safeUrl(raw.url) || String(raw.localUrl || ""),
+      thumb: safeUrl(raw.thumb) || safeUrl(raw.url) || String(raw.localUrl || ""),
+      mediaType: raw.mediaType === "video" ? "video" : "image",
+      width,
+      height,
+      nsfw: Boolean(raw.nsfw),
+      author: String(raw.author || raw.username || ""),
+      reactions: Number(raw.reactions ?? stats.reactions) || 0,
+      comments: Number(raw.comments ?? stats.comments) || 0,
+      prompt: String(raw.prompt ?? meta.prompt ?? ""),
+      negative: String(raw.negative ?? meta.negativePrompt ?? meta.negative ?? ""),
+      seed: rawSeed,
+      steps: Number(raw.steps ?? meta.steps) || 0,
+      cfg: Number(raw.cfg ?? meta.cfgScale ?? meta.cfg) || 0,
+      sampler: String(raw.sampler ?? meta.sampler ?? ""),
+      scheduler: String(raw.scheduler ?? meta.scheduler ?? ""),
+      clipSkip: Number(raw.clipSkip ?? meta.clipSkip) || 0,
+      model: String(raw.model ?? meta.model ?? ""),
+      triggers: normalizeTriggerList(raw.triggers ?? raw.triggerWords, 14),
+      postUrl: safeUrl(raw.postUrl),
+      isLocal: Boolean(raw.isLocal),
     };
   }
 
@@ -98,7 +157,9 @@
       suggestComfySubfolder,
       parseGithubRepoInput,
       isAllowedDownloadHost,
+      normalizeTriggerList,
       normalizeSourceResult,
+      normalizeGalleryItem,
       filterSourceFiles,
     };
   }
@@ -112,12 +173,32 @@
   const compact = n => Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n || 0);
   const helper = (p, body) => window.SLMultitaskerModels ? window.SLMultitaskerModels.helper(p, body) : Promise.reject(new Error("Helper unavailable"));
   const toast = msg => window.SLMultitasker?.toast?.(msg);
+  const copyText = (txt, msg = "Copied") => navigator.clipboard?.writeText(String(txt || "")).then(() => toast(msg)).catch(() => {});
 
   let activeSource = "hf-gguf"; // "hf-gguf" | "hf-image" | "civitai" | "github"
   let items = [], nextCursor = "", details = new Map(), opened = new Set(), blurNsfw = true;
-  let invFilter = "all", invData = null;
+  let invFilter = "all", invQuery = "", invData = null;
 
   try { blurNsfw = localStorage.getItem("sl_multitasker_blur_nsfw") !== "0"; } catch {}
+
+  function initials(title) {
+    const words = String(title || "M").replace(/[^a-zA-Z0-9 ]+/g, " ").trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return "AI";
+    if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+    return (words[0][0] + words[1][0]).toUpperCase();
+  }
+
+  function renderTriggerBar(triggers, sendBtnHtml) {
+    const list = normalizeTriggerList(triggers, 8);
+    if (!list.length) return "";
+    const joined = list.join(", ");
+    return `<div class="src-triggers">
+      <span class="src-triggers-lbl">Triggers</span>
+      ${list.map(t => `<button type="button" class="src-trig-tok" data-copy-trig="${esc(t)}" title="Click to copy trigger word">${esc(t)}</button>`).join("")}
+      <button type="button" class="quiet src-trig-act" data-copy-trig="${esc(joined)}">Copy</button>
+      ${sendBtnHtml || `<button type="button" class="quiet src-trig-act" data-send-trig="${esc(joined)}">Send to Images</button>`}
+    </div>`;
+  }
 
   function syncSourcePanels() {
     const isLegacyHf = activeSource === "hf-gguf";
@@ -162,6 +243,60 @@
     }
   }
 
+  function renderInventoryList() {
+    const body = $("inv-body");
+    const chipsBox = $("inv-chips");
+    if (!body || !invData?.modelsDir) return;
+    const list = invData.items || [];
+    const counts = {};
+    list.forEach(x => { counts[x.subfolder] = (counts[x.subfolder] || 0) + 1; });
+    if (chipsBox) {
+      chipsBox.innerHTML = [`<button type="button" class="chip" data-inv="all" aria-pressed="${invFilter === "all"}">All ${list.length}</button>`]
+        .concat(Object.keys(counts).sort().map(k => `<button type="button" class="chip" data-inv="${esc(k)}" aria-pressed="${invFilter === k}">${esc(k)} ${counts[k]}</button>`))
+        .join("");
+    }
+    const ql = invQuery.trim().toLowerCase();
+    const shown = list.filter(x => {
+      if (invFilter !== "all" && x.subfolder !== invFilter) return false;
+      if (!ql) return true;
+      const hay = `${x.name} ${x.relPath} ${x.subfolder} ${x.family || ""} ${(x.triggerWords || []).join(" ")}`.toLowerCase();
+      return hay.includes(ql);
+    });
+    if (!shown.length) {
+      body.innerHTML = `<div class="dim" style="padding:10px 0">${list.length ? "No local models match your filter." : "No ComfyUI model files found in this folder yet."}</div>`;
+      return;
+    }
+    body.innerHTML = `<div class="inv-list">${shown.slice(0, 150).map((x, idx) => {
+      const realIdx = list.indexOf(x);
+      const fmt = classifyModelFormat(x.name);
+      const metaParts = [
+        x.subfolder + (x.isExtra ? " · extra" : ""),
+        size(x.size),
+        x.family && x.family !== "other" ? x.family.toUpperCase() : "",
+        fmt.label,
+      ].filter(Boolean).join(" · ");
+      const sendBtn = x.triggerWords?.length
+        ? `<button type="button" class="quiet src-trig-act" data-local-send="${realIdx}">Send to Images</button>`
+        : "";
+      const trigHtml = renderTriggerBar(x.triggerWords, sendBtn);
+      return `<div class="inv-row">
+        <div class="inv-row-main">
+          <div class="grow" style="min-width:0">
+            <div class="inv-row-name">${esc(x.name)}</div>
+            <div class="inv-row-meta">${esc(metaParts)}</div>
+          </div>
+          <div class="inv-row-acts">
+            <button type="button" data-local-gal="${realIdx}">Gallery</button>
+            ${x.subfolder === "checkpoints" ? `<button type="button" data-use-ckpt="${esc(x.relPath)}">Use in Images</button>` : ""}
+            ${x.subfolder === "loras" ? `<button type="button" data-use-lora="${realIdx}">Add LoRA</button>` : ""}
+            <button type="button" class="quiet danger" data-del-path="${esc(x.path)}" data-del-name="${esc(x.name)}">Delete</button>
+          </div>
+        </div>
+        ${trigHtml}
+      </div>`;
+    }).join("")}</div>`;
+  }
+
   async function loadInventory() {
     const box = $("m-comfy-local");
     if (!box) return;
@@ -182,32 +317,24 @@
       return;
     }
     const list = invData.items || [];
-    const counts = {};
-    list.forEach(x => { counts[x.subfolder] = (counts[x.subfolder] || 0) + 1; });
-    const chips = [`<button type="button" class="chip" data-inv="all" aria-pressed="${invFilter === "all"}">All ${list.length}</button>`]
-      .concat(Object.keys(counts).sort().map(k => `<button type="button" class="chip" data-inv="${esc(k)}" aria-pressed="${invFilter === k}">${esc(k)} ${counts[k]}</button>`))
-      .join("");
-    const shown = invFilter === "all" ? list : list.filter(x => x.subfolder === invFilter);
     box.innerHTML = `
-      <div class="row dim">
-        <span class="grow mono">${esc(invData.modelsDir)} · ${list.length} files (${size(invData.totalBytes)})</span>
+      <div class="inv-head">
+        <span class="grow mono dim" style="font-size:12px">${esc(invData.modelsDir)} · ${list.length} files (${size(invData.totalBytes)})</span>
+        ${list.length ? `<input id="inv-q" type="search" class="inv-search" value="${esc(invQuery)}" placeholder="Filter name or trigger word…" aria-label="Filter local ComfyUI models">` : ""}
         <button type="button" class="quiet" id="inv-refresh">Rescan</button>
       </div>
-      ${list.length ? `<div class="row" id="inv-chips">${chips}</div>` : ""}
-      ${shown.length ? `<div class="inv-list">${shown.slice(0, 120).map(x => {
-        const fmt = classifyModelFormat(x.name);
-        return `<div class="row file">
-          <span class="grow">${esc(x.name)} <span class="dim">${esc(x.subfolder)}${x.isExtra ? " · extra" : ""} · ${size(x.size)}</span></span>
-          <span class="tag plain" style="--c:${fmt.pickle ? "#fbbf24" : "#2ee59d"}" title="${fmt.pickle ? "Legacy pickle format — only use files from trusted sources" : "Safe model format"}">${fmt.label}</span>
-          ${x.subfolder === "checkpoints" ? `<button type="button" class="quiet" data-use-ckpt="${esc(x.relPath)}">Use in Images</button>` : ""}
-          <button type="button" class="quiet" data-del-path="${esc(x.path)}" data-del-name="${esc(x.name)}">Delete</button>
-        </div>`;
-      }).join("")}</div>` : `<div class="dim">No ComfyUI model files found in this folder yet.</div>`}
+      ${list.length ? `<div class="row" id="inv-chips"></div>` : ""}
+      <div id="inv-body"></div>
     `;
+    $("inv-q")?.addEventListener("input", e => {
+      invQuery = e.target.value;
+      renderInventoryList();
+    });
     $("inv-refresh")?.addEventListener("click", async () => {
       await helper("/comfy/discover?force=1").catch(() => {});
       await loadInventory();
     });
+    renderInventoryList();
   }
 
   async function searchExt(more = false) {
@@ -248,6 +375,17 @@
   const Safety = () => window.SLMultitaskerSafety;
   const srcSafetyFilter = { group: "", subs: new Set() };
 
+  function renderCoverHtml(m) {
+    const blurCls = m.nsfw && blurNsfw ? "nsfw-blur" : "";
+    const fbSubtitle = m.baseModel || m.type || m.source || "Model";
+    const fb = `<div class="src-thumb-fallback" ${m.thumbnail ? "hidden" : ""}><span>${esc(initials(m.title))}</span><small>${esc(fbSubtitle)}</small></div>`;
+    const img = m.thumbnail
+      ? `<img class="src-thumb ${blurCls}" src="${esc(m.thumbnail)}" alt="${esc(m.title)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.hidden=true;if(this.nextElementSibling)this.nextElementSibling.hidden=false;">`
+      : "";
+    const nsfwBadge = m.nsfw ? `<span class="src-thumb-nsfw">18+</span>` : "";
+    return `<div class="src-thumb-wrap">${img}${fb}${nsfwBadge}</div>`;
+  }
+
   function renderResults() {
     const list = $("src-list");
     if (!list) return;
@@ -264,57 +402,373 @@
       sfBox.hidden = !items.length;
       sfBox.innerHTML = items.length ? s.buildFilterBarHTML(clsList, srcSafetyFilter) : "";
     }
-    const pairs = items.map((m, i) => ({ m, cls: clsList[i] })).filter(({ cls }) => !s || s.matchesSafetyFilter(cls, srcSafetyFilter));
+    const pairs = items.map((m, i) => ({ m, idx: i, cls: clsList[i] })).filter(({ cls }) => !s || s.matchesSafetyFilter(cls, srcSafetyFilter));
     const msg = $("src-msg");
     if (msg && items.length && s?.hasActiveSafetyFilter?.(srcSafetyFilter)) {
       msg.textContent = `${pairs.length} of ${items.length} results matching filter`;
     }
-    list.innerHTML = pairs.map(({ m, cls }) => {
+    list.innerHTML = pairs.map(({ m, idx, cls }) => {
       const key = `${m.source}:${m.id}`;
       const isOpen = opened.has(key);
       const det = details.get(key);
-      const blurCls = m.nsfw && blurNsfw ? "nsfw-blur" : "";
-      const thumb = m.thumbnail
-        ? `<img class="src-thumb ${blurCls}" src="${esc(m.thumbnail)}" alt="${esc(m.title)}" loading="lazy">`
-        : "";
       const subText = s && cls ? s.safetySubsText(cls) : "";
-      const badges = [
-        cls && s?.safetyBadgeHTML?.(cls),
-        m.type && `<span class="tag plain" style="--c:#94a3b8">${esc(m.type)}</span>`,
-        m.baseModel && `<span class="tag plain" style="--c:#38bdf8">${esc(m.baseModel)}</span>`,
-        m.nsfw && `<span class="tag plain" style="--c:#f472b6">18+</span>`,
-        m.gated && `<span class="tag plain" style="--c:#fb923c">LOGIN</span>`,
-      ].filter(Boolean).join("");
-      const triggers = m.triggerWords.length
-        ? `<div class="row src-triggers"><span class="dim">Triggers:</span>${m.triggerWords.slice(0, 6).map(t => `<span class="mono">${esc(t)}</span>`).join("")}<button type="button" class="quiet" data-copy-trig="${esc(m.triggerWords.join(", "))}">Copy</button></div>`
-        : "";
-      const filesHtml = isOpen ? (det ? (det.files?.length ? det.files.map((f, fi) => {
-        const fmt = classifyModelFormat(f.name);
-        const destOptions = ["strata", ...COMFY_SUBFOLDERS].map(sf => `<option value="${sf}" ${f.subfolder === sf ? "selected" : ""}>${sf === "strata" ? "SL Multitasker models/" : sf + "/"}</option>`).join("");
-        return `<div class="row file src-file">
-          <span class="grow">${esc(f.name)} ${f.version ? `<span class="dim">(${esc(f.version)})</span>` : ""} <span class="dim">${size(f.size)}</span></span>
-          <span class="tag plain" style="--c:${fmt.pickle ? "#fbbf24" : "#2ee59d"}" title="${fmt.pickle ? "Pickle format — only download from creators you trust" : "Safe model format"}">${fmt.label}</span>
-          <select class="src-dest" data-dest="${esc(key)}:${fi}" aria-label="Destination folder">${destOptions}</select>
-          <button type="button" data-dl-key="${esc(key)}" data-dl-idx="${fi}">Download</button>
-        </div>`;
-      }).join("") : `<div class="dim">No downloadable model files (.safetensors / .gguf / .ckpt) found in this entry.</div>`) : `<div class="dim">Loading files…</div>`) : "";
+      const statsStr = m.source === "github"
+        ? `${compact(m.likes)} stars`
+        : `${compact(m.downloads)} downloads · ${compact(m.likes)} likes`;
+      const metaParts = [
+        m.author,
+        m.type,
+        m.baseModel,
+        statsStr,
+        m.updated,
+        m.nsfw ? "18+" : "",
+        m.gated ? "Login required" : "",
+        subText,
+      ].filter(Boolean).join(" · ");
+
+      const detTriggers = det ? normalizeTriggerList(det.triggerWords, 10) : [];
+      const cardTriggers = m.triggerWords.length ? m.triggerWords : detTriggers;
+      const trigHtml = renderTriggerBar(
+        cardTriggers,
+        `<button type="button" class="quiet src-trig-act" data-send-src="${idx}">Send to Images</button>`
+      );
+
+      let filesHtml = "";
+      if (isOpen) {
+        if (!det) {
+          filesHtml = `<div class="src-files-drawer"><div class="dim">Loading files &amp; triggers…</div></div>`;
+        } else if (!det.files?.length) {
+          filesHtml = `<div class="src-files-drawer"><div class="dim">No downloadable model files (.safetensors / .gguf / .ckpt) found in this entry.</div></div>`;
+        } else {
+          const seenVerTrig = new Set();
+          const rows = det.files.map((f, fi) => {
+            const fmt = classifyModelFormat(f.name);
+            const destOptions = ["strata", ...COMFY_SUBFOLDERS].map(sf => `<option value="${sf}" ${f.subfolder === sf ? "selected" : ""}>${sf === "strata" ? "SL Multitasker models/" : sf + "/"}</option>`).join("");
+            let verTrigHtml = "";
+            const fTrigs = normalizeTriggerList(f.triggerWords || f.triggers, 10);
+            const vKey = `${f.version || ""}:${fTrigs.join(",")}`;
+            if (fTrigs.length && !seenVerTrig.has(vKey)) {
+              seenVerTrig.add(vKey);
+              const joined = fTrigs.join(", ");
+              verTrigHtml = `<div class="src-triggers" style="margin:2px 0 4px">
+                <span class="src-triggers-lbl">${f.version ? esc(f.version) + " triggers" : "Triggers"}</span>
+                ${fTrigs.map(t => `<button type="button" class="src-trig-tok" data-copy-trig="${esc(t)}">${esc(t)}</button>`).join("")}
+                <button type="button" class="quiet src-trig-act" data-copy-trig="${esc(joined)}">Copy</button>
+                <button type="button" class="quiet src-trig-act" data-send-trig="${esc(joined)}">Send</button>
+              </div>`;
+            }
+            return `${verTrigHtml}<div class="row file src-file">
+              <span class="grow">${esc(f.name)} ${f.version ? `<span class="dim">(${esc(f.version)})</span>` : ""} <span class="dim">${size(f.size)}</span></span>
+              <span class="tag plain" style="--c:${fmt.pickle ? "#fbbf24" : "#2ee59d"}" title="${fmt.pickle ? "Pickle format — only download from creators you trust" : "Safe model format"}">${fmt.label}</span>
+              <select class="src-dest" data-dest="${esc(key)}:${fi}" aria-label="Destination folder">${destOptions}</select>
+              <button type="button" data-dl-key="${esc(key)}" data-dl-idx="${fi}">Download</button>
+            </div>`;
+          }).join("");
+          filesHtml = `<div class="src-files-drawer">${rows}</div>`;
+        }
+      }
+
       return `<article class="card src-card">
         <div class="src-card-head">
-          ${thumb}
-          <div class="grow">
-            <div class="row"><b class="grow">${esc(m.title)}</b>${badges}</div>
-            <div class="dim">${esc(m.author)} · ${m.source === "github" ? `${compact(m.likes)} stars` : `${compact(m.downloads)} downloads · ${compact(m.likes)} likes`} · ${esc(m.updated)}${subText ? ` · <span class="safety-subs">${esc(subText)}</span>` : ""}</div>
-            ${m.description ? `<div class="dim src-desc">${esc(m.description)}</div>` : ""}
-            ${triggers}
-            <div class="row" style="margin-top:6px">
-              <button type="button" data-expand-key="${esc(key)}" data-src="${esc(m.source)}" data-id="${esc(m.id)}">${isOpen ? "Hide files" : "Show files"}</button>
-              ${m.url ? `<a class="dim" href="${esc(m.url)}" target="_blank" rel="noopener">Open source</a>` : ""}
+          ${renderCoverHtml(m)}
+          <div class="src-card-body">
+            <div class="src-title-row">
+              <b class="src-title grow">${esc(m.title)}</b>
+              ${cls && s?.safetyBadgeHTML ? s.safetyBadgeHTML(cls) : ""}
+            </div>
+            <div class="src-meta">${esc(metaParts)}</div>
+            ${m.description ? `<div class="src-desc">${esc(m.description)}</div>` : ""}
+            ${trigHtml}
+            <div class="src-actions">
+              <button type="button" data-expand-key="${esc(key)}" data-src="${esc(m.source)}" data-id="${esc(m.id)}">${isOpen ? "Hide files" : "Files"}</button>
+              <button type="button" data-gal-idx="${idx}">Gallery</button>
+              ${m.url ? `<a class="src-ext-link" href="${esc(m.url)}" target="_blank" rel="noopener">Source</a>` : ""}
             </div>
           </div>
         </div>
         ${filesHtml}
       </article>`;
     }).join("");
+  }
+
+  // ---------- In-App User Gallery Modal ----------
+  const galState = {
+    ctx: null,
+    items: [],
+    selectedIdx: -1,
+    nextCursor: "",
+    loading: false,
+    sort: "Most Reactions",
+    period: "AllTime",
+    nsfw: true,
+    blur: true,
+    triggers: [],
+    sourceUrl: "",
+    note: "",
+  };
+
+  function matchingLocalRenders(ctx) {
+    const all = window.SLMultitaskerComfy?.getGallery?.() || [];
+    if (!ctx || !all.length) return [];
+    const stem = s => String(s || "").split(/[\\/]/).pop().replace(/\.[^.]+$/, "").toLowerCase();
+    const targetName = stem(ctx.filename || ctx.title || ctx.id);
+    const rel = String(ctx.relPath || "").toLowerCase();
+    const viewUrl = window.SLMultitaskerComfy?.viewUrl;
+    const matched = [];
+    for (const im of all) {
+      const ck = String(im.checkpoint || "").toLowerCase();
+      const loras = Array.isArray(im.loras) ? im.loras.map(l => String(l?.name || l || "").toLowerCase()) : [];
+      const hit = (rel && (ck === rel || loras.includes(rel)))
+        || (targetName && targetName.length >= 3 && (stem(ck).includes(targetName) || loras.some(l => stem(l).includes(targetName))));
+      if (hit && viewUrl) {
+        matched.push(normalizeGalleryItem({
+          id: `local-${im.filename}`,
+          localUrl: viewUrl(im),
+          width: im.width,
+          height: im.height,
+          author: "Your Studio",
+          prompt: im.prompt || "",
+          negative: im.negative || "",
+          seed: im.seed,
+          steps: im.steps,
+          cfg: im.cfg,
+          sampler: im.sampler,
+          scheduler: im.scheduler,
+          model: im.checkpoint || "",
+          isLocal: true,
+        }));
+      }
+    }
+    return matched;
+  }
+
+  function renderGalleryInspector() {
+    const emptyEl = $("src-gal-empty-ins");
+    const detailEl = $("src-gal-detail");
+    if (!emptyEl || !detailEl) return;
+    const item = galState.items[galState.selectedIdx];
+    if (!item) {
+      emptyEl.hidden = false;
+      detailEl.hidden = true;
+      return;
+    }
+    emptyEl.hidden = true;
+    detailEl.hidden = false;
+    const prev = $("src-gal-prev");
+    if (prev) {
+      if (item.mediaType === "video") {
+        prev.innerHTML = `<video src="${esc(item.url)}" controls loop playsinline referrerpolicy="no-referrer"></video>`;
+      } else {
+        prev.innerHTML = `<img src="${esc(item.url)}" alt="${esc(galState.ctx?.title || "Gallery image")}" referrerpolicy="no-referrer" onerror="this.alt='Preview unavailable from remote host';">`;
+      }
+    }
+    if ($("src-gal-credit")) {
+      $("src-gal-credit").textContent = item.author ? `Creator: ${item.author}` : (item.isLocal ? "Your Studio render" : "Community render");
+    }
+    if ($("src-gal-stats")) {
+      const parts = [];
+      if (item.reactions) parts.push(`♥ ${compact(item.reactions)}`);
+      if (item.comments) parts.push(`💬 ${compact(item.comments)}`);
+      if (item.width && item.height) parts.push(`${item.width}×${item.height}`);
+      $("src-gal-stats").textContent = parts.join(" · ");
+    }
+    const paramsBox = $("src-gal-params");
+    if (paramsBox) {
+      const rows = [
+        ["Model", item.model],
+        ["Sampler", item.sampler ? `${item.sampler}${item.scheduler ? " / " + item.scheduler : ""}` : ""],
+        ["Steps", item.steps ? String(item.steps) : ""],
+        ["CFG Scale", item.cfg ? String(item.cfg) : ""],
+        ["Seed", item.seed !== "" ? String(item.seed) : ""],
+        ["CLIP Skip", item.clipSkip ? String(item.clipSkip) : ""],
+      ].filter(([, v]) => v);
+      paramsBox.hidden = !rows.length;
+      paramsBox.innerHTML = rows.map(([k, v]) => `<div><span>${esc(k)}</span><br><b>${esc(v)}</b></div>`).join("");
+    }
+    const trigBox = $("src-gal-trig-ins");
+    const trigs = item.triggers?.length ? item.triggers : galState.triggers;
+    if (trigBox) {
+      if (trigs.length) {
+        trigBox.hidden = false;
+        trigBox.innerHTML = `<span class="src-triggers-lbl">Triggers</span>` +
+          trigs.slice(0, 8).map(t => `<button type="button" class="src-trig-tok" data-copy-trig="${esc(t)}">${esc(t)}</button>`).join("");
+      } else {
+        trigBox.hidden = true;
+        trigBox.innerHTML = "";
+      }
+    }
+    if ($("src-gal-pos-wrap") && $("src-gal-pos")) {
+      $("src-gal-pos-wrap").hidden = !item.prompt;
+      $("src-gal-pos").value = item.prompt || "";
+    }
+    if ($("src-gal-neg-wrap") && $("src-gal-neg")) {
+      $("src-gal-neg-wrap").hidden = !item.negative;
+      $("src-gal-neg").value = item.negative || "";
+    }
+    if ($("src-gal-copy-pos")) $("src-gal-copy-pos").disabled = !item.prompt;
+  }
+
+  function renderGalleryGrid() {
+    const grid = $("src-gal-grid");
+    const localSec = $("src-gal-local-sec");
+    const localGrid = $("src-gal-local-grid");
+    if (!grid) return;
+
+    const remoteItems = galState.items.filter(x => !x.isLocal);
+    const localItems = galState.items.filter(x => x.isLocal);
+
+    const tileHtml = (item, globalIdx) => {
+      const blurCls = item.nsfw && galState.blur ? "nsfw-blur" : "";
+      const sel = globalIdx === galState.selectedIdx ? "true" : "false";
+      const hasPrompt = Boolean(item.prompt);
+      const stat = item.isLocal ? "Local" : (item.reactions ? `♥ ${compact(item.reactions)}` : (item.mediaType === "video" ? "Video" : ""));
+      return `<button type="button" class="gal-tile" data-gal-pick="${globalIdx}" aria-selected="${sel}">
+        <img src="${esc(item.thumb)}" alt="" loading="lazy" class="${blurCls}" referrerpolicy="no-referrer" onerror="this.style.opacity='0.2';">
+        <div class="gal-tile-meta"><span>${esc(stat)}</span>${hasPrompt ? `<span class="gal-tile-p" title="Includes prompt & parameters">P</span>` : ""}</div>
+      </button>`;
+    };
+
+    if (!remoteItems.length && !galState.loading) {
+      const msg = galState.note || (galState.ctx?.source === "local"
+        ? "No Civitai community images matched this local file's hash or filename."
+        : galState.ctx?.source === "github"
+          ? "No preview images found in this GitHub repository."
+          : "No community gallery images found for this model and filter.");
+      grid.innerHTML = `<div class="sl-empty" style="grid-column:1 / -1"><strong>No community images found</strong><p>${esc(msg)}</p></div>`;
+    } else if (!remoteItems.length && galState.loading) {
+      grid.innerHTML = `<div class="dim" style="grid-column:1 / -1;padding:24px;text-align:center">Loading community renders…</div>`;
+    } else {
+      grid.innerHTML = galState.items.map((item, idx) => item.isLocal ? "" : tileHtml(item, idx)).join("");
+    }
+
+    if (localSec && localGrid) {
+      localSec.hidden = !localItems.length;
+      localGrid.innerHTML = galState.items.map((item, idx) => item.isLocal ? tileHtml(item, idx) : "").join("");
+    }
+    if ($("src-gal-more")) $("src-gal-more").hidden = !galState.nextCursor;
+    renderGalleryInspector();
+  }
+
+  async function fetchGalleryFeed(more = false) {
+    const ctx = galState.ctx;
+    if (!ctx) return;
+    galState.loading = true;
+    const statusEl = $("src-gal-status");
+    if (statusEl) statusEl.textContent = more ? "Loading more…" : "Fetching gallery…";
+    if (!more) {
+      galState.nextCursor = "";
+      galState.note = "";
+      galState.items = matchingLocalRenders(ctx);
+      galState.selectedIdx = galState.items.length ? 0 : -1;
+      renderGalleryGrid();
+    }
+
+    const params = new URLSearchParams();
+    params.set("source", ctx.source);
+    if (ctx.id) params.set("id", ctx.id);
+    if (ctx.versionId) params.set("versionId", ctx.versionId);
+    if (ctx.title) params.set("q", ctx.title);
+    if (ctx.category) params.set("category", ctx.category);
+    if (ctx.filename) params.set("name", ctx.relPath || ctx.filename);
+    params.set("sort", galState.sort);
+    params.set("period", galState.period);
+    params.set("nsfw", galState.nsfw ? "true" : "false");
+    params.set("limit", "24");
+    if (more && galState.nextCursor) params.set("cursor", galState.nextCursor);
+
+    try {
+      const res = await helper("/sources/gallery?" + params.toString());
+      const incoming = (res.items || []).map(normalizeGalleryItem).filter(x => x.url);
+      if (res.note) galState.note = String(res.note);
+      const incTrigs = res.triggerWords || res.triggers;
+      if (Array.isArray(incTrigs) && incTrigs.length) {
+        galState.triggers = normalizeTriggerList([...galState.triggers, ...incTrigs], 16);
+      }
+      const extUrl = res.sourceUrl || res.modelMeta?.civitaiUrl;
+      if (extUrl) galState.sourceUrl = extUrl;
+
+      // Enrich local inventory cache immediately when Civitai hash match finds metadata/triggers
+      if (ctx.source === "local" && typeof ctx.localIdx === "number" && invData?.items?.[ctx.localIdx]) {
+        const localEntry = invData.items[ctx.localIdx];
+        let changed = false;
+        if (galState.triggers.length && !localEntry.triggerWords?.length) {
+          localEntry.triggerWords = galState.triggers;
+          changed = true;
+        }
+        if (res.civitaiModelId && !localEntry.civitaiModelId) {
+          localEntry.civitaiModelId = String(res.civitaiModelId);
+          changed = true;
+        }
+        if (changed) {
+          renderInventoryList();
+          window.SLMultitaskerComfy?.refreshDiscovery?.(false);
+        }
+      }
+
+      const localOnly = galState.items.filter(x => x.isLocal);
+      const prevRemote = more ? galState.items.filter(x => !x.isLocal) : [];
+      const mergedRemote = [...prevRemote];
+      const seenUrl = new Set(mergedRemote.map(x => x.url));
+      for (const it of incoming) {
+        if (!seenUrl.has(it.url)) { seenUrl.add(it.url); mergedRemote.push(it); }
+      }
+      galState.items = [...mergedRemote, ...localOnly];
+      galState.nextCursor = res.next || "";
+      if (galState.selectedIdx < 0 && galState.items.length) galState.selectedIdx = 0;
+
+      const sendTrigsBtn = $("src-gal-send-trigs");
+      if (sendTrigsBtn) sendTrigsBtn.hidden = !galState.triggers.length;
+      const extA = $("src-gal-ext");
+      if (extA) {
+        const href = galState.sourceUrl || ctx.url || "";
+        extA.hidden = !href;
+        if (href) extA.href = href;
+      }
+      if (statusEl) {
+        const totalRemote = mergedRemote.length;
+        const totalLocal = localOnly.length;
+        const bits = [];
+        if (totalRemote) bits.push(`${totalRemote} community`);
+        if (totalLocal) bits.push(`${totalLocal} local`);
+        statusEl.textContent = bits.length ? bits.join(" · ") : "0 images";
+      }
+    } catch (err) {
+      if (statusEl) statusEl.textContent = err.message || "Gallery lookup failed";
+    } finally {
+      galState.loading = false;
+      renderGalleryGrid();
+    }
+  }
+
+  function openModelGallery(ctx = {}) {
+    const dlg = $("src-gallery-box");
+    if (!dlg) return;
+    galState.ctx = ctx;
+    galState.triggers = normalizeTriggerList(ctx.triggerWords, 16);
+    galState.sourceUrl = ctx.url || "";
+    galState.note = "";
+    galState.sort = $("src-gal-sort")?.value || "Most Reactions";
+    galState.period = $("src-gal-period")?.value || "AllTime";
+    galState.nsfw = $("src-gal-nsfw") ? $("src-gal-nsfw").checked : ($("src-civ-nsfw")?.checked ?? true);
+    galState.blur = $("src-gal-blur") ? $("src-gal-blur").checked : blurNsfw;
+
+    if ($("src-gal-nsfw")) $("src-gal-nsfw").checked = galState.nsfw;
+    if ($("src-gal-blur")) $("src-gal-blur").checked = galState.blur;
+    if ($("src-gal-title")) $("src-gal-title").textContent = `${ctx.title || ctx.filename || ctx.id || "Model"} · Gallery`;
+    const subParts = [ctx.author, ctx.baseModel, ctx.category || ctx.source].filter(Boolean);
+    if ($("src-gal-sub")) $("src-gal-sub").textContent = subParts.join(" · ");
+    if ($("src-gal-send-trigs")) $("src-gal-send-trigs").hidden = !galState.triggers.length;
+    if ($("src-gal-ext")) {
+      $("src-gal-ext").hidden = !galState.sourceUrl;
+      if (galState.sourceUrl) $("src-gal-ext").href = galState.sourceUrl;
+    }
+
+    const barCivitaiOnly = ctx.source === "civitai" || ctx.source === "local";
+    if ($("src-gal-sort")) $("src-gal-sort").hidden = !barCivitaiOnly;
+    if ($("src-gal-period")) $("src-gal-period").hidden = !barCivitaiOnly;
+
+    if (!dlg.open) dlg.showModal();
+    fetchGalleryFeed(false);
   }
 
   function wireUI() {
@@ -349,10 +803,40 @@
         renderResults();
       };
     }
+
+    // Online showcase cards click handler
     $("src-list")?.addEventListener("click", async e => {
       const b = e.target.closest("button"); if (!b) return;
       const d = b.dataset;
-      if (d.copyTrig) return navigator.clipboard?.writeText(d.copyTrig).then(() => toast("Trigger words copied"));
+      if (d.copyTrig != null) return copyText(d.copyTrig, "Trigger word copied");
+      if (d.sendTrig != null) {
+        window.SLMultitaskerComfy?.sendToImages?.({ appendTriggers: d.sendTrig });
+        return;
+      }
+      if (d.sendSrc != null) {
+        const m = items[+d.sendSrc];
+        if (!m) return;
+        const det = details.get(`${m.source}:${m.id}`);
+        const trigs = m.triggerWords?.length ? m.triggerWords : (det?.triggerWords || []);
+        window.SLMultitaskerComfy?.sendToImages?.({ appendTriggers: trigs });
+        return;
+      }
+      if (d.galIdx != null) {
+        const m = items[+d.galIdx];
+        if (!m) return;
+        const det = details.get(`${m.source}:${m.id}`);
+        openModelGallery({
+          source: m.source,
+          id: m.id,
+          versionId: m.versionId || "",
+          title: m.title,
+          author: m.author,
+          baseModel: m.baseModel,
+          url: m.url,
+          triggerWords: m.triggerWords?.length ? m.triggerWords : (det?.triggerWords || []),
+        });
+        return;
+      }
       if (d.expandKey) {
         const k = d.expandKey;
         if (opened.has(k)) { opened.delete(k); renderResults(); return; }
@@ -361,6 +845,10 @@
           try {
             const det = await helper(`/sources/detail?source=${encodeURIComponent(d.src)}&id=${encodeURIComponent(d.id)}`);
             details.set(k, det);
+            const itemMatch = items.find(it => `${it.source}:${it.id}` === k);
+            if (itemMatch && Array.isArray(det.triggerWords) && det.triggerWords.length && !itemMatch.triggerWords.length) {
+              itemMatch.triggerWords = normalizeTriggerList(det.triggerWords, 14);
+            }
           } catch (err) {
             details.set(k, { files: [] });
             toast("Could not load files: " + err.message);
@@ -395,20 +883,113 @@
         }
       }
     });
+
+    // Local ComfyUI models inventory click handler
     $("m-comfy-local")?.addEventListener("click", async e => {
       const b = e.target.closest("button"); if (!b) return;
-      if (b.dataset.inv) { invFilter = b.dataset.inv; loadInventory(); return; }
-      if (b.dataset.useCkpt) { window.SLMultitaskerComfy?.useCheckpoint?.(b.dataset.useCkpt); return; }
-      if (b.dataset.delPath) {
-        if (!confirm(`Permanently delete "${b.dataset.delName}" from your ComfyUI folder?`)) return;
+      const d = b.dataset;
+      if (d.copyTrig != null) return copyText(d.copyTrig, "Trigger word copied");
+      if (d.inv) { invFilter = d.inv; renderInventoryList(); return; }
+      if (d.useCkpt) { window.SLMultitaskerComfy?.useCheckpoint?.(d.useCkpt); return; }
+      if (d.useLora != null) {
+        const x = invData?.items?.[+d.useLora];
+        if (x) window.SLMultitaskerComfy?.sendToImages?.({ addLora: x.relPath, appendTriggers: x.triggerWords });
+        return;
+      }
+      if (d.localSend != null) {
+        const x = invData?.items?.[+d.localSend];
+        if (!x) return;
+        window.SLMultitaskerComfy?.sendToImages?.({
+          appendTriggers: x.triggerWords,
+          checkpoint: x.subfolder === "checkpoints" ? x.relPath : undefined,
+          addLora: x.subfolder === "loras" ? x.relPath : undefined,
+        });
+        return;
+      }
+      if (d.localGal != null) {
+        const idx = +d.localGal;
+        const x = invData?.items?.[idx];
+        if (!x) return;
+        openModelGallery({
+          source: "local",
+          id: x.civitaiModelId || "",
+          versionId: x.civitaiVersionId || "",
+          title: x.name,
+          filename: x.name,
+          relPath: x.relPath,
+          category: x.subfolder,
+          baseModel: x.family && x.family !== "other" ? x.family : "",
+          url: x.civitaiUrl || "",
+          triggerWords: x.triggerWords || [],
+          localIdx: idx,
+        });
+        return;
+      }
+      if (d.delPath) {
+        if (!confirm(`Permanently delete "${d.delName}" from your ComfyUI folder?`)) return;
         try {
-          await helper("/comfy/models/delete", { path: b.dataset.delPath });
+          await helper("/comfy/models/delete", { path: d.delPath });
           toast("Model deleted");
           await loadInventory();
           window.SLMultitaskerComfy?.refreshDiscovery?.(true);
         } catch (err) { toast(err.message); }
       }
     });
+
+    // User Gallery Modal wiring
+    $("src-gal-close")?.addEventListener("click", () => $("src-gallery-box")?.close());
+    $("src-gal-sort")?.addEventListener("change", e => { galState.sort = e.target.value; fetchGalleryFeed(false); });
+    $("src-gal-period")?.addEventListener("change", e => { galState.period = e.target.value; fetchGalleryFeed(false); });
+    $("src-gal-nsfw")?.addEventListener("change", e => { galState.nsfw = e.target.checked; fetchGalleryFeed(false); });
+    $("src-gal-blur")?.addEventListener("change", e => { galState.blur = e.target.checked; renderGalleryGrid(); });
+    $("src-gal-more")?.addEventListener("click", () => fetchGalleryFeed(true));
+    $("src-gal-feed")?.addEventListener("click", e => {
+      const btn = e.target.closest("[data-gal-pick]");
+      if (!btn) return;
+      galState.selectedIdx = +btn.dataset.galPick;
+      renderGalleryGrid();
+    });
+    $("src-gal-trig-ins")?.addEventListener("click", e => {
+      const btn = e.target.closest("[data-copy-trig]");
+      if (btn) copyText(btn.dataset.copyTrig, "Trigger word copied");
+    });
+    $("src-gal-send-trigs")?.addEventListener("click", () => {
+      if (!galState.triggers.length) return;
+      const ctx = galState.ctx || {};
+      $("src-gallery-box")?.close();
+      window.SLMultitaskerComfy?.sendToImages?.({
+        appendTriggers: galState.triggers,
+        checkpoint: ctx.source === "local" && ctx.category === "checkpoints" ? ctx.relPath : undefined,
+        addLora: ctx.source === "local" && ctx.category === "loras" ? ctx.relPath : undefined,
+      });
+    });
+    $("src-gal-copy-pos")?.addEventListener("click", () => {
+      const item = galState.items[galState.selectedIdx];
+      if (item?.prompt) copyText(item.prompt, "Prompt copied");
+    });
+    $("src-gal-use-img")?.addEventListener("click", () => {
+      const item = galState.items[galState.selectedIdx];
+      const ctx = galState.ctx || {};
+      const trigs = item?.triggers?.length ? item.triggers : galState.triggers;
+      $("src-gallery-box")?.close();
+      window.SLMultitaskerComfy?.sendToImages?.({
+        prompt: item?.prompt || "",
+        replacePrompt: Boolean(item?.prompt),
+        appendTriggers: trigs,
+        negative: item?.negative || undefined,
+        seed: item?.seed !== "" ? item?.seed : undefined,
+        steps: item?.steps || undefined,
+        cfg: item?.cfg || undefined,
+        sampler: item?.sampler || undefined,
+        scheduler: item?.scheduler || undefined,
+        clipSkip: item?.clipSkip || undefined,
+        width: item?.width || undefined,
+        height: item?.height || undefined,
+        checkpoint: ctx.source === "local" && ctx.category === "checkpoints" ? ctx.relPath : undefined,
+        addLora: ctx.source === "local" && ctx.category === "loras" ? ctx.relPath : undefined,
+      });
+    });
+
     // Settings / API keys drawer
     $("cfg-open-btn")?.addEventListener("click", async () => {
       await loadConfig();
@@ -470,6 +1051,7 @@
   window.SLMultitaskerSources = {
     loadInventory,
     loadConfig,
+    openGallery: openModelGallery,
     focusComfy: () => {
       activeSource = "civitai";
       syncSourcePanels();

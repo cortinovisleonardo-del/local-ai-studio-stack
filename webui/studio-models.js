@@ -600,15 +600,130 @@
       : `<div class="m-hw-warn">The local helper is not running, so fit tags and downloads are off. Start the studio with <code>code-llm -chat</code>.</div>`;
     renderInstalled();
   }
+  const mDescCache = new Map(), mDescInflight = new Set(), mDescQueue = [], mHasReadme = new Set(), mExpDescs = new Set();
+  let mDescActive = 0, mDescObserver = null;
+  const cleanMDesc = (raw, maxLen = 1000) => {
+    if (window.SLMultitaskerSources?.cleanModelDescription) return window.SLMultitaskerSources.cleanModelDescription(raw, maxLen);
+    let s = String(raw ?? "").replace(/\r\n?/g, "\n").trim();
+    if (!s) return "";
+    if (s.startsWith("---\n")) { const e = s.indexOf("\n---", 4); if (e > 0 && e < 8000) s = s.slice(e + 4).trimStart(); }
+    s = s.replace(/<!--[\s\S]*?-->/g, " ").replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)/g, " ").replace(/!\[[^\]]*\]\([^)]*\)/g, " ").replace(/<[^>]+>/g, " ").replace(/```[\s\S]*?```/g, " ").replace(/\[([^\]]+)\]\((?:https?:\/\/|#|\/)[^)]*\)/g, "$1").replace(/`([^`]+)`/g, "$1");
+    const lines = s.split("\n").map(l => l.trim().replace(/^#{1,6}\s+/, "").replace(/^>\s*/, "").replace(/[*_]{2,3}([^*_]+)[*_]{2,3}/g, "$1").replace(/\s+/g, " ")).filter(l => l && !/^[-=*_|:\s]{3,}$/.test(l) && !/^(null|none|n\/a|readme|model card)$/i.test(l));
+    let out = lines.join("\n").replace(/\n{2,}/g, "\n").trim();
+    if (out.length > maxLen) out = out.slice(0, maxLen).replace(/\s+\S*$/, "").replace(/[,;·:\-\s]+$/, "") + "…";
+    return out;
+  };
+  const renderMDescBlock = (desc, key, cls = "m-desc") => {
+    const clean = cleanMDesc(desc, 1000);
+    if (!clean) return "";
+    const exp = mExpDescs.has(key);
+    const needsToggle = clean.length > 155 || clean.includes("\n");
+    return `<div class="m-desc-wrap"><div class="${cls}${exp ? " expanded" : ""}">${esc(clean)}</div>${needsToggle ? `<button type="button" class="src-desc-more" data-toggle-desc="${esc(key)}">${exp ? "Show less" : "Read more"}</button>` : ""}</div>`;
+  };
+  const findInstalledMeta = id => {
+    const map = hw?.installedMeta || {};
+    if (map[id]) return { fn: id, meta: map[id] };
+    if (map[id + ".gguf"]) return { fn: id + ".gguf", meta: map[id + ".gguf"] };
+    const low = String(id || "").toLowerCase();
+    for (const [fn, meta] of Object.entries(map)) {
+      if (fn.replace(/\.gguf$/i, "").toLowerCase() === low) return { fn, meta };
+    }
+    return null;
+  };
+  const applyMDesc = (id, desc) => {
+    const clean = cleanMDesc(desc, 1000);
+    mDescCache.set(id, clean);
+    const repo = repos.find(r => r.id === id);
+    if (repo && clean && !repo.description) repo.description = clean;
+    const slot = document.querySelector(`.m-desc-slot[data-m-desc-slot="${CSS.escape(id)}"]`);
+    if (slot) slot.innerHTML = clean ? renderMDescBlock(clean, `hf:${id}`, "m-desc") : "";
+  };
+  const pumpMDescQueue = () => {
+    while (mDescActive < 2 && mDescQueue.length) {
+      const id = mDescQueue.shift();
+      if (!id || mDescCache.has(id) || mDescInflight.has(id)) continue;
+      mDescInflight.add(id);
+      mDescActive++;
+      const fetcher = hw
+        ? helper(`/sources/description?source=hf&id=${encodeURIComponent(id)}`).then(r => r?.description || "")
+        : fetch(`https://huggingface.co/${id}/raw/main/README.md`).then(r => r.ok ? r.text() : "");
+      fetcher
+        .then(txt => applyMDesc(id, txt))
+        .catch(() => { mDescCache.set(id, ""); })
+        .finally(() => { mDescInflight.delete(id); mDescActive--; pumpMDescQueue(); });
+    }
+  };
+  const scheduleMDescriptions = () => {
+    const list = el("m-list");
+    if (!list) return;
+    mDescObserver?.disconnect();
+    const cards = [...list.querySelectorAll(".card[data-fetch-m-desc]")];
+    if (!cards.length) return;
+    const enqueue = card => {
+      const id = card.dataset.fetchMDesc;
+      if (!id) return;
+      if (mDescCache.has(id)) {
+        const d = mDescCache.get(id);
+        if (d) applyMDesc(id, d);
+        return;
+      }
+      if (!mDescInflight.has(id) && !mDescQueue.includes(id)) {
+        mDescQueue.push(id);
+        pumpMDescQueue();
+      }
+    };
+    if (typeof IntersectionObserver !== "undefined") {
+      mDescObserver = new IntersectionObserver(entries => {
+        for (const ent of entries) {
+          if (ent.isIntersecting) { mDescObserver?.unobserve(ent.target); enqueue(ent.target); }
+        }
+      }, { rootMargin: "160px 0px" });
+      cards.forEach(c => mDescObserver.observe(c));
+    } else {
+      cards.slice(0, 6).forEach(enqueue);
+    }
+  };
+
   function renderInstalled() {
     if (!started) return;
+    const toHydrate = [];
     el("m-local").innerHTML = local.length ? local.map(m => {
       const on = !router || m.status?.value === "loaded";
-      return `<div class="m-local-row"><span class="m-local-name grow" title="${esc(m.id)}">${esc(m.id)}</span>${on ? `<span class="m-local-state">● LOADED</span>` : ""}${router ? `<button type="button" data-${on ? "unload" : "load"}="${esc(m.id)}" ${busy || generating() ? "disabled" : ""}>${on ? "Unload" : "Load"}</button>` : ""}</div>`;
+      const found = findInstalledMeta(m.id);
+      const desc = found?.meta?.description || "";
+      if (found?.meta?.repo && !desc && !mDescInflight.has(`llm:${found.fn}`) && !mDescCache.has(`llm:${found.fn}`)) {
+        toHydrate.push(found.fn);
+      }
+      return `<div class="m-local-row">
+        <div class="m-local-top"><span class="m-local-name grow" title="${esc(m.id)}">${esc(m.id)}</span>${on ? `<span class="m-local-state">● LOADED</span>` : ""}${router ? `<button type="button" data-${on ? "unload" : "load"}="${esc(m.id)}" ${busy || generating() ? "disabled" : ""}>${on ? "Unload" : "Load"}</button>` : ""}</div>
+        ${desc ? renderMDescBlock(desc, `llm:${m.id}`, "m-desc m-local-desc") : ""}
+      </div>`;
     }).join("") : `<div class="dim">No models installed yet. Pick one below.</div>`;
+    for (const fn of toHydrate.slice(0, 4)) {
+      const ck = `llm:${fn}`;
+      mDescInflight.add(ck);
+      helper(`/sources/description?source=llm&name=${encodeURIComponent(fn)}`)
+        .then(res => {
+          const d = cleanMDesc(res?.description || "", 1000);
+          mDescCache.set(ck, d);
+          if (d && hw?.installedMeta?.[fn]) { hw.installedMeta[fn].description = d; renderInstalled(); }
+        })
+        .catch(() => { mDescCache.set(ck, ""); })
+        .finally(() => mDescInflight.delete(ck));
+    }
   }
   el("m-local").onclick = e => {
-    const { load, unload } = e.target.dataset;
+    const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.toggleDesc != null) {
+      const k = b.dataset.toggleDesc;
+      const txt = b.closest(".m-desc-wrap")?.querySelector(".m-desc");
+      const exp = !mExpDescs.has(k);
+      if (exp) mExpDescs.add(k); else mExpDescs.delete(k);
+      if (txt) txt.classList.toggle("expanded", exp);
+      b.textContent = exp ? "Show less" : "Read more";
+      return;
+    }
+    const { load, unload } = b.dataset;
     if (load) change(load, true); else if (unload) change(unload, false);
     renderInstalled();
   };
@@ -631,7 +746,13 @@
         for (let m; (m = queue.shift()) && my === token;) {
           try {
             const t = await fetch(`https://huggingface.co/api/models/${m.id}/tree/main?recursive=true`);
-            trees.set(m.id, t.ok ? groupFiles(await t.json(), m.gguf?.total) : []);
+            if (t.ok) {
+              const rawTree = await t.json();
+              if (Array.isArray(rawTree) && rawTree.some(f => /^readme\.md$/i.test(String(f?.path || "")))) mHasReadme.add(m.id);
+              trees.set(m.id, groupFiles(rawTree, m.gguf?.total));
+            } else {
+              trees.set(m.id, []);
+            }
           } catch { trees.set(m.id, []); }
           if (my === token) renderRepos();
         }
@@ -733,8 +854,11 @@
       const allLabel = rf.hasSize && matched && groups && matched.length < groups.length
         ? `All ${groups.length} versions (${matched.length} in size range)`
         : `All ${groups?.length || 0} versions`;
-      return `<article class="card"><div class="row"><div class="grow"><b>${esc(n.join("/"))}</b> <span class="dim">${esc(org)}</span></div>${groups ? tagHTML(tag) : `<span class="dim">checking…</span>`}</div>
+      const cardDesc = m.description || mDescCache.get(m.id) || "";
+      const wantDescFetch = !cardDesc && mHasReadme.has(m.id) && !mDescCache.has(m.id);
+      return `<article class="card"${wantDescFetch ? ` data-fetch-m-desc="${esc(m.id)}"` : ""}><div class="row"><div class="grow"><b>${esc(n.join("/"))}</b> <span class="dim">${esc(org)}</span></div>${groups ? tagHTML(tag) : `<span class="dim">checking…</span>`}</div>
         <div class="row dim"><span class="grow">${paramText}${compact(m.downloads)} downloads · ${compact(m.likes)} likes · ${esc((m.lastModified || "").slice(0, 10))}${subText ? ` · <span class="safety-subs">${esc(subText)}</span>` : ""}</span>${badges}</div>
+        <div class="m-desc-slot" data-m-desc-slot="${esc(m.id)}">${cardDesc ? renderMDescBlock(cardDesc, `hf:${m.id}`, "m-desc") : ""}</div>
         ${best ? fileRow(m, best, bestLabel) : ""}
         <div class="row" style="gap:8px;margin-top:2px">
           ${groups?.length > 1 ? `<button type="button" class="quiet" data-open="${esc(m.id)}">${open.has(m.id) ? "Hide versions" : allLabel}</button>` : ""}
@@ -744,6 +868,7 @@
         ${open.has(m.id) && ordered ? ordered.map(g => fileRow(m, g)).join("") : ""}
         </article>`;
     }).join("");
+    scheduleMDescriptions();
   }
   function fileRow(m, g, label) {
     const have = g.files.every(f => hw?.installed.includes(f.path.split("/").pop())), names = g.files.map(f => f.path.split("/").pop());
@@ -755,13 +880,24 @@
   el("m-list").onclick = async e => {
     const b = e.target.closest("button"); if (!b) return;
     const d = b.dataset;
+    if (d.toggleDesc != null) {
+      const k = d.toggleDesc;
+      const txt = b.closest(".m-desc-wrap")?.querySelector(".m-desc");
+      const exp = !mExpDescs.has(k);
+      if (exp) mExpDescs.add(k); else mExpDescs.delete(k);
+      if (txt) txt.classList.toggle("expanded", exp);
+      b.textContent = exp ? "Show less" : "Read more";
+      return;
+    }
     if (d.openGallery) {
       const [org, ...rest] = d.openGallery.split("/");
+      const repoObj = repos.find(r => r.id === d.openGallery);
       window.SLMultitaskerSources?.openGallery?.({
         source: "hf",
         id: d.openGallery,
         title: rest.join("/") || d.openGallery,
         author: org || "",
+        description: repoObj?.description || mDescCache.get(d.openGallery) || "",
         url: `https://huggingface.co/${d.openGallery}`,
       });
       return;

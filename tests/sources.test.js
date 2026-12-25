@@ -6,6 +6,7 @@ const {
   parseGithubRepoInput,
   isAllowedDownloadHost,
   normalizeTriggerList,
+  cleanModelDescription,
   normalizeSourceResult,
   normalizeGalleryItem,
   filterSourceFiles,
@@ -50,7 +51,20 @@ assert.deepEqual(
   ["anime style", "retro vibe"]
 );
 
-// normalizeSourceResult drops unsafe URLs and preserves versionId + normalized triggers
+// cleanModelDescription strips HTML, YAML frontmatter, badges, and markdown noise
+const dirtyDesc = `---
+license: mit
+tags: [anime]
+---
+# My Awesome LoRA
+[![badge](https://img.shields.io/badge.svg)](https://example.com)
+<p>Trained on <strong>Illustrious XL</strong> for crisp lighting.<br/>Check out [the guide](https://example.com/guide)!</p>`;
+assert.equal(
+  cleanModelDescription(dirtyDesc),
+  "My Awesome LoRA\nTrained on Illustrious XL for crisp lighting.\nCheck out the guide!"
+);
+
+// normalizeSourceResult drops unsafe URLs and preserves versionId + normalized triggers + clean description
 const norm = normalizeSourceResult({
   id: "42",
   versionId: 901,
@@ -58,12 +72,14 @@ const norm = normalizeSourceResult({
   thumbnail: "javascript:alert(1)",
   url: "https://civitai.red/models/42",
   nsfw: true,
+  description: "<p>Rich &amp; vibrant style.</p>",
   triggerWords: ["cyberpunk_girl", "Cyberpunk_Girl", "neon jacket"],
 }, "civitai");
 assert.equal(norm.thumbnail, "");
 assert.equal(norm.url, "https://civitai.red/models/42");
 assert.equal(norm.nsfw, true);
 assert.equal(norm.versionId, "901");
+assert.equal(norm.description, "Rich & vibrant style.");
 assert.deepEqual(norm.triggerWords, ["cyberpunk_girl", "neon jacket"]);
 
 // normalizeGalleryItem filters unsafe URLs and normalizes generation recipe fields

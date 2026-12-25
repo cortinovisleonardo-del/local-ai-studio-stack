@@ -2,7 +2,7 @@
 
 Listens on 127.0.0.1 and only answers the SL Multitasker page (Host + Origin checks), so other sites can't start downloads.
 """
-import argparse, base64, csv, ctypes, glob, hashlib, io, ipaddress, json, os, re, shutil, socket, struct, subprocess, threading, time, uuid, winreg
+import argparse, base64, csv, ctypes, glob, hashlib, html as html_mod, io, ipaddress, json, os, re, shutil, socket, struct, subprocess, threading, time, uuid, winreg
 from ctypes import wintypes as W
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
@@ -27,6 +27,7 @@ TAGS_FALLBACK_FILE = os.path.join(A.base, "presets", "tags", "danbooru_tags.csv"
 COMFY_LOG = os.path.join(A.base, "comfy.log")
 SLOTS_DIR = os.path.join(A.base, "cache", "slots")
 SLOTS_INDEX = os.path.join(SLOTS_DIR, "index.json")
+SLM_STITCH_DIR = os.path.join(A.base, "cache", "stitched")
 SLOT_CAP_BYTES = max(256 * 2**20, int(A.slot_cap_gb * 2**30))
 HF = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -182,6 +183,7 @@ def info():
             gpu_name = best["name"]
             vram = best["vram"]
     arch = prof.get("arch") or ("arm64" if "arm" in os.environ.get("PROCESSOR_ARCHITECTURE", "").lower() else "x64")
+    llm_meta = _collect_installed_gguf_meta(installed)
     return {
         "cpu": cpu_name(),
         "threads": os.cpu_count(),
@@ -196,6 +198,7 @@ def info():
         "recommendedCtx": prof.get("recommendedCtx"),
         "diskFree": shutil.disk_usage(A.base).free,
         "installed": installed,
+        "installedMeta": llm_meta,
     }
 
 
@@ -456,6 +459,17 @@ def download(job, repo, files):
                             pass
                     raise RuntimeError("The file failed its integrity check. Try downloading again.")
             os.replace(part_path, os.path.join(MODELS, base))
+            try:
+                if repo:
+                    with meta_cache_lock:
+                        cache = _load_model_meta_cache()
+                        k = f"llm:{base}"
+                        cur = cache.get(k) if isinstance(cache.get(k), dict) else {}
+                        if cur.get("repo") != repo:
+                            cache[k] = dict(cur, repo=repo)
+                            _save_model_meta_cache(cache)
+            except Exception:
+                pass
             done += fsize
             job["done"] = done
         job["model"] = register(os.path.join(MODELS, files[0]["path"].split("/")[-1]))
@@ -729,6 +743,7 @@ COMFY_SUBFOLDERS = (
     "checkpoints", "loras", "vae", "controlnet",
     "upscale_models", "text_encoders", "clip",
     "embeddings", "diffusion_models", "unet",
+    "clip_vision", "animatediff_models", "animatediff_motion_lora",
 )
 MODEL_EXTS = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".onnx", ".sft")
 PICKLE_EXTS = (".ckpt", ".pt", ".pth", ".bin")
@@ -2262,6 +2277,7 @@ def scan_comfy_models():
                             "pickle": ext in PICKLE_EXTS,
                             "isExtra": bool(base_models and not rp.startswith(os.path.realpath(base_models) + os.sep)),
                             "family": str(m_info.get("family") or ""),
+                            "description": str(m_info.get("description") or ""),
                             "triggerWords": list(m_info.get("triggerWords") or [])[:12],
                             "civitaiModelId": str(m_info.get("civitaiModelId") or ""),
                             "civitaiVersionId": str(m_info.get("civitaiVersionId") or ""),
@@ -2468,6 +2484,227 @@ def _extract_triggers_from_st_meta(meta):
     return out[:12]
 
 
+def _clean_model_description(raw, max_len=900):
+    """Strip HTML/Markdown/YAML frontmatter noise and collapse into readable author prose."""
+    if raw is None:
+        return ""
+    s = str(raw).replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not s:
+        return ""
+    # Strip YAML frontmatter commonly at top of Hugging Face README.md
+    if s.startswith("---\n"):
+        end_fm = s.find("\n---", 4)
+        if 0 < end_fm < 8000:
+            s = s[end_fm + 4:].lstrip()
+    # Strip HTML comments, <style>, <script>
+    s = re.sub(r"<!--.*?-->", " ", s, flags=re.DOTALL)
+    s = re.sub(r"<(style|script)\b[^>]*>.*?</\1>", " ", s, flags=re.IGNORECASE | re.DOTALL)
+    # Strip Markdown images & linked badges before converting links
+    s = re.sub(r"\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)", " ", s)
+    s = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", s)
+    # Convert block HTML tags to newlines/spaces before stripping tags
+    s = re.sub(r"<br\s*/?>", "\n", s, flags=re.IGNORECASE)
+    s = re.sub(r"</(?:p|div|li|tr|h[1-6]|blockquote|section|article)>", "\n", s, flags=re.IGNORECASE)
+    s = re.sub(r"<li\b[^>]*>", "• ", s, flags=re.IGNORECASE)
+    s = re.sub(r"<[^>]+>", " ", s)
+    s = html_mod.unescape(s)
+    # Strip fenced code blocks and clean inline markdown formatting
+    s = re.sub(r"```[\s\S]*?```", " ", s)
+    s = re.sub(r"\[([^\]]+)\]\((?:https?://|mailto:|#|/)[^)]*\)", r"\1", s)
+    s = re.sub(r"`([^`]+)`", r"\1", s)
+    cleaned_lines = []
+    for line in s.splitlines():
+        ln = line.strip()
+        if not ln:
+            continue
+        if re.fullmatch(r"[-=*_|:\s]{3,}", ln):
+            continue
+        ln = re.sub(r"^#{1,6}\s+", "", ln)
+        ln = re.sub(r"^>\s*", "", ln)
+        ln = re.sub(r"[*_]{2,3}([^*_]+)[*_]{2,3}", r"\1", ln)
+        ln = re.sub(r"\s+", " ", ln).strip()
+        if not ln or ln.lower() in ("null", "none", "n/a", "readme", "model card"):
+            continue
+        cleaned_lines.append(ln)
+    joined = " · ".join(cleaned_lines) if len(" ".join(cleaned_lines)) < 260 else "\n".join(cleaned_lines)
+    joined = re.sub(r"\n{2,}", "\n", joined).strip()
+    if len(joined) > max_len:
+        cut = joined[:max_len].rsplit(" ", 1)[0].rstrip(" ,;·:-")
+        return (cut or joined[:max_len]) + "…"
+    return joined
+
+
+def _inspect_gguf_meta(file_path):
+    """Read bounded GGUF binary header (~64KB) for author/description KV metadata."""
+    if not file_path or not file_path.lower().endswith(".gguf") or not os.path.isfile(file_path):
+        return {}
+    try:
+        with open(file_path, "rb") as f:
+            buf = f.read(65536)
+        if len(buf) < 24 or buf[:4] != b"GGUF":
+            return {}
+        ver = struct.unpack_from("<I", buf, 4)[0]
+        if ver not in (2, 3):
+            return {}
+        kv_count = struct.unpack_from("<Q", buf, 16)[0]
+        pos = 24
+        scalar_sizes = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+
+        def read_str(p):
+            if p + 8 > len(buf):
+                raise EOFError
+            ln = struct.unpack_from("<Q", buf, p)[0]
+            p += 8
+            if ln > 32768 or p + ln > len(buf):
+                raise EOFError
+            return buf[p:p + ln].decode("utf-8", errors="replace"), p + ln
+
+        def skip_val(vtype, p):
+            if vtype in scalar_sizes:
+                sz = scalar_sizes[vtype]
+                if p + sz > len(buf):
+                    raise EOFError
+                return None, p + sz
+            if vtype == 8:
+                return read_str(p)
+            if vtype == 9:
+                if p + 12 > len(buf):
+                    raise EOFError
+                elem_t = struct.unpack_from("<I", buf, p)[0]
+                cnt = struct.unpack_from("<Q", buf, p + 4)[0]
+                p += 12
+                if elem_t in scalar_sizes:
+                    total = cnt * scalar_sizes[elem_t]
+                    if total > len(buf) - p:
+                        raise EOFError
+                    return None, p + total
+                if cnt > 256:
+                    raise EOFError
+                for _ in range(cnt):
+                    _, p = skip_val(elem_t, p)
+                return None, p
+            raise EOFError
+
+        found = {}
+        wanted = {"general.description", "general.author", "general.name", "general.url", "general.repo_url"}
+        try:
+            for _ in range(min(kv_count, 512)):
+                key, pos = read_str(pos)
+                if pos + 4 > len(buf):
+                    break
+                vtype = struct.unpack_from("<I", buf, pos)[0]
+                pos += 4
+                val, pos = skip_val(vtype, pos)
+                if key in wanted and isinstance(val, str) and val.strip():
+                    found[key] = val.strip()
+        except EOFError:
+            pass
+        out = {}
+        if found.get("general.description"):
+            out["description"] = _clean_model_description(found["general.description"], 700)
+        if found.get("general.author"):
+            out["author"] = found["general.author"][:100]
+        if found.get("general.repo_url") or found.get("general.url"):
+            out["url"] = (found.get("general.repo_url") or found.get("general.url"))[:240]
+        return out
+    except Exception:
+        return {}
+
+
+def _collect_installed_gguf_meta(installed_names):
+    """Gather cached repo links and GGUF header descriptions for installed local LLMs."""
+    out = {}
+    if not installed_names:
+        return out
+    with meta_cache_lock:
+        cache = _load_model_meta_cache()
+    dirty = False
+    for name in installed_names:
+        fp = os.path.join(MODELS, name)
+        key = f"llm:{name}"
+        sig = None
+        try:
+            st = os.stat(fp)
+            sig = [int(st.st_size), int(st.st_mtime)]
+        except OSError:
+            pass
+        cached = cache.get(key) if isinstance(cache.get(key), dict) else {}
+        if sig and cached.get("sig") == sig and "description" in cached:
+            out[name] = {k: v for k, v in cached.items() if k != "sig"}
+            continue
+        entry = {k: v for k, v in cached.items() if k != "sig"}
+        gmeta = _inspect_gguf_meta(fp)
+        for k, v in gmeta.items():
+            if v and not entry.get(k):
+                entry[k] = v
+        # Check optional adjacent .txt sidecar
+        stem = os.path.splitext(fp)[0]
+        if not entry.get("description"):
+            for ext in (".txt", ".md"):
+                sp = stem + ext
+                if os.path.isfile(sp):
+                    try:
+                        with open(sp, encoding="utf-8", errors="replace") as sf:
+                            txt = _clean_model_description(sf.read(16384), 700)
+                        if txt:
+                            entry["description"] = txt
+                            break
+                    except OSError:
+                        pass
+        entry.setdefault("description", "")
+        out[name] = entry
+        if sig:
+            cache[key] = dict(entry, sig=sig)
+            dirty = True
+    if dirty:
+        with meta_cache_lock:
+            try:
+                _save_model_meta_cache(cache)
+            except Exception:
+                pass
+    return out
+
+
+def _read_local_sidecar_meta(fp):
+    """Inspect optional .civitai.info / .json / .txt sidecar files next to a ComfyUI model."""
+    if not fp:
+        return {}
+    stem = os.path.splitext(fp)[0]
+    info = {}
+    for cand in (stem + ".civitai.info", fp + ".civitai.info", stem + ".json"):
+        if os.path.isfile(cand):
+            try:
+                with open(cand, encoding="utf-8", errors="replace") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    desc = _clean_model_description((data.get("model") or {}).get("description") or data.get("description") or "", 900)
+                    if desc:
+                        info["description"] = desc
+                    tw = [str(w).strip() for w in (data.get("trainedWords") or []) if str(w).strip()][:12]
+                    if tw:
+                        info["triggerWords"] = tw
+                    mid = data.get("modelId") or (data.get("model") or {}).get("id")
+                    vid = data.get("id")
+                    if mid:
+                        info["civitaiModelId"] = str(mid)
+                    if vid:
+                        info["civitaiVersionId"] = str(vid)
+                    break
+            except Exception:
+                pass
+    if not info.get("description"):
+        txt_path = stem + ".txt"
+        if os.path.isfile(txt_path):
+            try:
+                with open(txt_path, encoding="utf-8", errors="replace") as f:
+                    desc = _clean_model_description(f.read(16384), 900)
+                if desc:
+                    info["description"] = desc
+            except OSError:
+                pass
+    return info
+
+
 def _inspect_safetensors_header(file_path):
     """Read ONLY the 8-byte length + capped JSON header from a .safetensors file."""
     if not file_path or not file_path.lower().endswith(".safetensors") or not os.path.isfile(file_path):
@@ -2491,6 +2728,15 @@ def _inspect_safetensors_header(file_path):
 
     meta = header.get("__metadata__") if isinstance(header.get("__metadata__"), dict) else {}
     triggers = _extract_triggers_from_st_meta(meta)
+    raw_desc = (
+        meta.get("modelspec.description")
+        or meta.get("description")
+        or meta.get("ss_comment")
+        or meta.get("comment")
+        or meta.get("modelspec.usage_hint")
+        or ""
+    )
+    desc = _clean_model_description(raw_desc, 700)
     parts = [
         str(meta.get("ss_base_model_version") or ""),
         str(meta.get("modelspec.architecture") or ""),
@@ -2506,7 +2752,7 @@ def _inspect_safetensors_header(file_path):
         is_vpred = True
 
     def _ret(fam, pred, var="", conf="high"):
-        return {"family": fam, "prediction": pred, "variant": var, "source": "header", "confidence": conf, "triggerWords": triggers}
+        return {"family": fam, "prediction": pred, "variant": var, "source": "header", "confidence": conf, "triggerWords": triggers, "description": desc}
 
     if "noobai" in joined or "noob_ai" in joined or "noobxl" in joined:
         return _ret("noobai", "vpred" if is_vpred else "epsilon")
@@ -2536,7 +2782,7 @@ def _inspect_safetensors_header(file_path):
         return _ret("sd15", "epsilon", "", "medium")
     if "input_blocks.8" in kblob and "conditioner.embedders.1" not in kblob:
         return _ret("sd15", "epsilon", "", "low")
-    if triggers:
+    if triggers or desc:
         return _ret("other", "", "", "low")
     return None
 
@@ -2600,12 +2846,13 @@ def _build_offline_model_meta(models_dir, extra_dirs, offline_by_cat):
             cached = cache.get(key)
             if isinstance(cached, dict) and cached.get("family") in _VALID_FAMILIES:
                 src = cached.get("source")
-                # Manual overrides always win; Civitai & header entries stay valid while file signature matches & triggerWords exist
-                if src == "manual" or (sig and cached.get("sig") == sig and "triggerWords" in cached):
+                # Manual overrides always win; Civitai & header entries stay valid while file signature matches & description/triggers exist
+                if src == "manual" or (sig and cached.get("sig") == sig and "triggerWords" in cached and "description" in cached):
                     out[key] = {k: v for k, v in cached.items() if k != "sig"}
                     continue
             fn_info = _classify_model_filename(rel)
             hdr_info = _inspect_safetensors_header(fp) if fp else None
+            side_info = _read_local_sidecar_meta(fp) if fp else {}
             # Prefer specific filename sub-family (illustrious/noobai/pony) over generic header "sdxl"
             chosen = fn_info
             if hdr_info:
@@ -2613,9 +2860,10 @@ def _build_offline_model_meta(models_dir, extra_dirs, offline_by_cat):
                     chosen = hdr_info
                 elif fn_info["family"] == "noobai" and hdr_info.get("prediction") == "vpred":
                     chosen = dict(fn_info, prediction="vpred")
-            triggers = list((hdr_info or {}).get("triggerWords") or [])
+            triggers = list((hdr_info or {}).get("triggerWords") or side_info.get("triggerWords") or [])
             if isinstance(cached, dict) and cached.get("triggerWords") and not triggers:
                 triggers = list(cached.get("triggerWords") or [])[:12]
+            desc = str(side_info.get("description") or (hdr_info or {}).get("description") or (cached.get("description") if isinstance(cached, dict) else "") or "")
             entry = {
                 "family": chosen.get("family", "other"),
                 "prediction": chosen.get("prediction", ""),
@@ -2623,11 +2871,13 @@ def _build_offline_model_meta(models_dir, extra_dirs, offline_by_cat):
                 "source": chosen.get("source", "unknown"),
                 "confidence": chosen.get("confidence", "low"),
                 "triggerWords": triggers,
+                "description": desc,
             }
-            if isinstance(cached, dict):
-                for ck in ("civitaiModelId", "civitaiVersionId", "civitaiUrl", "label", "civitaiBase"):
-                    if cached.get(ck):
-                        entry[ck] = cached[ck]
+            for ck in ("civitaiModelId", "civitaiVersionId", "civitaiUrl", "label", "civitaiBase"):
+                if isinstance(cached, dict) and cached.get(ck):
+                    entry[ck] = cached[ck]
+                elif side_info.get(ck):
+                    entry[ck] = side_info[ck]
             out[key] = entry
             if sig:
                 cache[key] = dict(entry, sig=sig)
@@ -2713,12 +2963,23 @@ def identify_model_via_civitai(category, rel_path):
     ver_id = data.get("id")
     label = str((data.get("model") or {}).get("name") or data.get("name") or "")[:120]
     trained_words = [str(w).strip() for w in (data.get("trainedWords") or []) if str(w).strip()][:16]
+    desc = _clean_model_description(data.get("description") or (data.get("model") or {}).get("description") or "", 1200)
+    if model_id:
+        try:
+            mdata, _md = _civitai_fetch(f"/api/v1/models/{model_id}", timeout=8)
+            full_d = _clean_model_description(mdata.get("description") or "", 1200)
+            if full_d:
+                desc = full_d if not desc or len(full_d) > len(desc) else desc
+        except Exception:
+            pass
     key = f"{cat}:{rel}"
     with meta_cache_lock:
         cache = _load_model_meta_cache()
         prev = cache.get(key) if isinstance(cache.get(key), dict) else {}
     if not trained_words and prev.get("triggerWords"):
         trained_words = list(prev.get("triggerWords") or [])[:16]
+    if not desc and prev.get("description"):
+        desc = str(prev.get("description") or "")
     st = os.stat(fp)
     entry = {
         "family": mapped["family"],
@@ -2732,6 +2993,7 @@ def identify_model_via_civitai(category, rel_path):
         "civitaiVersionId": str(ver_id or ""),
         "civitaiUrl": f"https://{domain}/models/{model_id}?modelVersionId={ver_id}" if model_id and ver_id else "",
         "triggerWords": trained_words,
+        "description": desc,
     }
     with meta_cache_lock:
         cache = _load_model_meta_cache()
@@ -2970,6 +3232,8 @@ def comfy_status():
         "embeddings": list(off.get("embeddings") or []),
         "clipModels": list(off.get("text_encoders") or []) + [x for x in (off.get("clip") or []) if x not in (off.get("text_encoders") or [])],
         "unetModels": list(off.get("diffusion_models") or []) + [x for x in (off.get("unet") or []) if x not in (off.get("diffusion_models") or [])],
+        "clipVisions": list(off.get("clip_vision") or []),
+        "animateDiffModels": list(off.get("animatediff_models") or []),
         "samplers": [],
         "schedulers": [],
         "offline": True,
@@ -3081,6 +3345,26 @@ _COMFY_NODE_LABELS = {
     "ImageScaleBy": "Resizing image",
     "SaveImage": "Saving output image",
     "PreviewImage": "Preparing preview",
+    "CLIPVisionLoader": "Loading CLIP Vision encoder",
+    "CLIPVisionEncode": "Encoding start frame features",
+    "WanImageToVideo": "Preparing Wan Image-to-Video latent",
+    "EmptyHunyuanLatentVideo": "Creating Wan video latent canvas",
+    "LTXVImgToVideo": "Preparing LTX-Video start frame",
+    "LTXVConditioning": "Setting LTX frame timing",
+    "LTXVScheduler": "Scheduling LTX-Video sigma curve",
+    "EmptyLTXVLatentVideo": "Creating LTX latent canvas",
+    "ImageOnlyCheckpointLoader": "Loading SVD checkpoint",
+    "SVD_img2vid_Conditioning": "Conditioning SVD video motion",
+    "VideoLinearCFGGuidance": "Applying video CFG guidance",
+    "ADE_LoadAnimateDiffModel": "Loading AnimateDiff motion module",
+    "ADE_AnimateDiffLoaderGen1": "Applying AnimateDiff motion",
+    "UnetLoaderGGUF": "Loading quantized GGUF diffusion model",
+    "CLIPLoaderGGUF": "Loading GGUF text encoder",
+    "CreateVideo": "Assembling video frames",
+    "SaveVideo": "Encoding & saving video",
+    "SaveAnimatedWEBP": "Encoding animated WebP",
+    "SaveAnimatedPNG": "Encoding animated PNG",
+    "VHS_VideoCombine": "Combining frames to video",
 }
 _COMFY_SAMPLER_NODES = ("KSampler", "KSamplerAdvanced", "SamplerCustom", "SamplerCustomAdvanced")
 
@@ -3096,7 +3380,7 @@ def _describe_workflow_nodes(workflow):
         inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
         label = _COMFY_NODE_LABELS.get(cls) or (re.sub(r"([a-z])([A-Z])", r"\1 \2", cls) if cls else "Running step")
         detail = ""
-        for k in ("ckpt_name", "lora_name", "vae_name", "control_net_name", "model_name", "unet_name", "sampler_name"):
+        for k in ("ckpt_name", "lora_name", "vae_name", "control_net_name", "model_name", "unet_name", "clip_name", "clip_name1", "sampler_name"):
             val = inputs.get(k)
             if isinstance(val, str) and val.strip():
                 detail = os.path.basename(val.strip().replace("\\", "/"))[:60]
@@ -3418,12 +3702,405 @@ def comfy_history(prompt_id):
         msgs = status.get("messages") or []
         return {"done": True, "images": [], "error": str(msgs[-1] if msgs else "ComfyUI generation failed")[:400]}
     images = []
+    seen_out = set()
     for node_out in (entry.get("outputs") or {}).values():
-        for im in (node_out.get("images") or []):
-            fn, sf, tp = im.get("filename", ""), im.get("subfolder", ""), im.get("type", "output")
-            if tp in ("output", "temp", "input") and _valid_comfy_part(fn, False) and _valid_comfy_part(sf, True):
-                images.append({"filename": fn, "subfolder": sf, "type": tp})
+        if not isinstance(node_out, dict):
+            continue
+        for out_key in ("videos", "gifs", "images"):
+            for im in (node_out.get(out_key) or []):
+                if not isinstance(im, dict):
+                    continue
+                fn, sf, tp = im.get("filename", ""), im.get("subfolder", ""), im.get("type", "output")
+                if tp in ("output", "temp", "input") and _valid_comfy_part(fn, False) and _valid_comfy_part(sf, True):
+                    dedupe = (tp, sf, fn)
+                    if dedupe in seen_out:
+                        continue
+                    seen_out.add(dedupe)
+                    ext = os.path.splitext(fn)[1].lower()
+                    if ext in (".mp4", ".webm", ".mov", ".mkv", ".avi"):
+                        mtype = "video"
+                    elif out_key == "gifs" or ext in (".gif", ".apng"):
+                        mtype = "animated"
+                    elif ext == ".webp" and out_key in ("gifs", "videos"):
+                        mtype = "animated"
+                    else:
+                        mtype = "image"
+                    images.append({"filename": fn, "subfolder": sf, "type": tp, "mediaType": mtype})
     return {"done": bool(images or status.get("completed")), "images": images, "error": ""}
+
+
+_VIDEO_NODE_PROBE = (
+    "WanImageToVideo",
+    "EmptyHunyuanLatentVideo",
+    "LTXVImgToVideo",
+    "LTXVConditioning",
+    "LTXVScheduler",
+    "EmptyLTXVLatentVideo",
+    "EmptyLatentImage",
+    "ImageOnlyCheckpointLoader",
+    "SVD_img2vid_Conditioning",
+    "VideoLinearCFGGuidance",
+    "ADE_LoadAnimateDiffModel",
+    "ADE_AnimateDiffLoaderGen1",
+    "UNETLoader",
+    "UnetLoaderGGUF",
+    "CLIPLoader",
+    "CLIPLoaderGGUF",
+    "DualCLIPLoader",
+    "CLIPVisionLoader",
+    "CLIPVisionEncode",
+    "VAELoader",
+    "VAEDecodeTiled",
+    "SaveAnimatedWEBP",
+    "SaveAnimatedPNG",
+    "CreateVideo",
+    "SaveVideo",
+    "VHS_VideoCombine",
+)
+
+
+def comfy_video_capabilities():
+    """Inspect detected GPU VRAM, local ComfyUI video assets, and installed video nodes."""
+    disc = discover_comfyui(force=False)
+    off = disc.get("offlineModels") or {}
+    g = gpu()
+    gpu_name = g["name"] if g else ""
+    vram_total = int(g["total"]) if g else 0
+    vram_free = int(g["free"]) if g else 0
+    if not gpu_name:
+        vcs = video_controllers()
+        if vcs:
+            best = max(vcs, key=lambda x: x["vram"])
+            gpu_name = best["name"]
+            vram_total = int(best["vram"] or 0)
+    ram_total = int(memory()[0] or 0)
+
+    comfy_reachable = False
+    installed_nodes = {}
+    node_lists = {}
+    try:
+        st = _comfy_json("GET", "/system_stats", timeout=2)
+        comfy_reachable = True
+        devs = st.get("devices") or []
+        if devs:
+            vram_free = int(devs[0].get("vram_free") or vram_free or 0)
+            vram_total = int(devs[0].get("vram_total") or vram_total or 0)
+            if not gpu_name:
+                gpu_name = str(devs[0].get("name") or "").split(":")[0].strip()
+    except Exception:
+        pass
+
+    if comfy_reachable:
+        try:
+            all_oi = _comfy_json("GET", "/object_info", timeout=4)
+            if isinstance(all_oi, dict):
+                for cls in _VIDEO_NODE_PROBE:
+                    installed_nodes[cls] = cls in all_oi
+                for cls, field in (
+                    ("UNETLoader", "unet_name"),
+                    ("UnetLoaderGGUF", "unet_name"),
+                    ("CheckpointLoaderSimple", "ckpt_name"),
+                    ("CLIPVisionLoader", "clip_name"),
+                    ("CLIPLoader", "clip_name"),
+                    ("VAELoader", "vae_name"),
+                    ("ADE_LoadAnimateDiffModel", "model_name"),
+                ):
+                    if cls in all_oi:
+                        vals = ((all_oi[cls] or {}).get("input") or {}).get("required", {}).get(field, [[]])
+                        if isinstance(vals, list) and vals and isinstance(vals[0], list):
+                            node_lists[cls] = list(vals[0])
+        except Exception:
+            for cls in _VIDEO_NODE_PROBE:
+                try:
+                    oi = _comfy_json("GET", f"/object_info/{cls}", timeout=1.5)
+                    installed_nodes[cls] = cls in oi
+                except Exception:
+                    installed_nodes[cls] = False
+
+    vram_gb = round(vram_total / (1024 ** 3), 1) if vram_total else 0.0
+    if vram_gb >= 15.0:
+        tier = "high"
+        tier_label = "High VRAM (16+ GB) — Full I2V"
+        safe_preset = {"width": 768, "height": 512, "frames": 49, "fps": 16, "steps": 24}
+    elif vram_gb >= 10.5:
+        tier = "mid"
+        tier_label = "Mid VRAM (10–14 GB) — Efficient I2V"
+        safe_preset = {"width": 640, "height": 384, "frames": 41, "fps": 16, "steps": 20}
+    elif vram_gb >= 5.5:
+        tier = "entry"
+        tier_label = "Entry VRAM (6–8 GB) — Lightweight I2V"
+        safe_preset = {"width": 512, "height": 320, "frames": 25, "fps": 12, "steps": 18}
+    else:
+        tier = "low"
+        tier_label = "Low / CPU VRAM — Instant Motion Recommended"
+        safe_preset = {"width": 512, "height": 512, "frames": 16, "fps": 12, "steps": 16}
+
+    def merge_unique(*seqs):
+        seen = set()
+        out = []
+        for s in seqs:
+            for it in (s or []):
+                k = str(it).strip()
+                if k and k.lower() not in seen:
+                    seen.add(k.lower())
+                    out.append(k)
+        return out
+
+    unets = merge_unique(node_lists.get("UNETLoader"), node_lists.get("UnetLoaderGGUF"), off.get("diffusion_models"), off.get("unet"))
+    checkpoints = merge_unique(node_lists.get("CheckpointLoaderSimple"), off.get("checkpoints"))
+    clip_visions = merge_unique(node_lists.get("CLIPVisionLoader"), off.get("clip_vision"))
+    text_encoders = merge_unique(node_lists.get("CLIPLoader"), off.get("text_encoders"), off.get("clip"))
+    vaes = merge_unique(node_lists.get("VAELoader"), off.get("vae"))
+    ad_models = merge_unique(node_lists.get("ADE_LoadAnimateDiffModel"), off.get("animatediff_models"))
+
+    wan_models = [x for x in unets + checkpoints if re.search(r"\bwan|i2v[-_ ]?(?:14b|1\.3b|480|720)|t2v[-_ ]?(?:14b|1\.3b|480|720)", x, re.I)]
+    wan_t2v_models = [x for x in wan_models if not re.search(r"i2v", x, re.I)]
+    wan_i2v_models = [x for x in wan_models if not re.search(r"t2v", x, re.I)]
+    ltxv_models = [x for x in checkpoints + unets if re.search(r"ltx[-_ ]?v|ltx[-_ ]?video|ltxv", x, re.I)]
+    svd_models = [x for x in checkpoints if re.search(r"\bsvd\b|stable[-_ ]?video", x, re.I)]
+    sd15_ckpts = []
+    for ck in checkpoints:
+        meta = ((disc.get("modelMeta") or {}).get(f"checkpoints:{ck}") or {})
+        fam = str(meta.get("family") or "").lower()
+        if fam == "sd15" or re.search(r"sd[-_ ]?1\.?5|realisticvision|dreamshaper|anything[-_ ]?v|rev[-_ ]?animated", ck, re.I):
+            sd15_ckpts.append(ck)
+
+    has_video_saver = bool(installed_nodes.get("SaveAnimatedWEBP") or (installed_nodes.get("CreateVideo") and installed_nodes.get("SaveVideo")) or installed_nodes.get("VHS_VideoCombine"))
+    has_ltx_vae = any("ltx" in v.lower() for v in vaes) or any("ltx" in c.lower() for c in checkpoints)
+    has_wan_vae = any("wan" in v.lower() for v in vaes)
+    has_tiled_vae = bool(installed_nodes.get("VAEDecodeTiled")) if comfy_reachable else True
+    has_ffmpeg = bool(shutil.which("ffmpeg"))
+
+    wan_i2v_nodes_ok = (not comfy_reachable) or (bool(installed_nodes.get("WanImageToVideo")) and bool(installed_nodes.get("UNETLoader") or installed_nodes.get("UnetLoaderGGUF")) and has_video_saver)
+    wan_t2v_nodes_ok = (not comfy_reachable) or (bool(installed_nodes.get("EmptyHunyuanLatentVideo")) and bool(installed_nodes.get("UNETLoader") or installed_nodes.get("UnetLoaderGGUF")) and has_video_saver)
+    ltxv_i2v_nodes_ok = (not comfy_reachable) or (bool(installed_nodes.get("LTXVImgToVideo")) and has_video_saver)
+    ltxv_t2v_nodes_ok = (not comfy_reachable) or (bool(installed_nodes.get("EmptyLTXVLatentVideo")) and has_video_saver)
+    svd_nodes_ok = (not comfy_reachable) or (bool(installed_nodes.get("ImageOnlyCheckpointLoader")) and bool(installed_nodes.get("SVD_img2vid_Conditioning")) and has_video_saver)
+    ad_nodes_ok = (not comfy_reachable) or (bool(installed_nodes.get("ADE_LoadAnimateDiffModel") or installed_nodes.get("ADE_AnimateDiffLoaderGen1")) and has_video_saver)
+
+    engines = [
+        {
+            "id": "ltxv",
+            "label": "LTX-Video (Fastest on PC)",
+            "modes": ["t2v", "i2v"],
+            "minVramGB": 6.0,
+            "nodesReady": ltxv_i2v_nodes_ok or ltxv_t2v_nodes_ok,
+            "i2vNodesReady": ltxv_i2v_nodes_ok,
+            "t2vNodesReady": ltxv_t2v_nodes_ok,
+            "modelsReady": bool(ltxv_models and text_encoders and has_ltx_vae),
+            "ready": bool((ltxv_i2v_nodes_ok or ltxv_t2v_nodes_ok) and ltxv_models and text_encoders),
+            "i2vReady": bool(ltxv_i2v_nodes_ok and ltxv_models and text_encoders),
+            "t2vReady": bool(ltxv_t2v_nodes_ok and ltxv_models and text_encoders),
+            "models": ltxv_models,
+            "i2vModels": ltxv_models,
+            "t2vModels": ltxv_models,
+            "missing": [
+                m for m, cond in (
+                    ("LTX-Video checkpoint/UNet (diffusion_models or checkpoints)", bool(ltxv_models)),
+                    ("T5-XXL text encoder (text_encoders folder)", bool(text_encoders)),
+                    ("ComfyUI LTX-Video nodes (update ComfyUI)", ltxv_i2v_nodes_ok or ltxv_t2v_nodes_ok),
+                ) if not cond
+            ],
+            "searchSource": "hf",
+            "searchQuery": "LTX-Video fp8",
+            "t2vSearchQuery": "LTX-Video fp8",
+            "notes": "Runs fast at 6–12 GB VRAM for both Text-to-Video and Image-to-Video clips.",
+        },
+        {
+            "id": "wan",
+            "label": "Wan 2.1 / 2.2 Video (1.3B & 14B)",
+            "modes": ["t2v", "i2v"],
+            "minVramGB": 6.5,
+            "nodesReady": wan_i2v_nodes_ok or wan_t2v_nodes_ok,
+            "i2vNodesReady": wan_i2v_nodes_ok,
+            "t2vNodesReady": wan_t2v_nodes_ok,
+            "modelsReady": bool(wan_models and text_encoders and has_wan_vae),
+            "ready": bool(((wan_i2v_nodes_ok and wan_i2v_models) or (wan_t2v_nodes_ok and wan_t2v_models)) and text_encoders and has_wan_vae),
+            "i2vReady": bool(wan_i2v_nodes_ok and wan_i2v_models and text_encoders and has_wan_vae),
+            "t2vReady": bool(wan_t2v_nodes_ok and wan_t2v_models and text_encoders and has_wan_vae),
+            "models": wan_models,
+            "i2vModels": wan_i2v_models,
+            "t2vModels": wan_t2v_models,
+            "missing": [
+                m for m, cond in (
+                    ("Wan video model in diffusion_models (e.g., Wan2.1 1.3B T2V or I2V GGUF)", bool(wan_models)),
+                    ("Wan VAE (wan_2.1_vae.safetensors)", has_wan_vae),
+                    ("UMT5 text encoder in text_encoders", bool(text_encoders)),
+                    ("ComfyUI Wan video nodes (update ComfyUI)", wan_i2v_nodes_ok or wan_t2v_nodes_ok),
+                ) if not cond
+            ],
+            "searchSource": "hf",
+            "searchQuery": "Wan2.1 T2V 1.3B",
+            "t2vSearchQuery": "Wan2.1 T2V 1.3B",
+            "notes": "Wan 2.1 1.3B runs Text-to-Video on ~6–8 GB VRAM; 14B Q4/FP8 gives flagship 12–16+ GB quality.",
+        },
+        {
+            "id": "svd",
+            "label": "Stable Video Diffusion (SVD XT · Image-only)",
+            "modes": ["i2v"],
+            "minVramGB": 8.0,
+            "nodesReady": svd_nodes_ok,
+            "i2vNodesReady": svd_nodes_ok,
+            "t2vNodesReady": False,
+            "modelsReady": bool(svd_models),
+            "ready": bool(svd_nodes_ok and svd_models),
+            "i2vReady": bool(svd_nodes_ok and svd_models),
+            "t2vReady": False,
+            "models": svd_models,
+            "i2vModels": svd_models,
+            "t2vModels": [],
+            "missing": [
+                m for m, cond in (
+                    ("svd_xt.safetensors in checkpoints", bool(svd_models)),
+                    ("SVD nodes (built into ComfyUI)", svd_nodes_ok),
+                ) if not cond
+            ],
+            "searchSource": "hf",
+            "searchQuery": "svd_xt safetensors",
+            "t2vSearchQuery": "Wan2.1 T2V 1.3B",
+            "notes": "Image-to-Video only—animates directly from your start image (14–25 frames).",
+        },
+        {
+            "id": "animatediff",
+            "label": "AnimateDiff (SD 1.5)",
+            "modes": ["t2v", "i2v"],
+            "minVramGB": 6.0,
+            "nodesReady": ad_nodes_ok,
+            "i2vNodesReady": ad_nodes_ok,
+            "t2vNodesReady": ad_nodes_ok,
+            "modelsReady": bool(ad_models and (sd15_ckpts or checkpoints)),
+            "ready": bool(ad_nodes_ok and ad_models and (sd15_ckpts or checkpoints)),
+            "i2vReady": bool(ad_nodes_ok and ad_models and (sd15_ckpts or checkpoints)),
+            "t2vReady": bool(ad_nodes_ok and ad_models and (sd15_ckpts or checkpoints)),
+            "models": ad_models,
+            "i2vModels": ad_models,
+            "t2vModels": ad_models,
+            "missing": [
+                m for m, cond in (
+                    ("AnimateDiff motion module in animatediff_models", bool(ad_models)),
+                    ("SD 1.5 checkpoint in checkpoints", bool(sd15_ckpts or checkpoints)),
+                    ("ComfyUI-AnimateDiff-Evolved custom node", ad_nodes_ok),
+                ) if not cond
+            ],
+            "searchSource": "github" if not ad_nodes_ok else "hf",
+            "searchQuery": "Kosinkadink/ComfyUI-AnimateDiff-Evolved" if not ad_nodes_ok else "mm_sd_v15_v2",
+            "t2vSearchQuery": "Kosinkadink/ComfyUI-AnimateDiff-Evolved" if not ad_nodes_ok else "mm_sd_v15_v2",
+            "notes": "Lightweight 6–8 GB T2V & I2V using SD 1.5 checkpoints and a ~1.8 GB motion module.",
+        },
+    ]
+
+    recommended_source = {"source": "hf", "query": "Wan2.1 T2V 1.3B" if tier in ("entry", "mid", "low") else "LTX-Video fp8"}
+    recommended_i2v_source = {"source": "hf", "query": "LTX-Video 0.9.5 fp8" if tier in ("entry", "mid", "low") else "Wan2.1 I2V fp8"}
+    if not wan_i2v_nodes_ok and not wan_t2v_nodes_ok and not ltxv_i2v_nodes_ok and comfy_reachable:
+        recommended_source = {"source": "github", "query": "Comfy-Org/ComfyUI"}
+        recommended_i2v_source = recommended_source
+
+    return {
+        "ok": True,
+        "gpuName": gpu_name or "Unknown GPU",
+        "vramTotal": vram_total,
+        "vramFree": vram_free,
+        "vramGB": vram_gb,
+        "ramTotal": ram_total,
+        "tier": tier,
+        "tierLabel": tier_label,
+        "safePreset": safe_preset,
+        "comfyReachable": comfy_reachable,
+        "hasTiledVae": has_tiled_vae,
+        "hasFfmpeg": has_ffmpeg,
+        "installedNodes": installed_nodes,
+        "localAssets": {
+            "wanModels": wan_models,
+            "wanT2vModels": wan_t2v_models,
+            "wanI2vModels": wan_i2v_models,
+            "ltxvModels": ltxv_models,
+            "svdModels": svd_models,
+            "animateDiffModels": ad_models,
+            "allDiffusion": unets,
+            "checkpoints": checkpoints,
+            "clipVisions": clip_visions,
+            "textEncoders": text_encoders,
+            "vaes": vaes,
+        },
+        "engines": engines,
+        "recommendedSource": recommended_source,
+        "recommendedI2vSource": recommended_i2v_source,
+    }
+
+
+def comfy_stitch_videos(body):
+    """Concatenate ordered ComfyUI video segments into one MP4/WebM via FFmpeg when available."""
+    import tempfile
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return {"ok": False, "ffmpegAvailable": False, "fallback": "browser"}
+    segs = body.get("segments") if isinstance(body, dict) else None
+    if not isinstance(segs, list) or len(segs) < 2 or len(segs) > 20:
+        raise ValueError("Provide 2 to 20 video segments to stitch")
+    fmt = "webm" if str((body or {}).get("format") or "mp4").lower() == "webm" else "mp4"
+    fps = max(6, min(60, int((body or {}).get("fps") or 16)))
+
+    os.makedirs(SLM_STITCH_DIR, exist_ok=True)
+    # Trim old stitched files over 25 to keep disk lean
+    try:
+        cached = sorted(
+            [os.path.join(SLM_STITCH_DIR, f) for f in os.listdir(SLM_STITCH_DIR)],
+            key=lambda p: os.path.getmtime(p),
+        )
+        for stale in cached[:-25]:
+            try:
+                os.remove(stale)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+    with tempfile.TemporaryDirectory(prefix="slm_stitch_") as tmp:
+        seg_paths = []
+        for idx, s in enumerate(segs):
+            if not isinstance(s, dict):
+                raise ValueError("Invalid segment descriptor")
+            fn = str(s.get("filename") or "").strip()
+            sf = str(s.get("subfolder") or "").strip()
+            tp = str(s.get("type") or "output").strip()
+            if tp not in ("output", "temp", "input") or not _valid_comfy_part(fn, False) or not _valid_comfy_part(sf, True):
+                raise ValueError("Invalid segment media parameters")
+            ext = os.path.splitext(fn)[1].lower()
+            if ext not in (".mp4", ".webm", ".mov", ".mkv", ".webp", ".gif", ".apng"):
+                raise ValueError("Unsupported segment extension")
+            qs = urlencode({"filename": fn, "subfolder": sf, "type": tp})
+            dst = os.path.join(tmp, f"seg_{idx:02d}{ext}")
+            with urlopen(Request(_comfy_base_url() + "/view?" + qs), timeout=25) as resp:
+                with open(dst, "wb") as f:
+                    shutil.copyfileobj(resp, f)
+            seg_paths.append(dst)
+
+        out_name = f"slm_clip_{uuid.uuid4().hex[:10]}.{fmt}"
+        out_path = os.path.join(SLM_STITCH_DIR, out_name)
+        cmd = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
+        for p in seg_paths:
+            cmd.extend(["-i", p])
+        n = len(seg_paths)
+        inputs_filter = "".join(f"[{i}:v]setsar=1,fps={fps}[v{i}];" for i in range(n))
+        concat_inputs = "".join(f"[v{i}]" for i in range(n))
+        cmd.extend(["-filter_complex", f"{inputs_filter}{concat_inputs}concat=n={n}:v=1:a=0[vout]", "-map", "[vout]"])
+        if fmt == "webm":
+            cmd.extend(["-c:v", "libvpx", "-b:v", "3500k", "-deadline", "good", out_path])
+        else:
+            cmd.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", out_path])
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=180, creationflags=NOWIN)
+        if res.returncode != 0 or not os.path.exists(out_path):
+            return {"ok": False, "ffmpegAvailable": True, "fallback": "browser", "error": (res.stderr or "FFmpeg stitch failed")[:300]}
+        return {
+            "ok": True,
+            "ffmpegAvailable": True,
+            "item": {
+                "filename": out_name,
+                "subfolder": "",
+                "type": "slm",
+                "mediaType": "video",
+            },
+        }
 
 
 def comfy_progress(prompt_id):
@@ -3624,6 +4301,19 @@ def _ext_get_json(url, timeout=12):
         return json.loads(resp.read().decode("utf-8", errors="replace") or "{}"), dict(resp.headers)
 
 
+def _ext_get_text(url, timeout=10, max_bytes=131072):
+    if not _is_allowed_ext_url(url, allow_cdn=False):
+        raise ValueError("Blocked external URL host")
+    headers = {"User-Agent": "SL-Multitasker/1.0", "Accept": "text/plain, text/markdown, */*"}
+    headers.update(_auth_header_for_url(url))
+    with _EXT_OPENER.open(Request(url, headers=headers), timeout=timeout) as resp:
+        return resp.read(max_bytes).decode("utf-8", errors="replace")
+
+
+_desc_cache = {}
+_desc_cache_lock = threading.Lock()
+
+
 def _civitai_fetch(path_and_qs, timeout=12):
     """Try civitai.red first, fall back to civitai.com API if .red returns 404/network error."""
     last_err = None
@@ -3740,6 +4430,7 @@ def _sources_search(qs):
             v0 = vers[0] if vers else {}
             thumb = _pick_civitai_thumb(vers)
             triggers = _collect_civitai_triggers(vers, limit=12)
+            desc = _clean_model_description(m.get("description") or v0.get("description") or "", 650)
             stats_obj = m.get("stats") or {}
             items.append({
                 "id": str(m.get("id", "")),
@@ -3755,6 +4446,7 @@ def _sources_search(qs):
                 "thumbnail": thumb,
                 "nsfw": bool(m.get("nsfw")),
                 "url": f"https://{domain}/models/{m.get('id', '')}",
+                "description": desc,
                 "versionsCount": len(vers),
                 "triggerWords": triggers,
                 "subfolder": _suggest_comfy_subfolder(m.get("type")),
@@ -3854,8 +4546,10 @@ def _sources_detail(qs):
         mtype = data.get("type") or ""
         files = []
         all_triggers = _collect_civitai_triggers(data.get("modelVersions") or [], limit=16)
+        desc = _clean_model_description(data.get("description") or "", 1800)
         for v in (data.get("modelVersions") or [])[:12]:
             triggers = [str(w).strip() for w in (v.get("trainedWords") or []) if str(w).strip()][:20]
+            vdesc = _clean_model_description(v.get("description") or "", 500)
             base_m = v.get("baseModel") or ""
             for f in v.get("files") or []:
                 fname = os.path.basename(str(f.get("name") or ""))
@@ -3876,9 +4570,10 @@ def _sources_detail(qs):
                     "ext": ext,
                     "pickle": ext in PICKLE_EXTS,
                     "triggerWords": triggers,
+                    "description": vdesc,
                     "subfolder": _suggest_comfy_subfolder(mtype, fname),
                 })
-        return {"source": "civitai", "apiDomain": domain, "id": item_id, "title": data.get("name") or "", "type": mtype, "triggerWords": all_triggers, "files": files}
+        return {"source": "civitai", "apiDomain": domain, "id": item_id, "title": data.get("name") or "", "type": mtype, "description": desc, "triggerWords": all_triggers, "files": files}
 
     if source == "github":
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", item_id):
@@ -3887,6 +4582,7 @@ def _sources_detail(qs):
         files = []
         for rel in (rels if isinstance(rels, list) else []):
             tag = rel.get("tag_name") or ""
+            rdesc = _clean_model_description(rel.get("body") or "", 400)
             for a in rel.get("assets") or []:
                 fname = os.path.basename(str(a.get("name") or ""))
                 ext = os.path.splitext(fname)[1].lower()
@@ -3902,6 +4598,7 @@ def _sources_detail(qs):
                     "ext": ext,
                     "pickle": ext in PICKLE_EXTS,
                     "triggerWords": [],
+                    "description": rdesc,
                     "subfolder": "strata" if ext == ".gguf" else _suggest_comfy_subfolder("", fname),
                 })
         return {"source": "github", "id": item_id, "title": item_id, "files": files}
@@ -4154,6 +4851,110 @@ def _sources_gallery(qs):
     raise ValueError("Unsupported gallery source")
 
 
+def _sources_description(qs):
+    source = (qs.get("source", ["hf"])[0] or "hf").lower()
+    item_id = (qs.get("id", [""])[0] or "").strip()
+    cache_key = f"{source}:{item_id}"
+    if source == "local":
+        cat = (qs.get("category", ["checkpoints"])[0] or "checkpoints").strip()
+        rel_path = (qs.get("relPath", [""])[0] or "").replace("\\", "/").strip()
+        cache_key = f"local:{cat}:{rel_path}"
+    elif source == "llm":
+        name = (qs.get("name", [""])[0] or item_id).strip()
+        cache_key = f"llm:{name}"
+
+    now = time.monotonic()
+    with _desc_cache_lock:
+        cached = _desc_cache.get(cache_key)
+        if cached and now - cached[0] < 900:
+            return cached[1]
+
+    desc = ""
+    source_url = ""
+    if source == "hf":
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", item_id):
+            raise ValueError("Invalid Hugging Face repository id")
+        source_url = f"{HF}/{item_id}"
+        try:
+            raw = _ext_get_text(f"{HF}/{quote(item_id, safe='/')}/raw/main/README.md", timeout=10)
+            desc = _clean_model_description(raw, 900)
+        except HTTPError as e:
+            if e.code != 404:
+                raise
+        except Exception:
+            desc = ""
+    elif source == "civitai":
+        if not re.fullmatch(r"\d{1,12}", item_id):
+            raise ValueError("Invalid Civitai model id")
+        data, domain = _civitai_fetch(f"/api/v1/models/{item_id}", timeout=12)
+        desc = _clean_model_description(data.get("description") or "", 1400)
+        source_url = f"https://{domain}/models/{item_id}"
+    elif source == "github":
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", item_id):
+            raise ValueError("Invalid GitHub repository")
+        source_url = f"https://github.com/{item_id}"
+        try:
+            rinfo, _ = _ext_get_json(f"https://api.github.com/repos/{quote(item_id, safe='/')}", timeout=10)
+            desc = _clean_model_description(rinfo.get("description") or "", 700)
+        except Exception:
+            desc = ""
+        if not desc:
+            try:
+                readme_meta, _ = _ext_get_json(f"https://api.github.com/repos/{quote(item_id, safe='/')}/readme", timeout=10)
+                if readme_meta.get("content"):
+                    raw_md = base64.b64decode(readme_meta["content"]).decode("utf-8", errors="replace")
+                    desc = _clean_model_description(raw_md, 900)
+            except Exception:
+                pass
+    elif source == "local":
+        cat = (qs.get("category", ["checkpoints"])[0] or "checkpoints").strip()
+        rel_path = (qs.get("relPath", [""])[0] or "").replace("\\", "/").strip()
+        if not rel_path:
+            raise ValueError("Missing local model relPath")
+        disc = discover_comfyui(force=False)
+        meta = (disc.get("modelMeta") or {}).get(f"{cat}:{rel_path}") or {}
+        desc = str(meta.get("description") or "")
+        source_url = str(meta.get("civitaiUrl") or "")
+        if not desc and cat in ("checkpoints", "loras", "diffusion_models", "embeddings"):
+            ident = identify_model_via_civitai(cat, rel_path)
+            if ident.get("ok"):
+                m = ident.get("meta") or {}
+                desc = str(m.get("description") or "")
+                source_url = str(m.get("civitaiUrl") or source_url)
+    elif source == "llm":
+        name = os.path.basename((qs.get("name", [""])[0] or item_id).strip())
+        if not name:
+            raise ValueError("Missing LLM filename")
+        with meta_cache_lock:
+            cache = _load_model_meta_cache()
+        entry = cache.get(f"llm:{name}") if isinstance(cache.get(f"llm:{name}"), dict) else {}
+        desc = str(entry.get("description") or "")
+        repo = str(entry.get("repo") or "")
+        if not desc and repo and re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+            try:
+                raw = _ext_get_text(f"{HF}/{quote(repo, safe='/')}/raw/main/README.md", timeout=10)
+                desc = _clean_model_description(raw, 900)
+                if desc:
+                    with meta_cache_lock:
+                        c2 = _load_model_meta_cache()
+                        cur = c2.get(f"llm:{name}") if isinstance(c2.get(f"llm:{name}"), dict) else {}
+                        c2[f"llm:{name}"] = dict(cur, repo=repo, description=desc)
+                        _save_model_meta_cache(c2)
+            except Exception:
+                pass
+        if repo:
+            source_url = f"{HF}/{repo}"
+    else:
+        raise ValueError("Unsupported description source")
+
+    payload = {"source": source, "id": item_id, "description": desc, "sourceUrl": source_url}
+    with _desc_cache_lock:
+        if len(_desc_cache) > 500:
+            _desc_cache.clear()
+        _desc_cache[cache_key] = (now, payload)
+    return payload
+
+
 def _resolve_ext_target(subfolder, filename):
     clean_name = os.path.basename(str(filename or "")).strip()
     if not clean_name or not re.fullmatch(r"[^\\/:*?\"<>|\x00-\x1f]+", clean_name):
@@ -4347,21 +5148,62 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/slot-cache" and (self.allowed() or self.is_local_cli()):
             return self.reply(200, slot_cache_info())
         if route == "/comfy/view":
-            # Image <img> tags don't send Origin header; validate Host strictly + path/type sanitization
+            # Media elements don't send Origin header; validate Host strictly + path/type sanitization
             if self.headers.get("Host") not in HOSTS:
                 return self.reply(403, {"error": "forbidden"})
             fn = (qs.get("filename", [""])[0] or "").strip()
             sf = (qs.get("subfolder", [""])[0] or "").strip()
             tp = (qs.get("type", ["output"])[0] or "output").strip()
-            if tp not in ("output", "temp", "input") or not _valid_comfy_part(fn, False) or not _valid_comfy_part(sf, True):
-                return self.reply(400, {"error": "invalid image parameters"})
+            if tp not in ("output", "temp", "input", "slm") or not _valid_comfy_part(fn, False) or not _valid_comfy_part(sf, True):
+                return self.reply(400, {"error": "invalid media parameters"})
+            ext_mime = {
+                ".png": "image/png",
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".webp": "image/webp",
+                ".gif": "image/gif",
+                ".apng": "image/apng",
+                ".mp4": "video/mp4",
+                ".webm": "video/webm",
+                ".mov": "video/quicktime",
+                ".mkv": "video/x-matroska",
+            }
             try:
-                view_qs = urlencode({"filename": fn, "subfolder": sf, "type": tp})
-                with urlopen(Request(_comfy_base_url() + "/view?" + view_qs), timeout=15) as resp:
-                    ctype = resp.headers.get("Content-Type") or "image/png"
-                    if not ctype.startswith("image/"):
-                        return self.reply(400, {"error": "unexpected content type"})
-                    return self._reply_bytes(200, resp.read(50 * 1024 * 1024), ctype)
+                if tp == "slm":
+                    local_path = os.path.realpath(os.path.join(SLM_STITCH_DIR, fn))
+                    stitch_root = os.path.realpath(SLM_STITCH_DIR)
+                    if not (local_path.startswith(stitch_root + os.sep) and os.path.isfile(local_path)):
+                        return self.reply(404, {"error": "stitched clip not found"})
+                    ctype = ext_mime.get(os.path.splitext(fn)[1].lower(), "video/mp4")
+                    with open(local_path, "rb") as f:
+                        raw_bytes = f.read(160 * 1024 * 1024)
+                else:
+                    view_qs = urlencode({"filename": fn, "subfolder": sf, "type": tp})
+                    with urlopen(Request(_comfy_base_url() + "/view?" + view_qs), timeout=25) as resp:
+                        ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                        if not ctype or ctype == "application/octet-stream":
+                            ctype = ext_mime.get(os.path.splitext(fn)[1].lower(), "image/png")
+                        if not (ctype.startswith("image/") or ctype.startswith("video/")):
+                            return self.reply(400, {"error": "unexpected content type"})
+                        raw_bytes = resp.read(120 * 1024 * 1024)
+                rng = self.headers.get("Range")
+                if rng and ctype.startswith("video/"):
+                    m_rng = re.match(r"bytes=(\d*)-(\d*)", rng.strip())
+                    if m_rng:
+                        total = len(raw_bytes)
+                        s_b = int(m_rng.group(1)) if m_rng.group(1) else 0
+                        e_b = int(m_rng.group(2)) if m_rng.group(2) else total - 1
+                        e_b = min(e_b, total - 1)
+                        if 0 <= s_b <= e_b < total:
+                            chunk = raw_bytes[s_b:e_b + 1]
+                            self.send_response(206)
+                            self.send_header("Content-Type", ctype)
+                            self.send_header("Accept-Ranges", "bytes")
+                            self.send_header("Content-Range", f"bytes {s_b}-{e_b}/{total}")
+                            self.send_header("Content-Length", str(len(chunk)))
+                            self.end_headers()
+                            return self.wfile.write(chunk)
+                return self._reply_bytes(200, raw_bytes, ctype)
             except Exception as e:
                 return self.reply(404, {"error": str(e)})
         if not self.allowed():
@@ -4382,6 +5224,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, discover_comfyui(force=force))
             if route == "/comfy/status":
                 return self.reply(200, comfy_status())
+            if route == "/comfy/video-capabilities":
+                return self.reply(200, comfy_video_capabilities())
             if route == "/comfy/models":
                 return self.reply(200, scan_comfy_models())
             if route == "/comfy/history":
@@ -4426,6 +5270,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, _sources_search(qs))
             if route == "/sources/detail":
                 return self.reply(200, _sources_detail(qs))
+            if route == "/sources/description":
+                return self.reply(200, _sources_description(qs))
             if route == "/sources/gallery":
                 return self.reply(200, _sources_gallery(qs))
             if route == "/code/workspace":
@@ -4538,6 +5384,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, stop_comfyui())
             if route == "/comfy/generate":
                 return self.reply(200, comfy_generate(body))
+            if route == "/comfy/stitch":
+                return self.reply(200, comfy_stitch_videos(body))
             if route == "/comfy/upload":
                 return self.reply(200, _comfy_upload_image(body))
             if route == "/comfy/interrupt":

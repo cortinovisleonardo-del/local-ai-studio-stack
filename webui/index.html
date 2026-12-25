@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-25.1" />
+  <meta name="sl-ui-version" content="2026-12-25.4" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -64,7 +64,7 @@
       if (p.density) document.documentElement.dataset.density = p.density;
     } catch {}
   </script>
-  <link rel="stylesheet" href="studio-styles.css?v=2026-12-25.1" />
+  <link rel="stylesheet" href="studio-styles.css?v=2026-12-25.3" />
   <style>
     :root { color-scheme: dark; --bg: #0b0d10; --panel: #111419; --raise: #181c24; --line: #222730; --line-strong: #343d4c; --text: #e2e8f0; --muted: #94a3b8; --mint: #2ee59d; --hue: 158;
       --mono: "Cascadia Code", Consolas, ui-monospace, monospace; --display: "Segoe UI Variable Display", "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif; --font-ui: "Segoe UI Variable Text", "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif; }
@@ -434,10 +434,17 @@
     .m-hw-v { font: 600 14px/1.3 var(--display); color: var(--text); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .m-hw-sub { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .m-hw-warn { margin-top: 8px; background: #451a0355; border: 1px solid #f59e0b55; color: #fcd34d; border-radius: 8px; padding: 8px 12px; font-size: 12.5px; }
-    .m-local-row { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+    .m-local-row { display: flex; flex-direction: column; gap: 3px; padding: 7px 0; border-bottom: 1px solid var(--line); }
     .m-local-row:last-child { border-bottom: 0; }
+    .m-local-top { display: flex; align-items: center; gap: 10px; min-height: 28px; }
     .m-local-name { font: 500 13.5px var(--font-ui); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .m-local-state { font: 600 11px var(--mono); color: var(--mint); letter-spacing: .03em; flex: none; }
+    .m-local-desc, .inv-row-desc { font-size: 12px; color: var(--muted); line-height: 1.44; overflow-wrap: anywhere; }
+    .m-desc-wrap, .src-desc-wrap { display: flex; flex-direction: column; gap: 3px; align-items: flex-start; }
+    .m-desc, .src-desc { font-size: 12.5px; color: var(--muted); line-height: 1.46; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; overflow-wrap: anywhere; }
+    .m-desc.expanded, .src-desc.expanded { display: block; -webkit-line-clamp: unset; overflow: visible; }
+    .src-desc-more { background: transparent !important; border: 0 !important; padding: 0 !important; color: var(--mint) !important; font-size: 11.5px !important; font-weight: 500; box-shadow: none !important; cursor: pointer; }
+    .src-desc-more:hover { text-decoration: underline; background: transparent !important; }
     .m-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; }
     .m-sec-head h2 { margin: 0; }
     #m-list { display: flex; flex-direction: column; gap: 10px; }
@@ -568,19 +575,33 @@
     .cm-log-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 12px; }
     #cm-log-out { margin: 0; padding: 10px 12px; max-height: 220px; overflow: auto; font: 11.5px/1.45 var(--mono); color: #cbd5e1; white-space: pre-wrap; overflow-wrap: anywhere; }
     .cm-output { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-    #cm-preview { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-height: 280px; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 10px; }
-    #cm-preview img { max-width: 100%; max-height: 520px; border-radius: 8px; display: block; }
+    #cm-preview { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-height: 280px; display: flex; flex-direction: column; align-items: center; justify-content: center; overflow: hidden; padding: 10px; gap: 8px; }
+    #cm-preview img, #cm-preview video { max-width: 100%; max-height: 520px; border-radius: 8px; display: block; background: #000; }
+    .cm-prev-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; width: 100%; font-size: 12px; }
     #cm-queue-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
     #cm-queue-body { display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow-y: auto; }
     .cm-q-item { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
     .cm-q-item button { padding: 2px 8px; font-size: 11.5px; }
     #cm-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
     .cm-card { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; }
-    .cm-card img { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; cursor: zoom-in; background: var(--bg); }
+    .cm-card img, .cm-card video { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; cursor: zoom-in; background: var(--bg); display: block; }
     .cm-card figcaption { padding: 8px; display: flex; flex-direction: column; gap: 5px; }
     .cm-cap { font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .cm-meta { font-size: 11px; color: var(--muted); font-family: var(--mono); font-variant-numeric: tabular-nums; }
     .cm-card .row button { padding: 3px 7px; font-size: 11.5px; }
+    .cm-anim-card { background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 10px 11px; display: flex; flex-direction: column; gap: 7px; }
+    .cm-anim-hw-title { font-size: 12.5px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+    .cm-anim-hw-sub { font-size: 11.5px; color: var(--muted); line-height: 1.4; font-variant-numeric: tabular-nums; }
+    .cm-anim-missing { margin: 0; padding-left: 16px; font-size: 11.5px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }
+    .cm-anim-frame-box { display: flex; gap: 10px; align-items: center; }
+    .cm-anim-thumb { width: 64px; height: 64px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); object-fit: cover; flex: none; display: block; }
+    .cm-anim-thumb.empty { display: grid; place-items: center; font-size: 10.5px; color: var(--muted); text-align: center; padding: 4px; }
+    .cm-anim-seg { display: flex; gap: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 3px; }
+    .cm-anim-seg button { flex: 1; background: none; border: none; border-radius: 6px; padding: 5px 8px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+    .cm-anim-seg button[aria-pressed="true"] { background: #1e2a28; color: var(--mint); font-weight: 600; }
+    .cm-dur-chips { display: flex; gap: 5px; flex-wrap: wrap; }
+    .cm-dur-chips button { flex: 1; min-width: 44px; padding: 4px 6px; font-size: 11.5px; font-family: var(--mono); font-variant-numeric: tabular-nums; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; color: var(--muted); white-space: nowrap; }
+    .cm-dur-chips button[aria-pressed="true"] { border-color: var(--mint); color: var(--mint); background: #14221e; font-weight: 600; }
     .cm-empty { grid-column: 1 / -1; padding: 18px; text-align: center; }
     .cm-img-bubble { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; max-width: 440px; }
     .cm-img-bubble img { width: 100%; border-radius: 10px; border: 1px solid var(--line); cursor: zoom-in; background: var(--bg); }
@@ -611,7 +632,7 @@
     #cm-tags-table td.num, #cm-tags-table th.num { text-align: right; font-family: var(--mono); }
     #cm-tags-table td.act { width: 34px; text-align: right; }
     #cm-lightbox { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 14px; max-width: min(92vw, 960px); }
-    #cm-lightbox img { max-width: 100%; max-height: 78vh; border-radius: 8px; display: block; margin: 0 auto 8px; }
+    #cm-lightbox img, #cm-lightbox video { max-width: 100%; max-height: 78vh; border-radius: 8px; display: block; margin: 0 auto 8px; }
     #cm-portrait-box, #cm-chat-box, #src-cfg-box, #cm-meta-box { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 18px; width: min(92vw, 560px); }
     #cm-meta-body { max-height: 50vh; overflow: auto; margin: 10px 0; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; }
     #cm-meta-body pre { background: #080a0e; border: 1px solid var(--line); border-radius: 7px; padding: 8px; font: 11.5px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
@@ -638,7 +659,7 @@
     .src-title-row { display: flex; align-items: flex-start; gap: 8px; }
     .src-title { font: 600 15px/1.28 var(--display); color: var(--text); min-width: 0; overflow-wrap: anywhere; }
     .src-meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; line-height: 1.4; }
-    .src-desc { font-size: 12.5px; color: var(--muted); line-height: 1.42; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .src-ver-desc { font-size: 11.5px; color: var(--muted); line-height: 1.4; margin: 2px 0; overflow-wrap: anywhere; }
     .src-triggers { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 11.5px; padding: 6px 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; }
     .src-triggers-lbl { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin-right: 2px; }
     .src-trig-tok { font: 500 11.5px var(--mono); color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; cursor: pointer; }
@@ -668,6 +689,7 @@
     #src-gallery-box[open] { display: flex; flex-direction: column; }
     .gal-head { display: flex; align-items: center; gap: 10px; padding: 13px 16px; border-bottom: 1px solid var(--line); background: var(--panel); flex: none; flex-wrap: wrap; }
     .gal-head h3 { font: 650 16px/1.25 var(--display); margin: 0; }
+    .gal-desc { padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: 12.5px; color: var(--muted); line-height: 1.45; max-height: 92px; overflow-y: auto; white-space: pre-line; flex: none; }
     .gal-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 9px 16px; border-bottom: 1px solid var(--line); background: var(--bg); flex: none; font-size: 12.5px; }
     .gal-bar select, .gal-bar input[type=text] { padding: 4px 8px; font-size: 12.5px; }
     .gal-split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr); }
@@ -1003,6 +1025,7 @@
       <div class="cm-mode-bar">
         <div id="cm-mode" class="cm-seg" role="group" aria-label="Workflow mode">
           <button type="button" data-mode="simple" aria-pressed="true">Studio</button>
+          <button type="button" data-mode="animate" aria-pressed="false">Animate / Video</button>
           <button type="button" data-mode="graph" aria-pressed="false">Node Graph</button>
           <button type="button" data-mode="json" aria-pressed="false">Workflow JSON</button>
         </div>
@@ -1124,6 +1147,112 @@
                 <label>Upscale model<select id="cm-up-model"><option value="">No upscale models found</option></select></label>
               </div>
             </details>
+          </div>
+          <div id="cm-animate-fields" hidden style="display:flex;flex-direction:column;gap:9px">
+            <div id="cm-anim-hw" class="cm-anim-card">
+              <div class="cm-anim-hw-title">Detecting PC GPU &amp; ComfyUI video capabilities…</div>
+            </div>
+            <div id="cm-anim-task" class="cm-anim-seg" role="group" aria-label="Video creation mode">
+              <button type="button" data-anim-task="i2v" aria-pressed="true">From Image (I2V)</button>
+              <button type="button" data-anim-task="t2v" aria-pressed="false">From Text (T2V)</button>
+            </div>
+            <div id="cm-anim-frame-card" class="cm-anim-card">
+              <div class="row" style="justify-content:space-between;align-items:center">
+                <strong style="font-size:12.5px">Start image</strong>
+                <span id="cm-anim-img-meta" class="dim mono" style="font-size:11px;font-variant-numeric:tabular-nums">No frame chosen</span>
+              </div>
+              <div class="cm-anim-frame-box">
+                <img id="cm-anim-img-preview" class="cm-anim-thumb" alt="Start frame preview" hidden>
+                <div id="cm-anim-img-empty" class="cm-anim-thumb empty">Start frame</div>
+                <div class="grow" style="display:flex;flex-wrap:wrap;gap:6px">
+                  <label class="filebtn" style="padding:4px 9px;font-size:12px"><input id="cm-anim-file" class="sr" type="file" accept="image/png,image/jpeg,image/webp">Upload image</label>
+                  <button type="button" id="cm-anim-use-prev" class="quiet" style="font-size:12px;padding:4px 9px">Use current preview</button>
+                  <button type="button" id="cm-anim-clear" class="quiet" style="font-size:12px;padding:4px 9px">Clear</button>
+                </div>
+              </div>
+            </div>
+            <div class="cm-anim-card">
+              <div class="row" style="justify-content:space-between;align-items:center">
+                <strong style="font-size:12.5px">Clip length</strong>
+                <span id="cm-anim-plan-meta" class="dim mono" style="font-size:11px;font-variant-numeric:tabular-nums">3.0s · Single pass</span>
+              </div>
+              <div id="cm-anim-dur-tier" class="cm-anim-seg" role="group" aria-label="Clip duration range">
+                <button type="button" data-dur-tier="short" aria-pressed="true">2–5s Quick</button>
+                <button type="button" data-dur-tier="medium" aria-pressed="false">5–12s Extended</button>
+                <button type="button" data-dur-tier="long" aria-pressed="false">15+s Long</button>
+              </div>
+              <div class="row" style="gap:8px;align-items:center">
+                <div id="cm-anim-dur-presets" class="cm-dur-chips grow"></div>
+                <label style="width:76px;flex:none">Sec<input id="cm-anim-dur-sec" type="number" min="2" max="30" step="0.5" value="3.0"></label>
+              </div>
+              <div id="cm-anim-beat-hint" class="dim" style="font-size:11px" hidden>Multi-segment mode: separate storyboard beats with <code>|</code> or new lines in your prompt for evolving scenes.</div>
+            </div>
+            <label>Video engine
+              <select id="cm-anim-engine">
+                <option value="canvas">Instant Browser Motion (0 VRAM)</option>
+                <option value="auto">AI Video · Auto-select best for my GPU</option>
+                <option value="ltxv">AI Video · LTX-Video (Fastest 6–12 GB)</option>
+                <option value="wan">AI Video · Wan 2.1 / 2.2 (1.3B &amp; 14B)</option>
+                <option value="svd">AI Video · Stable Video Diffusion (SVD XT)</option>
+                <option value="animatediff">AI Video · AnimateDiff (SD 1.5)</option>
+              </select>
+            </label>
+            <div id="cm-anim-ready-note" class="cm-anim-card" hidden></div>
+            <div id="cm-anim-cam-opts" style="display:flex;flex-direction:column;gap:8px">
+              <label id="cm-anim-cam-preset-row">Camera motion style
+                <select id="cm-anim-cam-preset">
+                  <option value="zoom-in">Slow Zoom In</option>
+                  <option value="zoom-out">Reveal Zoom Out</option>
+                  <option value="pan-right">Cinematic Pan Right</option>
+                  <option value="pan-left">Cinematic Pan Left</option>
+                  <option value="breathe">Subtle Breathe &amp; Drift</option>
+                  <option value="orbit">Parallax Orbit</option>
+                </select>
+              </label>
+              <div class="cm-grid2">
+                <label>FPS<input id="cm-anim-cam-fps" type="number" min="12" max="60" step="6" value="24"></label>
+                <label>
+                  <span class="cm-row-val"><span>Intensity</span><span id="cm-anim-cam-int-val" class="mono">0.55</span></span>
+                  <input id="cm-anim-cam-int" type="range" min="0.1" max="1.0" step="0.05" value="0.55">
+                </label>
+              </div>
+            </div>
+            <div id="cm-anim-ai-opts" hidden style="display:flex;flex-direction:column;gap:8px">
+              <label>Video / motion model<select id="cm-anim-model"><option value="">No video model selected</option></select></label>
+              <label id="cm-anim-ckpt-row" hidden>SD 1.5 checkpoint<select id="cm-anim-ckpt"><option value="">No checkpoint</option></select></label>
+              <div class="cm-grid2">
+                <label>Video VAE<select id="cm-anim-vae"><option value="">Checkpoint built-in</option></select></label>
+                <label>Text encoder<select id="cm-anim-clip"><option value="">None / auto</option></select></label>
+              </div>
+              <label id="cm-anim-cv-row">CLIP Vision (Wan I2V optional)<select id="cm-anim-clipvision"><option value="">None</option></select></label>
+              <div class="cm-grid2">
+                <label>Width<input id="cm-anim-width" type="number" min="256" max="1280" step="32" value="640"></label>
+                <label>Height<input id="cm-anim-height" type="number" min="256" max="1280" step="32" value="384"></label>
+              </div>
+              <div class="cm-grid2">
+                <label>FPS<input id="cm-anim-fps" type="number" min="6" max="30" step="1" value="16"></label>
+                <label>Format
+                  <select id="cm-anim-fmt">
+                    <option value="mp4">MP4 Video</option>
+                    <option value="webp">Animated WebP</option>
+                    <option value="webm">WebM Video</option>
+                  </select>
+                </label>
+              </div>
+              <div class="cm-grid2">
+                <label>Steps<input id="cm-anim-steps" type="number" min="4" max="60" value="20"></label>
+                <label>CFG<input id="cm-anim-cfg" type="number" min="0.5" max="20" step="0.5" value="3.0"></label>
+              </div>
+              <label id="cm-anim-str-row">
+                <span class="cm-row-val"><span>Motion strength</span><span id="cm-anim-str-val" class="mono">0.85</span></span>
+                <input id="cm-anim-str" type="range" min="0.1" max="1.0" step="0.05" value="0.85">
+              </label>
+              <label class="cm-check"><input id="cm-anim-tiled-vae" type="checkbox" checked>Tiled VAE decode (saves VRAM on 5–12s &amp; 15+s)</label>
+              <div class="row">
+                <label class="grow">Seed<input id="cm-anim-seed" type="number" min="0" placeholder="Random"></label>
+                <button type="button" id="cm-anim-seed-rand" class="quiet" style="margin-top:16px">Random</button>
+              </div>
+            </div>
           </div>
           <div id="cm-json-fields" hidden style="display:flex;flex-direction:column;gap:8px">
             <div class="row">
@@ -2089,7 +2218,7 @@
         if (window.caches?.keys) await Promise.all((await caches.keys()).map(k => caches.delete(k))).catch(() => {});
         if (navigator.serviceWorker?.getRegistrations) await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.unregister())).catch(() => {});
         try { sessionStorage.removeItem("sl_multitasker_ui_reloaded"); } catch {}
-        await Promise.all(["index.html", "studio-styles.css", "studio-safety.js", "studio-extensions.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
+        await Promise.all(["index.html", "studio-styles.css", "studio-safety.js", "studio-extensions.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
       } finally {
         const u = new URL(location.href);
         u.searchParams.set("v", String(Date.now()));
@@ -2109,8 +2238,9 @@
     window.addEventListener("sl-characters", () => { if (!currentChat()) newChat(); else if (!$("messages").querySelector("textarea")) render(); });
     window.addEventListener("sl-people", () => { if (!$("messages").querySelector("textarea")) render(); });
   </script>
-  <dialog id="cm-lightbox" aria-label="Image preview">
+  <dialog id="cm-lightbox" aria-label="Media preview">
     <img id="cm-lb-img" alt="">
+    <video id="cm-lb-vid" controls autoplay loop muted playsinline hidden></video>
     <div class="row"><span id="cm-lb-cap" class="dim grow"></span><button type="button" id="cm-lb-close">Close</button></div>
   </dialog>
   <dialog id="cm-portrait-box" aria-label="Use image as character portrait">
@@ -2175,6 +2305,7 @@
       <a id="src-gal-ext" class="dim" href="#" target="_blank" rel="noopener" hidden style="font-size:12px">Open source</a>
       <button type="button" id="src-gal-close" class="quiet" aria-label="Close gallery" style="font-size:18px;line-height:1">×</button>
     </div>
+    <div id="src-gal-desc" class="gal-desc" hidden></div>
     <div id="src-gal-bar" class="gal-bar">
       <select id="src-gal-sort" aria-label="Sort gallery">
         <option value="Most Reactions">Most Reactions</option>
@@ -2657,7 +2788,7 @@
   </div>
 
   <script>
-    for (const file of ["studio-extensions.js", "studio-safety.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js"]) {
+    for (const file of ["studio-extensions.js", "studio-safety.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js"]) {
       const ext = document.createElement("script");
       ext.src = file + "?t=" + Date.now();
       ext.async = false; // keep this order

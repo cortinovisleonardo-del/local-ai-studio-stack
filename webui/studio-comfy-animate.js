@@ -1,0 +1,1100 @@
+// SL Multitasker: Hardware-aware T2V + I2V workflow builder, multi-segment planner, browser motion & stitcher.
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  if (typeof window !== "undefined") window.SLMultitaskerComfyAnimate = api;
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  "use strict";
+
+  const CAMERA_PRESETS = Object.freeze([
+    { id: "zoom-in", label: "Slow Zoom In", desc: "Smooth dolly push toward the subject" },
+    { id: "zoom-out", label: "Reveal Zoom Out", desc: "Pulls back slowly to reveal the scene" },
+    { id: "pan-right", label: "Cinematic Pan Right", desc: "Gentle lateral camera glide left-to-right" },
+    { id: "pan-left", label: "Cinematic Pan Left", desc: "Gentle lateral camera glide right-to-left" },
+    { id: "breathe", label: "Subtle Breathe & Drift", desc: "Living portrait float with gentle micro-motion" },
+    { id: "orbit", label: "Parallax Orbit", desc: "Circular handheld sway with subtle depth feel" },
+  ]);
+
+  const DURATION_TIERS = Object.freeze({
+    short: { id: "short", label: "2–5s Quick", minSec: 2, maxSec: 5, presets: [2, 3, 4, 5], defaultSec: 3 },
+    medium: { id: "medium", label: "5–12s Extended", minSec: 5, maxSec: 12, presets: [6, 8, 10, 12], defaultSec: 8 },
+    long: { id: "long", label: "15+s Long", minSec: 15, maxSec: 30, presets: [15, 20, 25, 30], defaultSec: 15 },
+  });
+
+  function clampInt(val, min, max, fallback) {
+    const n = Math.round(Number(val));
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+  }
+
+  function clampNum(val, min, max, fallback) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+  }
+
+  function alignDimension(val, multiple = 32, min = 256, max = 1280) {
+    const step = Math.max(8, Number(multiple) || 32);
+    const n = clampInt(val, min, max, min);
+    const snapped = Math.round(n / step) * step;
+    return Math.max(min, Math.min(max, snapped));
+  }
+
+  function clampFramesForEngine(frames, engineId) {
+    const f = clampInt(frames, 8, 161, 41);
+    if (engineId === "ltxv") {
+      // LTX-Video uses 8*n + 1 frames
+      const n = Math.max(1, Math.round((f - 1) / 8));
+      return Math.min(161, n * 8 + 1);
+    }
+    if (engineId === "wan") {
+      // Wan 2.1 / 2.2 uses 4*n + 1 frames
+      const n = Math.max(4, Math.round((f - 1) / 4));
+      return Math.min(129, n * 4 + 1);
+    }
+    if (engineId === "svd") {
+      return Math.max(14, Math.min(25, f));
+    }
+    if (engineId === "animatediff") {
+      return Math.max(8, Math.min(32, f));
+    }
+    return f;
+  }
+
+  function splitPromptBeats(prompt, count = 1) {
+    const n = Math.max(1, Math.min(12, Math.round(Number(count) || 1)));
+    const raw = String(prompt || "").trim();
+    if (!raw) return Array.from({ length: n }, () => "");
+    const parts = raw
+      .split(/\r?\n|\s*\|\s*/g)
+      .map(s => s.trim())
+      .filter(Boolean);
+    if (!parts.length) return Array.from({ length: n }, () => raw);
+    if (parts.length >= n) return parts.slice(0, n);
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      out.push(parts[Math.min(parts.length - 1, Math.floor((i * parts.length) / n))]);
+    }
+    return out;
+  }
+
+  function recommendAnimatePreset(caps, opts = {}) {
+    const c = caps && typeof caps === "object" ? caps : {};
+    const task = opts.task === "t2v" ? "t2v" : "i2v";
+    const tier = c.tier || "entry";
+    const safe = c.safePreset || { width: 512, height: 320, frames: 25, fps: 12, steps: 18 };
+    const engines = Array.isArray(c.engines) ? c.engines : [];
+    const readyList = engines.filter(e => (task === "t2v" ? Boolean(e.t2vReady) : Boolean(e.i2vReady ?? e.ready)));
+
+    const preferredOrder = task === "t2v"
+      ? (tier === "high" ? ["wan", "ltxv", "animatediff"] : ["ltxv", "wan", "animatediff"])
+      : (tier === "high" ? ["wan", "ltxv", "svd", "animatediff"] : ["ltxv", "wan", "svd", "animatediff"]);
+
+    let readyEngine = null;
+    for (const id of preferredOrder) {
+      const hit = readyList.find(e => e.id === id);
+      if (hit) { readyEngine = hit; break; }
+    }
+
+    let recommendedEngine = readyEngine?.id || (tier === "high" ? "wan" : tier === "low" ? "canvas" : "ltxv");
+    if (task === "t2v" && recommendedEngine === "svd") recommendedEngine = "ltxv";
+    const safeFrames = clampFramesForEngine(safe.frames || 41, recommendedEngine === "canvas" ? "ltxv" : recommendedEngine);
+    const gpuName = String(c.gpuName || "Detected GPU");
+    const vramGB = Number(c.vramGB) || 0;
+    const steps = clampInt(safe.steps, 8, 40, tier === "high" ? 24 : 20);
+    const cfg = recommendedEngine === "ltxv" ? 3.0 : recommendedEngine === "wan" ? 6.0 : recommendedEngine === "svd" ? 2.5 : 7.0;
+
+    return {
+      task,
+      tier,
+      tierLabel: c.tierLabel || "Hardware detected",
+      gpuName,
+      vramGB,
+      readyEngine,
+      recommendedEngine,
+      safeWidth: alignDimension(safe.width || 512, 32, 256, 1024),
+      safeHeight: alignDimension(safe.height || 320, 32, 256, 1024),
+      safeFrames,
+      safeFps: clampInt(safe.fps, 6, 30, 16),
+      steps,
+      cfg,
+    };
+  }
+
+  function maxSafeFramesPerSegment(engineId, tier) {
+    if (engineId === "svd") return 25;
+    if (engineId === "animatediff") return tier === "high" ? 32 : tier === "mid" ? 24 : 16;
+    if (engineId === "wan") {
+      if (tier === "high") return 81;
+      if (tier === "mid") return 57;
+      return 37;
+    }
+    // ltxv default
+    if (tier === "high") return 97;
+    if (tier === "mid") return 65;
+    return 49;
+  }
+
+  function planVideoGeneration(params = {}, caps = {}) {
+    const task = params.task === "t2v" ? "t2v" : "i2v";
+    const rawEng = String(params.engine || "canvas").toLowerCase();
+    const engine = (task === "t2v" && rawEng === "svd") ? "ltxv" : rawEng;
+    const tier = caps?.tier || "entry";
+    const durationSec = clampNum(params.durationSec, 1.5, 35, 3.0);
+    const fps = clampInt(params.fps, 6, 60, engine === "canvas" ? 24 : 16);
+    const rawW = Number(params.width) || (caps?.safePreset?.width) || 640;
+    const rawH = Number(params.height) || (caps?.safePreset?.height) || 384;
+    const mult = engine === "svd" || engine === "animatediff" ? 64 : engine === "wan" ? 16 : 32;
+
+    // For extended/long clips on entry/mid GPUs, tighten spatial cap to prevent OOM
+    let maxEdge = 1024;
+    if (engine !== "canvas") {
+      if (tier === "low" || tier === "entry") maxEdge = durationSec > 5 ? 512 : 640;
+      else if (tier === "mid") maxEdge = durationSec > 12 ? 640 : 768;
+    }
+    const scaleDown = Math.max(rawW, rawH) > maxEdge ? maxEdge / Math.max(rawW, rawH) : 1;
+    const width = alignDimension(rawW * scaleDown, mult, 256, 1280);
+    const height = alignDimension(rawH * scaleDown, mult, 256, 1280);
+
+    if (engine === "canvas") {
+      return {
+        task,
+        engine,
+        durationSec,
+        actualSec: Number(durationSec.toFixed(1)),
+        fps,
+        width,
+        height,
+        totalFrames: Math.round(durationSec * fps),
+        segmentCount: 1,
+        framesPerSegment: Math.round(durationSec * fps),
+        useTiledVae: false,
+        beats: splitPromptBeats(params.prompt, Math.max(1, Math.min(6, Math.round(durationSec / 4)))),
+        strategy: durationSec > 12 ? "Single-pass multi-beat browser render (0 VRAM)" : "Instant browser render (0 VRAM)",
+      };
+    }
+
+    const perSegCap = maxSafeFramesPerSegment(engine, tier);
+    const rawTotal = Math.max(8, Math.round(durationSec * fps));
+    const segmentCount = Math.max(1, Math.min(10, Math.ceil(rawTotal / perSegCap)));
+    const targetPerSeg = Math.ceil(rawTotal / segmentCount);
+    const framesPerSegment = clampFramesForEngine(Math.min(perSegCap, targetPerSeg), engine);
+    const totalFrames = framesPerSegment * segmentCount;
+    const actualSec = Number((totalFrames / Math.max(6, fps)).toFixed(1));
+
+    const hasTiled = caps?.hasTiledVae !== false && caps?.installedNodes?.VAEDecodeTiled !== false;
+    const highMemLoad = durationSec > 5 || segmentCount > 1 || tier === "entry" || tier === "low" || (width * height * framesPerSegment > 640 * 384 * 49);
+    const useTiledVae = Boolean(hasTiled && highMemLoad && engine !== "svd");
+
+    const beats = splitPromptBeats(params.prompt, segmentCount);
+    const strategy = segmentCount > 1
+      ? `${segmentCount}×${(framesPerSegment / fps).toFixed(1)}s chained segments (${framesPerSegment}f/pass)`
+      : `Single pass · ${framesPerSegment}f`;
+
+    return {
+      task,
+      engine,
+      durationSec,
+      actualSec,
+      fps,
+      width,
+      height,
+      totalFrames,
+      segmentCount,
+      framesPerSegment,
+      useTiledVae,
+      beats,
+      strategy,
+    };
+  }
+
+  function appendVideoDecoder(graph, nextIdFn, samplesRef, vaeRef, useTiled) {
+    const decId = nextIdFn();
+    if (useTiled) {
+      graph[decId] = {
+        class_type: "VAEDecodeTiled",
+        inputs: {
+          samples: samplesRef,
+          vae: vaeRef,
+          tile_size: 512,
+          overlap: 64,
+          temporal_size: 32,
+          temporal_overlap: 8,
+        },
+      };
+    } else {
+      graph[decId] = {
+        class_type: "VAEDecode",
+        inputs: { samples: samplesRef, vae: vaeRef },
+      };
+    }
+    return [decId, 0];
+  }
+
+  function appendVideoSaver(graph, nextIdFn, imagesRef, opts = {}) {
+    const fps = clampInt(opts.fps, 6, 60, 16);
+    const fmt = String(opts.outputFormat || "webp").toLowerCase();
+    const prefix = String(opts.prefix || "SLM_Anim").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40) || "SLM_Anim";
+    const nodes = opts.installedNodes || {};
+
+    if ((fmt === "mp4" || fmt === "webm") && nodes.CreateVideo && nodes.SaveVideo) {
+      const cvId = nextIdFn();
+      graph[cvId] = {
+        class_type: "CreateVideo",
+        inputs: { images: imagesRef, fps },
+      };
+      const svId = nextIdFn();
+      graph[svId] = {
+        class_type: "SaveVideo",
+        inputs: {
+          video: [cvId, 0],
+          filename_prefix: prefix,
+          format: fmt,
+          codec: "auto",
+        },
+      };
+      return graph;
+    }
+
+    if ((fmt === "mp4" || fmt === "webm") && nodes.VHS_VideoCombine) {
+      const vhsId = nextIdFn();
+      graph[vhsId] = {
+        class_type: "VHS_VideoCombine",
+        inputs: {
+          images: imagesRef,
+          frame_rate: fps,
+          loop_count: 0,
+          filename_prefix: prefix,
+          format: fmt === "webm" ? "video/webm" : "video/h264-mp4",
+          pingpong: false,
+          save_output: true,
+        },
+      };
+      return graph;
+    }
+
+    const webpId = nextIdFn();
+    graph[webpId] = {
+      class_type: "SaveAnimatedWEBP",
+      inputs: {
+        images: imagesRef,
+        filename_prefix: prefix,
+        fps,
+        lossless: false,
+        quality: 88,
+        method: "default",
+      },
+    };
+    return graph;
+  }
+
+  function buildAnimateWorkflow(params = {}) {
+    const engine = String(params.engine || "ltxv").toLowerCase();
+    const task = params.task === "t2v" ? "t2v" : "i2v";
+    const imageName = String(params.imageName || "").trim();
+    if (task === "i2v" && !imageName) throw new Error("Choose a start image to animate first.");
+    if (task === "t2v" && engine === "svd") {
+      throw new Error("SVD XT requires a start image. Switch to From Image (I2V), or pick LTX-Video / Wan / AnimateDiff for Text-to-Video.");
+    }
+
+    const seed = Number.isFinite(Number(params.seed)) && Number(params.seed) >= 0
+      ? Math.floor(Number(params.seed))
+      : Math.floor(Math.random() * 2147483647);
+    const positive = String(params.prompt || "").trim() || (task === "t2v"
+      ? "cinematic scene with smooth natural motion, soft lighting, high detail"
+      : "smooth natural motion, gentle camera movement, high quality");
+    const negative = String(params.negative || "").trim() || "low quality, blurry, jitter, static freeze, distorted";
+    const fps = clampInt(params.fps, 6, 30, 16);
+    const frames = clampFramesForEngine(params.frames || 41, engine);
+    const steps = clampInt(params.steps, 4, 60, 20);
+    const cfg = clampNum(params.cfg, 0.5, 20, engine === "ltxv" ? 3.0 : engine === "wan" ? 6.0 : 2.5);
+    const strength = clampNum(params.motionStrength ?? params.strength ?? 0.85, 0.1, 1.0, 0.85);
+    const sampler = String(params.sampler || "euler").trim() || "euler";
+    const scheduler = String(params.scheduler || "normal").trim() || "normal";
+    const useTiledVae = Boolean(params.useTiledVae && params.installedNodes?.VAEDecodeTiled !== false);
+
+    let nid = 1;
+    const nextId = () => String(nid++);
+    const graph = {};
+
+    let loadImgId = null;
+    if (task === "i2v") {
+      loadImgId = nextId();
+      graph[loadImgId] = { class_type: "LoadImage", inputs: { image: imageName } };
+    }
+
+    if (engine === "ltxv") {
+      const width = alignDimension(params.width || 640, 32, 256, 1280);
+      const height = alignDimension(params.height || 384, 32, 256, 1280);
+      const modelName = String(params.modelName || "").trim();
+      const textEncoder = String(params.textEncoder || "").trim();
+      const vaeName = String(params.vaeName || "").trim();
+      if (!modelName) throw new Error("Select an LTX-Video model first.");
+      if (!textEncoder) throw new Error("Select a T5-XXL text encoder for LTX-Video.");
+
+      let modelRef;
+      let vaeRef;
+      if (/\.gguf$/i.test(modelName)) {
+        const uId = nextId();
+        graph[uId] = { class_type: "UnetLoaderGGUF", inputs: { unet_name: modelName } };
+        modelRef = [uId, 0];
+      } else if (params.modelInCheckpoints) {
+        const cId = nextId();
+        graph[cId] = { class_type: "CheckpointLoaderSimple", inputs: { ckpt_name: modelName } };
+        modelRef = [cId, 0];
+        vaeRef = [cId, 2];
+      } else {
+        const uId = nextId();
+        graph[uId] = { class_type: "UNETLoader", inputs: { unet_name: modelName, weight_dtype: "default" } };
+        modelRef = [uId, 0];
+      }
+
+      if (vaeName) {
+        const vId = nextId();
+        graph[vId] = { class_type: "VAELoader", inputs: { vae_name: vaeName } };
+        vaeRef = [vId, 0];
+      }
+      if (!vaeRef) throw new Error("Select an LTX-Video VAE (or LTX checkpoint with built-in VAE).");
+
+      const clipId = nextId();
+      graph[clipId] = {
+        class_type: /\.gguf$/i.test(textEncoder) ? "CLIPLoaderGGUF" : "CLIPLoader",
+        inputs: { clip_name: textEncoder, type: "ltxv" },
+      };
+
+      const posId = nextId();
+      graph[posId] = { class_type: "CLIPTextEncode", inputs: { text: positive, clip: [clipId, 0] } };
+      const negId = nextId();
+      graph[negId] = { class_type: "CLIPTextEncode", inputs: { text: negative, clip: [clipId, 0] } };
+
+      let condPosRef = [posId, 0];
+      let condNegRef = [negId, 0];
+      let latentRef;
+
+      if (task === "t2v") {
+        const latId = nextId();
+        graph[latId] = {
+          class_type: "EmptyLTXVLatentVideo",
+          inputs: { width, height, length: frames, batch_size: 1 },
+        };
+        latentRef = [latId, 0];
+      } else {
+        const i2vId = nextId();
+        graph[i2vId] = {
+          class_type: "LTXVImgToVideo",
+          inputs: {
+            positive: condPosRef,
+            negative: condNegRef,
+            vae: vaeRef,
+            image: [loadImgId, 0],
+            width,
+            height,
+            length: frames,
+            batch_size: 1,
+            strength,
+          },
+        };
+        condPosRef = [i2vId, 0];
+        condNegRef = [i2vId, 1];
+        latentRef = [i2vId, 2];
+      }
+
+      if (params.installedNodes?.LTXVConditioning) {
+        const condId = nextId();
+        graph[condId] = {
+          class_type: "LTXVConditioning",
+          inputs: { positive: condPosRef, negative: condNegRef, frame_rate: fps },
+        };
+        condPosRef = [condId, 0];
+        condNegRef = [condId, 1];
+      }
+
+      const ksId = nextId();
+      graph[ksId] = {
+        class_type: "KSampler",
+        inputs: {
+          seed,
+          steps,
+          cfg,
+          sampler_name: sampler,
+          scheduler,
+          denoise: 1.0,
+          model: modelRef,
+          positive: condPosRef,
+          negative: condNegRef,
+          latent_image: latentRef,
+        },
+      };
+
+      const decodedRef = appendVideoDecoder(graph, nextId, [ksId, 0], vaeRef, useTiledVae);
+      appendVideoSaver(graph, nextId, decodedRef, {
+        fps,
+        outputFormat: params.outputFormat,
+        installedNodes: params.installedNodes,
+        prefix: task === "t2v" ? "SLM_LTXV_T2V" : "SLM_LTXV",
+      });
+      return { workflow: graph, width, height, frames, seed, engine, task, useTiledVae };
+    }
+
+    if (engine === "wan") {
+      const width = alignDimension(params.width || 640, 16, 256, 1280);
+      const height = alignDimension(params.height || 384, 16, 256, 1280);
+      const modelName = String(params.modelName || "").trim();
+      const textEncoder = String(params.textEncoder || "").trim();
+      const vaeName = String(params.vaeName || "").trim();
+      const clipVision = String(params.clipVision || "").trim();
+      if (!modelName) throw new Error(task === "t2v" ? "Select a Wan Text-to-Video model first." : "Select a Wan Image-to-Video model first.");
+      if (!textEncoder) throw new Error("Select a UMT5 text encoder for Wan.");
+      if (!vaeName) throw new Error("Select a Wan VAE file.");
+
+      const modelId = nextId();
+      graph[modelId] = /\.gguf$/i.test(modelName)
+        ? { class_type: "UnetLoaderGGUF", inputs: { unet_name: modelName } }
+        : { class_type: "UNETLoader", inputs: { unet_name: modelName, weight_dtype: "default" } };
+
+      const clipId = nextId();
+      graph[clipId] = {
+        class_type: /\.gguf$/i.test(textEncoder) ? "CLIPLoaderGGUF" : "CLIPLoader",
+        inputs: { clip_name: textEncoder, type: "wan" },
+      };
+
+      const vaeId = nextId();
+      graph[vaeId] = { class_type: "VAELoader", inputs: { vae_name: vaeName } };
+
+      const posId = nextId();
+      graph[posId] = { class_type: "CLIPTextEncode", inputs: { text: positive, clip: [clipId, 0] } };
+      const negId = nextId();
+      graph[negId] = { class_type: "CLIPTextEncode", inputs: { text: negative, clip: [clipId, 0] } };
+
+      let condPosRef = [posId, 0];
+      let condNegRef = [negId, 0];
+      let latentRef;
+
+      if (task === "t2v") {
+        const latId = nextId();
+        graph[latId] = {
+          class_type: "EmptyHunyuanLatentVideo",
+          inputs: { width, height, length: frames, batch_size: 1 },
+        };
+        latentRef = [latId, 0];
+      } else {
+        const wanInputs = {
+          positive: condPosRef,
+          negative: condNegRef,
+          vae: [vaeId, 0],
+          start_image: [loadImgId, 0],
+          width,
+          height,
+          length: frames,
+          batch_size: 1,
+        };
+        if (clipVision) {
+          const cvLoaderId = nextId();
+          graph[cvLoaderId] = { class_type: "CLIPVisionLoader", inputs: { clip_name: clipVision } };
+          const cvEncId = nextId();
+          graph[cvEncId] = { class_type: "CLIPVisionEncode", inputs: { clip_vision: [cvLoaderId, 0], image: [loadImgId, 0], crop: "none" } };
+          wanInputs.clip_vision_output = [cvEncId, 0];
+        }
+        const wanId = nextId();
+        graph[wanId] = { class_type: "WanImageToVideo", inputs: wanInputs };
+        condPosRef = [wanId, 0];
+        condNegRef = [wanId, 1];
+        latentRef = [wanId, 2];
+      }
+
+      const ksId = nextId();
+      graph[ksId] = {
+        class_type: "KSampler",
+        inputs: {
+          seed,
+          steps,
+          cfg,
+          sampler_name: sampler,
+          scheduler: scheduler === "normal" ? "simple" : scheduler,
+          denoise: 1.0,
+          model: [modelId, 0],
+          positive: condPosRef,
+          negative: condNegRef,
+          latent_image: latentRef,
+        },
+      };
+
+      const decodedRef = appendVideoDecoder(graph, nextId, [ksId, 0], [vaeId, 0], useTiledVae);
+      appendVideoSaver(graph, nextId, decodedRef, {
+        fps,
+        outputFormat: params.outputFormat,
+        installedNodes: params.installedNodes,
+        prefix: task === "t2v" ? "SLM_Wan_T2V" : "SLM_Wan",
+      });
+      return { workflow: graph, width, height, frames, seed, engine, task, useTiledVae };
+    }
+
+    if (engine === "svd") {
+      const width = alignDimension(params.width || 576, 64, 256, 1024);
+      const height = alignDimension(params.height || 576, 64, 256, 1024);
+      const modelName = String(params.modelName || "").trim();
+      if (!modelName) throw new Error("Select an SVD checkpoint first.");
+
+      const ckId = nextId();
+      graph[ckId] = { class_type: "ImageOnlyCheckpointLoader", inputs: { ckpt_name: modelName } };
+
+      const motionBucket = clampInt(strength * 180, 20, 220, 127);
+      const svdId = nextId();
+      graph[svdId] = {
+        class_type: "SVD_img2vid_Conditioning",
+        inputs: {
+          clip_vision: [ckId, 1],
+          init_image: [loadImgId, 0],
+          vae: [ckId, 2],
+          width,
+          height,
+          video_frames: frames,
+          motion_bucket_id: motionBucket,
+          fps,
+          augmentation_level: 0.02,
+        },
+      };
+
+      let modelRef = [ckId, 0];
+      if (params.installedNodes?.VideoLinearCFGGuidance) {
+        const cfgId = nextId();
+        graph[cfgId] = { class_type: "VideoLinearCFGGuidance", inputs: { model: modelRef, min_cfg: 1.0 } };
+        modelRef = [cfgId, 0];
+      }
+
+      const ksId = nextId();
+      graph[ksId] = {
+        class_type: "KSampler",
+        inputs: {
+          seed,
+          steps,
+          cfg,
+          sampler_name: sampler,
+          scheduler: scheduler === "normal" ? "karras" : scheduler,
+          denoise: 1.0,
+          model: modelRef,
+          positive: [svdId, 0],
+          negative: [svdId, 1],
+          latent_image: [svdId, 2],
+        },
+      };
+
+      const decId = nextId();
+      graph[decId] = { class_type: "VAEDecode", inputs: { samples: [ksId, 0], vae: [ckId, 2] } };
+      appendVideoSaver(graph, nextId, [decId, 0], { fps, outputFormat: params.outputFormat, installedNodes: params.installedNodes, prefix: "SLM_SVD" });
+      return { workflow: graph, width, height, frames, seed, engine, task: "i2v", useTiledVae: false };
+    }
+
+    if (engine === "animatediff") {
+      const width = alignDimension(params.width || 512, 64, 256, 768);
+      const height = alignDimension(params.height || 512, 64, 256, 768);
+      const ckptName = String(params.checkpoint || "").trim();
+      const motionModel = String(params.modelName || "").trim();
+      if (!ckptName) throw new Error("Select an SD 1.5 checkpoint for AnimateDiff.");
+      if (!motionModel) throw new Error("Select an AnimateDiff motion module.");
+
+      const ckId = nextId();
+      graph[ckId] = { class_type: "CheckpointLoaderSimple", inputs: { ckpt_name: ckptName } };
+
+      const adId = nextId();
+      graph[adId] = {
+        class_type: "ADE_AnimateDiffLoaderGen1",
+        inputs: { model: [ckId, 0], model_name: motionModel, beta_schedule: "sqrt_linear (AnimateDiff)" },
+      };
+
+      let latentRef;
+      let denoiseVal = 1.0;
+      if (task === "t2v") {
+        const latId = nextId();
+        graph[latId] = { class_type: "EmptyLatentImage", inputs: { width, height, batch_size: frames } };
+        latentRef = [latId, 0];
+      } else {
+        const scaleId = nextId();
+        graph[scaleId] = {
+          class_type: "ImageScale",
+          inputs: { image: [loadImgId, 0], upscale_method: "lanczos", width, height, crop: "center" },
+        };
+        const encId = nextId();
+        graph[encId] = { class_type: "VAEEncode", inputs: { pixels: [scaleId, 0], vae: [ckId, 2] } };
+        const repId = nextId();
+        graph[repId] = { class_type: "RepeatLatentBatch", inputs: { samples: [encId, 0], amount: frames } };
+        latentRef = [repId, 0];
+        denoiseVal = clampNum(strength, 0.2, 0.95, 0.65);
+      }
+
+      const posId = nextId();
+      graph[posId] = { class_type: "CLIPTextEncode", inputs: { text: positive, clip: [ckId, 1] } };
+      const negId = nextId();
+      graph[negId] = { class_type: "CLIPTextEncode", inputs: { text: negative, clip: [ckId, 1] } };
+
+      const ksId = nextId();
+      graph[ksId] = {
+        class_type: "KSampler",
+        inputs: {
+          seed,
+          steps,
+          cfg,
+          sampler_name: sampler,
+          scheduler,
+          denoise: denoiseVal,
+          model: [adId, 0],
+          positive: [posId, 0],
+          negative: [negId, 0],
+          latent_image: latentRef,
+        },
+      };
+
+      const decodedRef = appendVideoDecoder(graph, nextId, [ksId, 0], [ckId, 2], useTiledVae);
+      appendVideoSaver(graph, nextId, decodedRef, {
+        fps,
+        outputFormat: params.outputFormat,
+        installedNodes: params.installedNodes,
+        prefix: task === "t2v" ? "SLM_AD_T2V" : "SLM_AD",
+      });
+      return { workflow: graph, width, height, frames, seed, engine, task, useTiledVae };
+    }
+
+    throw new Error(`Unsupported animation engine: ${engine}`);
+  }
+
+  function computeCameraFrameTransform(preset = "zoom-in", tRaw = 0, intensityRaw = 0.5) {
+    const t = Math.max(0, Math.min(1, Number(tRaw) || 0));
+    const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    const strength = Math.max(0.05, Math.min(1.0, Number(intensityRaw) || 0.5));
+    let scale = 1.0;
+    let tx = 0;
+    let ty = 0;
+    let rot = 0;
+
+    if (preset === "zoom-in") {
+      scale = 1 + 0.24 * strength * ease;
+    } else if (preset === "zoom-out") {
+      scale = 1 + 0.24 * strength * (1 - ease);
+    } else if (preset === "pan-right") {
+      scale = 1 + 0.16 * strength;
+      tx = (-0.06 + 0.12 * ease) * strength;
+    } else if (preset === "pan-left") {
+      scale = 1 + 0.16 * strength;
+      tx = (0.06 - 0.12 * ease) * strength;
+    } else if (preset === "breathe") {
+      const wave = Math.sin(t * Math.PI * 2);
+      scale = 1 + 0.08 * strength * (0.5 - 0.5 * Math.cos(t * Math.PI * 2));
+      ty = 0.025 * strength * wave;
+      rot = 0.012 * strength * Math.sin(t * Math.PI * 2 + 0.5);
+    } else if (preset === "orbit") {
+      scale = 1 + 0.18 * strength;
+      tx = 0.045 * strength * Math.cos(t * Math.PI * 2);
+      ty = 0.035 * strength * Math.sin(t * Math.PI * 2);
+      rot = 0.014 * strength * Math.sin(t * Math.PI * 2);
+    }
+
+    return { scale, tx, ty, rot };
+  }
+
+  // ---------- IndexedDB persistence for local WebM clips ----------
+  const IDB_NAME = "sl_multitasker_anim_db";
+  const IDB_STORE = "clips";
+
+  function openClipDb() {
+    return new Promise((resolve, reject) => {
+      if (typeof indexedDB === "undefined") { reject(new Error("IndexedDB unavailable")); return; }
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error("IndexedDB open failed"));
+    });
+  }
+
+  async function saveLocalClipBlob(id, blob) {
+    try {
+      const db = await openClipDb();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, "readwrite");
+        tx.objectStore(IDB_STORE).put(blob, id);
+        tx.oncomplete = () => { db.close(); resolve(true); };
+        tx.onerror = () => { db.close(); reject(tx.error); };
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  async function loadLocalClipBlob(id) {
+    try {
+      const db = await openClipDb();
+      return await new Promise((resolve) => {
+        const tx = db.transaction(IDB_STORE, "readonly");
+        const req = tx.objectStore(IDB_STORE).get(id);
+        req.onsuccess = () => { db.close(); resolve(req.result || null); };
+        req.onerror = () => { db.close(); resolve(null); };
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  function createWebmRecorder(canvas, fps) {
+    const mimes = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+    const mimeType = mimes.find(m => MediaRecorder.isTypeSupported(m)) || "";
+    const stream = canvas.captureStream(fps);
+    const rec = new MediaRecorder(stream, mimeType ? { mimeType, videoBitsPerSecond: 4500000 } : undefined);
+    const chunks = [];
+    rec.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+    const donePromise = new Promise((resolve, reject) => {
+      rec.onstop = () => {
+        stream.getTracks().forEach(t => { try { t.stop(); } catch {} });
+        resolve(new Blob(chunks, { type: mimeType || "video/webm" }));
+      };
+      rec.onerror = e => reject(e.error || new Error("WebM encoding failed"));
+    });
+    return { rec, donePromise };
+  }
+
+  async function renderCanvasMotionWebM(opts = {}) {
+    if (typeof document === "undefined" || typeof MediaRecorder === "undefined") {
+      throw new Error("Browser WebM recording is not supported in this window.");
+    }
+    const imageUrl = String(opts.imageUrl || "");
+    if (!imageUrl) throw new Error("Choose an image to animate first.");
+
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.crossOrigin = "anonymous";
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Could not load start image."));
+      el.src = imageUrl;
+    });
+
+    const natW = img.naturalWidth || 768;
+    const natH = img.naturalHeight || 768;
+    const maxSide = 960;
+    const ratio = Math.min(1, maxSide / Math.max(natW, natH));
+    const width = Math.max(256, Math.round((natW * ratio) / 2) * 2);
+    const height = Math.max(256, Math.round((natH * ratio) / 2) * 2);
+    const fps = clampInt(opts.fps, 12, 60, 24);
+    const durationSec = clampNum(opts.durationSec, 1.5, 35, 3.0);
+    const preset = String(opts.preset || "zoom-in");
+    const intensity = clampNum(opts.intensity, 0.1, 1.0, 0.55);
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Could not create canvas rendering context.");
+
+    const { rec, donePromise } = createWebmRecorder(canvas, fps);
+    const totalMs = Math.round(durationSec * 1000);
+
+    // For longer (>8s) clips, cycle gently between primary motion and subtle orbit drift
+    const drawAt = t => {
+      const effectiveT = durationSec > 8 ? (t * Math.max(1, Math.round(durationSec / 6))) % 1 : t;
+      const tf = computeCameraFrameTransform(preset, effectiveT, intensity);
+      ctx.save();
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, width, height);
+      ctx.translate(width / 2 + tf.tx * width, height / 2 + tf.ty * height);
+      if (tf.rot) ctx.rotate(tf.rot);
+      ctx.scale(tf.scale, tf.scale);
+      ctx.drawImage(img, -width / 2, -height / 2, width, height);
+      ctx.restore();
+    };
+
+    drawAt(0);
+    rec.start(120);
+    const startMs = performance.now();
+
+    await new Promise(resolve => {
+      const tick = now => {
+        if (opts.signal?.aborted) { resolve(); return; }
+        const elapsed = now - startMs;
+        const t = Math.min(1, elapsed / totalMs);
+        drawAt(t);
+        opts.onProgress?.(Math.round(t * 95), elapsed / 1000);
+        if (t >= 1) resolve();
+        else requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+
+    if (opts.signal?.aborted) {
+      try { rec.stop(); } catch {}
+      throw new Error("Cancelled.");
+    }
+
+    drawAt(1);
+    rec.stop();
+    const blob = await donePromise;
+    return { blob, width, height, fps, durationSec };
+  }
+
+  async function renderCanvasTextMotionWebM(opts = {}) {
+    if (typeof document === "undefined" || typeof MediaRecorder === "undefined") {
+      throw new Error("Browser WebM recording is not supported in this window.");
+    }
+    const prompt = String(opts.prompt || "").trim();
+    if (!prompt) throw new Error("Enter a prompt describing your small video first.");
+
+    const width = alignDimension(opts.width || 640, 16, 320, 960);
+    const height = alignDimension(opts.height || 384, 16, 256, 960);
+    const fps = clampInt(opts.fps, 12, 60, 24);
+    const durationSec = clampNum(opts.durationSec, 1.5, 35, 3.0);
+    const beatCount = Math.max(1, Math.min(6, Math.round(durationSec / 4)));
+    const beats = splitPromptBeats(prompt, beatCount);
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Could not create canvas rendering context.");
+
+    const particles = Array.from({ length: 24 }, (_, i) => ({
+      x: ((i * 73) % 100) / 100,
+      y: ((i * 41) % 100) / 100,
+      r: 18 + (i % 5) * 14,
+      sx: (i % 2 === 0 ? 1 : -1) * (0.04 + (i % 4) * 0.02),
+      sy: (i % 3 === 0 ? 1 : -1) * (0.03 + (i % 3) * 0.015),
+    }));
+
+    const wrapLines = (text, maxW) => {
+      const words = text.split(/\s+/);
+      const lines = [];
+      let cur = "";
+      for (const w of words) {
+        const next = cur ? cur + " " + w : w;
+        if (ctx.measureText(next).width <= maxW) cur = next;
+        else { if (cur) lines.push(cur); cur = w; }
+      }
+      if (cur) lines.push(cur);
+      return lines.slice(0, 4);
+    };
+
+    const { rec, donePromise } = createWebmRecorder(canvas, fps);
+    const totalMs = Math.round(durationSec * 1000);
+
+    const drawAt = t => {
+      const wave = Math.sin(t * Math.PI * 2);
+      const g = ctx.createLinearGradient(0, 0, width, height);
+      g.addColorStop(0, "#0b111e");
+      g.addColorStop(0.5 + 0.12 * wave, "#132238");
+      g.addColorStop(1, "#0b1820");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, width, height);
+
+      for (const p of particles) {
+        const px = (((p.x + p.sx * t * 3) % 1 + 1) % 1) * width;
+        const py = (((p.y + p.sy * t * 3) % 1 + 1) % 1) * height;
+        const rg = ctx.createRadialGradient(px, py, 2, px, py, p.r * 2.2);
+        rg.addColorStop(0, "rgba(46, 229, 157, 0.14)");
+        rg.addColorStop(1, "rgba(46, 229, 157, 0)");
+        ctx.fillStyle = rg;
+        ctx.beginPath();
+        ctx.arc(px, py, p.r * 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const bIdx = Math.min(beats.length - 1, Math.floor(t * beats.length));
+      const beatT = (t * beats.length) - bIdx;
+      const alpha = beats.length === 1 ? 1 : Math.min(1, beatT * 5) * Math.min(1, (1 - beatT) * 5 + 0.25);
+      const zoom = 1 + 0.04 * (0.5 - 0.5 * Math.cos(t * Math.PI * 2));
+
+      ctx.save();
+      ctx.globalAlpha = Math.max(0.15, Math.min(1, alpha));
+      ctx.translate(width / 2, height / 2);
+      ctx.scale(zoom, zoom);
+      ctx.fillStyle = "#e8edf5";
+      const fontSize = Math.max(18, Math.round(height * 0.068));
+      ctx.font = `600 ${fontSize}px system-ui, -apple-system, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const lines = wrapLines(beats[bIdx], width * 0.78);
+      const lh = fontSize * 1.32;
+      const topY = -((lines.length - 1) * lh) / 2;
+      lines.forEach((ln, i) => ctx.fillText(ln, 0, topY + i * lh));
+      ctx.restore();
+    };
+
+    drawAt(0);
+    rec.start(120);
+    const startMs = performance.now();
+
+    await new Promise(resolve => {
+      const tick = now => {
+        if (opts.signal?.aborted) { resolve(); return; }
+        const elapsed = now - startMs;
+        const t = Math.min(1, elapsed / totalMs);
+        drawAt(t);
+        opts.onProgress?.(Math.round(t * 95), elapsed / 1000);
+        if (t >= 1) resolve();
+        else requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+
+    if (opts.signal?.aborted) {
+      try { rec.stop(); } catch {}
+      throw new Error("Cancelled.");
+    }
+
+    drawAt(1);
+    rec.stop();
+    const blob = await donePromise;
+    return { blob, width, height, fps, durationSec };
+  }
+
+  async function captureLastFrameDataUrl(mediaUrl, isVideo = true) {
+    if (typeof document === "undefined") throw new Error("Canvas capture requires a browser.");
+    if (!isVideo) {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.crossOrigin = "anonymous";
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("Could not read segment image."));
+        el.src = mediaUrl;
+      });
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth || 640;
+      c.height = img.naturalHeight || 384;
+      c.getContext("2d").drawImage(img, 0, 0);
+      return c.toDataURL("image/png");
+    }
+
+    const vid = document.createElement("video");
+    vid.crossOrigin = "anonymous";
+    vid.muted = true;
+    vid.playsInline = true;
+    vid.preload = "auto";
+    vid.src = mediaUrl;
+
+    await new Promise((resolve, reject) => {
+      vid.onloadedmetadata = () => resolve();
+      vid.onerror = () => reject(new Error("Could not decode segment video frame."));
+    });
+    const targetTime = Math.max(0, (Number(vid.duration) || 0.2) - 0.04);
+    await new Promise(resolve => {
+      const done = () => resolve();
+      vid.onseeked = done;
+      try { vid.currentTime = targetTime; } catch { done(); }
+      setTimeout(done, 1500);
+    });
+
+    const c = document.createElement("canvas");
+    c.width = vid.videoWidth || 640;
+    c.height = vid.videoHeight || 384;
+    c.getContext("2d").drawImage(vid, 0, 0, c.width, c.height);
+    vid.removeAttribute("src");
+    vid.load();
+    return c.toDataURL("image/png");
+  }
+
+  async function stitchVideoSegmentsWebM(opts = {}) {
+    if (typeof document === "undefined" || typeof MediaRecorder === "undefined") {
+      throw new Error("Browser WebM stitching is not supported in this window.");
+    }
+    const sources = Array.isArray(opts.sources) ? opts.sources.filter(Boolean) : [];
+    if (sources.length < 2) throw new Error("At least 2 segments are required to stitch.");
+    const fps = clampInt(opts.fps, 12, 60, 16);
+
+    // Measure first video/image dimensions
+    const loadSeg = item => new Promise((resolve, reject) => {
+      if (item.isVideo) {
+        const v = document.createElement("video");
+        v.crossOrigin = "anonymous";
+        v.muted = true;
+        v.playsInline = true;
+        v.preload = "auto";
+        v.src = item.url;
+        v.onloadeddata = () => resolve({ kind: "video", el: v, w: v.videoWidth || 640, h: v.videoHeight || 384 });
+        v.onerror = () => reject(new Error("Failed to load segment video."));
+      } else {
+        const im = new Image();
+        im.crossOrigin = "anonymous";
+        im.onload = () => resolve({ kind: "image", el: im, w: im.naturalWidth || 640, h: im.naturalHeight || 384 });
+        im.onerror = () => reject(new Error("Failed to load segment image."));
+        im.src = item.url;
+      }
+    });
+
+    const first = await loadSeg(sources[0]);
+    const width = Math.max(256, Math.round(first.w / 2) * 2);
+    const height = Math.max(256, Math.round(first.h / 2) * 2);
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas unavailable for stitching.");
+
+    ctx.drawImage(first.el, 0, 0, width, height);
+    const { rec, donePromise } = createWebmRecorder(canvas, fps);
+    rec.start(120);
+
+    let totalDuration = 0;
+    for (let i = 0; i < sources.length; i++) {
+      if (opts.signal?.aborted) break;
+      const seg = i === 0 ? first : await loadSeg(sources[i]);
+      opts.onProgress?.(Math.round(((i + 0.2) / sources.length) * 95), i + 1, sources.length);
+      if (seg.kind === "image") {
+        const ms = 2500;
+        const t0 = performance.now();
+        await new Promise(resolve => {
+          const step = now => {
+            ctx.drawImage(seg.el, 0, 0, width, height);
+            if (now - t0 >= ms || opts.signal?.aborted) resolve();
+            else requestAnimationFrame(step);
+          };
+          requestAnimationFrame(step);
+        });
+        totalDuration += ms / 1000;
+      } else {
+        const v = seg.el;
+        v.currentTime = 0;
+        totalDuration += Number(v.duration) || 3;
+        await new Promise(resolve => {
+          let stopped = false;
+          const finish = () => { if (!stopped) { stopped = true; resolve(); } };
+          v.onended = finish;
+          v.onerror = finish;
+          const pump = () => {
+            if (stopped || opts.signal?.aborted || v.ended) { finish(); return; }
+            ctx.drawImage(v, 0, 0, width, height);
+            requestAnimationFrame(pump);
+          };
+          v.play().then(() => requestAnimationFrame(pump)).catch(finish);
+          setTimeout(finish, 60000);
+        });
+        v.pause();
+        v.removeAttribute("src");
+        v.load();
+      }
+    }
+
+    if (opts.signal?.aborted) {
+      try { rec.stop(); } catch {}
+      throw new Error("Cancelled.");
+    }
+
+    rec.stop();
+    const blob = await donePromise;
+    return { blob, width, height, fps, durationSec: Number(totalDuration.toFixed(1)) };
+  }
+
+  return {
+    CAMERA_PRESETS,
+    DURATION_TIERS,
+    alignDimension,
+    clampFramesForEngine,
+    splitPromptBeats,
+    recommendAnimatePreset,
+    planVideoGeneration,
+    buildAnimateWorkflow,
+    computeCameraFrameTransform,
+    renderCanvasMotionWebM,
+    renderCanvasTextMotionWebM,
+    captureLastFrameDataUrl,
+    stitchVideoSegmentsWebM,
+    saveLocalClipBlob,
+    loadLocalClipBlob,
+  };
+});

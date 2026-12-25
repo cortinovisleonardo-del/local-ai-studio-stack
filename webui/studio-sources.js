@@ -7,6 +7,7 @@
     "checkpoints", "loras", "vae", "controlnet",
     "upscale_models", "text_encoders", "clip",
     "embeddings", "diffusion_models", "unet",
+    "clip_vision", "animatediff_models", "animatediff_motion_lora",
   ];
 
   function classifyModelFormat(filename) {
@@ -23,14 +24,16 @@
   function suggestComfySubfolder(modelType, filename = "") {
     const mt = String(modelType || "").toLowerCase();
     const fn = String(filename || "").toLowerCase();
-    if (fn.endsWith(".gguf") && !/flux|sdxl|sd1|pony|illustrious|unet/.test(fn)) return "strata";
+    if (fn.endsWith(".gguf") && !/flux|sdxl|sd1|pony|illustrious|unet|wan|ltx|hunyuan|cogvideo|i2v|t2v/.test(fn)) return "strata";
     if (/^(lora|locon|dora|lycoris)$/.test(mt) || /lora/.test(fn)) return "loras";
+    if (/animatediff|motion_module/.test(mt) || /mm_sd|animatediff/.test(fn)) return "animatediff_models";
+    if (/clip_vision/.test(mt) || /clip[-_ ]?vision/.test(fn)) return "clip_vision";
     if (mt === "vae" || /\bvae\b/.test(fn)) return "vae";
     if (/controlnet|t2i-adapter/.test(mt) || /controlnet/.test(fn)) return "controlnet";
     if (/upscaler|esrgan/.test(mt) || /upscale|esrgan/.test(fn)) return "upscale_models";
     if (/textualinversion|embedding/.test(mt) || /embed/.test(fn)) return "embeddings";
-    if (/text_encoder|clip/.test(mt) || /t5xxl|clip_/.test(fn)) return "text_encoders";
-    if (/diffusion_model|unet/.test(mt) || /unet/.test(fn)) return "diffusion_models";
+    if (/text_encoder|clip/.test(mt) || /t5xxl|umt5|clip_/.test(fn)) return "text_encoders";
+    if (/diffusion_model|unet/.test(mt) || /unet|wan.*i2v|ltx.*video/.test(fn)) return "diffusion_models";
     return "checkpoints";
   }
 
@@ -73,6 +76,40 @@
     return out;
   }
 
+  function cleanModelDescription(raw, maxLen = 1200) {
+    let s = String(raw ?? "").replace(/\r\n?/g, "\n").trim();
+    if (!s) return "";
+    if (s.startsWith("---\n")) {
+      const endFm = s.indexOf("\n---", 4);
+      if (endFm > 0 && endFm < 8000) s = s.slice(endFm + 4).trimStart();
+    }
+    s = s
+      .replace(/<!--[\s\S]*?-->/g, " ")
+      .replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+      .replace(/\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)/g, " ")
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/(?:p|div|li|tr|h[1-6]|blockquote|section|article)>/gi, "\n")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&(amp|lt|gt|quot|apos|nbsp|#39);/gi, (_, e) => ({ amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", "#39": "'" }[e.toLowerCase()] || " "))
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/\[([^\]]+)\]\((?:https?:\/\/|mailto:|#|\/)[^)]*\)/g, "$1")
+      .replace(/`([^`]+)`/g, "$1");
+    const lines = [];
+    for (const rawLine of s.split("\n")) {
+      let ln = rawLine.trim();
+      if (!ln || /^[-=*_|:\s]{3,}$/.test(ln)) continue;
+      ln = ln.replace(/^#{1,6}\s+/, "").replace(/^>\s*/, "").replace(/[*_]{2,3}([^*_]+)[*_]{2,3}/g, "$1").replace(/\s+/g, " ").trim();
+      if (!ln || /^(null|none|n\/a|readme|model card)$/i.test(ln)) continue;
+      lines.push(ln);
+    }
+    let out = lines.join("\n").replace(/\n{2,}/g, "\n").trim();
+    if (out.length > maxLen) {
+      out = out.slice(0, maxLen).replace(/\s+\S*$/, "").replace(/[,;·:\-\s]+$/, "") + "…";
+    }
+    return out;
+  }
+
   function normalizeSourceResult(raw = {}, source = "hf") {
     return {
       id: String(raw.id || ""),
@@ -89,7 +126,7 @@
       nsfw: Boolean(raw.nsfw),
       gated: Boolean(raw.gated),
       url: /^https:\/\//i.test(String(raw.url || "")) ? String(raw.url) : "",
-      description: String(raw.description || ""),
+      description: cleanModelDescription(raw.description || "", 1200),
       triggerWords: normalizeTriggerList(raw.triggerWords, 14),
       tags: Array.isArray(raw.tags) ? raw.tags.map(t => String(t || "")) : (Array.isArray(raw.topics) ? raw.topics.map(t => String(t || "")) : []),
       subfolder: String(raw.subfolder || "checkpoints"),
@@ -158,6 +195,7 @@
       parseGithubRepoInput,
       isAllowedDownloadHost,
       normalizeTriggerList,
+      cleanModelDescription,
       normalizeSourceResult,
       normalizeGalleryItem,
       filterSourceFiles,
@@ -178,6 +216,12 @@
   let activeSource = "hf-gguf"; // "hf-gguf" | "hf-image" | "civitai" | "github"
   let items = [], nextCursor = "", details = new Map(), opened = new Set(), blurNsfw = true;
   let invFilter = "all", invQuery = "", invData = null;
+  const expandedDescs = new Set();
+  const srcDescCache = new Map();
+  const srcDescQueue = [];
+  const srcDescInflight = new Set();
+  let srcDescActive = 0;
+  let srcDescObserver = null;
 
   try { blurNsfw = localStorage.getItem("sl_multitasker_blur_nsfw") !== "0"; } catch {}
 
@@ -186,6 +230,80 @@
     if (!words.length) return "AI";
     if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
     return (words[0][0] + words[1][0]).toUpperCase();
+  }
+
+  function renderDescBlock(desc, key, extraCls = "src-desc") {
+    const clean = cleanModelDescription(desc || "", 1200);
+    if (!clean) return "";
+    const isExp = expandedDescs.has(key);
+    const needsToggle = clean.length > 155 || clean.includes("\n");
+    return `<div class="src-desc-wrap">
+      <div class="${extraCls}${isExp ? " expanded" : ""}">${esc(clean)}</div>
+      ${needsToggle ? `<button type="button" class="src-desc-more" data-toggle-desc="${esc(key)}">${isExp ? "Show less" : "Read more"}</button>` : ""}
+    </div>`;
+  }
+
+  function applyFetchedDesc(key, desc) {
+    const clean = cleanModelDescription(desc || "", 1200);
+    srcDescCache.set(key, clean);
+    for (const m of items) {
+      if (`${m.source}:${m.id}` === key && !m.description && clean) m.description = clean;
+    }
+    const slot = document.querySelector(`.src-desc-slot[data-desc-slot="${CSS.escape(key)}"]`);
+    if (slot) slot.innerHTML = clean ? renderDescBlock(clean, key, "src-desc") : "";
+  }
+
+  function pumpSrcDescQueue() {
+    while (srcDescActive < 2 && srcDescQueue.length) {
+      const task = srcDescQueue.shift();
+      if (!task || srcDescCache.has(task.key) || srcDescInflight.has(task.key)) continue;
+      srcDescInflight.add(task.key);
+      srcDescActive++;
+      helper(`/sources/description?source=${encodeURIComponent(task.source)}&id=${encodeURIComponent(task.id)}`)
+        .then(res => applyFetchedDesc(task.key, res?.description || ""))
+        .catch(() => { srcDescCache.set(task.key, ""); })
+        .finally(() => {
+          srcDescInflight.delete(task.key);
+          srcDescActive--;
+          pumpSrcDescQueue();
+        });
+    }
+  }
+
+  function scheduleLazyDescriptions() {
+    const list = $("src-list");
+    if (!list) return;
+    srcDescObserver?.disconnect();
+    const targets = [...list.querySelectorAll(".src-card[data-fetch-desc]")];
+    if (!targets.length) return;
+    const enqueueEl = card => {
+      const key = card.dataset.fetchDesc;
+      const source = card.dataset.descSrc;
+      const id = card.dataset.descId;
+      if (!key || !source || !id) return;
+      if (srcDescCache.has(key)) {
+        const cached = srcDescCache.get(key);
+        if (cached) applyFetchedDesc(key, cached);
+        return;
+      }
+      if (!srcDescInflight.has(key) && !srcDescQueue.some(t => t.key === key)) {
+        srcDescQueue.push({ key, source, id });
+        pumpSrcDescQueue();
+      }
+    };
+    if (typeof IntersectionObserver !== "undefined") {
+      srcDescObserver = new IntersectionObserver(entries => {
+        for (const ent of entries) {
+          if (ent.isIntersecting) {
+            srcDescObserver?.unobserve(ent.target);
+            enqueueEl(ent.target);
+          }
+        }
+      }, { rootMargin: "160px 0px" });
+      targets.forEach(t => srcDescObserver.observe(t));
+    } else {
+      targets.slice(0, 6).forEach(enqueueEl);
+    }
   }
 
   function renderTriggerBar(triggers, sendBtnHtml) {
@@ -259,7 +377,7 @@
     const shown = list.filter(x => {
       if (invFilter !== "all" && x.subfolder !== invFilter) return false;
       if (!ql) return true;
-      const hay = `${x.name} ${x.relPath} ${x.subfolder} ${x.family || ""} ${(x.triggerWords || []).join(" ")}`.toLowerCase();
+      const hay = `${x.name} ${x.relPath} ${x.subfolder} ${x.family || ""} ${x.description || ""} ${(x.triggerWords || []).join(" ")}`.toLowerCase();
       return hay.includes(ql);
     });
     if (!shown.length) {
@@ -279,6 +397,7 @@
         ? `<button type="button" class="quiet src-trig-act" data-local-send="${realIdx}">Send to Images</button>`
         : "";
       const trigHtml = renderTriggerBar(x.triggerWords, sendBtn);
+      const descHtml = x.description ? renderDescBlock(x.description, `local:${realIdx}`, "src-desc inv-row-desc") : "";
       return `<div class="inv-row">
         <div class="inv-row-main">
           <div class="grow" style="min-width:0">
@@ -292,6 +411,7 @@
             <button type="button" class="quiet danger" data-del-path="${esc(x.path)}" data-del-name="${esc(x.name)}">Delete</button>
           </div>
         </div>
+        ${descHtml}
         ${trigHtml}
       </div>`;
     }).join("")}</div>`;
@@ -432,6 +552,8 @@
         cardTriggers,
         `<button type="button" class="quiet src-trig-act" data-send-src="${idx}">Send to Images</button>`
       );
+      const cardDesc = m.description || srcDescCache.get(key) || det?.description || "";
+      const needLazyDesc = !cardDesc && m.source === "hf" && !srcDescCache.has(key);
 
       let filesHtml = "";
       if (isOpen) {
@@ -441,6 +563,7 @@
           filesHtml = `<div class="src-files-drawer"><div class="dim">No downloadable model files (.safetensors / .gguf / .ckpt) found in this entry.</div></div>`;
         } else {
           const seenVerTrig = new Set();
+          const seenVerDesc = new Set();
           const rows = det.files.map((f, fi) => {
             const fmt = classifyModelFormat(f.name);
             const destOptions = ["strata", ...COMFY_SUBFOLDERS].map(sf => `<option value="${sf}" ${f.subfolder === sf ? "selected" : ""}>${sf === "strata" ? "SL Multitasker models/" : sf + "/"}</option>`).join("");
@@ -457,7 +580,14 @@
                 <button type="button" class="quiet src-trig-act" data-send-trig="${esc(joined)}">Send</button>
               </div>`;
             }
-            return `${verTrigHtml}<div class="row file src-file">
+            let verDescHtml = "";
+            const fDesc = cleanModelDescription(f.description || "", 500);
+            const vdKey = `${f.version || ""}:${fDesc}`;
+            if (fDesc && fDesc !== cardDesc && !seenVerDesc.has(vdKey)) {
+              seenVerDesc.add(vdKey);
+              verDescHtml = `<div class="src-ver-desc">${f.version ? `<b>${esc(f.version)}:</b> ` : ""}${esc(fDesc)}</div>`;
+            }
+            return `${verDescHtml}${verTrigHtml}<div class="row file src-file">
               <span class="grow">${esc(f.name)} ${f.version ? `<span class="dim">(${esc(f.version)})</span>` : ""} <span class="dim">${size(f.size)}</span></span>
               <span class="tag plain" style="--c:${fmt.pickle ? "#fbbf24" : "#2ee59d"}" title="${fmt.pickle ? "Pickle format — only download from creators you trust" : "Safe model format"}">${fmt.label}</span>
               <select class="src-dest" data-dest="${esc(key)}:${fi}" aria-label="Destination folder">${destOptions}</select>
@@ -468,7 +598,10 @@
         }
       }
 
-      return `<article class="card src-card">
+      const fetchAttrs = needLazyDesc
+        ? ` data-fetch-desc="${esc(key)}" data-desc-src="${esc(m.source)}" data-desc-id="${esc(m.id)}"`
+        : "";
+      return `<article class="card src-card"${fetchAttrs}>
         <div class="src-card-head">
           ${renderCoverHtml(m)}
           <div class="src-card-body">
@@ -477,7 +610,7 @@
               ${cls && s?.safetyBadgeHTML ? s.safetyBadgeHTML(cls) : ""}
             </div>
             <div class="src-meta">${esc(metaParts)}</div>
-            ${m.description ? `<div class="src-desc">${esc(m.description)}</div>` : ""}
+            <div class="src-desc-slot" data-desc-slot="${esc(key)}">${cardDesc ? renderDescBlock(cardDesc, key, "src-desc") : ""}</div>
             ${trigHtml}
             <div class="src-actions">
               <button type="button" data-expand-key="${esc(key)}" data-src="${esc(m.source)}" data-id="${esc(m.id)}">${isOpen ? "Hide files" : "Files"}</button>
@@ -489,6 +622,7 @@
         ${filesHtml}
       </article>`;
     }).join("");
+    scheduleLazyDescriptions();
   }
 
   // ---------- In-App User Gallery Modal ----------
@@ -695,50 +829,61 @@
           localEntry.triggerWords = galState.triggers;
           changed = true;
         }
-        if (res.civitaiModelId && !localEntry.civitaiModelId) {
-          localEntry.civitaiModelId = String(res.civitaiModelId);
-          changed = true;
+      if (res.civitaiModelId && !localEntry.civitaiModelId) {
+        localEntry.civitaiModelId = String(res.civitaiModelId);
+        changed = true;
+      }
+      if (res.modelMeta?.description && !localEntry.description) {
+        localEntry.description = String(res.modelMeta.description);
+        changed = true;
+      }
+      if (res.modelMeta?.description && !galState.description) {
+        galState.description = cleanModelDescription(res.modelMeta.description, 1200);
+        if ($("src-gal-desc")) {
+          $("src-gal-desc").hidden = !galState.description;
+          $("src-gal-desc").textContent = galState.description;
         }
-        if (changed) {
-          renderInventoryList();
-          window.SLMultitaskerComfy?.refreshDiscovery?.(false);
-        }
       }
-
-      const localOnly = galState.items.filter(x => x.isLocal);
-      const prevRemote = more ? galState.items.filter(x => !x.isLocal) : [];
-      const mergedRemote = [...prevRemote];
-      const seenUrl = new Set(mergedRemote.map(x => x.url));
-      for (const it of incoming) {
-        if (!seenUrl.has(it.url)) { seenUrl.add(it.url); mergedRemote.push(it); }
+      if (changed) {
+        renderInventoryList();
+        window.SLMultitaskerComfy?.refreshDiscovery?.(false);
       }
-      galState.items = [...mergedRemote, ...localOnly];
-      galState.nextCursor = res.next || "";
-      if (galState.selectedIdx < 0 && galState.items.length) galState.selectedIdx = 0;
-
-      const sendTrigsBtn = $("src-gal-send-trigs");
-      if (sendTrigsBtn) sendTrigsBtn.hidden = !galState.triggers.length;
-      const extA = $("src-gal-ext");
-      if (extA) {
-        const href = galState.sourceUrl || ctx.url || "";
-        extA.hidden = !href;
-        if (href) extA.href = href;
-      }
-      if (statusEl) {
-        const totalRemote = mergedRemote.length;
-        const totalLocal = localOnly.length;
-        const bits = [];
-        if (totalRemote) bits.push(`${totalRemote} community`);
-        if (totalLocal) bits.push(`${totalLocal} local`);
-        statusEl.textContent = bits.length ? bits.join(" · ") : "0 images";
-      }
-    } catch (err) {
-      if (statusEl) statusEl.textContent = err.message || "Gallery lookup failed";
-    } finally {
-      galState.loading = false;
-      renderGalleryGrid();
     }
+
+    const localOnly = galState.items.filter(x => x.isLocal);
+    const prevRemote = more ? galState.items.filter(x => !x.isLocal) : [];
+    const mergedRemote = [...prevRemote];
+    const seenUrl = new Set(mergedRemote.map(x => x.url));
+    for (const it of incoming) {
+      if (!seenUrl.has(it.url)) { seenUrl.add(it.url); mergedRemote.push(it); }
+    }
+    galState.items = [...mergedRemote, ...localOnly];
+    galState.nextCursor = res.next || "";
+    if (galState.selectedIdx < 0 && galState.items.length) galState.selectedIdx = 0;
+
+    const sendTrigsBtn = $("src-gal-send-trigs");
+    if (sendTrigsBtn) sendTrigsBtn.hidden = !galState.triggers.length;
+    const extA = $("src-gal-ext");
+    if (extA) {
+      const href = galState.sourceUrl || ctx.url || "";
+      extA.hidden = !href;
+      if (href) extA.href = href;
+    }
+    if (statusEl) {
+      const totalRemote = mergedRemote.length;
+      const totalLocal = localOnly.length;
+      const bits = [];
+      if (totalRemote) bits.push(`${totalRemote} community`);
+      if (totalLocal) bits.push(`${totalLocal} local`);
+      statusEl.textContent = bits.length ? bits.join(" · ") : "0 images";
+    }
+  } catch (err) {
+    if (statusEl) statusEl.textContent = err.message || "Gallery lookup failed";
+  } finally {
+    galState.loading = false;
+    renderGalleryGrid();
   }
+}
 
   function openModelGallery(ctx = {}) {
     const dlg = $("src-gallery-box");
@@ -747,6 +892,7 @@
     galState.triggers = normalizeTriggerList(ctx.triggerWords, 16);
     galState.sourceUrl = ctx.url || "";
     galState.note = "";
+    galState.description = cleanModelDescription(ctx.description || "", 1200);
     galState.sort = $("src-gal-sort")?.value || "Most Reactions";
     galState.period = $("src-gal-period")?.value || "AllTime";
     galState.nsfw = $("src-gal-nsfw") ? $("src-gal-nsfw").checked : ($("src-civ-nsfw")?.checked ?? true);
@@ -757,6 +903,10 @@
     if ($("src-gal-title")) $("src-gal-title").textContent = `${ctx.title || ctx.filename || ctx.id || "Model"} · Gallery`;
     const subParts = [ctx.author, ctx.baseModel, ctx.category || ctx.source].filter(Boolean);
     if ($("src-gal-sub")) $("src-gal-sub").textContent = subParts.join(" · ");
+    if ($("src-gal-desc")) {
+      $("src-gal-desc").hidden = !galState.description;
+      $("src-gal-desc").textContent = galState.description;
+    }
     if ($("src-gal-send-trigs")) $("src-gal-send-trigs").hidden = !galState.triggers.length;
     if ($("src-gal-ext")) {
       $("src-gal-ext").hidden = !galState.sourceUrl;
@@ -768,6 +918,17 @@
     if ($("src-gal-period")) $("src-gal-period").hidden = !barCivitaiOnly;
 
     if (!dlg.open) dlg.showModal();
+    if (!galState.description && (ctx.source === "hf" || ctx.source === "github" || ctx.source === "civitai") && ctx.id) {
+      helper(`/sources/description?source=${encodeURIComponent(ctx.source)}&id=${encodeURIComponent(ctx.id)}`)
+        .then(res => {
+          const d = cleanModelDescription(res?.description || "", 1200);
+          if (d && galState.ctx === ctx && $("src-gal-desc")) {
+            galState.description = d;
+            $("src-gal-desc").hidden = false;
+            $("src-gal-desc").textContent = d;
+          }
+        }).catch(() => {});
+    }
     fetchGalleryFeed(false);
   }
 
@@ -808,6 +969,16 @@
     $("src-list")?.addEventListener("click", async e => {
       const b = e.target.closest("button"); if (!b) return;
       const d = b.dataset;
+      if (d.toggleDesc != null) {
+        const k = d.toggleDesc;
+        const wrap = b.closest(".src-desc-wrap");
+        const txt = wrap?.querySelector(".src-desc, .m-desc");
+        const exp = !expandedDescs.has(k);
+        if (exp) expandedDescs.add(k); else expandedDescs.delete(k);
+        if (txt) txt.classList.toggle("expanded", exp);
+        b.textContent = exp ? "Show less" : "Read more";
+        return;
+      }
       if (d.copyTrig != null) return copyText(d.copyTrig, "Trigger word copied");
       if (d.sendTrig != null) {
         window.SLMultitaskerComfy?.sendToImages?.({ appendTriggers: d.sendTrig });
@@ -824,7 +995,8 @@
       if (d.galIdx != null) {
         const m = items[+d.galIdx];
         if (!m) return;
-        const det = details.get(`${m.source}:${m.id}`);
+        const k = `${m.source}:${m.id}`;
+        const det = details.get(k);
         openModelGallery({
           source: m.source,
           id: m.id,
@@ -833,6 +1005,7 @@
           author: m.author,
           baseModel: m.baseModel,
           url: m.url,
+          description: m.description || srcDescCache.get(k) || det?.description || "",
           triggerWords: m.triggerWords?.length ? m.triggerWords : (det?.triggerWords || []),
         });
         return;
@@ -846,8 +1019,13 @@
             const det = await helper(`/sources/detail?source=${encodeURIComponent(d.src)}&id=${encodeURIComponent(d.id)}`);
             details.set(k, det);
             const itemMatch = items.find(it => `${it.source}:${it.id}` === k);
-            if (itemMatch && Array.isArray(det.triggerWords) && det.triggerWords.length && !itemMatch.triggerWords.length) {
-              itemMatch.triggerWords = normalizeTriggerList(det.triggerWords, 14);
+            if (itemMatch) {
+              if (Array.isArray(det.triggerWords) && det.triggerWords.length && !itemMatch.triggerWords.length) {
+                itemMatch.triggerWords = normalizeTriggerList(det.triggerWords, 14);
+              }
+              if (det.description && !itemMatch.description) {
+                itemMatch.description = cleanModelDescription(det.description, 1200);
+              }
             }
           } catch (err) {
             details.set(k, { files: [] });
@@ -888,6 +1066,16 @@
     $("m-comfy-local")?.addEventListener("click", async e => {
       const b = e.target.closest("button"); if (!b) return;
       const d = b.dataset;
+      if (d.toggleDesc != null) {
+        const k = d.toggleDesc;
+        const wrap = b.closest(".src-desc-wrap");
+        const txt = wrap?.querySelector(".src-desc, .inv-row-desc");
+        const exp = !expandedDescs.has(k);
+        if (exp) expandedDescs.add(k); else expandedDescs.delete(k);
+        if (txt) txt.classList.toggle("expanded", exp);
+        b.textContent = exp ? "Show less" : "Read more";
+        return;
+      }
       if (d.copyTrig != null) return copyText(d.copyTrig, "Trigger word copied");
       if (d.inv) { invFilter = d.inv; renderInventoryList(); return; }
       if (d.useCkpt) { window.SLMultitaskerComfy?.useCheckpoint?.(d.useCkpt); return; }
@@ -920,6 +1108,7 @@
           category: x.subfolder,
           baseModel: x.family && x.family !== "other" ? x.family : "",
           url: x.civitaiUrl || "",
+          description: x.description || "",
           triggerWords: x.triggerWords || [],
           localIdx: idx,
         });
@@ -1056,6 +1245,18 @@
       activeSource = "civitai";
       syncSourcePanels();
       searchExt(false);
+    },
+    openSearch: (opts = {}) => {
+      const src = String(opts.source || "hf");
+      const q = String(opts.query || "").trim();
+      activeSource = src;
+      syncSourcePanels();
+      if ($("src-q") && q) $("src-q").value = q;
+      window.SLMultitaskerModels?.show?.("models");
+      setTimeout(() => {
+        $("src-tabs")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        if (src !== "hf-gguf") searchExt(false);
+      }, 90);
     },
   };
 

@@ -244,7 +244,7 @@
   const PRESETS_KEY = "sl_multitasker_comfy_presets";
   const GALLERY_KEY = "sl_multitasker_comfy_gallery";
   const DEFAULT_SETTINGS = {
-    mode: "simple", // simple | graph | json
+    mode: "simple", // simple | animate | graph | json
     prompt: "",
     negative: "low quality, blurry, watermark, distorted, bad anatomy",
     checkpoint: "",
@@ -272,6 +272,28 @@
     unloadLlmFirst: false,
     autoStartComfy: false,
     activePresetId: "",
+    animEngine: "canvas",
+    animTask: "i2v", // i2v | t2v
+    animDurTier: "short", // short | medium | long
+    animDurSec: 3.0,
+    animTiledVae: true,
+    animModel: "",
+    animCkpt: "",
+    animVae: "",
+    animClip: "",
+    animClipVision: "",
+    animWidth: 640,
+    animHeight: 384,
+    animFrames: 41,
+    animFps: 16,
+    animFormat: "mp4",
+    animSteps: 20,
+    animCfg: 3.0,
+    animStrength: 0.85,
+    animSeed: "",
+    animCamPreset: "zoom-in",
+    animCamFps: 24,
+    animCamInt: 0.55,
   };
 
   let settings = { ...DEFAULT_SETTINGS };
@@ -292,6 +314,24 @@
   const helper = (p, body) => window.SLMultitaskerModels ? window.SLMultitaskerModels.helper(p, body) : Promise.reject(new Error("Models helper not ready"));
   const toast = msg => window.SLMultitasker?.toast?.(msg);
   const viewUrl = im => `${helperBase()}/comfy/view?filename=${encodeURIComponent(im.filename)}&subfolder=${encodeURIComponent(im.subfolder || "")}&type=${encodeURIComponent(im.type || "output")}`;
+  const localClipUrls = new Map();
+  const Anim = () => window.SLMultitaskerComfyAnimate || null;
+  const isVideoItem = im => Boolean(im && (im.localClipId || im.mediaType === "video" || /\.(mp4|webm|mov|mkv)$/i.test(im.filename || "")));
+  const isAnimatedItem = im => Boolean(im && (isVideoItem(im) || im.mediaType === "animated" || /\.(gif|apng)$/i.test(im.filename || "")));
+  const mediaSrc = im => {
+    if (!im) return "";
+    if (im.localClipId) return localClipUrls.get(im.localClipId) || "";
+    return viewUrl(im);
+  };
+  async function ensureClipUrl(im) {
+    if (!im?.localClipId) return viewUrl(im);
+    if (localClipUrls.has(im.localClipId)) return localClipUrls.get(im.localClipId);
+    const blob = await Anim()?.loadLocalClipBlob?.(im.localClipId);
+    if (!blob) return "";
+    const url = URL.createObjectURL(blob);
+    localClipUrls.set(im.localClipId, url);
+    return url;
+  }
 
   let lastDisc = null, lastStatus = null, generatingJob = false, activePromptId = "", timerTick = 0, jobStart = 0;
   let logTimer = 0, queueTimer = 0;
@@ -300,6 +340,10 @@
   let activeFamilyFilter = "all";
   let editingMetaOpen = false;
   let identifyingCkpt = false;
+  let lastVideoCaps = null;
+  let lastPreviewItem = null;
+  let canvasAbort = null;
+  let animSource = { url: "", dataUrl: "", name: "", width: 0, height: 0, prompt: "" };
   const Fams = () => window.SLMultitaskerComfyFamilies || null;
   const modelMetaMap = () => lastDisc?.modelMeta || {};
   const activeCkptMeta = () => {
@@ -350,6 +394,7 @@
     renderLoraStack();
     renderQueuePanel();
     graphEditor?.refreshDropdowns?.();
+    if (settings.mode === "animate") refreshVideoCapabilities();
     if ($("cm-tag-hint")) {
       $("cm-tag-hint").textContent = lastDisc?.tagFile
         ? `Tag autocomplete active · ${lastDisc.tagFile.split(/[\\/]/).pop()}`
@@ -364,6 +409,257 @@
     }
     window.dispatchEvent(new CustomEvent("sl-comfy-state", { detail: { disc: lastDisc, status: lastStatus } }));
     return { disc: lastDisc, status: lastStatus };
+  }
+
+  function effectiveAnimEngine() {
+    const task = settings.animTask === "t2v" ? "t2v" : "i2v";
+    const sel = String(settings.animEngine || "canvas");
+    if (task === "t2v" && sel === "svd") return "ltxv";
+    if (sel !== "auto") return sel;
+    const rec = Anim()?.recommendAnimatePreset?.(lastVideoCaps, { task });
+    return rec?.readyEngine?.id || rec?.recommendedEngine || "ltxv";
+  }
+
+  function currentVideoPlan() {
+    const aMod = Anim();
+    if (!aMod?.planVideoGeneration) return null;
+    const eng = effectiveAnimEngine();
+    const task = settings.animTask === "t2v" ? "t2v" : "i2v";
+    const dur = Number(settings.animDurSec) || 3.0;
+    const fps = eng === "canvas" ? (Number(settings.animCamFps) || 24) : (Number(settings.animFps) || 16);
+    return aMod.planVideoGeneration({
+      task,
+      engine: eng,
+      durationSec: dur,
+      fps,
+      width: Number(settings.animWidth) || 640,
+      height: Number(settings.animHeight) || 384,
+      prompt: settings.prompt || animSource.prompt || "",
+      tiledVae: settings.animTiledVae !== false,
+    }, {
+      ...(lastVideoCaps || {}),
+      installedNodes: {
+        ...(lastVideoCaps?.installedNodes || {}),
+        VAEDecodeTiled: settings.animTiledVae !== false && lastVideoCaps?.hasTiledVae !== false,
+      },
+    });
+  }
+
+  function renderDurationControls() {
+    const aMod = Anim();
+    const tiers = aMod?.DURATION_TIERS || {
+      short: { id: "short", presets: [2, 3, 4, 5], defaultSec: 3 },
+      medium: { id: "medium", presets: [6, 8, 10, 12], defaultSec: 8 },
+      long: { id: "long", presets: [15, 20, 25, 30], defaultSec: 15 },
+    };
+    const tierId = tiers[settings.animDurTier] ? settings.animDurTier : "short";
+    settings.animDurTier = tierId;
+    document.querySelectorAll("#cm-anim-dur-tier button").forEach(b => {
+      b.setAttribute("aria-pressed", String(b.dataset.durTier === tierId));
+    });
+    const presetsWrap = $("cm-anim-dur-presets");
+    const durVal = Number(settings.animDurSec) || tiers[tierId].defaultSec;
+    if (presetsWrap) {
+      presetsWrap.innerHTML = tiers[tierId].presets.map(sec =>
+        `<button type="button" data-dur-sec="${sec}" aria-pressed="${String(Math.abs(durVal - sec) < 0.3)}">${sec}s</button>`
+      ).join("");
+    }
+    if ($("cm-anim-dur-sec")) $("cm-anim-dur-sec").value = String(durVal);
+
+    const plan = currentVideoPlan();
+    const meta = $("cm-anim-plan-meta");
+    if (meta && plan) {
+      meta.textContent = `${plan.actualSec}s · ${plan.width}×${plan.height} · ${plan.strategy}${plan.useTiledVae ? " · Tiled VAE" : ""}`;
+    }
+    if ($("cm-anim-beat-hint")) {
+      $("cm-anim-beat-hint").hidden = !(durVal > 5);
+    }
+  }
+
+  function renderAnimateHwBanner() {
+    const box = $("cm-anim-hw");
+    if (!box) return;
+    if (!lastVideoCaps) {
+      box.innerHTML = `<div class="cm-anim-hw-title">Detecting PC GPU &amp; VRAM…</div><div class="cm-anim-hw-sub">Instant Browser Motion works at 0 VRAM; AI Video checks your GPU and ComfyUI nodes.</div>`;
+      return;
+    }
+    const task = settings.animTask === "t2v" ? "t2v" : "i2v";
+    const rec = Anim()?.recommendAnimatePreset?.(lastVideoCaps, { task }) || {};
+    const vramTxt = lastVideoCaps.vramGB ? `${lastVideoCaps.vramGB} GB VRAM` : "VRAM unknown";
+    const freeTxt = lastVideoCaps.vramFree ? ` (${(lastVideoCaps.vramFree / 2 ** 30).toFixed(1)} GB free)` : "";
+    const readyList = (lastVideoCaps.engines || []).filter(e => (task === "t2v" ? Boolean(e.t2vReady) : Boolean(e.i2vReady ?? e.ready)));
+    const modeLabel = task === "t2v" ? "Text-to-Video" : "Image-to-Video";
+    const engineMsg = readyList.length
+      ? `Ready for ${modeLabel}: ${readyList.map(e => e.label).join(", ")}`
+      : `No local ${modeLabel} weights found yet — use Instant Browser Motion now or grab a lightweight model for your GPU.`;
+    const findSrc = (task === "i2v" && lastVideoCaps.recommendedI2vSource)
+      ? lastVideoCaps.recommendedI2vSource
+      : (lastVideoCaps.recommendedSource || { source: "hf", query: "Wan2.1 T2V 1.3B" });
+    const stitchNote = lastVideoCaps.hasFfmpeg ? "FFmpeg MP4 stitcher ready" : "Browser WebM stitcher ready";
+    box.innerHTML = `
+      <div class="cm-anim-hw-title">${esc(lastVideoCaps.gpuName || "PC GPU")} · ${esc(vramTxt)}${esc(freeTxt)}</div>
+      <div class="cm-anim-hw-sub">${esc(rec.tierLabel || "")} · Safe AI chunk: ${rec.safeWidth}×${rec.safeHeight}, ${rec.safeFrames}f @ ${rec.safeFps} fps · ${esc(stitchNote)}</div>
+      <div class="cm-anim-hw-sub">${esc(engineMsg)}</div>
+      <div class="row" style="gap:6px;flex-wrap:wrap">
+        <button type="button" id="cm-anim-apply-safe" class="quiet" style="font-size:11.5px;padding:3px 9px">Apply optimized settings</button>
+        <button type="button" id="cm-anim-rescan-hw" class="quiet" style="font-size:11.5px;padding:3px 9px">Re-detect GPU</button>
+        ${!readyList.length ? `<button type="button" id="cm-anim-find-model" class="main-btn" data-src="${esc(findSrc.source)}" data-q="${esc(findSrc.query)}" style="font-size:11.5px;padding:3px 9px">Find matching video model</button>` : ""}
+      </div>`;
+  }
+
+  function populateAnimateSelectors() {
+    const task = settings.animTask === "t2v" ? "t2v" : "i2v";
+    document.querySelectorAll("#cm-anim-task button").forEach(b => {
+      b.setAttribute("aria-pressed", String(b.dataset.animTask === task));
+    });
+    if ($("cm-anim-frame-card")) $("cm-anim-frame-card").hidden = task === "t2v";
+
+    // Disable I2V-only SVD when From Text (T2V) is chosen
+    const engSel = $("cm-anim-engine");
+    if (engSel) {
+      const svdOpt = engSel.querySelector('option[value="svd"]');
+      if (svdOpt) svdOpt.disabled = task === "t2v";
+      if (task === "t2v" && engSel.value === "svd") {
+        settings.animEngine = "ltxv";
+        engSel.value = "ltxv";
+        saveSettings();
+      }
+    }
+
+    const eng = effectiveAnimEngine();
+    const isCam = eng === "canvas";
+    if ($("cm-anim-cam-opts")) $("cm-anim-cam-opts").hidden = !isCam;
+    if ($("cm-anim-cam-preset-row")) $("cm-anim-cam-preset-row").hidden = task === "t2v";
+    if ($("cm-anim-ai-opts")) $("cm-anim-ai-opts").hidden = isCam;
+    if ($("cm-gen")) {
+      $("cm-gen").textContent = settings.mode === "animate"
+        ? (isCam ? (task === "t2v" ? "Render Motion Clip" : "Render Camera Clip") : (task === "t2v" ? "Generate Video" : "Animate Image"))
+        : "Generate";
+    }
+    renderDurationControls();
+
+    const noteBox = $("cm-anim-ready-note");
+    if (isCam) {
+      if (noteBox) noteBox.hidden = true;
+      return;
+    }
+
+    const assets = lastVideoCaps?.localAssets || {};
+    const lists = mergedLists();
+    const pickFill = (id, opts, current, emptyLbl, includeNone = "") => {
+      const el = $(id);
+      if (!el) return "";
+      const list = [...new Set(opts || [])];
+      let val = current && list.includes(current) ? current : (includeNone ? "" : (list[0] || ""));
+      const head = includeNone ? `<option value="" ${val === "" ? "selected" : ""}>${esc(includeNone)}</option>` : "";
+      el.innerHTML = head + (list.length
+        ? list.map(x => `<option value="${esc(x)}" ${val === x ? "selected" : ""}>${esc(x)}</option>`).join("")
+        : (includeNone ? "" : `<option value="">${esc(emptyLbl)}</option>`));
+      return val;
+    };
+
+    const ckRow = $("cm-anim-ckpt-row");
+    const cvRow = $("cm-anim-cv-row");
+    const strRow = $("cm-anim-str-row");
+    if (ckRow) ckRow.hidden = eng !== "animatediff";
+    if (cvRow) cvRow.hidden = !(eng === "wan" && task === "i2v");
+    if (strRow) strRow.hidden = task === "t2v";
+
+    let modelCandidates = [];
+    if (eng === "ltxv") modelCandidates = [...(assets.ltxvModels || []), ...(assets.allDiffusion || []), ...(assets.checkpoints || [])];
+    else if (eng === "wan") {
+      const wanPool = task === "t2v" ? (assets.wanT2vModels || assets.wanModels) : (assets.wanI2vModels || assets.wanModels);
+      modelCandidates = [...(wanPool || []), ...(assets.allDiffusion || [])];
+    }
+    else if (eng === "svd") modelCandidates = [...(assets.svdModels || []), ...(assets.checkpoints || [])];
+    else modelCandidates = [...(assets.animateDiffModels || [])];
+
+    settings.animModel = pickFill("cm-anim-model", modelCandidates, settings.animModel, `No ${eng.toUpperCase()} model found`);
+    if (eng === "animatediff") {
+      settings.animCkpt = pickFill("cm-anim-ckpt", lists.checkpoints, settings.animCkpt, "No SD 1.5 checkpoint found");
+    }
+    const vaeCandidates = eng === "ltxv"
+      ? [...(assets.vaes || []).filter(v => /ltx/i.test(v)), ...(assets.vaes || [])]
+      : eng === "wan"
+        ? [...(assets.vaes || []).filter(v => /wan/i.test(v)), ...(assets.vaes || [])]
+        : (assets.vaes || []);
+    settings.animVae = pickFill("cm-anim-vae", vaeCandidates, settings.animVae, "No VAE", eng === "ltxv" || eng === "svd" ? "Checkpoint built-in / auto" : "");
+
+    const clipCandidates = eng === "wan"
+      ? [...(assets.textEncoders || []).filter(c => /umt5|wan/i.test(c)), ...(assets.textEncoders || [])]
+      : [...(assets.textEncoders || []).filter(c => /t5/i.test(c)), ...(assets.textEncoders || [])];
+    settings.animClip = pickFill("cm-anim-clip", clipCandidates, settings.animClip, "No text encoder", eng === "svd" || eng === "animatediff" ? "Not needed" : "");
+
+    if (eng === "wan" && task === "i2v") {
+      settings.animClipVision = pickFill("cm-anim-clipvision", assets.clipVisions || [], settings.animClipVision, "No CLIP Vision", "Optional / None");
+    }
+
+    const engInfo = (lastVideoCaps?.engines || []).find(e => e.id === eng);
+    const modeReady = engInfo ? (task === "t2v" ? Boolean(engInfo.t2vReady) : Boolean(engInfo.i2vReady ?? engInfo.ready)) : false;
+    if (noteBox) {
+      if (engInfo && !modeReady && engInfo.missing?.length) {
+        const query = task === "t2v" ? (engInfo.t2vSearchQuery || engInfo.searchQuery) : engInfo.searchQuery;
+        noteBox.hidden = false;
+        noteBox.innerHTML = `
+          <div class="cm-anim-hw-title">${esc(engInfo.label)} needs a couple pieces on disk</div>
+          <ul class="cm-anim-missing">${engInfo.missing.map(m => `<li>${esc(m)}</li>`).join("")}</ul>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <button type="button" class="main-btn" data-anim-find="${esc(engInfo.searchSource || "hf")}" data-q="${esc(query || engInfo.label)}" style="font-size:11.5px;padding:3px 9px">Find on Models tab</button>
+            <button type="button" id="cm-anim-use-cam" class="quiet" style="font-size:11.5px;padding:3px 9px">Use Instant Browser Motion (0 VRAM)</button>
+          </div>`;
+      } else if (modeReady) {
+        noteBox.hidden = false;
+        noteBox.innerHTML = `<div class="cm-anim-hw-sub"><b>${esc(engInfo.label)} ready</b> · ${esc(engInfo.notes || "")}</div>`;
+      } else {
+        noteBox.hidden = true;
+      }
+    }
+  }
+
+  async function refreshVideoCapabilities() {
+    try {
+      lastVideoCaps = await helper("/comfy/video-capabilities");
+    } catch {
+      lastVideoCaps = null;
+    }
+    renderAnimateHwBanner();
+    populateAnimateSelectors();
+  }
+
+  async function setAnimateStartImageFromUrl(url, label = "frame.png", promptHint = "") {
+    if (!url) throw new Error("No image available to load.");
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error("Could not read image data.");
+    const blob = await resp.blob();
+    const dataUrl = await new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result || ""));
+      fr.onerror = () => reject(new Error("Could not read image."));
+      fr.readAsDataURL(blob);
+    });
+    const dims = await new Promise(resolve => {
+      const img = new Image();
+      img.onload = () => resolve({ w: img.naturalWidth || 0, h: img.naturalHeight || 0 });
+      img.onerror = () => resolve({ w: 0, h: 0 });
+      img.src = dataUrl;
+    });
+    animSource = { url: dataUrl, dataUrl, name: label, width: dims.w, height: dims.h, prompt: promptHint || "" };
+    syncAnimateFrameUI();
+  }
+
+  function syncAnimateFrameUI() {
+    const prev = $("cm-anim-img-preview");
+    const empty = $("cm-anim-img-empty");
+    const meta = $("cm-anim-img-meta");
+    if (animSource.dataUrl) {
+      if (prev) { prev.src = animSource.dataUrl; prev.hidden = false; }
+      if (empty) empty.hidden = true;
+      if (meta) meta.textContent = `${animSource.name || "frame"} · ${animSource.width || "?"}×${animSource.height || "?"}`;
+    } else {
+      if (prev) { prev.removeAttribute("src"); prev.hidden = true; }
+      if (empty) empty.hidden = false;
+      if (meta) meta.textContent = "No frame chosen";
+    }
   }
 
   async function refreshLog() {
@@ -739,8 +1035,38 @@
     $("cm-autostart").checked = Boolean(settings.autoStartComfy);
     document.querySelectorAll("#cm-mode button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === settings.mode)));
     $("cm-simple-fields").hidden = settings.mode !== "simple";
+    if ($("cm-animate-fields")) $("cm-animate-fields").hidden = settings.mode !== "animate";
     $("cm-graph-wrap").hidden = settings.mode !== "graph";
     $("cm-json-fields").hidden = settings.mode !== "json";
+    if ($("cm-prompt")) {
+      $("cm-prompt").placeholder = settings.mode === "animate"
+        ? (settings.animTask === "t2v"
+          ? "Describe your 2–30s video scene & motion… (use | or new lines for multi-scene beats)"
+          : "Describe motion & camera action (e.g., hair gently blowing in breeze, camera slowly orbits)…")
+        : "Describe the image… (type tags for autocomplete, Ctrl+Enter to generate)";
+    }
+    if ($("cm-anim-engine")) $("cm-anim-engine").value = settings.animEngine || "canvas";
+    if ($("cm-anim-cam-preset")) $("cm-anim-cam-preset").value = settings.animCamPreset || "zoom-in";
+    if ($("cm-anim-cam-fps")) $("cm-anim-cam-fps").value = settings.animCamFps ?? 24;
+    if ($("cm-anim-cam-int")) $("cm-anim-cam-int").value = settings.animCamInt ?? 0.55;
+    if ($("cm-anim-cam-int-val")) $("cm-anim-cam-int-val").textContent = Number(settings.animCamInt ?? 0.55).toFixed(2);
+    if ($("cm-anim-width")) $("cm-anim-width").value = settings.animWidth || 640;
+    if ($("cm-anim-height")) $("cm-anim-height").value = settings.animHeight || 384;
+    if ($("cm-anim-fps")) $("cm-anim-fps").value = settings.animFps || 16;
+    if ($("cm-anim-fmt")) $("cm-anim-fmt").value = settings.animFormat || "mp4";
+    if ($("cm-anim-steps")) $("cm-anim-steps").value = settings.animSteps || 20;
+    if ($("cm-anim-cfg")) $("cm-anim-cfg").value = settings.animCfg ?? 3.0;
+    if ($("cm-anim-str")) $("cm-anim-str").value = settings.animStrength ?? 0.85;
+    if ($("cm-anim-str-val")) $("cm-anim-str-val").textContent = Number(settings.animStrength ?? 0.85).toFixed(2);
+    if ($("cm-anim-tiled-vae")) $("cm-anim-tiled-vae").checked = settings.animTiledVae !== false;
+    if ($("cm-anim-seed")) $("cm-anim-seed").value = settings.animSeed ?? "";
+    syncAnimateFrameUI();
+    if (settings.mode === "animate") {
+      if (!lastVideoCaps) refreshVideoCapabilities();
+      else { renderAnimateHwBanner(); populateAnimateSelectors(); }
+    } else if ($("cm-gen")) {
+      $("cm-gen").textContent = "Generate";
+    }
     if (settings.mode === "graph" && graphEditor) {
       try {
         const curJson = $("cm-json-text")?.value?.trim();
@@ -801,24 +1127,95 @@
     grid.innerHTML = list.map(({ item: im, idx }) => {
       const famLbl = im.family ? (Fams()?.getFamily?.(im.family)?.label || im.family) : "";
       const cmpTag = idx === cmpA ? "A" : idx === cmpB ? "B" : "";
+      const isVid = isVideoItem(im);
+      const src = mediaSrc(im);
+      const mediaHtml = isVid
+        ? `<video ${src ? `src="${esc(src)}"` : ""} data-clip-id="${esc(im.localClipId || "")}" data-hover-play="1" loop muted playsinline preload="metadata" data-zoom="${idx}"></video>`
+        : `<img src="${esc(src)}" alt="${esc(im.prompt || "Generated image")}" loading="lazy" data-zoom="${idx}">`;
+      const durMeta = isAnimatedItem(im) ? `${im.durationSec ? `${im.durationSec}s` : (im.frames ? `${im.frames}f` : "anim")}${im.fps ? ` · ${im.fps}fps` : ""}` : `seed ${esc(im.seed ?? "–")}`;
       return `
         <figure class="cm-card" data-idx="${idx}">
-          <button type="button" class="cm-card-fav${im.favorite ? " on" : ""}" data-fav="${idx}" title="${im.favorite ? "Remove favorite" : "Favorite image"}" aria-label="Favorite">${im.favorite ? "★" : "☆"}</button>
-          <button type="button" class="cm-card-cmp${cmpTag ? " on" : ""}" data-cmp="${idx}" title="Pick for A/B compare">${cmpTag || "A/B"}</button>
-          <img src="${esc(viewUrl(im))}" alt="${esc(im.prompt || "Generated image")}" loading="lazy" data-zoom="${idx}">
+          <button type="button" class="cm-card-fav${im.favorite ? " on" : ""}" data-fav="${idx}" title="${im.favorite ? "Remove favorite" : "Favorite media"}" aria-label="Favorite">${im.favorite ? "★" : "☆"}</button>
+          ${!isVid ? `<button type="button" class="cm-card-cmp${cmpTag ? " on" : ""}" data-cmp="${idx}" title="Pick for A/B compare">${cmpTag || "A/B"}</button>` : ""}
+          ${mediaHtml}
           <figcaption>
             <div class="cm-cap">${esc((im.prompt || "").slice(0, 90) || im.filename)}</div>
-            <div class="cm-meta">${im.width || "?"}×${im.height || "?"} · seed ${esc(im.seed ?? "–")}${famLbl ? ` · ${esc(famLbl)}` : ""}</div>
+            <div class="cm-meta">${im.width || "?"}×${im.height || "?"} · ${durMeta}${famLbl ? ` · ${esc(famLbl)}` : ""}</div>
             <div class="row">
               <button type="button" class="quiet" data-dl="${idx}">Download</button>
-              <button type="button" class="quiet" data-i2i="${idx}">Img2img</button>
-              <button type="button" class="quiet" data-seed="${idx}">Seed</button>
+              <button type="button" class="quiet" data-anim="${idx}">${isVid ? "Extend" : "Animate"}</button>
+              ${!isVid ? `<button type="button" class="quiet" data-i2i="${idx}">Img2img</button>` : ""}
+              ${!isVid && im.seed != null ? `<button type="button" class="quiet" data-seed="${idx}">Seed</button>` : ""}
               <button type="button" class="quiet" data-copy="${idx}">Prompt</button>
-              <button type="button" class="quiet" data-portrait="${idx}">Portrait</button>
+              ${!isVid ? `<button type="button" class="quiet" data-portrait="${idx}">Portrait</button>` : ""}
             </div>
           </figcaption>
         </figure>`;
     }).join("");
+    list.forEach(({ item: im }) => {
+      if (im.localClipId && !localClipUrls.has(im.localClipId)) {
+        ensureClipUrl(im).then(url => {
+          if (!url) return;
+          grid.querySelectorAll(`video[data-clip-id="${CSS.escape(im.localClipId)}"]`).forEach(v => { v.src = url; });
+        });
+      }
+    });
+    grid.querySelectorAll("video[data-hover-play]").forEach(v => {
+      v.addEventListener("pointerenter", () => { try { v.play().catch(() => {}); } catch {} });
+      v.addEventListener("pointerleave", () => { try { v.pause(); } catch {} });
+    });
+  }
+
+  async function renderPreviewMedia(im) {
+    const prev = $("cm-preview");
+    if (!prev || !im) return;
+    lastPreviewItem = im;
+    const isVid = isVideoItem(im);
+    const url = await ensureClipUrl(im);
+    const mediaTag = isVid
+      ? `<video controls autoplay loop muted playsinline src="${esc(url)}"></video>`
+      : `<img src="${esc(url)}" alt="${esc(im.prompt || "Generated media")}">`;
+    const metaParts = [
+      `${im.width || "?"}×${im.height || "?"}`,
+      im.frames ? `${im.frames} frames` : (im.durationSec ? `${im.durationSec}s` : ""),
+      im.fps ? `${im.fps} fps` : "",
+      im.seed != null && im.seed !== "" ? `seed ${im.seed}` : "",
+    ].filter(Boolean).join(" · ");
+    prev.innerHTML = `
+      ${mediaTag}
+      <div class="cm-prev-actions">
+        <span class="dim mono" style="font-variant-numeric:tabular-nums">${esc(metaParts)}</span>
+        <div class="row" style="gap:6px">
+          ${!isAnimatedItem(im) ? `<button type="button" id="cm-prev-anim-btn" class="quiet" style="font-size:12px;padding:3px 9px">Animate this</button>` : ""}
+          <button type="button" id="cm-prev-dl-btn" class="quiet" style="font-size:12px;padding:3px 9px">Download</button>
+          <button type="button" id="cm-prev-zoom-btn" class="quiet" style="font-size:12px;padding:3px 9px">Expand</button>
+        </div>
+      </div>`;
+    $("cm-prev-anim-btn")?.addEventListener("click", () => loadGalleryItemIntoAnimate(im));
+    $("cm-prev-dl-btn")?.addEventListener("click", () => downloadImage(im).catch(err => toast(err.message)));
+    $("cm-prev-zoom-btn")?.addEventListener("click", () => openLightbox(im));
+  }
+
+  async function loadGalleryItemIntoAnimate(im) {
+    if (!im) return;
+    try {
+      const url = await ensureClipUrl(im);
+      const isVid = isVideoItem(im);
+      if (isVid && Anim()?.captureLastFrameDataUrl) {
+        const frameUrl = await Anim().captureLastFrameDataUrl(url, true);
+        await setAnimateStartImageFromUrl(frameUrl, (im.filename || "clip").replace(/\.[^.]+$/, "") + "-end.png", im.prompt || "");
+      } else {
+        await setAnimateStartImageFromUrl(url, im.filename || "frame.png", im.prompt || "");
+      }
+      settings.mode = "animate";
+      settings.animTask = "i2v";
+      if (!settings.prompt?.trim() && im.prompt) settings.prompt = im.prompt;
+      saveSettings();
+      syncForm();
+      toast(isVid ? "Captured last frame into From Image (I2V)" : "Loaded start image into Animate / Video");
+    } catch (err) {
+      toast(err.message || "Could not load media into Animate / Video");
+    }
   }
 
   function updateCompareView() {
@@ -1164,7 +1561,9 @@
           uploaded.controlNet = await uploadDataUrl(cnImageDataUrl, "cnet");
         }
       }
-      const { workflow, params } = buildWorkflowFromUI(opts.prompt, opts.size, uploaded);
+      const { workflow, params } = opts.workflowOverride
+        ? { workflow: opts.workflowOverride, params: opts.paramsOverride || {} }
+        : buildWorkflowFromUI(opts.prompt, opts.size, uploaded);
       setStage("Submitting workflow to ComfyUI queue…", 18);
       const gen = await helper("/comfy/generate", { prompt: workflow });
       if (!gen.promptId) throw new Error("ComfyUI did not return a prompt id.");
@@ -1174,7 +1573,7 @@
       setStage("Queued in ComfyUI — waiting to start…", 20);
       refreshQueueLive();
       let useHistoryOnly = false;
-      const deadline = Date.now() + 8 * 60 * 1000;
+      const deadline = Date.now() + 15 * 60 * 1000;
       while (Date.now() < deadline && generatingJob) {
         await new Promise(r => setTimeout(r, 500));
         if (!generatingJob) break;
@@ -1209,23 +1608,27 @@
             seed: params.seed,
             width: params.width,
             height: params.height,
-            model: params.checkpoint || settings.checkpoint || "",
-            family: curMeta.family || "",
+            frames: params.frames || null,
+            fps: params.fps || null,
+            model: params.checkpoint || params.modelName || settings.checkpoint || "",
+            family: params.engine || curMeta.family || "",
             favorite: false,
             at: Date.now(),
           }));
-          gallery = [...added, ...gallery.filter(x => !added.some(a => a.filename === x.filename && a.subfolder === x.subfolder))].slice(0, 60);
-          saveGallery();
-          renderGallery();
+          if (!opts.skipGalleryAppend) {
+            gallery = [...added, ...gallery.filter(x => !added.some(a => a.filename === x.filename && a.subfolder === x.subfolder))].slice(0, 60);
+            saveGallery();
+            renderGallery();
+          }
           finishedOk = true;
           return added[0];
         }
-        if (h.done && !h.images?.length) throw new Error("Workflow finished without producing an image.");
+        if (h.done && !h.images?.length) throw new Error("Workflow finished without producing an output.");
       }
       if (!generatingJob) throw new Error("Cancelled.");
       throw new Error("Timed out waiting for ComfyUI.");
     } catch (err) {
-      finishedErr = err?.message || "Image generation failed.";
+      finishedErr = err?.message || "Generation failed.";
       throw err;
     } finally {
       generatingJob = false;
@@ -1234,7 +1637,7 @@
       setRunBtn();
       refreshQueueLive();
       if (finishedOk) {
-        window.SLMultitaskerTasks?.set("images", { active: false, done: true, percent: 100, label: "Done", detail: "Image ready" });
+        window.SLMultitaskerTasks?.set("images", { active: false, done: true, percent: 100, label: "Done", detail: "Ready" });
       } else if (finishedErr && finishedErr !== "Cancelled.") {
         window.SLMultitaskerTasks?.set("images", { active: false, error: true, label: "Failed", detail: finishedErr });
       } else {
@@ -1251,8 +1654,17 @@
   }
 
   async function downloadImage(im) {
+    if (im?.localClipId) {
+      const url = await ensureClipUrl(im);
+      if (!url) throw new Error("Local animation clip is no longer cached.");
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = im.filename || "sl-multitasker-motion.webm";
+      a.click();
+      return;
+    }
     const resp = await fetch(viewUrl(im));
-    if (!resp.ok) throw new Error("Image file is no longer available in ComfyUI.");
+    if (!resp.ok) throw new Error("Media file is no longer available in ComfyUI.");
     const blob = await resp.blob();
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
@@ -1261,11 +1673,20 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
   }
 
-  function openLightbox(im) {
+  async function openLightbox(im) {
     const dlg = $("cm-lightbox");
-    if (!dlg) return;
-    $("cm-lb-img").src = viewUrl(im);
-    $("cm-lb-cap").textContent = `${im.prompt || im.filename} · ${im.width || "?"}×${im.height || "?"} · seed ${im.seed ?? "–"}`;
+    if (!dlg || !im) return;
+    const url = await ensureClipUrl(im);
+    const imgEl = $("cm-lb-img");
+    const vidEl = $("cm-lb-vid");
+    if (isVideoItem(im)) {
+      if (imgEl) { imgEl.hidden = true; imgEl.removeAttribute("src"); }
+      if (vidEl) { vidEl.hidden = false; vidEl.src = url; }
+    } else {
+      if (vidEl) { try { vidEl.pause(); } catch {} vidEl.hidden = true; vidEl.removeAttribute("src"); }
+      if (imgEl) { imgEl.hidden = false; imgEl.src = url; }
+    }
+    $("cm-lb-cap").textContent = `${im.prompt || im.filename} · ${im.width || "?"}×${im.height || "?"}${im.frames ? ` · ${im.frames}f` : ` · seed ${im.seed ?? "–"}`}`;
     dlg.showModal();
   }
 
@@ -1871,6 +2292,133 @@
     bindInput("cm-up-enable", "upscaleEnabled");
     bindInput("cm-up-model", "upscaleModel");
     bindInput("cm-unload-llm", "unloadLlmFirst");
+    bindInput("cm-anim-cam-preset", "animCamPreset");
+    bindInput("cm-anim-cam-fps", "animCamFps", true);
+    bindInput("cm-anim-cam-int", "animCamInt", true);
+    bindInput("cm-anim-model", "animModel");
+    bindInput("cm-anim-ckpt", "animCkpt");
+    bindInput("cm-anim-vae", "animVae");
+    bindInput("cm-anim-clip", "animClip");
+    bindInput("cm-anim-clipvision", "animClipVision");
+    bindInput("cm-anim-width", "animWidth", true);
+    bindInput("cm-anim-height", "animHeight", true);
+    bindInput("cm-anim-fps", "animFps", true);
+    bindInput("cm-anim-fmt", "animFormat");
+    bindInput("cm-anim-steps", "animSteps", true);
+    bindInput("cm-anim-cfg", "animCfg", true);
+    bindInput("cm-anim-str", "animStrength", true);
+    bindInput("cm-anim-tiled-vae", "animTiledVae");
+    bindInput("cm-anim-seed", "animSeed", true);
+    ["cm-anim-width", "cm-anim-height", "cm-anim-fps", "cm-anim-cam-fps", "cm-anim-tiled-vae"].forEach(id => {
+      $(id)?.addEventListener("change", () => renderDurationControls());
+    });
+    $("cm-anim-task")?.addEventListener("click", e => {
+      const b = e.target.closest("[data-anim-task]");
+      if (!b) return;
+      settings.animTask = b.dataset.animTask === "t2v" ? "t2v" : "i2v";
+      saveSettings();
+      syncForm();
+    });
+    $("cm-anim-dur-tier")?.addEventListener("click", e => {
+      const b = e.target.closest("[data-dur-tier]");
+      if (!b) return;
+      const tierId = b.dataset.durTier;
+      const tier = Anim()?.DURATION_TIERS?.[tierId];
+      settings.animDurTier = tierId;
+      if (tier && (Number(settings.animDurSec) < tier.minSec || Number(settings.animDurSec) > tier.maxSec)) {
+        settings.animDurSec = tier.defaultSec;
+      }
+      saveSettings();
+      renderDurationControls();
+    });
+    $("cm-anim-dur-presets")?.addEventListener("click", e => {
+      const b = e.target.closest("[data-dur-sec]");
+      if (!b) return;
+      settings.animDurSec = Number(b.dataset.durSec) || 3;
+      saveSettings();
+      renderDurationControls();
+    });
+    $("cm-anim-dur-sec")?.addEventListener("input", e => {
+      const v = Math.max(1.5, Math.min(35, Number(e.target.value) || 3));
+      settings.animDurSec = v;
+      settings.animDurTier = v <= 5 ? "short" : v <= 12 ? "medium" : "long";
+      saveSettings();
+      renderDurationControls();
+    });
+    $("cm-anim-cam-int")?.addEventListener("input", () => {
+      if ($("cm-anim-cam-int-val")) $("cm-anim-cam-int-val").textContent = Number($("cm-anim-cam-int").value).toFixed(2);
+    });
+    $("cm-anim-str")?.addEventListener("input", () => {
+      if ($("cm-anim-str-val")) $("cm-anim-str-val").textContent = Number($("cm-anim-str").value).toFixed(2);
+    });
+    $("cm-anim-engine")?.addEventListener("change", () => {
+      settings.animEngine = $("cm-anim-engine").value;
+      saveSettings();
+      populateAnimateSelectors();
+    });
+    $("cm-anim-seed-rand")?.addEventListener("click", () => {
+      settings.animSeed = "";
+      if ($("cm-anim-seed")) $("cm-anim-seed").value = "";
+      saveSettings();
+    });
+    $("cm-anim-file")?.addEventListener("change", e => {
+      const f = e.target.files?.[0];
+      e.target.value = "";
+      if (!f) return;
+      const u = URL.createObjectURL(f);
+      setAnimateStartImageFromUrl(u, f.name)
+        .then(() => toast(`Loaded ${f.name} as start frame`))
+        .catch(err => toast(err.message))
+        .finally(() => setTimeout(() => URL.revokeObjectURL(u), 2000));
+    });
+    $("cm-anim-use-prev")?.addEventListener("click", () => {
+      const candidate = (lastPreviewItem && !isVideoItem(lastPreviewItem)) ? lastPreviewItem : gallery.find(x => !isVideoItem(x));
+      if (!candidate) { toast("Generate or load a still image first."); return; }
+      loadGalleryItemIntoAnimate(candidate);
+    });
+    $("cm-anim-clear")?.addEventListener("click", () => {
+      animSource = { url: "", dataUrl: "", name: "", width: 0, height: 0, prompt: "" };
+      syncAnimateFrameUI();
+    });
+    $("cm-anim-hw")?.addEventListener("click", e => {
+      const id = e.target.id;
+      if (id === "cm-anim-rescan-hw") {
+        refreshVideoCapabilities().then(() => toast("Hardware & video nodes refreshed"));
+      } else if (id === "cm-anim-apply-safe") {
+        const rec = Anim()?.recommendAnimatePreset?.(lastVideoCaps, { task: settings.animTask || "i2v" });
+        if (!rec) return;
+        settings.animWidth = rec.safeWidth;
+        settings.animHeight = rec.safeHeight;
+        settings.animFrames = rec.safeFrames;
+        settings.animFps = rec.safeFps;
+        settings.animSteps = rec.steps;
+        settings.animCfg = rec.cfg;
+        settings.animTiledVae = true;
+        saveSettings(); syncForm();
+        toast(`Applied ${rec.safeWidth}×${rec.safeHeight} @ ${rec.safeFps} fps optimized settings`);
+      } else if (id === "cm-anim-find-model") {
+        window.SLMultitaskerSources?.openSearch?.({
+          source: e.target.dataset.src || "hf",
+          query: e.target.dataset.q || "Wan2.1 T2V 1.3B",
+        });
+      }
+    });
+    $("cm-anim-ready-note")?.addEventListener("click", e => {
+      const btn = e.target.closest("[data-anim-find]");
+      if (btn) {
+        window.SLMultitaskerSources?.openSearch?.({
+          source: btn.dataset.animFind || "hf",
+          query: btn.dataset.q || "LTX-Video fp8",
+        });
+        return;
+      }
+      if (e.target.id === "cm-anim-use-cam") {
+        settings.animEngine = "canvas";
+        if ($("cm-anim-engine")) $("cm-anim-engine").value = "canvas";
+        saveSettings();
+        populateAnimateSelectors();
+      }
+    });
     $("cm-autostart")?.addEventListener("change", async e => {
       settings.autoStartComfy = e.target.checked; saveSettings();
       if (lastDisc) lastDisc.autoStartComfy = settings.autoStartComfy;
@@ -2080,12 +2628,280 @@
       settings.activePresetId = ""; savePresets(); saveSettings(); renderPresets(); toast("Preset deleted");
     });
 
+    const runAnimateJob = async () => {
+      const st = $("cm-job-status");
+      const aMod = Anim();
+      if (!aMod) throw new Error("Animate module not loaded.");
+      const task = settings.animTask === "t2v" ? "t2v" : "i2v";
+      const eng = effectiveAnimEngine();
+      const plan = currentVideoPlan() || aMod.planVideoGeneration({
+        task,
+        engine: eng,
+        durationSec: Number(settings.animDurSec) || 3,
+        fps: eng === "canvas" ? (Number(settings.animCamFps) || 24) : (Number(settings.animFps) || 16),
+        width: Number(settings.animWidth) || 640,
+        height: Number(settings.animHeight) || 384,
+        prompt: settings.prompt || "",
+      }, lastVideoCaps || {});
+
+      if (task === "i2v" && !animSource.dataUrl) {
+        const fallback = (lastPreviewItem && !isVideoItem(lastPreviewItem)) ? lastPreviewItem : gallery.find(x => !isVideoItem(x));
+        if (fallback) await setAnimateStartImageFromUrl(await ensureClipUrl(fallback), fallback.filename || "frame.png", fallback.prompt || "");
+      }
+      if (task === "i2v" && !animSource.dataUrl) throw new Error("Choose a start image first (or switch to From Text (T2V)).");
+
+      if (eng === "canvas") {
+        if (generatingJob) throw new Error("A job is already running. Click Stop first.");
+        generatingJob = true;
+        canvasAbort = new AbortController();
+        const btn = $("cm-gen"), stop = $("cm-stop-job"), pb = $("cm-prog-bar");
+        if (btn) btn.disabled = true;
+        if (stop) stop.hidden = false;
+        if (pb) { pb.hidden = false; pb.value = 5; }
+        st.textContent = task === "t2v" ? "Rendering kinetic video clip…" : "Rendering camera motion clip…";
+        try {
+          const clip = task === "t2v"
+            ? await aMod.renderCanvasTextMotionWebM({
+                prompt: settings.prompt || animSource.prompt || "",
+                width: plan.width,
+                height: plan.height,
+                durationSec: plan.durationSec,
+                fps: plan.fps,
+                signal: canvasAbort.signal,
+                onProgress: (pct, sec) => {
+                  if (pb) pb.value = Math.max(5, Math.min(99, pct));
+                  st.textContent = `Rendering motion video · ${pct}% · ${sec.toFixed(1)}s`;
+                },
+              })
+            : await aMod.renderCanvasMotionWebM({
+                imageUrl: animSource.dataUrl,
+                preset: settings.animCamPreset || "zoom-in",
+                durationSec: plan.durationSec,
+                fps: plan.fps,
+                intensity: Number(settings.animCamInt) || 0.55,
+                signal: canvasAbort.signal,
+                onProgress: (pct, sec) => {
+                  if (pb) pb.value = Math.max(5, Math.min(99, pct));
+                  st.textContent = `Rendering camera motion · ${pct}% · ${sec.toFixed(1)}s`;
+                },
+              });
+          const clipId = "clip_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
+          await aMod.saveLocalClipBlob(clipId, clip.blob);
+          localClipUrls.set(clipId, URL.createObjectURL(clip.blob));
+          const presetObj = (aMod.CAMERA_PRESETS || []).find(p => p.id === (settings.animCamPreset || "zoom-in"));
+          const labelPrefix = task === "t2v" ? "Kinetic Video" : (presetObj?.label || "Camera motion");
+          const item = {
+            localClipId: clipId,
+            filename: `${task === "t2v" ? "slm-t2v" : (animSource.name || "motion").replace(/\.[^.]+$/, "")}-${clip.durationSec}s.webm`,
+            mediaType: "video",
+            prompt: `${labelPrefix} · ${settings.prompt || animSource.prompt || animSource.name || "Video clip"}`.slice(0, 140),
+            width: clip.width,
+            height: clip.height,
+            fps: clip.fps,
+            durationSec: clip.durationSec,
+            family: "canvas",
+            favorite: false,
+            at: Date.now(),
+          };
+          gallery = [item, ...gallery].slice(0, 60);
+          saveGallery();
+          renderGallery();
+          await renderPreviewMedia(item);
+          st.textContent = `Done · ${clip.width}×${clip.height} · ${clip.durationSec}s @ ${clip.fps} fps`;
+        } finally {
+          generatingJob = false;
+          canvasAbort = null;
+          if (btn) btn.disabled = false;
+          if (stop) stop.hidden = true;
+          if (pb) { pb.hidden = true; pb.value = 0; }
+        }
+        return;
+      }
+
+      const assets = lastVideoCaps?.localAssets || {};
+      const pool = eng === "wan"
+        ? (task === "t2v" ? (assets.wanT2vModels || assets.wanModels) : (assets.wanI2vModels || assets.wanModels))
+        : (assets[eng + "Models"] || []);
+      const modelName = settings.animModel || (pool || [])[0] || "";
+      const baseSeed = settings.animSeed !== "" && Number.isFinite(Number(settings.animSeed)) && Number(settings.animSeed) >= 0
+        ? Math.floor(Number(settings.animSeed))
+        : Math.floor(Math.random() * 2147483647);
+
+      const btn = $("cm-gen"), stop = $("cm-stop-job"), pb = $("cm-prog-bar");
+      if (btn) btn.disabled = true;
+      if (stop) stop.hidden = false;
+      st.textContent = "Checking ComfyUI capabilities…";
+      const readySt = await ensureComfyReady(msg => { st.textContent = msg; });
+      lastStatus = readySt;
+
+      const totalSegs = Math.max(1, plan.segmentCount);
+      const segOutputs = [];
+      let nextStartDataUrl = task === "i2v" ? animSource.dataUrl : "";
+      canvasAbort = new AbortController();
+
+      try {
+        for (let segIdx = 0; segIdx < totalSegs; segIdx++) {
+          if (canvasAbort.signal.aborted) throw new Error("Cancelled.");
+          const segTask = (segIdx === 0 && task === "t2v") ? "t2v" : "i2v";
+          // If Segment 1 was T2V and user has T2V-only Wan model selected while an I2V model exists, prefer Wan I2V model for Segment 2..N
+          let segModel = modelName;
+          if (segIdx > 0 && eng === "wan" && /t2v/i.test(segModel) && (assets.wanI2vModels || []).length) {
+            segModel = assets.wanI2vModels[0];
+          }
+          const segInCkpt = Boolean((assets.checkpoints || []).includes(segModel) && !(assets.allDiffusion || []).includes(segModel));
+          let uploadedName = "";
+          if (segTask === "i2v") {
+            st.textContent = totalSegs > 1 ? `Segment ${segIdx + 1}/${totalSegs} · Uploading keyframe…` : "Uploading start frame…";
+            uploadedName = await uploadDataUrl(nextStartDataUrl, `anim_s${segIdx + 1}`);
+          }
+          const segPrompt = plan.beats[segIdx] || settings.prompt || animSource.prompt || "";
+          const built = aMod.buildAnimateWorkflow({
+            task: segTask,
+            engine: eng,
+            imageName: uploadedName,
+            prompt: segPrompt,
+            negative: settings.negative || "",
+            modelName: segModel,
+            modelInCheckpoints: segInCkpt,
+            checkpoint: settings.animCkpt || (assets.checkpoints || [])[0] || settings.checkpoint || "",
+            vaeName: settings.animVae || "",
+            textEncoder: settings.animClip || "",
+            clipVision: settings.animClipVision || "",
+            width: plan.width,
+            height: plan.height,
+            frames: plan.framesPerSegment,
+            fps: plan.fps,
+            outputFormat: settings.animFormat || "mp4",
+            steps: Number(settings.animSteps) || 20,
+            cfg: Number(settings.animCfg) || 3.0,
+            motionStrength: Number(settings.animStrength) || 0.85,
+            sampler: settings.sampler || "euler",
+            scheduler: settings.scheduler || "normal",
+            seed: baseSeed + segIdx,
+            useTiledVae: plan.useTiledVae,
+            installedNodes: lastVideoCaps?.installedNodes || {},
+          });
+
+          const segOut = await runImageJob({
+            workflowOverride: built.workflow,
+            skipGalleryAppend: totalSegs > 1,
+            paramsOverride: {
+              prompt: settings.prompt || animSource.prompt || animSource.name || "Video clip",
+              negative: settings.negative,
+              seed: built.seed,
+              width: built.width,
+              height: built.height,
+              frames: built.frames,
+              fps: plan.fps,
+              durationSec: Number((built.frames / plan.fps).toFixed(1)),
+              modelName: segModel,
+              engine: eng,
+            },
+            onStatus: msg => {
+              st.textContent = totalSegs > 1 ? `Segment ${segIdx + 1}/${totalSegs} · ${msg}` : msg;
+            },
+          });
+          segOutputs.push(segOut);
+
+          if (segIdx < totalSegs - 1) {
+            if (btn) btn.disabled = true;
+            if (stop) stop.hidden = false;
+            st.textContent = `Segment ${segIdx + 1}/${totalSegs} done · Capturing keyframe for next segment…`;
+            nextStartDataUrl = await aMod.captureLastFrameDataUrl(viewUrl(segOut), isVideoItem(segOut));
+          }
+        }
+
+        if (segOutputs.length === 1) {
+          await renderPreviewMedia(segOutputs[0]);
+          st.textContent = `Done · ${segOutputs[0].width}×${segOutputs[0].height} · ${plan.actualSec}s @ ${plan.fps} fps`;
+          return;
+        }
+
+        // Stitch multi-segment outputs cleanly (FFmpeg fast MP4 if available, else browser WebM)
+        if (btn) btn.disabled = true;
+        if (stop) stop.hidden = false;
+        if (pb) { pb.hidden = false; pb.value = 15; }
+        st.textContent = `Stitching ${segOutputs.length} segments into ${plan.actualSec}s clip…`;
+        let finalItem = null;
+        try {
+          const stitchRes = await helper("/comfy/stitch", {
+            segments: segOutputs.map(s => ({ filename: s.filename, subfolder: s.subfolder || "", type: s.type || "output" })),
+            fps: plan.fps,
+            format: settings.animFormat === "webm" ? "webm" : "mp4",
+          });
+          if (stitchRes?.ok && stitchRes.item) {
+            finalItem = {
+              ...stitchRes.item,
+              prompt: settings.prompt || animSource.prompt || "Extended AI video",
+              negative: settings.negative,
+              seed: baseSeed,
+              width: plan.width,
+              height: plan.height,
+              frames: plan.totalFrames,
+              fps: plan.fps,
+              durationSec: plan.actualSec,
+              model: modelName,
+              family: eng,
+              favorite: false,
+              at: Date.now(),
+            };
+          }
+        } catch {}
+
+        if (!finalItem) {
+          const stitched = await aMod.stitchVideoSegmentsWebM({
+            sources: segOutputs.map(s => ({ url: viewUrl(s), isVideo: isVideoItem(s) })),
+            fps: plan.fps,
+            signal: canvasAbort.signal,
+            onProgress: (pct, idx, tot) => {
+              if (pb) pb.value = Math.max(15, Math.min(99, pct));
+              st.textContent = `Stitching segment ${idx}/${tot} (${pct}%)…`;
+            },
+          });
+          const clipId = "clip_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
+          await aMod.saveLocalClipBlob(clipId, stitched.blob);
+          localClipUrls.set(clipId, URL.createObjectURL(stitched.blob));
+          finalItem = {
+            localClipId: clipId,
+            filename: `slm-${eng}-${stitched.durationSec}s.webm`,
+            mediaType: "video",
+            prompt: settings.prompt || animSource.prompt || "Extended AI video",
+            seed: baseSeed,
+            width: stitched.width,
+            height: stitched.height,
+            frames: plan.totalFrames,
+            fps: stitched.fps,
+            durationSec: stitched.durationSec,
+            model: modelName,
+            family: eng,
+            favorite: false,
+            at: Date.now(),
+          };
+        }
+
+        gallery = [finalItem, ...gallery].slice(0, 60);
+        saveGallery();
+        renderGallery();
+        await renderPreviewMedia(finalItem);
+        st.textContent = `Done · ${finalItem.width}×${finalItem.height} · ${finalItem.durationSec || plan.actualSec}s @ ${finalItem.fps || plan.fps} fps`;
+      } finally {
+        canvasAbort = null;
+        if (btn) btn.disabled = false;
+        if (stop) stop.hidden = true;
+        if (pb) { pb.hidden = true; pb.value = 0; }
+      }
+    };
+
     const doGen = async () => {
-      const st = $("cm-job-status"), prev = $("cm-preview");
+      const st = $("cm-job-status");
       st.textContent = "Preparing…";
       try {
+        if (settings.mode === "animate") {
+          await runAnimateJob();
+          return;
+        }
         const im = await runImageJob({ onStatus: msg => { st.textContent = msg; } });
-        prev.innerHTML = `<img src="${esc(viewUrl(im))}" alt="${esc(im.prompt || "Generated image")}">`;
+        await renderPreviewMedia(im);
         st.textContent = `Done · ${im.width}×${im.height} · seed ${im.seed}`;
       } catch (err) { st.textContent = err.message; }
     };
@@ -2093,10 +2909,11 @@
     $("cm-prompt")?.addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); doGen(); } });
     $("cm-stop-job")?.addEventListener("click", async () => {
       generatingJob = false;
-      try { await helper("/comfy/interrupt", {}); toast("Stopping ComfyUI job…"); } catch {}
+      if (canvasAbort) canvasAbort.abort();
+      try { await helper("/comfy/interrupt", {}); toast("Stopping job…"); } catch {}
     });
     $("cm-gallery")?.addEventListener("click", async e => {
-      const b = e.target.closest("[data-fav],[data-cmp],[data-dl],[data-i2i],[data-seed],[data-copy],[data-portrait],[data-zoom]");
+      const b = e.target.closest("[data-fav],[data-cmp],[data-dl],[data-anim],[data-i2i],[data-seed],[data-copy],[data-portrait],[data-zoom]");
       if (!b) return;
       const d = b.dataset;
       if (d.fav != null) {
@@ -2113,6 +2930,7 @@
       }
       if (d.zoom != null) { const im = gallery[+d.zoom]; if (im) return openLightbox(im); return; }
       if (d.dl != null) { const im = gallery[+d.dl]; if (im) return downloadImage(im).catch(err => toast(err.message)); return; }
+      if (d.anim != null) { const im = gallery[+d.anim]; if (im) return loadGalleryItemIntoAnimate(im); return; }
       if (d.i2i != null) {
         const im = gallery[+d.i2i];
         if (!im) return;
@@ -2173,7 +2991,13 @@
         dlg.close(); toast("Character portrait updated");
       } catch (err) { toast(err.message); }
     });
-    $("cm-lb-close")?.addEventListener("click", () => $("cm-lightbox").close());
+    $("cm-lb-close")?.addEventListener("click", () => {
+      try { $("cm-lb-vid")?.pause(); } catch {}
+      $("cm-lightbox").close();
+    });
+    $("cm-lightbox")?.addEventListener("close", () => {
+      try { $("cm-lb-vid")?.pause(); } catch {}
+    });
     $("cm-portrait-close")?.addEventListener("click", () => $("cm-portrait-box").close());
     syncForm();
   }

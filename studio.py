@@ -2261,9 +2261,12 @@ def scan_comfy_models():
                             continue
                         seen.add(rp)
                         try:
-                            sz = os.path.getsize(fp)
+                            st = os.stat(fp)
+                            sz = st.st_size
+                            mtime = int(st.st_mtime)
                         except OSError:
                             sz = 0
+                            mtime = 0
                         total += sz
                         rel_p = os.path.relpath(fp, d).replace("\\", "/")
                         m_info = meta_map.get(f"{sub}:{rel_p}") or {}
@@ -2273,10 +2276,15 @@ def scan_comfy_models():
                             "path": fp,
                             "subfolder": sub,
                             "size": sz,
+                            "mtime": mtime,
                             "ext": ext,
                             "pickle": ext in PICKLE_EXTS,
                             "isExtra": bool(base_models and not rp.startswith(os.path.realpath(base_models) + os.sep)),
                             "family": str(m_info.get("family") or ""),
+                            "civitaiBase": str(m_info.get("civitaiBase") or ""),
+                            "modelName": str(m_info.get("modelName") or ""),
+                            "versionName": str(m_info.get("versionName") or ""),
+                            "thumbnail": str(m_info.get("thumbnail") or ""),
                             "description": str(m_info.get("description") or ""),
                             "triggerWords": list(m_info.get("triggerWords") or [])[:12],
                             "civitaiModelId": str(m_info.get("civitaiModelId") or ""),
@@ -2963,15 +2971,10 @@ def identify_model_via_civitai(category, rel_path):
     ver_id = data.get("id")
     label = str((data.get("model") or {}).get("name") or data.get("name") or "")[:120]
     trained_words = [str(w).strip() for w in (data.get("trainedWords") or []) if str(w).strip()][:16]
-    desc = _clean_model_description(data.get("description") or (data.get("model") or {}).get("description") or "", 1200)
-    if model_id:
-        try:
-            mdata, _md = _civitai_fetch(f"/api/v1/models/{model_id}", timeout=8)
-            full_d = _clean_model_description(mdata.get("description") or "", 1200)
-            if full_d:
-                desc = full_d if not desc or len(full_d) > len(desc) else desc
-        except Exception:
-            pass
+    desc = _clean_model_description(data.get("description") or "", 1200)
+    thumb_url = _pick_civitai_version_thumb(data)
+    ver_name = str(data.get("name") or "").strip()
+    model_name = str((data.get("model") or {}).get("name") or "").strip()
     key = f"{cat}:{rel}"
     with meta_cache_lock:
         cache = _load_model_meta_cache()
@@ -2980,6 +2983,8 @@ def identify_model_via_civitai(category, rel_path):
         trained_words = list(prev.get("triggerWords") or [])[:16]
     if not desc and prev.get("description"):
         desc = str(prev.get("description") or "")
+    if not thumb_url and prev.get("thumbnail"):
+        thumb_url = str(prev.get("thumbnail") or "")
     st = os.stat(fp)
     entry = {
         "family": mapped["family"],
@@ -2988,6 +2993,9 @@ def identify_model_via_civitai(category, rel_path):
         "source": "civitai",
         "confidence": "high",
         "label": label,
+        "modelName": model_name or str(prev.get("modelName") or ""),
+        "versionName": ver_name or str(prev.get("versionName") or ""),
+        "thumbnail": thumb_url,
         "civitaiBase": base_model[:60],
         "civitaiModelId": str(model_id or ""),
         "civitaiVersionId": str(ver_id or ""),
@@ -4370,35 +4378,116 @@ def _is_safe_media_url(url):
     return host in EXT_ALLOWED_HOSTS or any(host.endswith(suf) for suf in EXT_CDN_SUFFIXES)
 
 
+def _pick_civitai_version_thumb(v):
+    for im in (v.get("images") or []):
+        u = str(im.get("url") or "").strip()
+        tp = str(im.get("type") or "").lower()
+        if not u or not _is_safe_media_url(u):
+            continue
+        if tp == "video" or u.lower().split("?")[0].endswith((".mp4", ".webm", ".mov")):
+            continue
+        return u
+    return ""
+
+
 def _pick_civitai_thumb(vers):
     for v in (vers or [])[:4]:
-        for im in (v.get("images") or []):
-            u = str(im.get("url") or "").strip()
-            tp = str(im.get("type") or "").lower()
-            if not u or not _is_safe_media_url(u):
-                continue
-            if tp == "video" or u.lower().split("?")[0].endswith((".mp4", ".webm", ".mov")):
-                continue
+        u = _pick_civitai_version_thumb(v)
+        if u:
             return u
     return ""
 
 
-def _collect_civitai_triggers(vers, limit=12):
-    out = []
+def _normalize_civitai_version(v, model_type="", include_files=False, domain="civitai.red"):
+    """Build a strictly isolated per-version metadata record (never merges across versions)."""
+    vid = str(v.get("id") or "")
+    v_trigs = []
     seen = set()
-    for v in (vers or [])[:6]:
-        for w in (v.get("trainedWords") or []):
-            s = str(w or "").strip()
-            if not s:
+    for w in (v.get("trainedWords") or []):
+        s = str(w or "").strip()
+        if not s:
+            continue
+        low = s.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        v_trigs.append(s)
+        if len(v_trigs) >= 20:
+            break
+    rec = {
+        "id": vid,
+        "name": str(v.get("name") or "").strip() or (f"Version {vid}" if vid else "Default"),
+        "baseModel": str(v.get("baseModel") or "").strip(),
+        "publishedAt": str(v.get("publishedAt") or v.get("createdAt") or "")[:10],
+        "description": _clean_model_description(v.get("description") or "", 1000),
+        "triggerWords": v_trigs,
+        "thumbnail": _pick_civitai_version_thumb(v),
+    }
+    if include_files:
+        files = []
+        for f in v.get("files") or []:
+            fname = os.path.basename(str(f.get("name") or ""))
+            ext = os.path.splitext(fname)[1].lower()
+            if ext not in MODEL_EXTS:
                 continue
-            low = s.lower()
-            if low in seen:
-                continue
-            seen.add(low)
-            out.append(s)
-            if len(out) >= limit:
-                return out
-    return out
+            dl_url = str(f.get("downloadUrl") or f"https://{domain}/api/download/models/{vid}")
+            hashes = f.get("hashes") or {}
+            sha = str(hashes.get("SHA256") or "").lower()
+            files.append({
+                "name": fname,
+                "version": rec["name"],
+                "versionId": vid,
+                "baseModel": rec["baseModel"],
+                "size": int(float(f.get("sizeKB") or 0) * 1024),
+                "url": dl_url,
+                "sha": sha if re.fullmatch(r"[0-9a-f]{64}", sha) else "",
+                "ext": ext,
+                "pickle": ext in PICKLE_EXTS,
+                "triggerWords": list(rec["triggerWords"]),
+                "description": rec["description"][:500],
+                "subfolder": _suggest_comfy_subfolder(model_type, fname),
+            })
+        rec["files"] = files
+    return rec
+
+
+_image_meta_cache = {}
+_image_meta_cache_lock = threading.Lock()
+_model_versions_cache = {}
+_model_versions_cache_lock = threading.Lock()
+
+
+def _get_civitai_model_versions(model_id, max_versions=20):
+    """Fetch and briefly cache strictly isolated version metadata for a Civitai model."""
+    mid = str(model_id or "").strip()
+    if not re.fullmatch(r"\d{1,12}", mid):
+        return [], "civitai.red", {}
+    now = time.monotonic()
+    with _model_versions_cache_lock:
+        cached = _model_versions_cache.get(mid)
+        if cached and now - cached[0] < 600:
+            return cached[1], cached[2], cached[3]
+    try:
+        mdata, domain = _civitai_fetch(f"/api/v1/models/{mid}", timeout=12)
+        mtype = mdata.get("type") or ""
+        vers = [
+            _normalize_civitai_version(v, model_type=mtype, include_files=False, domain=domain)
+            for v in (mdata.get("modelVersions") or [])[:max_versions]
+        ]
+        info = {
+            "id": mid,
+            "title": str(mdata.get("name") or ""),
+            "type": mtype,
+            "author": str((mdata.get("creator") or {}).get("username") or ""),
+            "url": f"https://{domain}/models/{mid}",
+        }
+        with _model_versions_cache_lock:
+            if len(_model_versions_cache) > 120:
+                _model_versions_cache.clear()
+            _model_versions_cache[mid] = (now, vers, domain, info)
+        return vers, domain, info
+    except Exception:
+        return [], "civitai.red", {}
 
 
 def _sources_search(qs):
@@ -4426,30 +4515,34 @@ def _sources_search(qs):
         data, domain = _civitai_fetch("/api/v1/models?" + urlencode(params))
         items = []
         for m in data.get("items") or []:
-            vers = m.get("modelVersions") or []
+            raw_vers = m.get("modelVersions") or []
+            mtype_item = m.get("type") or ""
+            vers = [
+                _normalize_civitai_version(v, model_type=mtype_item, include_files=False, domain=domain)
+                for v in raw_vers[:16]
+            ]
             v0 = vers[0] if vers else {}
-            thumb = _pick_civitai_thumb(vers)
-            triggers = _collect_civitai_triggers(vers, limit=12)
-            desc = _clean_model_description(m.get("description") or v0.get("description") or "", 650)
             stats_obj = m.get("stats") or {}
             items.append({
                 "id": str(m.get("id", "")),
-                "versionId": str(v0.get("id") or ""),
+                "versionId": v0.get("id", ""),
+                "versionName": v0.get("name", ""),
                 "source": "civitai",
                 "title": m.get("name") or "",
                 "author": (m.get("creator") or {}).get("username") or "",
-                "type": m.get("type") or "",
-                "baseModel": v0.get("baseModel") or "",
+                "type": mtype_item,
+                "baseModel": v0.get("baseModel", ""),
                 "downloads": int(stats_obj.get("downloadCount") or 0),
                 "likes": int(stats_obj.get("thumbsUpCount") or stats_obj.get("favoriteCount") or 0),
-                "updated": str(v0.get("publishedAt") or v0.get("createdAt") or "")[:10],
-                "thumbnail": thumb,
+                "updated": v0.get("publishedAt", ""),
+                "thumbnail": v0.get("thumbnail", ""),
                 "nsfw": bool(m.get("nsfw")),
                 "url": f"https://{domain}/models/{m.get('id', '')}",
-                "description": desc,
-                "versionsCount": len(vers),
-                "triggerWords": triggers,
-                "subfolder": _suggest_comfy_subfolder(m.get("type")),
+                "description": v0.get("description", ""),
+                "versionsCount": len(raw_vers),
+                "versions": vers,
+                "triggerWords": list(v0.get("triggerWords") or []),
+                "subfolder": _suggest_comfy_subfolder(mtype_item),
             })
         next_cursor = (data.get("metadata") or {}).get("nextCursor") or ""
         return {"source": "civitai", "apiDomain": domain, "items": items, "next": str(next_cursor)}
@@ -4542,38 +4635,30 @@ def _sources_detail(qs):
     if source == "civitai":
         if not re.fullmatch(r"\d{1,12}", item_id):
             raise ValueError("Invalid Civitai model id")
+        req_vid = (qs.get("versionId", [""])[0] or "").strip()
         data, domain = _civitai_fetch(f"/api/v1/models/{item_id}")
         mtype = data.get("type") or ""
+        versions = [
+            _normalize_civitai_version(v, model_type=mtype, include_files=True, domain=domain)
+            for v in (data.get("modelVersions") or [])[:20]
+        ]
         files = []
-        all_triggers = _collect_civitai_triggers(data.get("modelVersions") or [], limit=16)
-        desc = _clean_model_description(data.get("description") or "", 1800)
-        for v in (data.get("modelVersions") or [])[:12]:
-            triggers = [str(w).strip() for w in (v.get("trainedWords") or []) if str(w).strip()][:20]
-            vdesc = _clean_model_description(v.get("description") or "", 500)
-            base_m = v.get("baseModel") or ""
-            for f in v.get("files") or []:
-                fname = os.path.basename(str(f.get("name") or ""))
-                ext = os.path.splitext(fname)[1].lower()
-                if ext not in MODEL_EXTS:
-                    continue
-                dl_url = str(f.get("downloadUrl") or f"https://{domain}/api/download/models/{v.get('id', '')}")
-                hashes = f.get("hashes") or {}
-                sha = str(hashes.get("SHA256") or "").lower()
-                files.append({
-                    "name": fname,
-                    "version": v.get("name") or "",
-                    "versionId": str(v.get("id") or ""),
-                    "baseModel": base_m,
-                    "size": int(float(f.get("sizeKB") or 0) * 1024),
-                    "url": dl_url,
-                    "sha": sha if re.fullmatch(r"[0-9a-f]{64}", sha) else "",
-                    "ext": ext,
-                    "pickle": ext in PICKLE_EXTS,
-                    "triggerWords": triggers,
-                    "description": vdesc,
-                    "subfolder": _suggest_comfy_subfolder(mtype, fname),
-                })
-        return {"source": "civitai", "apiDomain": domain, "id": item_id, "title": data.get("name") or "", "type": mtype, "description": desc, "triggerWords": all_triggers, "files": files}
+        for ver in versions:
+            files.extend(ver.get("files") or [])
+        active_ver = next((ver for ver in versions if req_vid and ver["id"] == req_vid), versions[0] if versions else None)
+        return {
+            "source": "civitai",
+            "apiDomain": domain,
+            "id": item_id,
+            "title": data.get("name") or "",
+            "type": mtype,
+            "versionId": active_ver["id"] if active_ver else "",
+            "baseModel": active_ver["baseModel"] if active_ver else "",
+            "description": active_ver["description"] if active_ver else "",
+            "triggerWords": list(active_ver["triggerWords"]) if active_ver else [],
+            "versions": versions,
+            "files": files,
+        }
 
     if source == "github":
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", item_id):
@@ -4853,24 +4938,166 @@ def _normalize_civitai_gallery_item(img, domain):
     }
 
 
+def _parse_civitai_resources(payload):
+    """Normalize resource list from Civitai generation data payload."""
+    out = []
+    seen = set()
+    candidates = []
+    if isinstance(payload.get("resources"), list):
+        candidates.extend(payload["resources"])
+    meta_obj = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+    if isinstance(meta_obj.get("civitaiResources"), list):
+        candidates.extend(meta_obj["civitaiResources"])
+    for r in candidates:
+        if not isinstance(r, dict):
+            continue
+        name = str(r.get("modelName") or r.get("name") or "").strip()
+        ver_name = str(r.get("modelVersionName") or r.get("versionName") or r.get("version") or "").strip()
+        rtype = str(r.get("modelType") or r.get("type") or "").strip()
+        if not name and not ver_name:
+            continue
+        key = (name.lower(), ver_name.lower(), rtype.lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({
+            "name": name or rtype or "Resource",
+            "versionName": ver_name,
+            "type": rtype,
+            "weight": r.get("weight"),
+        })
+        if len(out) >= 12:
+            break
+    return out
+
+
+def _extract_trpc_generation_payload(raw):
+    """Unwrap Civitai tRPC image.getGenerationData response into normalized meta, base size, and resources."""
+    if not isinstance(raw, dict):
+        return {}, 0, 0, []
+    result = raw.get("result") if isinstance(raw.get("result"), dict) else {}
+    data = result.get("data") if isinstance(result.get("data"), dict) else raw
+    node = data.get("json") if isinstance(data.get("json"), dict) else data
+    if not isinstance(node, dict):
+        return {}, 0, 0, []
+    gen_meta = _extract_civitai_generation_meta(node)
+    base_w = 0
+    base_h = 0
+    meta_obj = node.get("meta") if isinstance(node.get("meta"), dict) else {}
+    try:
+        base_w = int(meta_obj.get("width") or node.get("width") or 0)
+    except (TypeError, ValueError):
+        base_w = 0
+    try:
+        base_h = int(meta_obj.get("height") or node.get("height") or 0)
+    except (TypeError, ValueError):
+        base_h = 0
+    if (not base_w or not base_h) and gen_meta.get("size"):
+        sm = re.match(r"^(\d{2,4})\s*[x×]\s*(\d{2,4})$", str(gen_meta["size"]).strip(), re.I)
+        if sm:
+            base_w = base_w or int(sm.group(1))
+            base_h = base_h or int(sm.group(2))
+    resources = _parse_civitai_resources(node)
+    return gen_meta, base_w, base_h, resources
+
+
+def _sources_image_meta(qs):
+    image_id = (qs.get("id", [""])[0] or "").strip()
+    if not re.fullmatch(r"\d{1,12}", image_id):
+        raise ValueError("Valid Civitai image id required")
+    now = time.monotonic()
+    with _image_meta_cache_lock:
+        cached = _image_meta_cache.get(image_id)
+        if cached and now - cached[0] < 900:
+            return cached[1]
+
+    meta = {}
+    base_w = 0
+    base_h = 0
+    resources = []
+    source_used = ""
+
+    # 1. Try Civitai tRPC image.getGenerationData (works even when /api/v1/images omits meta)
+    try:
+        trpc_input = quote(json.dumps({"json": {"id": int(image_id)}}, separators=(",", ":")), safe="")
+        trpc_data, domain = _civitai_fetch(f"/api/trpc/image.getGenerationData?input={trpc_input}", timeout=10)
+        m, bw, bh, res = _extract_trpc_generation_payload(trpc_data)
+        if m.get("prompt") or m.get("negativePrompt") or res:
+            meta, base_w, base_h, resources = m, bw, bh, res
+            source_used = f"{domain}:trpc"
+    except Exception:
+        pass
+
+    # 2. Fallback: REST /api/v1/images?imageId=<id>
+    if not meta.get("prompt"):
+        try:
+            rdata, domain = _civitai_fetch(f"/api/v1/images?imageId={image_id}&nsfw=true", timeout=10)
+            for im in (rdata.get("items") or []):
+                if str(im.get("id") or "") == image_id or len(rdata.get("items") or []) == 1:
+                    m2 = _extract_civitai_generation_meta(im)
+                    if m2.get("prompt") or not meta.get("prompt"):
+                        meta = m2
+                        source_used = source_used or f"{domain}:rest"
+                    if not base_w and not base_h and m2.get("size"):
+                        sm = re.match(r"^(\d{2,4})\s*[x×]\s*(\d{2,4})$", str(m2["size"]).strip(), re.I)
+                        if sm:
+                            base_w, base_h = int(sm.group(1)), int(sm.group(2))
+                    if not resources:
+                        resources = _parse_civitai_resources(im)
+                    break
+        except Exception:
+            pass
+
+    if not meta:
+        meta = _extract_civitai_generation_meta({})
+
+    payload = {
+        "ok": True,
+        "id": image_id,
+        "found": bool(meta.get("prompt")),
+        "source": source_used,
+        "baseWidth": int(base_w or 0),
+        "baseHeight": int(base_h or 0),
+        "resources": resources,
+        "meta": meta,
+    }
+    with _image_meta_cache_lock:
+        if len(_image_meta_cache) > 300:
+            _image_meta_cache.clear()
+        _image_meta_cache[image_id] = (now, payload)
+    return payload
+
+
 def _fetch_civitai_gallery(model_id, version_id="", sort="Most Reactions", period="AllTime", nsfw=True, cursor="", limit=24):
+    versions = []
+    model_info = {}
+    eff_vid = str(version_id or "").strip()
+    if model_id and re.fullmatch(r"\d{1,12}", str(model_id)) and not cursor:
+        versions, _d, model_info = _get_civitai_model_versions(model_id)
+        if not eff_vid and versions:
+            eff_vid = versions[0]["id"]
+    elif model_id and re.fullmatch(r"\d{1,12}", str(model_id)):
+        with _model_versions_cache_lock:
+            cached = _model_versions_cache.get(str(model_id))
+            if cached:
+                versions = cached[1]
+                model_info = cached[3]
+
     params = {
         "limit": str(max(1, min(40, int(limit or 24)))),
         "sort": sort if sort in ("Most Reactions", "Most Comments", "Newest") else "Most Reactions",
         "period": period if period in ("AllTime", "Year", "Month", "Week", "Day") else "AllTime",
     }
-    if version_id and re.fullmatch(r"\d{1,12}", str(version_id)):
-        params["modelVersionId"] = str(version_id)
+    if eff_vid and re.fullmatch(r"\d{1,12}", eff_vid):
+        params["modelVersionId"] = eff_vid
     elif model_id and re.fullmatch(r"\d{1,12}", str(model_id)):
         params["modelId"] = str(model_id)
     else:
         raise ValueError("Valid Civitai modelId or modelVersionId required")
-    if nsfw:
-        params["nsfw"] = "true"
-    else:
-        params["nsfw"] = "false"
+    params["nsfw"] = "true" if nsfw else "false"
     if cursor:
         params["cursor"] = str(cursor)
+
     data, domain = _civitai_fetch("/api/v1/images?" + urlencode(params), timeout=14)
     raw_items = data.get("items") or []
     items = []
@@ -4879,22 +5106,30 @@ def _fetch_civitai_gallery(model_id, version_id="", sort="Most Reactions", perio
         if norm:
             items.append(norm)
     next_cursor = str((data.get("metadata") or {}).get("nextCursor") or "")
-    # Fallback: if /api/v1/images returned empty on first page, pull model showcase images directly
+    # Fallback strictly within the requested version (never mixing sibling versions!)
     if not items and not cursor and model_id and re.fullmatch(r"\d{1,12}", str(model_id)):
         try:
             mdata, domain = _civitai_fetch(f"/api/v1/models/{model_id}", timeout=12)
-            for v in (mdata.get("modelVersions") or [])[:4]:
-                if version_id and str(v.get("id") or "") != str(version_id):
+            for v in (mdata.get("modelVersions") or []):
+                if eff_vid and str(v.get("id") or "") != eff_vid:
                     continue
                 for im in (v.get("images") or []):
                     norm = _normalize_civitai_gallery_item(im, domain)
                     if norm and (nsfw or not norm["nsfw"]):
                         items.append(norm)
-                if items:
-                    break
+                break
         except Exception:
             pass
-    return {"apiDomain": domain, "items": items, "next": next_cursor}
+    active_ver = next((ver for ver in versions if eff_vid and ver["id"] == eff_vid), versions[0] if versions else None)
+    return {
+        "apiDomain": domain,
+        "versionId": active_ver["id"] if active_ver else eff_vid,
+        "activeVersion": active_ver,
+        "versions": versions,
+        "modelInfo": model_info,
+        "items": items,
+        "next": next_cursor,
+    }
 
 
 def _sources_gallery(qs):
@@ -4909,7 +5144,14 @@ def _sources_gallery(qs):
 
     if source == "civitai":
         res = _fetch_civitai_gallery(item_id, version_id=version_id, sort=sort, period=period, nsfw=nsfw, cursor=cursor, limit=limit)
-        return {"source": "civitai", "id": item_id, "versionId": version_id, "matched": True, **res}
+        active_ver = res.get("activeVersion") or {}
+        return {
+            "source": "civitai",
+            "id": item_id,
+            "matched": True,
+            "triggerWords": list(active_ver.get("triggerWords") or []),
+            **res,
+        }
 
     if source == "local":
         cat = (qs.get("category", ["checkpoints"])[0] or "checkpoints").strip()
@@ -4920,25 +5162,27 @@ def _sources_gallery(qs):
         key = f"{cat}:{rel_path}"
         meta = (disc.get("modelMeta") or {}).get(key) or {}
         mid = str(meta.get("civitaiModelId") or "")
-        vid = str(meta.get("civitaiVersionId") or "")
+        vid = version_id or str(meta.get("civitaiVersionId") or "")
         note = ""
         if not mid and cat in ("checkpoints", "loras", "diffusion_models", "embeddings"):
             ident = identify_model_via_civitai(cat, rel_path)
             if ident.get("ok"):
                 meta = ident.get("meta") or meta
                 mid = str(meta.get("civitaiModelId") or "")
-                vid = str(meta.get("civitaiVersionId") or "")
+                vid = version_id or str(meta.get("civitaiVersionId") or "")
             else:
                 note = ident.get("error") or "No Civitai hash match found for this file."
         if mid:
             res = _fetch_civitai_gallery(mid, version_id=vid, sort=sort, period=period, nsfw=nsfw, cursor=cursor, limit=limit)
+            active_ver = res.get("activeVersion") or {}
+            ver_trigs = list(active_ver.get("triggerWords") or []) if active_ver else list(meta.get("triggerWords") or [])[:16]
             return {
                 "source": "local",
                 "matched": True,
                 "civitaiModelId": mid,
-                "civitaiVersionId": vid,
+                "civitaiVersionId": str(meta.get("civitaiVersionId") or ""),
                 "modelMeta": meta,
-                "triggerWords": list(meta.get("triggerWords") or [])[:16],
+                "triggerWords": ver_trigs,
                 "note": note,
                 **res,
             }
@@ -4946,6 +5190,7 @@ def _sources_gallery(qs):
             "source": "local",
             "matched": False,
             "items": [],
+            "versions": [],
             "next": "",
             "modelMeta": meta,
             "triggerWords": list(meta.get("triggerWords") or [])[:16],
@@ -5441,6 +5686,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, _sources_description(qs))
             if route == "/sources/gallery":
                 return self.reply(200, _sources_gallery(qs))
+            if route == "/sources/image-meta":
+                return self.reply(200, _sources_image_meta(qs))
             if route == "/code/workspace":
                 return self.reply(200, code_workspace_info())
             if route == "/code/tree":

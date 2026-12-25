@@ -110,24 +110,54 @@
     return out;
   }
 
+  function normalizeVersionList(raw) {
+    if (!Array.isArray(raw)) return [];
+    const safeUrl = u => /^https:\/\//i.test(String(u || "")) ? String(u) : "";
+    const out = [];
+    const seen = new Set();
+    for (const v of raw) {
+      if (!v || typeof v !== "object") continue;
+      const vid = String(v.id || "");
+      if (vid && seen.has(vid)) continue;
+      if (vid) seen.add(vid);
+      out.push({
+        id: vid,
+        name: String(v.name || (vid ? `Version ${vid}` : "Default")),
+        baseModel: String(v.baseModel || ""),
+        publishedAt: String(v.publishedAt || "").slice(0, 10),
+        description: cleanModelDescription(v.description || "", 1000),
+        triggerWords: normalizeTriggerList(v.triggerWords, 20),
+        thumbnail: safeUrl(v.thumbnail),
+        files: Array.isArray(v.files) ? v.files : null,
+      });
+    }
+    return out;
+  }
+
   function normalizeSourceResult(raw = {}, source = "hf") {
+    const versions = normalizeVersionList(raw.versions);
+    const v0 = versions[0] || null;
+    const isCiv = (raw.source || source) === "civitai";
     return {
       id: String(raw.id || ""),
       source: raw.source || source,
-      versionId: String(raw.versionId || ""),
+      versionId: String((isCiv && v0?.id) || raw.versionId || ""),
+      versionName: String((isCiv && v0?.name) || raw.versionName || ""),
       title: String(raw.title || raw.name || raw.id || ""),
       author: String(raw.author || ""),
       type: String(raw.type || ""),
-      baseModel: String(raw.baseModel || ""),
+      baseModel: String((isCiv && v0 ? v0.baseModel : raw.baseModel) || ""),
       downloads: Number(raw.downloads) || 0,
       likes: Number(raw.likes) || 0,
-      updated: String(raw.updated || "").slice(0, 10),
-      thumbnail: /^https:\/\//i.test(String(raw.thumbnail || "")) ? String(raw.thumbnail) : "",
+      updated: String((isCiv && v0 ? v0.publishedAt : raw.updated) || "").slice(0, 10),
+      thumbnail: /^https:\/\//i.test(String((isCiv && v0 ? v0.thumbnail : raw.thumbnail) || "")) ? String((isCiv && v0 ? v0.thumbnail : raw.thumbnail)) : "",
       nsfw: Boolean(raw.nsfw),
       gated: Boolean(raw.gated),
       url: /^https:\/\//i.test(String(raw.url || "")) ? String(raw.url) : "",
-      description: cleanModelDescription(raw.description || "", 1200),
-      triggerWords: normalizeTriggerList(raw.triggerWords, 14),
+      description: cleanModelDescription(isCiv && v0 ? v0.description : (raw.description || ""), 1200),
+      triggerWords: normalizeTriggerList(isCiv && v0 ? v0.triggerWords : raw.triggerWords, 20),
+      versions,
+      versionsCount: Number(raw.versionsCount) || versions.length,
       tags: Array.isArray(raw.tags) ? raw.tags.map(t => String(t || "")) : (Array.isArray(raw.topics) ? raw.topics.map(t => String(t || "")) : []),
       subfolder: String(raw.subfolder || "checkpoints"),
     };
@@ -139,16 +169,31 @@
     const stats = raw.stats && typeof raw.stats === "object" ? raw.stats : {};
     let width = Number(raw.width) || 0;
     let height = Number(raw.height) || 0;
-    if ((!width || !height) && typeof meta.size === "string") {
+    let baseWidth = Number(raw.baseWidth) || 0;
+    let baseHeight = Number(raw.baseHeight) || 0;
+    if (typeof meta.size === "string") {
       const m = meta.size.match(/^(\d{2,4})\s*[x×]\s*(\d{2,4})$/i);
       if (m) {
-        if (!width) width = Number(m[1]) || 0;
-        if (!height) height = Number(m[2]) || 0;
+        const mw = Number(m[1]) || 0;
+        const mh = Number(m[2]) || 0;
+        if (!width) width = mw;
+        if (!height) height = mh;
+        if (!baseWidth) baseWidth = mw;
+        if (!baseHeight) baseHeight = mh;
       }
     }
     const rawSeed = raw.seed !== undefined && raw.seed !== null && raw.seed !== ""
       ? raw.seed
       : (meta.seed !== undefined && meta.seed !== null ? meta.seed : "");
+    const prompt = String(raw.prompt ?? meta.prompt ?? "");
+    const resources = Array.isArray(raw.resources)
+      ? raw.resources.filter(r => r && (r.name || r.versionName)).map(r => ({
+        name: String(r.name || r.type || "Resource"),
+        versionName: String(r.versionName || ""),
+        type: String(r.type || ""),
+      }))
+      : [];
+    const isLocal = Boolean(raw.isLocal);
     return {
       id: String(raw.id || ""),
       url: safeUrl(raw.url) || String(raw.localUrl || ""),
@@ -156,11 +201,13 @@
       mediaType: raw.mediaType === "video" ? "video" : "image",
       width,
       height,
+      baseWidth,
+      baseHeight,
       nsfw: Boolean(raw.nsfw),
       author: String(raw.author || raw.username || ""),
       reactions: Number(raw.reactions ?? stats.reactions) || 0,
       comments: Number(raw.comments ?? stats.comments) || 0,
-      prompt: String(raw.prompt ?? meta.prompt ?? ""),
+      prompt,
       negative: String(raw.negative ?? meta.negativePrompt ?? meta.negative ?? ""),
       seed: rawSeed,
       steps: Number(raw.steps ?? meta.steps) || 0,
@@ -169,9 +216,11 @@
       scheduler: String(raw.scheduler ?? meta.scheduler ?? ""),
       clipSkip: Number(raw.clipSkip ?? meta.clipSkip) || 0,
       model: String(raw.model ?? meta.model ?? ""),
+      resources,
+      metaStatus: prompt ? "loaded" : (isLocal ? "none" : "idle"),
       triggers: normalizeTriggerList(raw.triggers ?? raw.triggerWords, 14),
       postUrl: safeUrl(raw.postUrl),
-      isLocal: Boolean(raw.isLocal),
+      isLocal,
     };
   }
 
@@ -216,6 +265,14 @@
   let activeSource = "hf-gguf"; // "hf-gguf" | "hf-image" | "civitai" | "github"
   let items = [], nextCursor = "", details = new Map(), opened = new Set(), blurNsfw = true;
   let invFilter = "all", invQuery = "", invData = null;
+  let invSort = "name", invView = "grid";
+  try {
+    invSort = localStorage.getItem("sl_multitasker_inv_sort") || "name";
+    invView = localStorage.getItem("sl_multitasker_inv_view") === "list" ? "list" : "grid";
+  } catch {}
+  const selectedVersions = new Map(); // modelKey -> active versionId
+  const imageMetaCache = new Map(); // imageId -> payload from /sources/image-meta
+  const imageMetaInflight = new Map(); // imageId -> Promise
   const expandedDescs = new Set();
   const srcDescCache = new Map();
   const srcDescQueue = [];
@@ -361,6 +418,43 @@
     }
   }
 
+  function invCategoryAccent(sub) {
+    const s = String(sub || "").toLowerCase();
+    if (s === "checkpoints") return "#2ee59d";
+    if (s === "loras") return "#38bdf8";
+    if (s === "vae") return "#a78bfa";
+    if (s === "controlnet") return "#fbbf24";
+    if (s === "embeddings") return "#f472b6";
+    if (s === "diffusion_models" || s === "unet" || s === "animatediff_models") return "#fb923c";
+    return "#94a3b8";
+  }
+
+  function invCleanTitle(x) {
+    if (x.modelName) return String(x.modelName);
+    return String(x.name || "").replace(/\.(safetensors|ckpt|pt|pth|bin|gguf|onnx|sft)$/i, "").replace(/[_]+/g, " ").trim() || String(x.name || "");
+  }
+
+  function renderInvThumb(x, compactMode = false) {
+    const accent = invCategoryAccent(x.subfolder);
+    const title = invCleanTitle(x);
+    const sub = (x.family && x.family !== "other" ? x.family : x.subfolder) || "model";
+    const safeThumb = /^https:\/\//i.test(String(x.thumbnail || "")) ? String(x.thumbnail) : "";
+    const fallback = `<div class="inv-monogram" style="--inv-accent:${accent}"><b>${esc(initials(title))}</b>${compactMode ? "" : `<small>${esc(sub)}</small>`}</div>`;
+    if (safeThumb) {
+      return `<div class="${compactMode ? "inv-mini-thumb" : "inv-thumb-wrap"}"><img src="${esc(safeThumb)}" alt="${esc(title)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.hidden=true;if(this.nextElementSibling)this.nextElementSibling.hidden=false;">${fallback.replace('class="inv-monogram"', 'class="inv-monogram" hidden')}</div>`;
+    }
+    return `<div class="${compactMode ? "inv-mini-thumb" : "inv-thumb-wrap"}">${fallback}</div>`;
+  }
+
+  function sortInvItems(arr) {
+    const out = [...arr];
+    if (invSort === "size") out.sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0));
+    else if (invSort === "newest") out.sort((a, b) => (Number(b.mtime) || 0) - (Number(a.mtime) || 0));
+    else if (invSort === "category") out.sort((a, b) => String(a.subfolder).localeCompare(String(b.subfolder)) || invCleanTitle(a).localeCompare(invCleanTitle(b)));
+    else out.sort((a, b) => invCleanTitle(a).localeCompare(invCleanTitle(b)));
+    return out;
+  }
+
   function renderInventoryList() {
     const body = $("inv-body");
     const chipsBox = $("inv-chips");
@@ -374,46 +468,79 @@
         .join("");
     }
     const ql = invQuery.trim().toLowerCase();
-    const shown = list.filter(x => {
+    const filtered = list.filter(x => {
       if (invFilter !== "all" && x.subfolder !== invFilter) return false;
       if (!ql) return true;
-      const hay = `${x.name} ${x.relPath} ${x.subfolder} ${x.family || ""} ${x.description || ""} ${(x.triggerWords || []).join(" ")}`.toLowerCase();
+      const hay = `${x.name} ${x.modelName || ""} ${x.versionName || ""} ${x.relPath} ${x.subfolder} ${x.family || ""} ${x.civitaiBase || ""} ${x.description || ""} ${(x.triggerWords || []).join(" ")}`.toLowerCase();
       return hay.includes(ql);
     });
+    const shown = sortInvItems(filtered);
     if (!shown.length) {
-      body.innerHTML = `<div class="dim" style="padding:10px 0">${list.length ? "No local models match your filter." : "No ComfyUI model files found in this folder yet."}</div>`;
+      body.innerHTML = `<div class="dim" style="padding:14px 4px">${list.length ? "No local models match your filter." : "No ComfyUI model files found in this folder yet."}</div>`;
       return;
     }
-    body.innerHTML = `<div class="inv-list">${shown.slice(0, 150).map((x, idx) => {
+
+    document.querySelectorAll("[data-inv-view]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.invView === invView)));
+
+    if (invView === "list") {
+      body.innerHTML = `<div class="inv-list">${shown.slice(0, 200).map(x => {
+        const realIdx = list.indexOf(x);
+        const fmt = classifyModelFormat(x.name);
+        const title = invCleanTitle(x);
+        const fam = x.civitaiBase || (x.family && x.family !== "other" ? x.family.toUpperCase() : "");
+        const metaParts = [x.subfolder + (x.isExtra ? " · extra" : ""), fam, size(x.size), fmt.label].filter(Boolean).join(" · ");
+        const sendBtn = x.triggerWords?.length ? `<button type="button" class="quiet src-trig-act" data-local-send="${realIdx}">Send to Images</button>` : "";
+        const trigHtml = renderTriggerBar(x.triggerWords, sendBtn);
+        const descHtml = x.description ? renderDescBlock(x.description, `local:${realIdx}`, "src-desc inv-row-desc") : "";
+        return `<div class="inv-row">
+          <div class="inv-row-main">
+            ${renderInvThumb(x, true)}
+            <div class="grow" style="min-width:0">
+              <div class="inv-row-name" title="${esc(x.name)}">${esc(title)}${x.versionName ? ` <span class="dim" style="font-weight:400">· ${esc(x.versionName)}</span>` : ""}</div>
+              <div class="inv-row-meta">${esc(metaParts)}${fmt.pickle ? ` · <span class="inv-pickle">pickle</span>` : ""}</div>
+            </div>
+            <div class="inv-row-acts">
+              ${x.subfolder === "checkpoints" ? `<button type="button" class="main-btn" data-use-ckpt="${esc(x.relPath)}">Use in Images</button>` : ""}
+              ${x.subfolder === "loras" ? `<button type="button" class="main-btn" data-use-lora="${realIdx}">Add LoRA</button>` : ""}
+              <button type="button" data-local-gal="${realIdx}">Gallery</button>
+              <button type="button" class="quiet danger" data-del-path="${esc(x.path)}" data-del-name="${esc(x.name)}">Delete</button>
+            </div>
+          </div>
+          ${descHtml}
+          ${trigHtml}
+        </div>`;
+      }).join("")}</div>`;
+      return;
+    }
+
+    body.innerHTML = `<div class="inv-grid">${shown.slice(0, 160).map(x => {
       const realIdx = list.indexOf(x);
       const fmt = classifyModelFormat(x.name);
-      const metaParts = [
-        x.subfolder + (x.isExtra ? " · extra" : ""),
-        size(x.size),
-        x.family && x.family !== "other" ? x.family.toUpperCase() : "",
-        fmt.label,
-      ].filter(Boolean).join(" · ");
-      const sendBtn = x.triggerWords?.length
-        ? `<button type="button" class="quiet src-trig-act" data-local-send="${realIdx}">Send to Images</button>`
-        : "";
+      const title = invCleanTitle(x);
+      const fam = x.civitaiBase || (x.family && x.family !== "other" ? x.family.toUpperCase() : "");
+      const metaParts = [x.subfolder + (x.isExtra ? " · extra" : ""), fam, size(x.size), fmt.label].filter(Boolean).join(" · ");
+      const sendBtn = x.triggerWords?.length ? `<button type="button" class="quiet src-trig-act" data-local-send="${realIdx}">Send to Images</button>` : "";
       const trigHtml = renderTriggerBar(x.triggerWords, sendBtn);
       const descHtml = x.description ? renderDescBlock(x.description, `local:${realIdx}`, "src-desc inv-row-desc") : "";
-      return `<div class="inv-row">
-        <div class="inv-row-main">
-          <div class="grow" style="min-width:0">
-            <div class="inv-row-name">${esc(x.name)}</div>
-            <div class="inv-row-meta">${esc(metaParts)}</div>
-          </div>
-          <div class="inv-row-acts">
-            <button type="button" data-local-gal="${realIdx}">Gallery</button>
-            ${x.subfolder === "checkpoints" ? `<button type="button" data-use-ckpt="${esc(x.relPath)}">Use in Images</button>` : ""}
-            ${x.subfolder === "loras" ? `<button type="button" data-use-lora="${realIdx}">Add LoRA</button>` : ""}
-            <button type="button" class="quiet danger" data-del-path="${esc(x.path)}" data-del-name="${esc(x.name)}">Delete</button>
+      return `<article class="inv-card">
+        <div class="inv-card-head">
+          ${renderInvThumb(x, false)}
+          <div class="inv-card-body">
+            <b class="inv-card-title" title="${esc(x.name)}">${esc(title)}</b>
+            ${x.versionName ? `<div class="inv-card-sub" title="${esc(x.versionName)}">${esc(x.versionName)}</div>` : ""}
+            <div class="inv-card-meta">${esc(metaParts)}${fmt.pickle ? ` · <span class="inv-pickle">Legacy pickle</span>` : ""}</div>
+            ${descHtml}
+            ${trigHtml}
+            <div class="inv-card-acts">
+              ${x.subfolder === "checkpoints" ? `<button type="button" class="main-btn" data-use-ckpt="${esc(x.relPath)}">Use in Images</button>` : ""}
+              ${x.subfolder === "loras" ? `<button type="button" class="main-btn" data-use-lora="${realIdx}">Add LoRA</button>` : ""}
+              <button type="button" data-local-gal="${realIdx}">Gallery</button>
+              ${x.civitaiUrl ? `<a class="src-ext-link" href="${esc(x.civitaiUrl)}" target="_blank" rel="noopener">Source</a>` : ""}
+              <button type="button" class="quiet danger" data-del-path="${esc(x.path)}" data-del-name="${esc(x.name)}">Delete</button>
+            </div>
           </div>
         </div>
-        ${descHtml}
-        ${trigHtml}
-      </div>`;
+      </article>`;
     }).join("")}</div>`;
   }
 
@@ -437,17 +564,45 @@
       return;
     }
     const list = invData.items || [];
+    const ckptCount = list.filter(x => x.subfolder === "checkpoints").length;
+    const loraCount = list.filter(x => x.subfolder === "loras").length;
+    const breakdown = [
+      `${list.length} ${list.length === 1 ? "file" : "files"}`,
+      size(invData.totalBytes),
+      ckptCount ? `${ckptCount} checkpoints` : "",
+      loraCount ? `${loraCount} LoRAs` : "",
+    ].filter(Boolean).join(" · ");
     box.innerHTML = `
       <div class="inv-head">
-        <span class="grow mono dim" style="font-size:12px">${esc(invData.modelsDir)} · ${list.length} files (${size(invData.totalBytes)})</span>
-        ${list.length ? `<input id="inv-q" type="search" class="inv-search" value="${esc(invQuery)}" placeholder="Filter name or trigger word…" aria-label="Filter local ComfyUI models">` : ""}
-        <button type="button" class="quiet" id="inv-refresh">Rescan</button>
+        <div class="inv-summary">
+          <span class="inv-summary-main">${esc(breakdown)}</span>
+          <span class="inv-summary-path" title="${esc(invData.modelsDir)}">${esc(invData.modelsDir)}</span>
+        </div>
+        <div class="inv-controls">
+          ${list.length ? `<input id="inv-q" type="search" class="inv-search" value="${esc(invQuery)}" placeholder="Filter name or trigger…" aria-label="Filter local ComfyUI models">` : ""}
+          ${list.length ? `<select id="inv-sort" class="inv-sort" aria-label="Sort local models">
+            <option value="name" ${invSort === "name" ? "selected" : ""}>Name</option>
+            <option value="size" ${invSort === "size" ? "selected" : ""}>Largest</option>
+            <option value="newest" ${invSort === "newest" ? "selected" : ""}>Newest</option>
+            <option value="category" ${invSort === "category" ? "selected" : ""}>Category</option>
+          </select>` : ""}
+          ${list.length ? `<div class="inv-view-tog" role="group" aria-label="View mode">
+            <button type="button" data-inv-view="grid" aria-pressed="${invView === "grid"}">Grid</button>
+            <button type="button" data-inv-view="list" aria-pressed="${invView === "list"}">List</button>
+          </div>` : ""}
+          <button type="button" class="quiet" id="inv-refresh">Rescan</button>
+        </div>
       </div>
       ${list.length ? `<div class="row" id="inv-chips"></div>` : ""}
       <div id="inv-body"></div>
     `;
     $("inv-q")?.addEventListener("input", e => {
       invQuery = e.target.value;
+      renderInventoryList();
+    });
+    $("inv-sort")?.addEventListener("change", e => {
+      invSort = e.target.value;
+      try { localStorage.setItem("sl_multitasker_inv_sort", invSort); } catch {}
       renderInventoryList();
     });
     $("inv-refresh")?.addEventListener("click", async () => {
@@ -495,12 +650,27 @@
   const Safety = () => window.SLMultitaskerSafety;
   const srcSafetyFilter = { group: "", subs: new Set() };
 
-  function renderCoverHtml(m) {
+  function getCardVersions(m, det) {
+    const detVers = Array.isArray(det?.versions) ? normalizeVersionList(det.versions) : [];
+    if (detVers.length) return detVers;
+    return Array.isArray(m?.versions) ? m.versions : [];
+  }
+
+  function getActiveVersion(m, det) {
+    const key = `${m.source}:${m.id}`;
+    const vers = getCardVersions(m, det);
+    if (!vers.length) return null;
+    const pickedId = selectedVersions.get(key) || m.versionId || "";
+    return vers.find(v => v.id && v.id === pickedId) || vers[0];
+  }
+
+  function renderCoverHtml(m, thumbUrl = "", baseLabel = "") {
     const blurCls = m.nsfw && blurNsfw ? "nsfw-blur" : "";
-    const fbSubtitle = m.baseModel || m.type || m.source || "Model";
-    const fb = `<div class="src-thumb-fallback" ${m.thumbnail ? "hidden" : ""}><span>${esc(initials(m.title))}</span><small>${esc(fbSubtitle)}</small></div>`;
-    const img = m.thumbnail
-      ? `<img class="src-thumb ${blurCls}" src="${esc(m.thumbnail)}" alt="${esc(m.title)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.hidden=true;if(this.nextElementSibling)this.nextElementSibling.hidden=false;">`
+    const fbSubtitle = baseLabel || m.baseModel || m.type || m.source || "Model";
+    const cover = thumbUrl || m.thumbnail || "";
+    const fb = `<div class="src-thumb-fallback" ${cover ? "hidden" : ""}><span>${esc(initials(m.title))}</span><small>${esc(fbSubtitle)}</small></div>`;
+    const img = cover
+      ? `<img class="src-thumb ${blurCls}" src="${esc(cover)}" alt="${esc(m.title)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.hidden=true;if(this.nextElementSibling)this.nextElementSibling.hidden=false;">`
       : "";
     const nsfwBadge = m.nsfw ? `<span class="src-thumb-nsfw">18+</span>` : "";
     return `<div class="src-thumb-wrap">${img}${fb}${nsfwBadge}</div>`;
@@ -510,13 +680,17 @@
     const list = $("src-list");
     if (!list) return;
     const s = Safety();
-    const clsList = items.map(m => s ? s.classifyModel({
-      name: m.title || m.id,
-      author: m.author,
-      tags: [...(m.tags || []), ...(m.triggerWords || []), m.type, m.baseModel].filter(Boolean),
-      description: m.description,
-      nsfw: m.nsfw,
-    }) : null);
+    const clsList = items.map(m => {
+      const det = details.get(`${m.source}:${m.id}`);
+      const activeVer = m.source === "civitai" ? getActiveVersion(m, det) : null;
+      return s ? s.classifyModel({
+        name: m.title || m.id,
+        author: m.author,
+        tags: [...(m.tags || []), ...(activeVer ? activeVer.triggerWords : (m.triggerWords || [])), m.type, activeVer ? activeVer.baseModel : m.baseModel].filter(Boolean),
+        description: activeVer ? activeVer.description : m.description,
+        nsfw: m.nsfw,
+      }) : null;
+    });
     const sfBox = $("src-safety-filters");
     if (sfBox && s) {
       sfBox.hidden = !items.length;
@@ -531,70 +705,73 @@
       const key = `${m.source}:${m.id}`;
       const isOpen = opened.has(key);
       const det = details.get(key);
+      const isCiv = m.source === "civitai";
+      const vers = isCiv ? getCardVersions(m, det) : [];
+      const activeVer = isCiv ? getActiveVersion(m, det) : null;
       const subText = s && cls ? s.safetySubsText(cls) : "";
       const statsStr = m.source === "github"
         ? `${compact(m.likes)} stars`
         : `${compact(m.downloads)} downloads · ${compact(m.likes)} likes`;
+      const cardBase = activeVer ? activeVer.baseModel : m.baseModel;
+      const cardUpdated = activeVer ? activeVer.publishedAt : m.updated;
+      const cardThumb = activeVer ? activeVer.thumbnail : m.thumbnail;
       const metaParts = [
         m.author,
         m.type,
-        m.baseModel,
+        cardBase,
         statsStr,
-        m.updated,
+        cardUpdated,
         m.nsfw ? "18+" : "",
         m.gated ? "Login required" : "",
         subText,
       ].filter(Boolean).join(" · ");
 
-      const detTriggers = det ? normalizeTriggerList(det.triggerWords, 10) : [];
-      const cardTriggers = m.triggerWords.length ? m.triggerWords : detTriggers;
+      // Strict per-version isolation: Civitai cards never mix triggers/descriptions from sibling versions.
+      const cardTriggers = activeVer
+        ? normalizeTriggerList(activeVer.triggerWords, 12)
+        : (m.triggerWords.length ? m.triggerWords : normalizeTriggerList(det?.triggerWords, 10));
       const trigHtml = renderTriggerBar(
         cardTriggers,
         `<button type="button" class="quiet src-trig-act" data-send-src="${idx}">Send to Images</button>`
       );
-      const cardDesc = m.description || srcDescCache.get(key) || det?.description || "";
+      const cardDesc = activeVer
+        ? cleanModelDescription(activeVer.description || "", 1000)
+        : (m.description || srcDescCache.get(key) || det?.description || "");
+      const descKey = activeVer ? `${key}:${activeVer.id}` : key;
       const needLazyDesc = !cardDesc && m.source === "hf" && !srcDescCache.has(key);
+
+      const verSelectHtml = isCiv && vers.length > 1
+        ? `<select class="src-ver-select" data-ver-key="${esc(key)}" aria-label="Select model version">${
+          vers.map(v => `<option value="${esc(v.id)}" ${activeVer?.id === v.id ? "selected" : ""}>${esc(v.name)}${v.baseModel ? ` · ${esc(v.baseModel)}` : ""}</option>`).join("")
+        }</select>`
+        : "";
 
       let filesHtml = "";
       if (isOpen) {
         if (!det) {
-          filesHtml = `<div class="src-files-drawer"><div class="dim">Loading files &amp; triggers…</div></div>`;
+          filesHtml = `<div class="src-files-drawer"><div class="dim">Loading files for this version…</div></div>`;
         } else if (!det.files?.length) {
           filesHtml = `<div class="src-files-drawer"><div class="dim">No downloadable model files (.safetensors / .gguf / .ckpt) found in this entry.</div></div>`;
         } else {
-          const seenVerTrig = new Set();
-          const seenVerDesc = new Set();
-          const rows = det.files.map((f, fi) => {
-            const fmt = classifyModelFormat(f.name);
-            const destOptions = ["strata", ...COMFY_SUBFOLDERS].map(sf => `<option value="${sf}" ${f.subfolder === sf ? "selected" : ""}>${sf === "strata" ? "SL Multitasker models/" : sf + "/"}</option>`).join("");
-            let verTrigHtml = "";
-            const fTrigs = normalizeTriggerList(f.triggerWords || f.triggers, 10);
-            const vKey = `${f.version || ""}:${fTrigs.join(",")}`;
-            if (fTrigs.length && !seenVerTrig.has(vKey)) {
-              seenVerTrig.add(vKey);
-              const joined = fTrigs.join(", ");
-              verTrigHtml = `<div class="src-triggers" style="margin:2px 0 4px">
-                <span class="src-triggers-lbl">${f.version ? esc(f.version) + " triggers" : "Triggers"}</span>
-                ${fTrigs.map(t => `<button type="button" class="src-trig-tok" data-copy-trig="${esc(t)}">${esc(t)}</button>`).join("")}
-                <button type="button" class="quiet src-trig-act" data-copy-trig="${esc(joined)}">Copy</button>
-                <button type="button" class="quiet src-trig-act" data-send-trig="${esc(joined)}">Send</button>
+          const indexedFiles = det.files.map((f, origIdx) => ({ f, origIdx }));
+          const scopedFiles = activeVer
+            ? indexedFiles.filter(({ f }) => !f.versionId || String(f.versionId) === activeVer.id)
+            : indexedFiles;
+          if (!scopedFiles.length) {
+            filesHtml = `<div class="src-files-drawer"><div class="dim">No downloadable files listed for ${esc(activeVer?.name || "this version")}.</div></div>`;
+          } else {
+            const rows = scopedFiles.map(({ f, origIdx }) => {
+              const fmt = classifyModelFormat(f.name);
+              const destOptions = ["strata", ...COMFY_SUBFOLDERS].map(sf => `<option value="${sf}" ${f.subfolder === sf ? "selected" : ""}>${sf === "strata" ? "SL Multitasker models/" : sf + "/"}</option>`).join("");
+              return `<div class="row file src-file">
+                <span class="grow">${esc(f.name)} ${!activeVer && f.version ? `<span class="dim">(${esc(f.version)})</span>` : ""} <span class="dim">${size(f.size)}</span></span>
+                <span class="tag plain" style="--c:${fmt.pickle ? "#fbbf24" : "#2ee59d"}" title="${fmt.pickle ? "Pickle format — only download from creators you trust" : "Safe model format"}">${fmt.label}</span>
+                <select class="src-dest" data-dest="${esc(key)}:${origIdx}" aria-label="Destination folder">${destOptions}</select>
+                <button type="button" data-dl-key="${esc(key)}" data-dl-idx="${origIdx}">Download</button>
               </div>`;
-            }
-            let verDescHtml = "";
-            const fDesc = cleanModelDescription(f.description || "", 500);
-            const vdKey = `${f.version || ""}:${fDesc}`;
-            if (fDesc && fDesc !== cardDesc && !seenVerDesc.has(vdKey)) {
-              seenVerDesc.add(vdKey);
-              verDescHtml = `<div class="src-ver-desc">${f.version ? `<b>${esc(f.version)}:</b> ` : ""}${esc(fDesc)}</div>`;
-            }
-            return `${verDescHtml}${verTrigHtml}<div class="row file src-file">
-              <span class="grow">${esc(f.name)} ${f.version ? `<span class="dim">(${esc(f.version)})</span>` : ""} <span class="dim">${size(f.size)}</span></span>
-              <span class="tag plain" style="--c:${fmt.pickle ? "#fbbf24" : "#2ee59d"}" title="${fmt.pickle ? "Pickle format — only download from creators you trust" : "Safe model format"}">${fmt.label}</span>
-              <select class="src-dest" data-dest="${esc(key)}:${fi}" aria-label="Destination folder">${destOptions}</select>
-              <button type="button" data-dl-key="${esc(key)}" data-dl-idx="${fi}">Download</button>
-            </div>`;
-          }).join("");
-          filesHtml = `<div class="src-files-drawer">${rows}</div>`;
+            }).join("");
+            filesHtml = `<div class="src-files-drawer">${rows}</div>`;
+          }
         }
       }
 
@@ -603,17 +780,18 @@
         : "";
       return `<article class="card src-card"${fetchAttrs}>
         <div class="src-card-head">
-          ${renderCoverHtml(m)}
+          ${renderCoverHtml(m, cardThumb, cardBase)}
           <div class="src-card-body">
             <div class="src-title-row">
               <b class="src-title grow">${esc(m.title)}</b>
               ${cls && s?.safetyBadgeHTML ? s.safetyBadgeHTML(cls) : ""}
             </div>
+            ${verSelectHtml}
             <div class="src-meta">${esc(metaParts)}</div>
-            <div class="src-desc-slot" data-desc-slot="${esc(key)}">${cardDesc ? renderDescBlock(cardDesc, key, "src-desc") : ""}</div>
+            <div class="src-desc-slot" data-desc-slot="${esc(key)}">${cardDesc ? renderDescBlock(cardDesc, descKey, "src-desc") : ""}</div>
             ${trigHtml}
             <div class="src-actions">
-              <button type="button" data-expand-key="${esc(key)}" data-src="${esc(m.source)}" data-id="${esc(m.id)}">${isOpen ? "Hide files" : "Files"}</button>
+              <button type="button" data-expand-key="${esc(key)}" data-src="${esc(m.source)}" data-id="${esc(m.id)}" data-ver-id="${esc(activeVer?.id || "")}">${isOpen ? "Hide files" : "Files"}</button>
               <button type="button" data-gal-idx="${idx}">Gallery</button>
               ${m.url ? `<a class="src-ext-link" href="${esc(m.url)}" target="_blank" rel="noopener">Source</a>` : ""}
             </div>
@@ -636,7 +814,13 @@
     period: "AllTime",
     nsfw: true,
     blur: true,
+    versionId: "",
+    versionName: "",
+    baseModel: "",
+    matchedVersionId: "",
+    versions: [],
     triggers: [],
+    description: "",
     sourceUrl: "",
     note: "",
   };
@@ -714,6 +898,7 @@
   }
 
   function emptyPromptLabel(item) {
+    if (item?.metaStatus === "loading") return "Loading author prompt…";
     return item?.isLocal ? "No prompt recorded for this render." : "No prompt metadata shared by the author.";
   }
 
@@ -722,32 +907,152 @@
     if (item.reactions) parts.push(`♥ ${compact(item.reactions)}`);
     if (item.comments) parts.push(`💬 ${compact(item.comments)}`);
     if (item.width && item.height) parts.push(`${item.width}×${item.height}`);
+    if (item.baseWidth && item.baseHeight && (item.baseWidth !== item.width || item.baseHeight !== item.height)) {
+      parts.push(`gen ${item.baseWidth}×${item.baseHeight}`);
+    }
     return parts.join(" · ");
   }
 
-  function renderGalleryLightbox() {
+  function renderResourcesHtml(item) {
+    const list = Array.isArray(item?.resources) ? item.resources : [];
+    if (!list.length) return "";
+    return `<span class="src-triggers-lbl">Resources used</span>` +
+      list.map(r => `<div class="gal-res-row"><span class="gal-res-name">${esc(r.name)}</span><span class="gal-res-ver">${esc([r.versionName, r.type].filter(Boolean).join(" · "))}</span></div>`).join("");
+  }
+
+  function applyImageMetaPayload(item, payload) {
+    if (!item || !payload) return;
+    const m = payload.meta && typeof payload.meta === "object" ? payload.meta : {};
+    if (m.prompt) item.prompt = String(m.prompt);
+    if (m.negativePrompt && !item.negative) item.negative = String(m.negativePrompt);
+    if (m.sampler && !item.sampler) item.sampler = String(m.sampler);
+    if (m.scheduler && !item.scheduler) item.scheduler = String(m.scheduler);
+    if (m.steps && !item.steps) item.steps = Number(m.steps) || 0;
+    if (m.cfgScale && !item.cfg) item.cfg = Number(m.cfgScale) || 0;
+    if (m.seed !== undefined && m.seed !== null && m.seed !== "" && item.seed === "") item.seed = m.seed;
+    if (m.model && !item.model) item.model = String(m.model);
+    if (m.clipSkip && !item.clipSkip) item.clipSkip = Number(m.clipSkip) || 0;
+    if (payload.baseWidth) item.baseWidth = Number(payload.baseWidth) || item.baseWidth;
+    if (payload.baseHeight) item.baseHeight = Number(payload.baseHeight) || item.baseHeight;
+    if (Array.isArray(payload.resources) && payload.resources.length) {
+      item.resources = payload.resources.map(r => ({
+        name: String(r.name || r.type || "Resource"),
+        versionName: String(r.versionName || ""),
+        type: String(r.type || ""),
+      }));
+    }
+    item.metaStatus = item.prompt ? "loaded" : "none";
+  }
+
+  function syncOpenMetaViews(item) {
+    const active = galState.items[galState.selectedIdx];
+    if (active === item) {
+      renderGalleryInspector();
+      if ($("src-gal-lightbox")?.open) renderGalleryLightbox(true);
+    }
+    // Update the tile's "P" indicator without resetting the whole grid scroll
+    const idx = galState.items.indexOf(item);
+    if (idx >= 0 && item.prompt) {
+      document.querySelectorAll(`[data-gal-pick="${idx}"] .gal-tile-meta`).forEach(metaEl => {
+        if (!metaEl.querySelector(".gal-tile-p")) {
+          metaEl.insertAdjacentHTML("beforeend", `<span class="gal-tile-p" title="Includes author prompt & parameters">P</span>`);
+        }
+      });
+    }
+  }
+
+  function ensureItemImageMeta(item) {
+    if (!item || item.isLocal || item.prompt || item.metaStatus !== "idle") return;
+    if (!/^\d{1,12}$/.test(String(item.id || ""))) {
+      item.metaStatus = "none";
+      return;
+    }
+    const id = String(item.id);
+    if (imageMetaCache.has(id)) {
+      applyImageMetaPayload(item, imageMetaCache.get(id));
+      syncOpenMetaViews(item);
+      return;
+    }
+    item.metaStatus = "loading";
+    syncOpenMetaViews(item);
+    let p = imageMetaInflight.get(id);
+    if (!p) {
+      p = helper(`/sources/image-meta?id=${encodeURIComponent(id)}`)
+        .then(res => {
+          imageMetaCache.set(id, res);
+          return res;
+        })
+        .catch(() => null)
+        .finally(() => { imageMetaInflight.delete(id); });
+      imageMetaInflight.set(id, p);
+    }
+    p.then(res => {
+      if (res) applyImageMetaPayload(item, res);
+      else item.metaStatus = "none";
+      syncOpenMetaViews(item);
+    });
+  }
+
+  function renderGalleryVersionBar() {
+    const sel = $("src-gal-ver");
+    if (sel) {
+      if (galState.versions.length > 1) {
+        sel.hidden = false;
+        sel.innerHTML = galState.versions.map(v => {
+          const mark = galState.matchedVersionId && v.id === galState.matchedVersionId ? " (installed)" : "";
+          const base = v.baseModel ? ` · ${v.baseModel}` : "";
+          return `<option value="${esc(v.id)}" ${v.id === galState.versionId ? "selected" : ""}>${esc(v.name)}${esc(base)}${mark}</option>`;
+        }).join("");
+      } else {
+        sel.hidden = true;
+        sel.innerHTML = "";
+      }
+    }
+    const subParts = [galState.ctx?.author, galState.versionName, galState.baseModel, galState.ctx?.category || galState.ctx?.source].filter(Boolean);
+    if ($("src-gal-sub")) $("src-gal-sub").textContent = subParts.join(" · ");
+    if ($("src-gal-desc")) {
+      $("src-gal-desc").hidden = !galState.description;
+      $("src-gal-desc").textContent = galState.description;
+    }
+    if ($("src-gal-send-trigs")) $("src-gal-send-trigs").hidden = !galState.triggers.length;
+  }
+
+  function applyGalleryVersion(ver) {
+    if (!ver) return;
+    galState.versionId = String(ver.id || "");
+    galState.versionName = String(ver.name || "");
+    galState.baseModel = String(ver.baseModel || "");
+    galState.triggers = normalizeTriggerList(ver.triggerWords, 20);
+    galState.description = cleanModelDescription(ver.description || "", 1200);
+    renderGalleryVersionBar();
+  }
+
+  function renderGalleryLightbox(keepMedia = false) {
     const dlg = $("src-gal-lightbox");
     const item = galState.items[galState.selectedIdx];
     if (!dlg || !item) return;
 
-    const imgEl = $("src-gal-lb-img");
-    const vidEl = $("src-gal-lb-vid");
-    const zoomBar = $("src-gal-lb-zoom-bar");
-    applyGalLbTransform(true);
-    if (item.mediaType === "video") {
-      if (imgEl) { imgEl.hidden = true; imgEl.removeAttribute("src"); }
-      if (vidEl) { vidEl.hidden = false; vidEl.src = item.url; }
-      if (zoomBar) zoomBar.hidden = true;
-    } else {
-      if (vidEl) { try { vidEl.pause(); } catch {} vidEl.hidden = true; vidEl.removeAttribute("src"); }
-      if (imgEl) {
-        imgEl.hidden = false;
-        imgEl.src = item.url;
-        imgEl.alt = galState.ctx?.title || "Gallery image";
+    if (!keepMedia) {
+      const imgEl = $("src-gal-lb-img");
+      const vidEl = $("src-gal-lb-vid");
+      const zoomBar = $("src-gal-lb-zoom-bar");
+      applyGalLbTransform(true);
+      if (item.mediaType === "video") {
+        if (imgEl) { imgEl.hidden = true; imgEl.removeAttribute("src"); }
+        if (vidEl) { vidEl.hidden = false; vidEl.src = item.url; }
+        if (zoomBar) zoomBar.hidden = true;
+      } else {
+        if (vidEl) { try { vidEl.pause(); } catch {} vidEl.hidden = true; vidEl.removeAttribute("src"); }
+        if (imgEl) {
+          imgEl.hidden = false;
+          imgEl.src = item.url;
+          imgEl.alt = galState.ctx?.title || "Gallery image";
+        }
+        if (zoomBar) zoomBar.hidden = false;
       }
-      if (zoomBar) zoomBar.hidden = false;
     }
-    if ($("src-gal-lb-title")) $("src-gal-lb-title").textContent = galState.ctx?.title || "Gallery preview";
+    const titleBits = [galState.ctx?.title || "Gallery preview", galState.versionName].filter(Boolean);
+    if ($("src-gal-lb-title")) $("src-gal-lb-title").textContent = titleBits.join(" · ");
     if ($("src-gal-lb-counter")) $("src-gal-lb-counter").textContent = `${galState.selectedIdx + 1} / ${galState.items.length}`;
     if ($("src-gal-lb-dims")) $("src-gal-lb-dims").textContent = item.width && item.height ? `${item.width}×${item.height}` : "";
     if ($("src-gal-lb-credit")) $("src-gal-lb-credit").textContent = item.author ? `Author: ${item.author}` : (item.isLocal ? "Your Studio render" : "Community render");
@@ -758,12 +1063,18 @@
       $("src-gal-lb-params").hidden = !rows.length;
       $("src-gal-lb-params").innerHTML = rows.map(([k, v]) => `<div><span>${esc(k)}</span><br><b>${esc(v)}</b></div>`).join("");
     }
+    const resBox = $("src-gal-lb-resources");
+    if (resBox) {
+      const rHtml = renderResourcesHtml(item);
+      resBox.hidden = !rHtml;
+      resBox.innerHTML = rHtml;
+    }
     const trigs = item.triggers?.length ? item.triggers : galState.triggers;
     if ($("src-gal-lb-trigs")) {
       if (trigs.length) {
         $("src-gal-lb-trigs").hidden = false;
-        $("src-gal-lb-trigs").innerHTML = `<span class="src-triggers-lbl">Triggers</span>` +
-          trigs.slice(0, 8).map(t => `<button type="button" class="src-trig-tok" data-copy-trig="${esc(t)}">${esc(t)}</button>`).join("");
+        $("src-gal-lb-trigs").innerHTML = `<span class="src-triggers-lbl">${galState.versionName ? esc(galState.versionName) + " triggers" : "Triggers"}</span>` +
+          trigs.slice(0, 12).map(t => `<button type="button" class="src-trig-tok" data-copy-trig="${esc(t)}">${esc(t)}</button>`).join("");
       } else {
         $("src-gal-lb-trigs").hidden = true;
         $("src-gal-lb-trigs").innerHTML = "";
@@ -789,6 +1100,7 @@
     const multi = galState.items.length > 1;
     if ($("src-gal-lb-prev")) $("src-gal-lb-prev").hidden = !multi;
     if ($("src-gal-lb-next")) $("src-gal-lb-next").hidden = !multi;
+    if (!keepMedia) ensureItemImageMeta(item);
   }
 
   function openGalleryLightbox(idx) {
@@ -796,7 +1108,7 @@
     const safeIdx = ((idx % galState.items.length) + galState.items.length) % galState.items.length;
     galState.selectedIdx = safeIdx;
     renderGalleryGrid();
-    renderGalleryLightbox();
+    renderGalleryLightbox(false);
     const dlg = $("src-gal-lightbox");
     if (dlg && !dlg.open) dlg.showModal();
   }
@@ -805,7 +1117,7 @@
     if (!galState.items.length) return;
     galState.selectedIdx = (galState.selectedIdx + delta + galState.items.length) % galState.items.length;
     renderGalleryGrid();
-    renderGalleryLightbox();
+    renderGalleryLightbox(false);
   }
 
   function renderGalleryInspector() {
@@ -821,7 +1133,8 @@
     emptyEl.hidden = true;
     detailEl.hidden = false;
     const prev = $("src-gal-prev");
-    if (prev) {
+    if (prev && prev.dataset.renderedUrl !== item.url) {
+      prev.dataset.renderedUrl = item.url;
       const zoomBtn = `<button type="button" class="gal-prev-zoom-btn" data-gal-zoom-current="1" title="Zoom & view full prompt">Zoom</button>`;
       prev.classList.toggle("is-zoomable", item.mediaType !== "video");
       if (item.mediaType === "video") {
@@ -842,13 +1155,19 @@
       paramsBox.hidden = !rows.length;
       paramsBox.innerHTML = rows.map(([k, v]) => `<div><span>${esc(k)}</span><br><b>${esc(v)}</b></div>`).join("");
     }
+    const resBox = $("src-gal-resources");
+    if (resBox) {
+      const rHtml = renderResourcesHtml(item);
+      resBox.hidden = !rHtml;
+      resBox.innerHTML = rHtml;
+    }
     const trigBox = $("src-gal-trig-ins");
     const trigs = item.triggers?.length ? item.triggers : galState.triggers;
     if (trigBox) {
       if (trigs.length) {
         trigBox.hidden = false;
-        trigBox.innerHTML = `<span class="src-triggers-lbl">Triggers</span>` +
-          trigs.slice(0, 8).map(t => `<button type="button" class="src-trig-tok" data-copy-trig="${esc(t)}">${esc(t)}</button>`).join("");
+        trigBox.innerHTML = `<span class="src-triggers-lbl">${galState.versionName ? esc(galState.versionName) + " triggers" : "Triggers"}</span>` +
+          trigs.slice(0, 12).map(t => `<button type="button" class="src-trig-tok" data-copy-trig="${esc(t)}">${esc(t)}</button>`).join("");
       } else {
         trigBox.hidden = true;
         trigBox.innerHTML = "";
@@ -865,6 +1184,7 @@
       $("src-gal-neg").value = item.negative || "";
     }
     if ($("src-gal-copy-pos")) $("src-gal-copy-pos").disabled = !item.prompt;
+    ensureItemImageMeta(item);
   }
 
   function renderGalleryGrid() {
@@ -895,7 +1215,7 @@
         ? "No Civitai community images matched this local file's hash or filename."
         : galState.ctx?.source === "github"
           ? "No preview images found in this GitHub repository."
-          : "No community gallery images found for this model and filter.");
+          : "No community gallery images found for this version and filter.");
       grid.innerHTML = `<div class="sl-empty" style="grid-column:1 / -1"><strong>No community images found</strong><p>${esc(msg)}</p></div>`;
     } else if (!remoteItems.length && galState.loading) {
       grid.innerHTML = `<div class="dim" style="grid-column:1 / -1;padding:24px;text-align:center">Loading community renders…</div>`;
@@ -914,6 +1234,7 @@
   async function fetchGalleryFeed(more = false) {
     const ctx = galState.ctx;
     if (!ctx) return;
+    const reqVersionId = galState.versionId;
     galState.loading = true;
     const statusEl = $("src-gal-status");
     if (statusEl) statusEl.textContent = more ? "Loading more…" : "Fetching gallery…";
@@ -922,15 +1243,17 @@
       galState.note = "";
       galState.items = matchingLocalRenders(ctx);
       galState.selectedIdx = galState.items.length ? 0 : -1;
+      if ($("src-gal-prev")) delete $("src-gal-prev").dataset.renderedUrl;
       renderGalleryGrid();
     }
 
     const params = new URLSearchParams();
     params.set("source", ctx.source);
     if (ctx.id) params.set("id", ctx.id);
-    if (ctx.versionId) params.set("versionId", ctx.versionId);
+    if (reqVersionId) params.set("versionId", reqVersionId);
     if (ctx.title) params.set("q", ctx.title);
     if (ctx.category) params.set("category", ctx.category);
+    if (ctx.relPath) params.set("relPath", ctx.relPath);
     if (ctx.filename) params.set("name", ctx.relPath || ctx.filename);
     params.set("sort", galState.sort);
     params.set("period", galState.period);
@@ -940,87 +1263,119 @@
 
     try {
       const res = await helper("/sources/gallery?" + params.toString());
+      // Ignore stale response if user switched model or version while fetching
+      if (galState.ctx !== ctx || galState.versionId !== reqVersionId) return;
+
+      const incVers = normalizeVersionList(res.versions);
+      if (incVers.length) {
+        galState.versions = incVers;
+      }
+      if (res.civitaiVersionId && !galState.matchedVersionId) {
+        galState.matchedVersionId = String(res.civitaiVersionId);
+      }
+      if (res.activeVersion && typeof res.activeVersion === "object") {
+        applyGalleryVersion(res.activeVersion);
+      } else if (Array.isArray(res.triggerWords)) {
+        galState.triggers = normalizeTriggerList(res.triggerWords, 20);
+        renderGalleryVersionBar();
+      }
+
       const incoming = (res.items || []).map(normalizeGalleryItem).filter(x => x.url);
       if (res.note) galState.note = String(res.note);
-      const incTrigs = res.triggerWords || res.triggers;
-      if (Array.isArray(incTrigs) && incTrigs.length) {
-        galState.triggers = normalizeTriggerList([...galState.triggers, ...incTrigs], 16);
-      }
-      const extUrl = res.sourceUrl || res.modelMeta?.civitaiUrl;
+      const extUrl = res.sourceUrl || res.modelInfo?.url || res.modelMeta?.civitaiUrl;
       if (extUrl) galState.sourceUrl = extUrl;
 
       // Enrich local inventory cache immediately when Civitai hash match finds metadata/triggers
       if (ctx.source === "local" && typeof ctx.localIdx === "number" && invData?.items?.[ctx.localIdx]) {
         const localEntry = invData.items[ctx.localIdx];
         let changed = false;
+        if (galState.matchedVersionId && !localEntry.civitaiVersionId) {
+          localEntry.civitaiVersionId = galState.matchedVersionId;
+          changed = true;
+        }
+        if (res.civitaiModelId && !localEntry.civitaiModelId) {
+          localEntry.civitaiModelId = String(res.civitaiModelId);
+          changed = true;
+        }
         if (galState.triggers.length && !localEntry.triggerWords?.length) {
           localEntry.triggerWords = galState.triggers;
           changed = true;
         }
-      if (res.civitaiModelId && !localEntry.civitaiModelId) {
-        localEntry.civitaiModelId = String(res.civitaiModelId);
-        changed = true;
-      }
-      if (res.modelMeta?.description && !localEntry.description) {
-        localEntry.description = String(res.modelMeta.description);
-        changed = true;
-      }
-      if (res.modelMeta?.description && !galState.description) {
-        galState.description = cleanModelDescription(res.modelMeta.description, 1200);
-        if ($("src-gal-desc")) {
-          $("src-gal-desc").hidden = !galState.description;
-          $("src-gal-desc").textContent = galState.description;
+        if (res.modelMeta?.description && !localEntry.description) {
+          localEntry.description = String(res.modelMeta.description);
+          changed = true;
+        }
+        if (res.modelMeta?.thumbnail && !localEntry.thumbnail) {
+          localEntry.thumbnail = String(res.modelMeta.thumbnail);
+          changed = true;
+        }
+        if (res.modelMeta?.versionName && !localEntry.versionName) {
+          localEntry.versionName = String(res.modelMeta.versionName);
+          changed = true;
+        }
+        if (res.modelMeta?.modelName && !localEntry.modelName) {
+          localEntry.modelName = String(res.modelMeta.modelName);
+          changed = true;
+        }
+        if (res.modelMeta?.civitaiBase && !localEntry.civitaiBase) {
+          localEntry.civitaiBase = String(res.modelMeta.civitaiBase);
+          changed = true;
+        }
+        if (changed) {
+          renderInventoryList();
+          window.SLMultitaskerComfy?.refreshDiscovery?.(false);
         }
       }
-      if (changed) {
-        renderInventoryList();
-        window.SLMultitaskerComfy?.refreshDiscovery?.(false);
+
+      const localOnly = galState.items.filter(x => x.isLocal);
+      const prevRemote = more ? galState.items.filter(x => !x.isLocal) : [];
+      const mergedRemote = [...prevRemote];
+      const seenUrl = new Set(mergedRemote.map(x => x.url));
+      for (const it of incoming) {
+        if (!seenUrl.has(it.url)) { seenUrl.add(it.url); mergedRemote.push(it); }
+      }
+      galState.items = [...mergedRemote, ...localOnly];
+      galState.nextCursor = res.next || "";
+      if (galState.selectedIdx < 0 && galState.items.length) galState.selectedIdx = 0;
+
+      const extA = $("src-gal-ext");
+      if (extA) {
+        const href = galState.sourceUrl || ctx.url || "";
+        extA.hidden = !href;
+        if (href) extA.href = href;
+      }
+      if (statusEl) {
+        const totalRemote = mergedRemote.length;
+        const totalLocal = localOnly.length;
+        const bits = [];
+        if (totalRemote) bits.push(`${totalRemote} community`);
+        if (totalLocal) bits.push(`${totalLocal} local`);
+        statusEl.textContent = bits.length ? bits.join(" · ") : "0 images";
+      }
+    } catch (err) {
+      if (galState.ctx === ctx && statusEl) statusEl.textContent = err.message || "Gallery lookup failed";
+    } finally {
+      if (galState.ctx === ctx && galState.versionId === reqVersionId) {
+        galState.loading = false;
+        renderGalleryGrid();
       }
     }
-
-    const localOnly = galState.items.filter(x => x.isLocal);
-    const prevRemote = more ? galState.items.filter(x => !x.isLocal) : [];
-    const mergedRemote = [...prevRemote];
-    const seenUrl = new Set(mergedRemote.map(x => x.url));
-    for (const it of incoming) {
-      if (!seenUrl.has(it.url)) { seenUrl.add(it.url); mergedRemote.push(it); }
-    }
-    galState.items = [...mergedRemote, ...localOnly];
-    galState.nextCursor = res.next || "";
-    if (galState.selectedIdx < 0 && galState.items.length) galState.selectedIdx = 0;
-
-    const sendTrigsBtn = $("src-gal-send-trigs");
-    if (sendTrigsBtn) sendTrigsBtn.hidden = !galState.triggers.length;
-    const extA = $("src-gal-ext");
-    if (extA) {
-      const href = galState.sourceUrl || ctx.url || "";
-      extA.hidden = !href;
-      if (href) extA.href = href;
-    }
-    if (statusEl) {
-      const totalRemote = mergedRemote.length;
-      const totalLocal = localOnly.length;
-      const bits = [];
-      if (totalRemote) bits.push(`${totalRemote} community`);
-      if (totalLocal) bits.push(`${totalLocal} local`);
-      statusEl.textContent = bits.length ? bits.join(" · ") : "0 images";
-    }
-  } catch (err) {
-    if (statusEl) statusEl.textContent = err.message || "Gallery lookup failed";
-  } finally {
-    galState.loading = false;
-    renderGalleryGrid();
   }
-}
 
   function openModelGallery(ctx = {}) {
     const dlg = $("src-gallery-box");
     if (!dlg) return;
     galState.ctx = ctx;
-    galState.triggers = normalizeTriggerList(ctx.triggerWords, 16);
+    galState.versions = normalizeVersionList(ctx.versions);
+    galState.versionId = String(ctx.versionId || galState.versions[0]?.id || "");
+    galState.matchedVersionId = ctx.source === "local" ? String(ctx.versionId || "") : "";
+    const activeVer = galState.versions.find(v => v.id === galState.versionId) || null;
+    galState.versionName = String(activeVer ? activeVer.name : (ctx.versionName || ""));
+    galState.baseModel = String(activeVer ? activeVer.baseModel : (ctx.baseModel || ""));
+    galState.triggers = normalizeTriggerList(activeVer ? activeVer.triggerWords : ctx.triggerWords, 20);
+    galState.description = cleanModelDescription(activeVer ? activeVer.description : (ctx.description || ""), 1200);
     galState.sourceUrl = ctx.url || "";
     galState.note = "";
-    galState.description = cleanModelDescription(ctx.description || "", 1200);
     galState.sort = $("src-gal-sort")?.value || "Most Reactions";
     galState.period = $("src-gal-period")?.value || "AllTime";
     galState.nsfw = $("src-gal-nsfw") ? $("src-gal-nsfw").checked : ($("src-civ-nsfw")?.checked ?? true);
@@ -1029,13 +1384,7 @@
     if ($("src-gal-nsfw")) $("src-gal-nsfw").checked = galState.nsfw;
     if ($("src-gal-blur")) $("src-gal-blur").checked = galState.blur;
     if ($("src-gal-title")) $("src-gal-title").textContent = `${ctx.title || ctx.filename || ctx.id || "Model"} · Gallery`;
-    const subParts = [ctx.author, ctx.baseModel, ctx.category || ctx.source].filter(Boolean);
-    if ($("src-gal-sub")) $("src-gal-sub").textContent = subParts.join(" · ");
-    if ($("src-gal-desc")) {
-      $("src-gal-desc").hidden = !galState.description;
-      $("src-gal-desc").textContent = galState.description;
-    }
-    if ($("src-gal-send-trigs")) $("src-gal-send-trigs").hidden = !galState.triggers.length;
+    renderGalleryVersionBar();
     if ($("src-gal-ext")) {
       $("src-gal-ext").hidden = !galState.sourceUrl;
       if (galState.sourceUrl) $("src-gal-ext").href = galState.sourceUrl;
@@ -1046,7 +1395,7 @@
     if ($("src-gal-period")) $("src-gal-period").hidden = !barCivitaiOnly;
 
     if (!dlg.open) dlg.showModal();
-    if (!galState.description && (ctx.source === "hf" || ctx.source === "github" || ctx.source === "civitai") && ctx.id) {
+    if (!galState.description && (ctx.source === "hf" || ctx.source === "github") && ctx.id) {
       helper(`/sources/description?source=${encodeURIComponent(ctx.source)}&id=${encodeURIComponent(ctx.id)}`)
         .then(res => {
           const d = cleanModelDescription(res?.description || "", 1200);
@@ -1093,7 +1442,13 @@
       };
     }
 
-    // Online showcase cards click handler
+    // Online showcase cards version selector + click handler
+    $("src-list")?.addEventListener("change", e => {
+      const sel = e.target.closest("[data-ver-key]");
+      if (!sel) return;
+      selectedVersions.set(sel.dataset.verKey, sel.value);
+      renderResults();
+    });
     $("src-list")?.addEventListener("click", async e => {
       const b = e.target.closest("button"); if (!b) return;
       const d = b.dataset;
@@ -1116,7 +1471,10 @@
         const m = items[+d.sendSrc];
         if (!m) return;
         const det = details.get(`${m.source}:${m.id}`);
-        const trigs = m.triggerWords?.length ? m.triggerWords : (det?.triggerWords || []);
+        const activeVer = m.source === "civitai" ? getActiveVersion(m, det) : null;
+        const trigs = activeVer
+          ? activeVer.triggerWords
+          : (m.triggerWords?.length ? m.triggerWords : (det?.triggerWords || []));
         window.SLMultitaskerComfy?.sendToImages?.({ appendTriggers: trigs });
         return;
       }
@@ -1125,16 +1483,20 @@
         if (!m) return;
         const k = `${m.source}:${m.id}`;
         const det = details.get(k);
+        const vers = m.source === "civitai" ? getCardVersions(m, det) : [];
+        const activeVer = m.source === "civitai" ? getActiveVersion(m, det) : null;
         openModelGallery({
           source: m.source,
           id: m.id,
-          versionId: m.versionId || "",
+          versionId: activeVer ? activeVer.id : (m.versionId || ""),
+          versionName: activeVer ? activeVer.name : (m.versionName || ""),
+          versions: vers,
           title: m.title,
           author: m.author,
-          baseModel: m.baseModel,
+          baseModel: activeVer ? activeVer.baseModel : m.baseModel,
           url: m.url,
-          description: m.description || srcDescCache.get(k) || det?.description || "",
-          triggerWords: m.triggerWords?.length ? m.triggerWords : (det?.triggerWords || []),
+          description: activeVer ? activeVer.description : (m.description || srcDescCache.get(k) || det?.description || ""),
+          triggerWords: activeVer ? activeVer.triggerWords : (m.triggerWords?.length ? m.triggerWords : (det?.triggerWords || [])),
         });
         return;
       }
@@ -1144,15 +1506,24 @@
         opened.add(k); renderResults();
         if (!details.has(k)) {
           try {
-            const det = await helper(`/sources/detail?source=${encodeURIComponent(d.src)}&id=${encodeURIComponent(d.id)}`);
+            const verParam = d.verId ? `&versionId=${encodeURIComponent(d.verId)}` : "";
+            const det = await helper(`/sources/detail?source=${encodeURIComponent(d.src)}&id=${encodeURIComponent(d.id)}${verParam}`);
             details.set(k, det);
             const itemMatch = items.find(it => `${it.source}:${it.id}` === k);
             if (itemMatch) {
-              if (Array.isArray(det.triggerWords) && det.triggerWords.length && !itemMatch.triggerWords.length) {
-                itemMatch.triggerWords = normalizeTriggerList(det.triggerWords, 14);
-              }
-              if (det.description && !itemMatch.description) {
-                itemMatch.description = cleanModelDescription(det.description, 1200);
+              if (itemMatch.source === "civitai") {
+                const detVers = normalizeVersionList(det.versions);
+                if (detVers.length) {
+                  itemMatch.versions = detVers;
+                  itemMatch.versionsCount = Math.max(itemMatch.versionsCount || 0, detVers.length);
+                }
+              } else {
+                if (Array.isArray(det.triggerWords) && det.triggerWords.length && !itemMatch.triggerWords.length) {
+                  itemMatch.triggerWords = normalizeTriggerList(det.triggerWords, 14);
+                }
+                if (det.description && !itemMatch.description) {
+                  itemMatch.description = cleanModelDescription(det.description, 1200);
+                }
               }
             }
           } catch (err) {
@@ -1205,6 +1576,12 @@
         return;
       }
       if (d.copyTrig != null) return copyText(d.copyTrig, "Trigger word copied");
+      if (d.invView) {
+        invView = d.invView === "list" ? "list" : "grid";
+        try { localStorage.setItem("sl_multitasker_inv_view", invView); } catch {}
+        renderInventoryList();
+        return;
+      }
       if (d.inv) { invFilter = d.inv; renderInventoryList(); return; }
       if (d.useCkpt) { window.SLMultitaskerComfy?.useCheckpoint?.(d.useCkpt); return; }
       if (d.useLora != null) {
@@ -1255,6 +1632,13 @@
 
     // User Gallery Modal wiring
     $("src-gal-close")?.addEventListener("click", () => $("src-gallery-box")?.close());
+    $("src-gal-ver")?.addEventListener("change", e => {
+      const nextVid = e.target.value;
+      const ver = galState.versions.find(v => v.id === nextVid);
+      if (ver) applyGalleryVersion(ver);
+      else galState.versionId = nextVid;
+      fetchGalleryFeed(false);
+    });
     $("src-gal-sort")?.addEventListener("change", e => { galState.sort = e.target.value; fetchGalleryFeed(false); });
     $("src-gal-period")?.addEventListener("change", e => { galState.period = e.target.value; fetchGalleryFeed(false); });
     $("src-gal-nsfw")?.addEventListener("change", e => { galState.nsfw = e.target.checked; fetchGalleryFeed(false); });

@@ -684,21 +684,67 @@
     }
   };
 
+  function parseLocalLlmDisplay(id, meta) {
+    const raw = String(id || "").split(/[\\/]/).pop().replace(/\.gguf$/i, "");
+    const parts = raw.replace(/[-_]+/g, " ").trim();
+    const quantMatch = raw.match(/(?:^|[-_.])((?:I?Q\d+(?:_[A-Z0-9]+)*|F16|BF16|FP8))(?:$|[-_.])/i);
+    const paramMatch = raw.match(/(?:^|[-_.])(\d+(?:\.\d+)?[BM])(?:$|[-_.])/i);
+    const words = parts.split(/\s+/).filter(Boolean);
+    const mono = words.length >= 2 ? (words[0][0] + words[1][0]).toUpperCase() : (words[0] || "LM").slice(0, 2).toUpperCase();
+    const sizeBytes = Number(meta?.size) || 0;
+    const infoBits = [
+      paramMatch ? paramMatch[1].toUpperCase() : "",
+      quantMatch ? quantMatch[1].toUpperCase() : "",
+      sizeBytes > 0 ? size(sizeBytes) : "",
+    ].filter(Boolean);
+    return {
+      title: parts || id,
+      mono,
+      metaLine: infoBits.join(" · ") || "GGUF",
+      repo: String(meta?.repo || ""),
+    };
+  }
+
   function renderInstalled() {
     if (!started) return;
     const toHydrate = [];
-    el("m-local").innerHTML = local.length ? local.map(m => {
+    const box = el("m-local");
+    if (!local.length) {
+      box.innerHTML = `<div class="dim">No models installed yet. Pick one below.</div>`;
+      return;
+    }
+    const loadedCount = local.filter(m => !router || m.status?.value === "loaded").length;
+    const summaryHtml = `<div class="m-local-summary"><span><b>${local.length}</b> ${local.length === 1 ? "model" : "models"} installed</span><span>${loadedCount ? `${loadedCount} active in memory` : "Ready to load"}</span></div>`;
+    const cardsHtml = local.map(m => {
       const on = !router || m.status?.value === "loaded";
       const found = findInstalledMeta(m.id);
       const desc = found?.meta?.description || "";
+      const info = parseLocalLlmDisplay(m.id, found?.meta);
       if (found?.meta?.repo && !desc && !mDescInflight.has(`llm:${found.fn}`) && !mDescCache.has(`llm:${found.fn}`)) {
         toHydrate.push(found.fn);
       }
-      return `<div class="m-local-row">
-        <div class="m-local-top"><span class="m-local-name grow" title="${esc(m.id)}">${esc(m.id)}</span>${on ? `<span class="m-local-state">● LOADED</span>` : ""}${router ? `<button type="button" data-${on ? "unload" : "load"}="${esc(m.id)}" ${busy || generating() ? "disabled" : ""}>${on ? "Unload" : "Load"}</button>` : ""}</div>
+      const stateText = on ? "● ACTIVE" : "READY";
+      const repoUrl = info.repo && /^[\w.-]+\/[\w.-]+$/.test(info.repo) ? `https://huggingface.co/${encodeURIComponent(info.repo).replace(/%2F/g, "/")}` : "";
+      return `<article class="m-local-card${on ? " is-loaded" : ""}">
+        <div class="m-local-head">
+          <div class="m-local-tile" aria-hidden="true">${esc(info.mono)}</div>
+          <div class="m-local-info">
+            <div class="m-local-title-row">
+              <b class="m-local-name grow" title="${esc(m.id)}">${esc(info.title)}</b>
+              <span class="m-local-state${on ? "" : " idle"}">${stateText}</span>
+            </div>
+            <div class="m-local-meta">${esc(info.metaLine)}</div>
+            <div class="m-local-id" title="${esc(m.id)}">${esc(info.repo || m.id)}</div>
+          </div>
+        </div>
         ${desc ? renderMDescBlock(desc, `llm:${m.id}`, "m-desc m-local-desc") : ""}
-      </div>`;
-    }).join("") : `<div class="dim">No models installed yet. Pick one below.</div>`;
+        <div class="m-local-foot">
+          ${router ? `<button type="button" class="${on ? "" : "main-btn"}" data-${on ? "unload" : "load"}="${esc(m.id)}" ${busy || generating() ? "disabled" : ""}>${on ? "Unload" : "Load"}</button>` : ""}
+          ${repoUrl ? `<a class="src-ext-link" href="${repoUrl}" target="_blank" rel="noopener" style="margin-left:auto;font-size:11.5px">Source</a>` : ""}
+        </div>
+      </article>`;
+    }).join("");
+    box.innerHTML = `${summaryHtml}<div class="m-local-grid">${cardsHtml}</div>`;
     for (const fn of toHydrate.slice(0, 4)) {
       const ck = `llm:${fn}`;
       mDescInflight.add(ck);

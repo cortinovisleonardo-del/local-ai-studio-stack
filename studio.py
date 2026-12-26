@@ -760,7 +760,14 @@ COMFY_SUBFOLDERS = (
     "upscale_models", "text_encoders", "clip",
     "embeddings", "diffusion_models", "unet",
     "clip_vision", "animatediff_models", "animatediff_motion_lora",
+    "hypernetworks", "style_models", "ipadapter",
+    "poses", "wildcards", "workflows",
 )
+EXTRA_ASSET_EXTS = {
+    "workflows": (".json", ".zip"),
+    "wildcards": (".txt", ".yaml", ".yml", ".zip"),
+    "poses": (".png", ".jpg", ".jpeg", ".webp", ".json", ".zip"),
+}
 MODEL_EXTS = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".onnx", ".sft")
 PICKLE_EXTS = (".ckpt", ".pt", ".pth", ".bin")
 
@@ -2687,6 +2694,8 @@ def discover_comfyui(force=False):
         port = int(selected["portHint"])
 
     models_dir = cfg.get("comfyModelsDir") or (selected.get("modelsDir") if selected else "") or ""
+    if models_dir and os.path.isdir(models_dir):
+        _ensure_comfy_subfolders(models_dir)
     extra_dirs = selected.get("extraModelDirs", {}) if selected else {}
     offline_by_cat = _scan_offline_by_category(models_dir, extra_dirs) if models_dir or extra_dirs else {}
     model_meta = _build_offline_model_meta(models_dir, extra_dirs, offline_by_cat) if offline_by_cat else {}
@@ -2723,6 +2732,28 @@ def discover_comfyui(force=False):
         comfy_state["last_scan"] = result
         comfy_state["last_scan_at"] = time.monotonic()
     return result
+
+
+def _ensure_comfy_subfolders(models_dir):
+    """Create any missing standard ComfyUI category folders inside models_dir (non-fatal)."""
+    created = []
+    if not models_dir:
+        return created
+    try:
+        if not os.path.isdir(models_dir):
+            return created
+        rb = os.path.realpath(models_dir)
+        for sub in COMFY_SUBFOLDERS:
+            target = os.path.normpath(os.path.join(models_dir, sub))
+            rt = os.path.realpath(target)
+            if rt != rb and not rt.startswith(rb + os.sep):
+                continue
+            if not os.path.isdir(target):
+                os.makedirs(target, exist_ok=True)
+                created.append(sub)
+    except OSError:
+        pass
+    return created
 
 
 def _allowed_comfy_model_roots():
@@ -5155,6 +5186,24 @@ def _suggest_comfy_subfolder(model_type, filename=""):
     fn = str(filename or "").lower()
     if mt in ("lora", "locon", "dora", "lycoris") or "lora" in fn:
         return "loras"
+    if mt in ("motionmodule", "animatediff", "motion_module") or "mm_sd" in fn or "animatediff" in fn:
+        return "animatediff_models"
+    if mt in ("motion_lora",):
+        return "animatediff_motion_lora"
+    if mt in ("hypernetwork",):
+        return "hypernetworks"
+    if mt in ("aestheticgradient", "style_model", "stylemodel"):
+        return "style_models"
+    if mt in ("ipadapter",) or "ipadapter" in fn or "ip-adapter" in fn:
+        return "ipadapter"
+    if mt in ("poses", "pose"):
+        return "poses"
+    if mt in ("wildcards", "wildcard"):
+        return "wildcards"
+    if mt in ("workflows", "workflow"):
+        return "workflows"
+    if mt in ("clip_vision",) or "clip_vision" in fn or "clip-vision" in fn:
+        return "clip_vision"
     if mt in ("vae",) or "vae" in fn:
         return "vae"
     if mt in ("controlnet", "t2i-adapter") or "controlnet" in fn:
@@ -5163,7 +5212,7 @@ def _suggest_comfy_subfolder(model_type, filename=""):
         return "upscale_models"
     if mt in ("textualinversion", "embedding") or "embed" in fn:
         return "embeddings"
-    if mt in ("text_encoder", "clip") or "t5xxl" in fn or "clip_" in fn:
+    if mt in ("text_encoder", "clip") or "t5xxl" in fn or "umt5" in fn or "clip_" in fn:
         return "text_encoders"
     if mt in ("diffusion_model", "unet") or "unet" in fn:
         return "diffusion_models"
@@ -5503,6 +5552,43 @@ def _sources_search(qs):
     custom_tag = re.sub(r"[^\w\s-]+", "", (qs.get("tag", [""])[0] or "")).strip()[:40]
 
     if source == "civitai":
+        # Allow pasting a direct Civitai model URL or id:<num>
+        civ_m = re.match(r"^(?:https?://(?:www\.)?civitai\.(?:com|red)/models/|id:)(\d{1,12})(?:[/?#].*)?$", q, re.IGNORECASE)
+        if civ_m:
+            mid_direct = civ_m[1]
+            m_data, domain = _civitai_fetch(f"/api/v1/models/{mid_direct}", timeout=12)
+            raw_vers = m_data.get("modelVersions") or []
+            mtype_item = m_data.get("type") or ""
+            vers = [
+                _normalize_civitai_version(v, model_type=mtype_item, include_files=False, domain=domain)
+                for v in raw_vers[:16]
+            ]
+            v0 = vers[0] if vers else {}
+            stats_obj = m_data.get("stats") or {}
+            direct_items = [{
+                "id": str(m_data.get("id", mid_direct)),
+                "versionId": v0.get("id", ""),
+                "versionName": v0.get("name", ""),
+                "source": "civitai",
+                "title": m_data.get("name") or "",
+                "author": (m_data.get("creator") or {}).get("username") or "",
+                "type": mtype_item,
+                "baseModel": v0.get("baseModel", ""),
+                "downloads": int(stats_obj.get("downloadCount") or 0),
+                "likes": int(stats_obj.get("thumbsUpCount") or stats_obj.get("favoriteCount") or 0),
+                "updated": v0.get("publishedAt", ""),
+                "thumbnail": v0.get("thumbnail", ""),
+                "nsfw": bool(m_data.get("nsfw")),
+                "url": f"https://{domain}/models/{m_data.get('id', mid_direct)}",
+                "description": v0.get("description", ""),
+                "tags": [str(t) for t in (m_data.get("tags") or [])[:12] if str(t).strip()],
+                "versionsCount": len(raw_vers),
+                "versions": vers,
+                "triggerWords": list(v0.get("triggerWords") or []),
+                "subfolder": _suggest_comfy_subfolder(mtype_item),
+            }]
+            return {"source": "civitai", "apiDomain": domain, "items": direct_items, "next": ""}
+
         params = {"limit": str(limit)}
         if q:
             params["query"] = q
@@ -5516,7 +5602,28 @@ def _sources_search(qs):
             params["tag"] = custom_tag
         elif animation and mtype != "MotionModule":
             params["tag"] = "animation"
-        params["sort"] = sort if sort in ("Highest Rated", "Most Downloaded", "Newest") else "Most Downloaded"
+        allowed_sorts = (
+            "Highest Rated",
+            "Most Downloaded",
+            "Most Liked",
+            "Most Discussed",
+            "Most Collected",
+            "Most Images",
+            "Newest",
+        )
+        params["sort"] = sort if sort in allowed_sorts else "Most Downloaded"
+        period = (qs.get("period", [""])[0] or "").strip()
+        if period in ("AllTime", "Year", "Month", "Week", "Day"):
+            params["period"] = period
+        username = re.sub(r"[^\w.-]+", "", (qs.get("username", [""])[0] or "")).strip()[:60]
+        if username:
+            params["username"] = username
+        primary_only = (qs.get("primaryFileOnly", ["false"])[0] or "false").lower() in ("true", "1", "yes")
+        if primary_only:
+            params["primaryFileOnly"] = "true"
+        allow_comm = (qs.get("allowCommercialUse", [""])[0] or "").strip()
+        if allow_comm in ("None", "Image", "RentCivit", "Rent", "Sell"):
+            params["allowCommercialUse"] = allow_comm
         nsfw = (qs.get("nsfw", ["true"])[0] or "true").lower() in ("true", "1", "yes")
         params["nsfw"] = "true" if nsfw else "false"
         cursor = (qs.get("cursor", [""])[0] or "").strip()
@@ -5591,7 +5698,8 @@ def _sources_search(qs):
             }]
             return {"source": "github", "items": items, "next": ""}
         anim_clause = " (animation OR animatediff OR video OR i2v OR t2v)" if animation else ""
-        gh_q = (q + " " if q else "") + "(safetensors OR gguf OR lora OR comfyui OR checkpoint)" + anim_clause
+        tag_clause = f" {custom_tag}" if custom_tag else ""
+        gh_q = (q + " " if q else "") + "(safetensors OR gguf OR lora OR comfyui OR checkpoint)" + anim_clause + tag_clause
         gh_sort = sort if sort in ("stars", "updated") else "stars"
         params = {"q": gh_q.strip(), "sort": gh_sort, "order": "desc", "per_page": str(limit)}
         data, _hdrs = _ext_get_json("https://api.github.com/search/repositories?" + urlencode(params))
@@ -5621,10 +5729,11 @@ def _sources_search(qs):
     hf_queries = [("image-to-video", limit), ("text-to-video", limit)] if animation else [(hf_filter, limit)]
     raw_hf = []
     seen_hf = set()
+    hf_search_q = " ".join(x for x in (q, custom_tag) if x).strip()
     for flt, lim in hf_queries:
         params = [("limit", str(lim)), ("sort", hf_sort), ("filter", flt)]
-        if q:
-            params.append(("search", q))
+        if hf_search_q:
+            params.append(("search", hf_search_q))
         for ex in ("downloads", "likes", "lastModified", "pipeline_tag", "gated"):
             params.append(("expand[]", ex))
         try:
@@ -6712,9 +6821,10 @@ def _resolve_ext_target(subfolder, filename):
     if not clean_name or not re.fullmatch(r"[^\\/:*?\"<>|\x00-\x1f]+", clean_name):
         raise ValueError("Invalid destination filename")
     ext = os.path.splitext(clean_name)[1].lower()
-    if ext not in MODEL_EXTS:
-        raise ValueError(f"Unsupported model file type: {ext or 'unknown'}")
     sf = str(subfolder or "").strip()
+    allowed_exts = set(MODEL_EXTS) | set(EXTRA_ASSET_EXTS.get(sf, ()))
+    if ext not in allowed_exts:
+        raise ValueError(f"Unsupported file type for {sf or 'models'}: {ext or 'unknown'}")
     if sf == "strata" or (not sf and ext == ".gguf"):
         os.makedirs(MODELS, exist_ok=True)
         return MODELS, clean_name, "strata"
@@ -6724,6 +6834,7 @@ def _resolve_ext_target(subfolder, filename):
     base_models = disc.get("modelsDir") or ""
     if not base_models:
         raise ValueError("ComfyUI models folder not found yet. Set it in Models → ComfyUI settings.")
+    os.makedirs(base_models, exist_ok=True)
     target_dir = os.path.normpath(os.path.join(base_models, sf))
     rb = os.path.realpath(base_models)
     rt = os.path.realpath(target_dir)

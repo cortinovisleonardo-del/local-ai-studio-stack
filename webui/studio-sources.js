@@ -8,6 +8,8 @@
     "upscale_models", "text_encoders", "clip",
     "embeddings", "diffusion_models", "unet",
     "clip_vision", "animatediff_models", "animatediff_motion_lora",
+    "hypernetworks", "style_models", "ipadapter",
+    "poses", "wildcards", "workflows",
   ];
 
   function classifyModelFormat(filename) {
@@ -26,7 +28,14 @@
     const fn = String(filename || "").toLowerCase();
     if (fn.endsWith(".gguf") && !/flux|sdxl|sd1|pony|illustrious|unet|wan|ltx|hunyuan|cogvideo|i2v|t2v/.test(fn)) return "strata";
     if (/^(lora|locon|dora|lycoris)$/.test(mt) || /lora/.test(fn)) return "loras";
-    if (/animatediff|motion_module/.test(mt) || /mm_sd|animatediff/.test(fn)) return "animatediff_models";
+    if (/^(motionmodule|animatediff|motion_module)$/.test(mt) || /mm_sd|animatediff/.test(fn)) return "animatediff_models";
+    if (/^motion_lora$/.test(mt)) return "animatediff_motion_lora";
+    if (/^hypernetwork$/.test(mt)) return "hypernetworks";
+    if (/^(aestheticgradient|style_model|stylemodel)$/.test(mt)) return "style_models";
+    if (/^ipadapter$/.test(mt) || /ip[-_]?adapter/.test(fn)) return "ipadapter";
+    if (/^(poses?|pose)$/.test(mt)) return "poses";
+    if (/^(wildcards?|wildcard)$/.test(mt)) return "wildcards";
+    if (/^(workflows?|workflow)$/.test(mt)) return "workflows";
     if (/clip_vision/.test(mt) || /clip[-_ ]?vision/.test(fn)) return "clip_vision";
     if (mt === "vae" || /\bvae\b/.test(fn)) return "vae";
     if (/controlnet|t2i-adapter/.test(mt) || /controlnet/.test(fn)) return "controlnet";
@@ -360,6 +369,7 @@
   let invUpdTotal = 0;
   let invUpdActive = null; // { key, entry, data }
   let searchAnimOnly = false;
+  let searchQuickTag = "";
 
   function invModelKey(x) {
     return `${x?.subfolder || ""}:${x?.relPath || x?.name || ""}`;
@@ -474,15 +484,45 @@
     document.querySelectorAll("#src-tabs button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.src === activeSource)));
     const civOpts = $("src-civitai-opts");
     if (civOpts) civOpts.hidden = activeSource !== "civitai";
+    const civAdv = $("src-civitai-adv");
+    if (civAdv) civAdv.hidden = activeSource !== "civitai";
+    const hfOpts = $("src-hf-opts");
+    if (hfOpts) hfOpts.hidden = activeSource !== "hf-image";
+    const ghOpts = $("src-gh-opts");
+    if (ghOpts) ghOpts.hidden = activeSource !== "github";
     const q = $("src-q");
     if (q) {
       q.placeholder = activeSource === "civitai"
-        ? "Search civitai.red (e.g. realistic, anime, flux lora)"
+        ? "Search civitai.red (keyword, or paste model URL / id:12345)"
         : activeSource === "github"
           ? "Search GitHub or paste owner/repo"
           : "Search Hugging Face image models (e.g. flux, sdxl, lora)";
     }
+    updateSrcResetVisibility();
     window.SLMultitaskerModels?.syncTabScope?.();
+  }
+
+  function hasActiveSearchFilters() {
+    if (searchAnimOnly || searchQuickTag) return true;
+    if (($("src-q")?.value || "").trim()) return true;
+    if (activeSource === "civitai") {
+      return Boolean(
+        ($("src-civ-type")?.value && $("src-civ-type").value !== "All") ||
+        ($("src-civ-base")?.value && $("src-civ-base").value !== "All") ||
+        ($("src-civ-sort")?.value && $("src-civ-sort").value !== "Most Downloaded") ||
+        ($("src-civ-period")?.value && $("src-civ-period").value !== "AllTime") ||
+        ($("src-civ-tag")?.value || "").trim() ||
+        ($("src-civ-user")?.value || "").trim() ||
+        ($("src-civ-comm")?.value || "") ||
+        $("src-civ-primary")?.checked
+      );
+    }
+    return false;
+  }
+
+  function updateSrcResetVisibility() {
+    const btn = $("src-reset-filters");
+    if (btn) btn.hidden = !hasActiveSearchFilters();
   }
 
   async function loadConfig() {
@@ -1490,16 +1530,29 @@
     const q = ($("src-q")?.value || "").trim();
     if (q) params.set("q", q);
     if (searchAnimOnly) params.set("animation", "true");
+    const customTag = ($("src-civ-tag")?.value || "").trim();
+    const effectiveTag = (src === "civitai" && customTag) ? customTag : searchQuickTag;
+    if (effectiveTag) params.set("tag", effectiveTag);
     if (src === "civitai") {
       params.set("type", $("src-civ-type")?.value || "All");
       params.set("baseModel", $("src-civ-base")?.value || "All");
       params.set("sort", $("src-civ-sort")?.value || "Most Downloaded");
+      params.set("period", $("src-civ-period")?.value || "AllTime");
       params.set("nsfw", $("src-civ-nsfw")?.checked ? "true" : "false");
+      const user = ($("src-civ-user")?.value || "").trim();
+      if (user) params.set("username", user);
+      const comm = $("src-civ-comm")?.value || "";
+      if (comm) params.set("allowCommercialUse", comm);
+      if ($("src-civ-primary")?.checked) params.set("primaryFileOnly", "true");
       if (more && nextCursor) params.set("cursor", nextCursor);
     } else if (src === "hf") {
-      params.set("filter", searchAnimOnly ? "image-to-video" : "safetensors");
-      params.set("sort", "downloads");
+      const hfFlt = $("src-hf-filter")?.value || "safetensors";
+      params.set("filter", searchAnimOnly && hfFlt === "safetensors" ? "image-to-video" : hfFlt);
+      params.set("sort", $("src-hf-sort")?.value || "downloads");
+    } else if (src === "github") {
+      params.set("sort", $("src-gh-sort")?.value || "stars");
     }
+    updateSrcResetVisibility();
     try {
       const res = await helper("/sources/search?" + params.toString());
       const norm = (res.items || []).map(x => normalizeSourceResult(x, src));
@@ -2380,10 +2433,44 @@
       e.currentTarget.setAttribute("aria-pressed", String(searchAnimOnly));
       searchExt(false);
     });
-    $("src-civ-type")?.addEventListener("change", () => searchExt(false));
-    $("src-civ-base")?.addEventListener("change", () => searchExt(false));
-    $("src-civ-sort")?.addEventListener("change", () => searchExt(false));
-    $("src-civ-nsfw")?.addEventListener("change", () => searchExt(false));
+    $("src-search-tags")?.addEventListener("click", e => {
+      const btn = e.target.closest?.("[data-qtag]");
+      if (!btn) return;
+      const tag = btn.dataset.qtag || "";
+      searchQuickTag = searchQuickTag === tag ? "" : tag;
+      document.querySelectorAll("#src-search-tags [data-qtag]").forEach(b => {
+        b.setAttribute("aria-pressed", String(b.dataset.qtag === searchQuickTag));
+      });
+      if ($("src-civ-tag") && searchQuickTag) $("src-civ-tag").value = "";
+      searchExt(false);
+    });
+    ["src-civ-type", "src-civ-base", "src-civ-sort", "src-civ-period", "src-civ-comm", "src-civ-primary", "src-civ-nsfw", "src-hf-filter", "src-hf-sort", "src-gh-sort"].forEach(id => {
+      $(id)?.addEventListener("change", () => searchExt(false));
+    });
+    ["src-civ-tag", "src-civ-user"].forEach(id => {
+      $(id)?.addEventListener("keydown", e => {
+        if (e.key === "Enter") { e.preventDefault(); searchExt(false); }
+      });
+      $(id)?.addEventListener("input", () => updateSrcResetVisibility());
+    });
+    $("src-q")?.addEventListener("input", () => updateSrcResetVisibility());
+    $("src-reset-filters")?.addEventListener("click", () => {
+      searchAnimOnly = false;
+      searchQuickTag = "";
+      if ($("src-tag-anim")) $("src-tag-anim").setAttribute("aria-pressed", "false");
+      document.querySelectorAll("#src-search-tags [data-qtag]").forEach(b => b.setAttribute("aria-pressed", "false"));
+      if ($("src-q")) $("src-q").value = "";
+      if ($("src-civ-type")) $("src-civ-type").value = "All";
+      if ($("src-civ-base")) $("src-civ-base").value = "All";
+      if ($("src-civ-sort")) $("src-civ-sort").value = "Most Downloaded";
+      if ($("src-civ-period")) $("src-civ-period").value = "AllTime";
+      if ($("src-civ-tag")) $("src-civ-tag").value = "";
+      if ($("src-civ-user")) $("src-civ-user").value = "";
+      if ($("src-civ-comm")) $("src-civ-comm").value = "";
+      if ($("src-civ-primary")) $("src-civ-primary").checked = false;
+      updateSrcResetVisibility();
+      searchExt(false);
+    });
     const blurBtn = $("src-blur-toggle");
     if (blurBtn) {
       blurBtn.checked = blurNsfw;

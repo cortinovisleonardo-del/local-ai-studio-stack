@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-26.6" />
+  <meta name="sl-ui-version" content="2026-12-26.8" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -811,6 +811,10 @@
     .src-tag-chip { background: var(--bg); border: 1px solid var(--line); color: var(--muted); border-radius: 999px; padding: 4px 11px; font-size: 12px; font-weight: 500; cursor: pointer; transition: border-color 140ms ease, color 140ms ease, background 140ms ease; }
     .src-tag-chip:hover { color: var(--text); border-color: var(--line-strong); }
     .src-tag-chip[aria-pressed="true"] { color: var(--mint); border-color: color-mix(in srgb, var(--mint) 55%, transparent); background: color-mix(in srgb, var(--mint) 12%, transparent); font-weight: 600; }
+    .src-opts-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+    .src-opts-row[hidden] { display: none; }
+    .src-adv-inp { min-width: 150px; flex: 1 1 160px; max-width: 240px; padding: 6px 9px; font-size: 12.5px; }
+    .src-reset-btn { margin-left: auto; font-size: 12px; }
     .gal-media-tog { display: inline-flex; background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 2px; gap: 2px; }
     .gal-media-tog button { border: 0; background: transparent; color: var(--muted); padding: 3px 9px; font-size: 12px; border-radius: 5px; font-variant-numeric: tabular-nums; }
     .gal-media-tog button[aria-pressed="true"] { background: var(--raise); color: var(--mint); font-weight: 600; }
@@ -1702,8 +1706,17 @@
           <input id="src-q" type="text" class="grow" placeholder="Search models…" aria-label="Search external models">
           <button>Search</button>
         </form>
-        <div id="src-search-tags" class="src-tag-bar" role="group" aria-label="Quick search tags">
+        <div id="src-search-tags" class="src-tag-bar" role="group" aria-label="Quick search categories">
           <button type="button" id="src-tag-anim" class="src-tag-chip" aria-pressed="false" title="Filter for animation, motion, and video models">Animation / Video</button>
+          <button type="button" class="src-tag-chip" data-qtag="anime" aria-pressed="false">Anime</button>
+          <button type="button" class="src-tag-chip" data-qtag="photorealistic" aria-pressed="false">Photorealistic</button>
+          <button type="button" class="src-tag-chip" data-qtag="character" aria-pressed="false">Character</button>
+          <button type="button" class="src-tag-chip" data-qtag="style" aria-pressed="false">Style</button>
+          <button type="button" class="src-tag-chip" data-qtag="concept" aria-pressed="false">Concept</button>
+          <button type="button" class="src-tag-chip" data-qtag="clothing" aria-pressed="false">Clothing</button>
+          <button type="button" class="src-tag-chip" data-qtag="background" aria-pressed="false">Background</button>
+          <button type="button" class="src-tag-chip" data-qtag="pose" aria-pressed="false">Pose</button>
+          <button type="button" class="src-tag-chip" data-qtag="fantasy" aria-pressed="false">Fantasy</button>
           <label class="m-limit-ctl" style="margin-left:auto">Show
             <select id="src-limit" aria-label="How many search results to show">
               <option value="6">6</option>
@@ -1714,18 +1727,148 @@
             </select>
           </label>
         </div>
-        <div id="src-civitai-opts" class="row" hidden style="margin-top:8px;flex-wrap:wrap;gap:8px">
+        <div id="src-civitai-opts" class="src-opts-row" hidden>
           <select id="src-civ-type" aria-label="Model type">
-            <option>All</option><option>Checkpoint</option><option>LORA</option><option>MotionModule</option><option>VAE</option><option>Controlnet</option><option>Upscaler</option><option>TextualInversion</option>
+            <option value="All">All types</option>
+            <optgroup label="Core Models">
+              <option value="Checkpoint">Checkpoint</option>
+              <option value="LORA">LoRA</option>
+              <option value="DoRA">DoRA</option>
+              <option value="LoCon">LoCon / LyCORIS</option>
+              <option value="TextualInversion">Embedding / TextualInversion</option>
+              <option value="Hypernetwork">Hypernetwork</option>
+            </optgroup>
+            <optgroup label="Video &amp; Control">
+              <option value="MotionModule">Motion Module</option>
+              <option value="Controlnet">ControlNet</option>
+              <option value="VAE">VAE</option>
+              <option value="Upscaler">Upscaler</option>
+              <option value="Poses">Poses</option>
+              <option value="AestheticGradient">Aesthetic Gradient</option>
+            </optgroup>
+            <optgroup label="Workflows &amp; Tools">
+              <option value="Workflows">Workflows</option>
+              <option value="Wildcards">Wildcards</option>
+              <option value="Other">Other</option>
+            </optgroup>
           </select>
           <select id="src-civ-base" aria-label="Base model">
-            <option>All</option><option>SDXL 1.0</option><option>Flux.1 D</option><option>Pony</option><option>Illustrious</option><option>SD 1.5</option><option>Wan Video</option><option>LTXV</option><option>Hunyuan Video</option><option>CogVideoX</option><option>AnimateDiff</option><option>SVD</option>
+            <option value="All">All base models</option>
+            <optgroup label="Anime &amp; Stylized">
+              <option value="Illustrious">Illustrious</option>
+              <option value="NoobAI">NoobAI</option>
+              <option value="Pony">Pony</option>
+              <option value="Pony V7">Pony V7</option>
+              <option value="Anima">Anima</option>
+              <option value="PixArt a">PixArt α</option>
+              <option value="PixArt E">PixArt Σ</option>
+              <option value="SD 1.5 LCM">SD 1.5 LCM</option>
+            </optgroup>
+            <optgroup label="Flux Family">
+              <option value="Flux.1 D">Flux.1 D</option>
+              <option value="Flux.1 S">Flux.1 S</option>
+              <option value="Flux.1 Kontext">Flux.1 Kontext</option>
+              <option value="Flux.1 Krea">Flux.1 Krea</option>
+              <option value="Flux.2 D">Flux.2 D</option>
+              <option value="Chroma">Chroma</option>
+            </optgroup>
+            <optgroup label="SDXL &amp; Stable Diffusion">
+              <option value="SDXL 1.0">SDXL 1.0</option>
+              <option value="SDXL Lightning">SDXL Lightning</option>
+              <option value="SDXL Turbo">SDXL Turbo</option>
+              <option value="SDXL Hyper">SDXL Hyper</option>
+              <option value="SD 1.5">SD 1.5</option>
+              <option value="SD 2.1">SD 2.1</option>
+              <option value="SD 3.5">SD 3.5</option>
+              <option value="SD 3.5 Large">SD 3.5 Large</option>
+              <option value="SD 3.5 Medium">SD 3.5 Medium</option>
+              <option value="SD 3">SD 3</option>
+              <option value="Stable Cascade">Stable Cascade</option>
+            </optgroup>
+            <optgroup label="Modern Image &amp; Edit">
+              <option value="ZImageTurbo">Z-Image Turbo</option>
+              <option value="ZImageBase">Z-Image Base</option>
+              <option value="Qwen">Qwen Image</option>
+              <option value="HiDream">HiDream</option>
+              <option value="Hunyuan 1">Hunyuan 1</option>
+              <option value="Kolors">Kolors</option>
+              <option value="Lumina">Lumina</option>
+              <option value="AuraFlow">AuraFlow</option>
+              <option value="OmniGen">OmniGen</option>
+            </optgroup>
+            <optgroup label="Video &amp; Animation">
+              <option value="Wan Video">Wan Video</option>
+              <option value="Wan Video 1.3B t2v">Wan Video 1.3B T2V</option>
+              <option value="Wan Video 14B t2v">Wan Video 14B T2V</option>
+              <option value="Wan Video 14B i2v 480p">Wan Video 14B I2V 480p</option>
+              <option value="Wan Video 14B i2v 720p">Wan Video 14B I2V 720p</option>
+              <option value="Wan Video 2.2 T2V-A14B">Wan Video 2.2 T2V-A14B</option>
+              <option value="Wan Video 2.2 I2V-A14B">Wan Video 2.2 I2V-A14B</option>
+              <option value="Wan Video 2.2 TI2V-5B">Wan Video 2.2 TI2V-5B</option>
+              <option value="LTXV">LTXV</option>
+              <option value="Hunyuan Video">Hunyuan Video</option>
+              <option value="CogVideoX">CogVideoX</option>
+              <option value="FramePack">FramePack</option>
+              <option value="Mochi">Mochi</option>
+              <option value="AnimateDiff">AnimateDiff</option>
+              <option value="SVD">SVD</option>
+            </optgroup>
           </select>
           <select id="src-civ-sort" aria-label="Sort by">
-            <option>Most Downloaded</option><option>Highest Rated</option><option>Newest</option>
+            <option>Most Downloaded</option>
+            <option>Highest Rated</option>
+            <option>Most Liked</option>
+            <option>Most Discussed</option>
+            <option>Most Collected</option>
+            <option>Most Images</option>
+            <option>Newest</option>
+          </select>
+          <select id="src-civ-period" aria-label="Time period">
+            <option value="AllTime">All time</option>
+            <option value="Year">Past year</option>
+            <option value="Month">Past month</option>
+            <option value="Week">Past week</option>
+            <option value="Day">Past day</option>
           </select>
           <label class="cm-check" style="font-size:12.5px"><input id="src-civ-nsfw" type="checkbox" checked>Include 18+</label>
           <label class="cm-check" style="font-size:12.5px"><input id="src-blur-toggle" type="checkbox" checked>Blur 18+ thumbs</label>
+        </div>
+        <div id="src-civitai-adv" class="src-opts-row" hidden>
+          <input id="src-civ-tag" type="text" class="src-adv-inp" placeholder="Custom tag (e.g. cyberpunk)" aria-label="Custom Civitai tag">
+          <input id="src-civ-user" type="text" class="src-adv-inp" placeholder="Creator username…" aria-label="Filter by creator username">
+          <select id="src-civ-comm" aria-label="Commercial use license">
+            <option value="">Any license</option>
+            <option value="Image">Commercial: Images</option>
+            <option value="RentCivit">Commercial: Rent (Civitai)</option>
+            <option value="Rent">Commercial: Rent</option>
+            <option value="Sell">Commercial: Sell</option>
+          </select>
+          <label class="cm-check" style="font-size:12.5px"><input id="src-civ-primary" type="checkbox">Primary file only</label>
+          <button type="button" id="src-reset-filters" class="quiet src-reset-btn" hidden>Clear filters</button>
+        </div>
+        <div id="src-hf-opts" class="src-opts-row" hidden>
+          <select id="src-hf-filter" aria-label="Hugging Face pipeline category">
+            <option value="safetensors">All SafeTensors</option>
+            <option value="diffusers">Diffusers</option>
+            <option value="text-to-image">Text to Image</option>
+            <option value="image-to-image">Image to Image</option>
+            <option value="text-to-video">Text to Video</option>
+            <option value="image-to-video">Image to Video</option>
+            <option value="depth-estimation">Depth Estimation</option>
+            <option value="image-segmentation">Segmentation</option>
+          </select>
+          <select id="src-hf-sort" aria-label="Sort Hugging Face models">
+            <option value="downloads">Most downloaded</option>
+            <option value="trendingScore">Trending</option>
+            <option value="likes">Most likes</option>
+            <option value="lastModified">Recently updated</option>
+          </select>
+        </div>
+        <div id="src-gh-opts" class="src-opts-row" hidden>
+          <select id="src-gh-sort" aria-label="Sort GitHub repositories">
+            <option value="stars">Most stars</option>
+            <option value="updated">Recently updated</option>
+          </select>
         </div>
         <div id="src-safety-filters" class="safety-bar" hidden></div>
         <div id="src-msg" class="dim" role="status" style="margin:8px 0"></div>

@@ -28,6 +28,14 @@ assert.equal(suggestComfySubfolder("Controlnet", "canny.safetensors"), "controln
 assert.equal(suggestComfySubfolder("Upscaler", "4x_esrgan.pth"), "upscale_models");
 assert.equal(suggestComfySubfolder("TextualInversion", "badhand.pt"), "embeddings");
 assert.equal(suggestComfySubfolder("Checkpoint", "sdxl.safetensors"), "checkpoints");
+assert.equal(suggestComfySubfolder("DoRA", "style.safetensors"), "loras");
+assert.equal(suggestComfySubfolder("LoCon", "detail.safetensors"), "loras");
+assert.equal(suggestComfySubfolder("MotionModule", "mm.safetensors"), "animatediff_models");
+assert.equal(suggestComfySubfolder("Hypernetwork", "hn.pt"), "hypernetworks");
+assert.equal(suggestComfySubfolder("AestheticGradient", "ag.pt"), "style_models");
+assert.equal(suggestComfySubfolder("Poses", "standing.zip"), "poses");
+assert.equal(suggestComfySubfolder("Wildcards", "colors.txt"), "wildcards");
+assert.equal(suggestComfySubfolder("Workflows", "flux.json"), "workflows");
 assert.equal(suggestComfySubfolder("LLM", "Qwen3-8B-Q4_K_M.gguf"), "strata");
 assert.equal(suggestComfySubfolder("", "flux1-dev-Q4_K_S.gguf"), "checkpoints");
 

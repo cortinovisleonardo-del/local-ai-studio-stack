@@ -82,4 +82,97 @@ assert.strictEqual(msgs[1].content, "cat on roof");
 assert.ok(qol.logoSvg().includes("<svg"));
 assert.ok(qol.emptyStateSvg("images").includes("<svg"));
 
+// vramHandoff normalization
+assert.strictEqual(qol.DEFAULT_PREFS.vramHandoff, "ask");
+assert.strictEqual(qol.normalizePrefs({ vramHandoff: "auto" }).vramHandoff, "auto");
+assert.strictEqual(qol.normalizePrefs({ vramHandoff: "off" }).vramHandoff, "off");
+assert.strictEqual(qol.normalizePrefs({ vramHandoff: "bogus" }).vramHandoff, "ask");
+
+// workspace snapshot allow-list & secret deny-list
+const snap = qol.buildWorkspaceSnapshot({
+  sl_multitasker_chats: JSON.stringify([{ id: "c1", title: "Hello" }]),
+  sl_multitasker_personas: JSON.stringify([{ id: "p1", name: "Nova" }]),
+  sl_multitasker_templates_v1: JSON.stringify([{ id: "t1", title: "T", target: "chat", text: "hi" }]),
+  sl_multitasker_api_key: "SHOULD_NOT_EXPORT",
+  other_key: "ignore-me",
+});
+assert.strictEqual(snap.format, "sl-multitasker-snapshot");
+assert.strictEqual(Object.keys(snap.entries).length, 3);
+assert.strictEqual(snap.entries.sl_multitasker_api_key, undefined);
+const val = qol.validateWorkspaceSnapshot(snap);
+assert.strictEqual(val.ok, true);
+assert.strictEqual(val.counts.chats, 1);
+assert.strictEqual(val.counts.personas, 1);
+assert.strictEqual(val.counts.templates, 1);
+assert.strictEqual(qol.validateWorkspaceSnapshot({ nope: true }).ok, false);
+assert.strictEqual(qol.validateWorkspaceSnapshot({ format: "sl-multitasker-snapshot", entries: { unrelated: "x" } }).ok, false);
+
+// sanitizeAuthError replaces legacy API key copy with Sign in guidance
+assert.strictEqual(
+  qol.sanitizeAuthError("Access denied (401). Add an API key in Models -> Sources & Folders if this model requires login.", "civitai"),
+  "Access denied (401). Sign in to Civitai to download this model."
+);
+assert.strictEqual(
+  qol.sanitizeAuthError("Access denied (403). Add an API key in Models -> Sources & Folders.", "hf"),
+  "Access denied (403). Sign in to Hugging Face to download this model."
+);
+assert.strictEqual(qol.sanitizeAuthError("Network timeout", "civitai"), "Network timeout");
+
+// Phase 2: filterGallery albumId support
+const albMap = { "a.png": ["alb1"], "c.png": ["alb1", "alb2"] };
+assert.strictEqual(qol.filterGallery(sample, { albumId: "alb1", albumMap: albMap }).length, 2);
+assert.strictEqual(qol.filterGallery(sample, { albumId: "alb2", albumMap: albMap })[0].item.filename, "c.png");
+assert.strictEqual(qol.filterGallery(sample, { albumId: "all", albumMap: albMap }).length, 3);
+
+// Phase 2: togglePromptTrigger & hasPromptTrigger
+assert.strictEqual(qol.togglePromptTrigger("1girl, smiling", "cinematic light"), "1girl, smiling, cinematic light");
+assert.strictEqual(qol.togglePromptTrigger("1girl, Cinematic Light, smile", "cinematic light"), "1girl, smile");
+assert.strictEqual(qol.hasPromptTrigger("1girl, cinematic light, smile", "Cinematic Light"), true);
+assert.strictEqual(qol.hasPromptTrigger("1girl, smile", "cinematic light"), false);
+
+// Phase 2: diffGenerationParams
+const d = qol.diffGenerationParams(
+  { model: "a.safetensors", width: 832, height: 1216, seed: 101, steps: 24, cfg: 6, prompt: "1girl, rain, neon" },
+  { model: "a.safetensors", width: 832, height: 1216, seed: 202, steps: 24, cfg: 7.5, prompt: "1girl, neon, rim lighting" }
+);
+assert.strictEqual(d.hasChanges, true);
+assert.strictEqual(d.params.find(p => p.key === "seed").changed, true);
+assert.strictEqual(d.params.find(p => p.key === "cfg").changed, true);
+assert.strictEqual(d.params.find(p => p.key === "model").changed, false);
+assert.deepStrictEqual(d.tagsAdded, ["rim lighting"]);
+assert.deepStrictEqual(d.tagsRemoved, ["rain"]);
+
+// Phase 2: findChatSearchMatch returns exact message index and snippet
+const chatObj = { title: "Weekend plans", messages: [{ role: "user", content: "Let's visit Tokyo next autumn." }, { role: "assistant", content: "Great idea! Shibuya and Kyoto are wonderful." }] };
+assert.strictEqual(qol.findChatSearchMatch(chatObj, "weekend").msgIdx, -1);
+const hitMsg = qol.findChatSearchMatch(chatObj, "kyoto");
+assert.strictEqual(hitMsg.hit, true);
+assert.strictEqual(hitMsg.msgIdx, 1);
+assert.ok(hitMsg.snippet.includes("Kyoto"));
+assert.strictEqual(qol.findChatSearchMatch(chatObj, "antarctica").hit, false);
+
+// Phase 3: normalizeChord, normalizeKeymap, detectKeymapConflict
+assert.strictEqual(qol.normalizeChord("ctrl+shift+f"), "Ctrl+Shift+F");
+assert.strictEqual(qol.normalizeChord({ key: "k", ctrlKey: true }), "Ctrl+K");
+assert.strictEqual(qol.normalizeChord({ key: "?", shiftKey: true }), "?");
+assert.strictEqual(qol.normalizeChord("Control"), "");
+assert.strictEqual(qol.normalizeChord({ key: "Control", ctrlKey: true }), "");
+const km = qol.normalizeKeymap({ palette: "ctrl+alt+k", bogus: "Ctrl+9" });
+assert.strictEqual(km.palette, "Ctrl+Alt+K");
+assert.strictEqual(km.undo, "Ctrl+Z");
+assert.strictEqual(qol.detectKeymapConflict(km, "arena", "Ctrl+Shift+F"), "codeSearch");
+assert.strictEqual(qol.detectKeymapConflict(km, "codeSearch", "Ctrl+Shift+F"), "");
+assert.strictEqual(qol.detectKeymapConflict(km, "arena", "Ctrl+Alt+P"), "");
+
+// Phase 3: parseXYAxisValues & expandXYGrid
+assert.deepStrictEqual(qol.parseXYAxisValues("cfg", "4, 6.5, 4, bad, 8"), [4, 6.5, 8]);
+assert.deepStrictEqual(qol.parseXYAxisValues("steps", "16.4, 24.9"), [16, 25]);
+assert.deepStrictEqual(qol.parseXYAxisValues("sampler", "euler, dpmpp_2m, euler"), ["euler", "dpmpp_2m"]);
+const grid = qol.expandXYGrid("cfg", "5, 7", "steps", "18, 24, 30");
+assert.strictEqual(grid.total, 6);
+assert.deepStrictEqual(grid.xValues, [5, 7]);
+assert.deepStrictEqual(grid.yValues, [18, 24, 30]);
+assert.deepStrictEqual(grid.cells[0].overrides, { cfg: 5, steps: 18 });
+assert.deepStrictEqual(grid.cells[5].overrides, { cfg: 7, steps: 30 });
+
 console.log("qol.test.js: all checks passed");

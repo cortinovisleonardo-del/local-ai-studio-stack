@@ -599,6 +599,7 @@
         </div>` + mismatchWarn
       : `<div class="m-hw-warn">The local helper is not running, so fit tags and downloads are off. Start the studio with <code>code-llm -chat</code>.</div>`;
     renderInstalled();
+    renderDiskHealth();
   }
   const mDescCache = new Map(), mDescInflight = new Set(), mDescQueue = [], mHasReadme = new Set(), mExpDescs = new Set();
   let mDescActive = 0, mDescObserver = null;
@@ -780,7 +781,7 @@
       }
       const stateText = on ? "● ACTIVE" : "READY";
       const repoUrl = effRepo && /^[\w.-]+\/[\w.-]+$/.test(effRepo) ? `https://huggingface.co/${encodeURIComponent(effRepo).replace(/%2F/g, "/")}` : "";
-      return `<article class="m-local-card${on ? " is-loaded" : ""}">
+      return `<article class="m-local-card${on ? " is-loaded" : ""}" data-llm-id="${esc(m.id)}" data-llm-on="${on ? "1" : "0"}" data-llm-url="${esc(repoUrl)}">
         <div class="m-local-head">
           <div class="m-local-tile" aria-hidden="true">${esc(info.mono)}</div>
           <div class="m-local-info">
@@ -867,9 +868,35 @@
       return;
     }
     const { load, unload } = b.dataset;
-    if (load) change(load, true); else if (unload) change(unload, false);
+    if (load) {
+      const wantLoad = async () => { await change(load, true); renderInstalled(); };
+      if (window.SLMultitaskerQoL?.guardVram) {
+        window.SLMultitaskerQoL.guardVram({ target: "llm", label: load.split(/[\\/]/).pop() || load, onContinue: wantLoad });
+      } else {
+        wantLoad();
+      }
+      return;
+    }
+    if (unload) change(unload, false);
     renderInstalled();
   };
+  el("m-local")?.addEventListener("contextmenu", e => {
+    const card = e.target.closest?.(".m-local-card[data-llm-id]");
+    if (!card || !window.SLMultitaskerQoL?.openContextMenu) return;
+    e.preventDefault();
+    const mid = card.dataset.llmId;
+    const isOn = card.dataset.llmOn === "1";
+    const url = card.dataset.llmUrl || "";
+    const items = [];
+    if (router) {
+      items.push(isOn
+        ? { label: "Unload from VRAM", run: () => change(mid, false) }
+        : { label: "Load model", run: () => card.querySelector("[data-load]")?.click() });
+    }
+    items.push({ label: "Copy model ID", run: () => navigator.clipboard?.writeText(mid).then(() => window.SLMultitasker?.toast?.("Model ID copied")) });
+    if (url) items.push({ label: "Open Hugging Face page", run: () => window.open(url, "_blank", "noopener") });
+    window.SLMultitaskerQoL.openContextMenu(e.clientX, e.clientY, items);
+  });
   async function search(more) {
     const my = more ? token : ++token;
     if (!more) { repos = []; next = ""; filter.clear(); window.SLMultitaskerSafety?.clearSafetyFilter?.(safetyFilter); }
@@ -957,12 +984,15 @@
     const sfBox = el("m-safety-filters");
     if (sfBox && s) {
       sfBox.hidden = !onHfGguf || !repos.length;
-      sfBox.innerHTML = repos.length ? s.buildFilterBarHTML(repos.map(m => clsMap.get(m.id)), safetyFilter) : "";
+      sfBox.innerHTML = onHfGguf && repos.length ? s.buildFilterBarHTML(repos.map(m => clsMap.get(m.id)), safetyFilter) : "";
     }
     const eligibleSafety = eligible.filter(m => !s || s.matchesSafetyFilter(clsMap.get(m.id), safetyFilter));
     eligibleSafety.forEach(m => { const t = repoTag(m, rf); count[t] = (count[t] || 0) + 1; });
-    el("m-filters").innerHTML = ORDER.filter(k => count[k]).map(k =>
-      `<button class="chip" data-tag="${k}" aria-pressed="${filter.has(k)}" style="--c:${TAGS[k].color}" title="${esc(TAGS[k].tip)}">${TAGS[k].label} ${count[k]}</button>`).join("");
+    if (el("m-filters")) {
+      el("m-filters").hidden = !onHfGguf;
+      el("m-filters").innerHTML = onHfGguf ? ORDER.filter(k => count[k]).map(k =>
+        `<button class="chip" data-tag="${k}" aria-pressed="${filter.has(k)}" style="--c:${TAGS[k].color}" title="${esc(TAGS[k].tip)}">${TAGS[k].label} ${count[k]}</button>`).join("") : "";
+    }
     const shown = repos.filter(m => {
       const g = trees.get(m.id);
       if (rf.hasParam && !matchesModelFilter(m, g, { paramMinB: rf.paramMinB, paramMaxB: rf.paramMaxB })) return false;
@@ -980,10 +1010,15 @@
       onlineCnt.textContent = repos.length ? `${shown.length} shown` : "";
     }
     const filterSuffix = anyRange || filter.size || anySafety ? " matching filters" : "";
-    el("m-msg").textContent = ready.length < repos.length
-      ? `Checking sizes ${ready.length}/${repos.length}…${shown.length !== repos.length ? ` (${shown.length} matching)` : ""}`
-      : repos.length ? `${visibleRepos.length < shown.length ? `Showing ${visibleRepos.length} of ${shown.length}` : `${shown.length} of ${repos.length}`} models${filterSuffix}` : "No GGUF models found.";
-    el("m-more").hidden = !onHfGguf || !next;
+    if (el("m-msg")) {
+      el("m-msg").hidden = !onHfGguf;
+      el("m-msg").textContent = ready.length < repos.length
+        ? `Checking sizes ${ready.length}/${repos.length}…${shown.length !== repos.length ? ` (${shown.length} matching)` : ""}`
+        : repos.length ? `${visibleRepos.length < shown.length ? `Showing ${visibleRepos.length} of ${shown.length}` : `${shown.length} of ${repos.length}`} models${filterSuffix}` : "No GGUF models found.";
+    }
+    if (el("m-more")) el("m-more").hidden = !onHfGguf || !next;
+    if (el("m-list")) el("m-list").hidden = !onHfGguf;
+    if (!onHfGguf) return;
     el("m-list").innerHTML = visibleRepos.map(m => {
       const groups = trees.get(m.id);
       const matched = rf.hasSize && groups ? matchingVersions(groups, rf.sizeMinGB, rf.sizeMaxGB) : groups;
@@ -1118,16 +1153,74 @@
   el("m-sort").onchange = () => search();
   el("m-more").onclick = () => search(true);
 
+  function cleanAuthErr(errMsg, src) {
+    const raw = String(errMsg || "");
+    if (/(401|403)/.test(raw) && /api key|sources\s*&\s*folders/i.test(raw)) {
+      const lbl = src === "hf" ? "Hugging Face" : src === "github" ? "GitHub" : "Civitai";
+      const code = raw.match(/\((401|403)\)/)?.[1] || "401";
+      return `Access denied (${code}). Sign in to ${lbl} to download this model.`;
+    }
+    return raw;
+  }
+  function renderDiskHealth() {
+    const box = el("m-disk-health");
+    if (!box) return;
+    const inv = window.SLMultitaskerSources?.getInventory?.() || null;
+    const invItems = Array.isArray(inv?.items) ? inv.items : [];
+    const comfyBytes = Number(inv?.totalBytes) || invItems.reduce((s, x) => s + (Number(x.size) || 0), 0);
+    const llmBytes = local.reduce((s, m) => s + (Number(m.size) || Number(findInstalledMeta(m.id)?.meta?.size) || 0), 0);
+    const freeBytes = Number(hw?.diskFree) || 0;
+    const totalTracked = llmBytes + comfyBytes + freeBytes;
+    if (!comfyBytes && !llmBytes && !freeBytes) { box.hidden = true; return; }
+    box.hidden = false;
+    // Detect duplicate files by identical SHA256 (when available) or identical lowercase basename + size
+    const byKey = new Map();
+    for (const x of invItems) {
+      const k = x.sha256 ? `sha:${x.sha256}` : (x.size > 0 ? `ns:${String(x.name || "").toLowerCase()}|${x.size}` : "");
+      if (!k) continue;
+      if (!byKey.has(k)) byKey.set(k, []);
+      byKey.get(k).push(x);
+    }
+    const dupGroups = [...byKey.values()].filter(arr => arr.length > 1);
+    const dupBytes = dupGroups.reduce((s, arr) => s + (Number(arr[0]?.size) || 0) * (arr.length - 1), 0);
+    const freeGB = freeBytes / GB;
+    const warnCls = freeBytes > 0 && freeGB < 5 ? " is-crit" : (freeBytes > 0 && freeGB < 15 ? " is-warn" : "");
+    const warnTxt = freeBytes > 0 && freeGB < 5 ? "Critical disk space" : (freeBytes > 0 && freeGB < 15 ? "Low disk space" : "");
+    const llmPct = totalTracked > 0 ? (llmBytes / totalTracked) * 100 : 0;
+    const comfyPct = totalTracked > 0 ? (comfyBytes / totalTracked) * 100 : 0;
+    const dupOpen = box.dataset.dupsOpen === "1";
+    box.innerHTML = `<div class="dh-row">
+      <div class="dh-title">Storage &amp; health${warnTxt ? `<span class="dh-warn${warnCls}">${warnTxt}</span>` : ""}</div>
+      <div class="dh-stats mono">
+        <span><i class="dh-dot dh-llm"></i>LLMs ${llmBytes ? size(llmBytes) : "–"}</span>
+        <span><i class="dh-dot dh-comfy"></i>ComfyUI ${comfyBytes ? size(comfyBytes) : "–"}</span>
+        <span><i class="dh-dot dh-free"></i>Free ${freeBytes ? size(freeBytes) : "–"}</span>
+        ${dupGroups.length ? `<button type="button" class="quiet dh-dup-btn" data-dh-dups="1">${dupGroups.length} duplicate${dupGroups.length === 1 ? "" : "s"} (${size(dupBytes)})</button>` : `<span class="dim">No duplicates</span>`}
+      </div>
+    </div>
+    ${totalTracked > 0 ? `<div class="dh-bar" aria-hidden="true"><i class="dh-llm" style="width:${llmPct.toFixed(1)}%"></i><i class="dh-comfy" style="width:${comfyPct.toFixed(1)}%"></i></div>` : ""}
+    ${dupGroups.length && dupOpen ? `<div class="dh-dup-list">${dupGroups.map(grp => `<div class="dh-dup-item"><div class="grow"><b>${esc(grp[0]?.name || "Duplicate")}</b> <span class="dim mono">· ${size(grp[0]?.size || 0)} each</span><div class="dim mono" style="font-size:11px">${grp.map(f => esc(f.relPath || f.path || f.name)).join(" · ")}</div></div></div>`).join("")}</div>` : ""}`;
+  }
+  el("m-disk-health")?.addEventListener("click", e => {
+    if (e.target.closest?.("[data-dh-dups]")) {
+      const box = el("m-disk-health");
+      box.dataset.dupsOpen = box.dataset.dupsOpen === "1" ? "0" : "1";
+      renderDiskHealth();
+    }
+  });
+  window.addEventListener("sl-inventory-update", () => renderDiskHealth());
   let jobs = [], timer = 0;
   const finished = new Set(), failedSeen = new Set();
   async function pollDownloads() {
     clearTimeout(timer);
     try { jobs = await helper("/downloads"); } catch { if (jobs.some(j => j.state === "downloading")) timer = setTimeout(pollDownloads, 3000); return; }
+    window.dispatchEvent(new CustomEvent("sl-downloads-update", { detail: jobs }));
     const srcLabel = s => s === "civitai" ? "Civitai" : s === "github" ? "GitHub" : "HF";
-    el("m-jobs").innerHTML = jobs.filter(j => j.state !== "cancelled").map(j => {
+    el("m-jobs").innerHTML = jobs.filter(j => j.state === "downloading" || j.state === "error").map(j => {
       const pc = j.size ? Math.min(100, Math.floor(100 * (j.done || 0) / Math.max(1, j.size || 1))) : 0;
       const badge = j.source ? note(srcLabel(j.source), j.source === "civitai" ? "#f472b6" : j.source === "github" ? "#a78bfa" : "#38bdf8") : "";
       const dest = j.subfolder && j.subfolder !== "strata" ? `<span class="dim"> → ${esc(j.subfolder)}</span>` : "";
+      const keySrc = j.authSource || j.source || "civitai";
       const label = j.state === "downloading"
         ? (j.speed === "verifying"
             ? `Verifying ${pc}% of ${size(j.size)}${j.eta ? " · " + esc(j.eta) + " left" : ""}`
@@ -1138,12 +1231,11 @@
               : (j.sideBySide && j.subfolder && j.subfolder !== "strata"
                   ? `Installed alongside in ${esc(j.subfolder)}`
                   : (j.subfolder && j.subfolder !== "strata" ? `Saved to ${esc(j.subfolder)}` : "Downloaded")))
-          : "Failed: " + esc(j.error);
+          : "Failed: " + esc(cleanAuthErr(j.error, keySrc));
       const isAuthErr = j.state === "error" && (j.authRequired || /\((401|403)\)/.test(String(j.error || "")));
-      const keySrc = j.authSource || j.source || "civitai";
       const keyBtnLabel = keySrc === "hf" ? "Sign in to HF" : keySrc === "github" ? "Sign in to GitHub" : "Sign in to Civitai";
       const authBtn = isAuthErr ? `<button type="button" class="quiet" data-open-cfg-key="${esc(keySrc)}" style="color:var(--mint);border-color:color-mix(in srgb,var(--mint) 45%,transparent)">${keyBtnLabel}</button>` : "";
-      return `<div class="job"><div class="row"><span class="grow">${badge} ${esc(j.names?.[0] || "")}${dest}</span><span class="dim">${label}</span>
+      return `<div class="job"><div class="row"><span class="grow">${badge} ${esc(j.names?.[0] || "")}${dest}</span><span class="dim mono">${label}</span>
         ${authBtn}${j.state === "downloading" ? `<button data-cancel="${esc(j.id)}">Cancel</button>` : ""}</div>${j.state === "downloading" ? `<progress max="100" value="${pc}"></progress>` : ""}</div>`;
     }).join("");
     const fresh = jobs.filter(j => j.state === "done" && !finished.has(j.id));
@@ -1194,6 +1286,10 @@
   };
   window.SLMultitaskerModels = {
     show, helper, api, apiUrl, refreshLocal, loadInfo, pollDownloads,
+    syncTabScope: () => { renderRepos(); },
+    renderDiskHealth,
+    getJobs: () => jobs.slice(),
+    getLocal: () => local.slice(),
     getHw: () => hw,
     getActiveModel: () => activeModel,
     isRouter: () => router,
@@ -1228,12 +1324,13 @@
     if (!visible("usage") && !g && !run) return;
     try {
       const s = await helper("/stats"); helperOk = true;
+      window.dispatchEvent(new CustomEvent("sl-helper-status", { detail: { ok: true, stats: s } }));
       const now = generating();
       Object.assign(s, { t: Date.now(), gen: now, tok: now ? parseFloat(tele().tokPerSec) || 0 : 0 });
       hist.push(s); if (hist.length > KEEP) hist.shift();
       if (now) { run ||= { at: Date.now(), model: activeModel, s: [] }; run.s.push(METRICS.map(m => m.get(s) ?? null)); }
       else if (run) finishRun();
-    } catch { helperOk = false; if (!generating()) run = null; }
+    } catch { helperOk = false; window.dispatchEvent(new CustomEvent("sl-helper-status", { detail: { ok: false } })); if (!generating()) run = null; }
     if (visible("usage")) drawUsage();
     tick = setTimeout(sample, 1000);
   }

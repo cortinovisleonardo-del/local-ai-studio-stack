@@ -988,6 +988,53 @@
         </div>
       </div>`;
     }).join("");
+    renderTriggerChips();
+  }
+
+  function collectActiveTriggers() {
+    const inv = window.SLMultitaskerSources?.getInventory?.()?.items || [];
+    if (!inv.length) return [];
+    const byRel = new Map(), byBase = new Map();
+    for (const x of inv) {
+      if (!Array.isArray(x.triggerWords) || !x.triggerWords.length) continue;
+      if (x.relPath) byRel.set(String(x.relPath).toLowerCase(), x);
+      if (x.name) byBase.set(String(x.name).toLowerCase(), x);
+    }
+    const lookup = name => {
+      const s = String(name || "").toLowerCase();
+      if (!s) return null;
+      return byRel.get(s) || byBase.get(s.split(/[\\/]/).pop()) || null;
+    };
+    const seen = new Set(), out = [];
+    const addFrom = (label, item) => {
+      if (!item?.triggerWords?.length) return;
+      for (const raw of item.triggerWords) {
+        const t = String(raw || "").trim();
+        const k = t.toLowerCase();
+        if (!t || seen.has(k)) continue;
+        seen.add(k);
+        out.push({ text: t, source: label });
+      }
+    };
+    addFrom("Checkpoint", lookup(settings.checkpoint));
+    for (const l of settings.loras || []) {
+      if (l.enabled === false) continue;
+      addFrom(String(l.name || "LoRA").split(/[\\/]/).pop().replace(/\.[^.]+$/, ""), lookup(l.name));
+    }
+    return out.slice(0, 20);
+  }
+  function renderTriggerChips() {
+    const bar = $("cm-trig-bar");
+    if (!bar) return;
+    const list = collectActiveTriggers();
+    if (!list.length) { bar.hidden = true; bar.innerHTML = ""; return; }
+    const promptVal = $("cm-prompt")?.value || settings.prompt || "";
+    const hasFn = window.SLMultitaskerQoL?.hasPromptTrigger;
+    bar.hidden = false;
+    bar.innerHTML = `<span class="cm-trig-lbl">Triggers</span>` + list.map(t => {
+      const on = hasFn ? hasFn(promptVal, t.text) : promptVal.toLowerCase().includes(t.text.toLowerCase());
+      return `<button type="button" class="cm-trig-chip${on ? " on" : ""}" data-trig-toggle="${esc(t.text)}" aria-pressed="${on}" title="From ${esc(t.source)} — click to ${on ? "remove" : "add"}">${esc(t.text)}</button>`;
+    }).join("");
   }
 
   function renderQueuePanel() {
@@ -1089,7 +1136,28 @@
       presets.map(p => `<option value="${esc(p.id)}" ${settings.activePresetId === p.id ? "selected" : ""}>${esc(p.name)}</option>`).join("");
   }
 
-  const galFilter = { query: "", favoritesOnly: false, family: "all", orientation: "all", sort: "newest" };
+  const ALBUMS_KEY = "sl_multitasker_albums_v1";
+  const GAL_PRESETS_KEY = "sl_multitasker_gal_presets_v1";
+  const loadAlbums = () => {
+    try {
+      const r = JSON.parse(localStorage.getItem(ALBUMS_KEY) || "null");
+      if (r && Array.isArray(r.albums) && r.map && typeof r.map === "object") return r;
+    } catch {}
+    return { albums: [], map: {} };
+  };
+  const saveAlbums = () => { try { localStorage.setItem(ALBUMS_KEY, JSON.stringify(albumState)); } catch {} };
+  const loadGalPresets = () => {
+    try { const r = JSON.parse(localStorage.getItem(GAL_PRESETS_KEY) || "[]"); return Array.isArray(r) ? r : []; } catch { return []; }
+  };
+  const saveGalPresets = () => { try { localStorage.setItem(GAL_PRESETS_KEY, JSON.stringify(galPresets)); } catch {} };
+  const albumState = loadAlbums();
+  let galPresets = loadGalPresets();
+  let galSelectMode = false;
+  const galSelected = new Set();
+  let cmpShowUnchanged = false;
+  const itemKey = im => String(im?.filename || im?.localClipId || "");
+
+  const galFilter = { query: "", favoritesOnly: false, family: "all", orientation: "all", sort: "newest", albumId: "all" };
   let cmpA = 0, cmpB = 1;
   let lastPromptBeforeEnhance = "";
 
@@ -1099,13 +1167,37 @@
     const cur = galFilter.family;
     sel.innerHTML = `<option value="all">All models</option>` + fams.map(f => `<option value="${esc(f)}" ${cur === f ? "selected" : ""}>${esc(Fams()?.getFamily?.(f)?.label || f)}</option>`).join("");
   }
+  function renderAlbumAndPresetUI() {
+    const albSel = $("cm-gal-album");
+    if (albSel) {
+      albSel.innerHTML = `<option value="all">All albums</option>` + albumState.albums.map(a => `<option value="${esc(a.id)}" ${galFilter.albumId === a.id ? "selected" : ""}>${esc(a.name)}</option>`).join("");
+    }
+    const moveSel = $("cm-bulk-album-sel");
+    if (moveSel) {
+      moveSel.innerHTML = `<option value="">Add to album…</option>` + albumState.albums.map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join("") + `<option value="__new__">+ New album…</option>`;
+    }
+    const pBar = $("cm-gal-presets");
+    if (pBar) {
+      pBar.hidden = !galPresets.length;
+      pBar.innerHTML = galPresets.map(p => `<span class="cm-gp-chip"><button type="button" data-gp-apply="${esc(p.id)}">${esc(p.name)}</button><button type="button" class="cm-gp-x" data-gp-del="${esc(p.id)}" aria-label="Remove preset">×</button></span>`).join("");
+    }
+    const bulk = $("cm-gal-bulk");
+    if (bulk) {
+      bulk.hidden = !galSelectMode;
+      const cnt = $("cm-bulk-cnt");
+      if (cnt) cnt.textContent = `${galSelected.size} selected`;
+    }
+    const selBtn = $("cm-gal-select-btn");
+    if (selBtn) selBtn.setAttribute("aria-pressed", String(galSelectMode));
+  }
 
   function renderGallery() {
     const grid = $("cm-gallery");
     if (!grid) return;
     refreshGalleryFamilyOptions();
+    renderAlbumAndPresetUI();
     const list = window.SLMultitaskerQoL?.filterGallery
-      ? window.SLMultitaskerQoL.filterGallery(gallery, galFilter)
+      ? window.SLMultitaskerQoL.filterGallery(gallery, { ...galFilter, albumMap: albumState.map })
       : gallery.map((item, idx) => ({ item, idx }));
     if (!gallery.length) {
       const ico = window.SLMultitaskerQoL?.emptyStateSvg?.("images") || "";
@@ -1113,13 +1205,14 @@
       return;
     }
     if (!list.length) {
-      grid.innerHTML = `<div class="sl-empty"><strong>No images match your filters</strong><p>Try clearing the search query or switching off Favorites.</p><button type="button" id="cm-gal-reset">Clear filters</button></div>`;
+      grid.innerHTML = `<div class="sl-empty"><strong>No images match your filters</strong><p>Try clearing the search query or switching albums/favorites.</p><button type="button" id="cm-gal-reset">Clear filters</button></div>`;
       $("cm-gal-reset")?.addEventListener("click", () => {
-        galFilter.query = ""; galFilter.favoritesOnly = false; galFilter.family = "all"; galFilter.orientation = "all";
+        galFilter.query = ""; galFilter.favoritesOnly = false; galFilter.family = "all"; galFilter.orientation = "all"; galFilter.albumId = "all";
         if ($("cm-gal-q")) $("cm-gal-q").value = "";
         if ($("cm-gal-fav-btn")) $("cm-gal-fav-btn").setAttribute("aria-pressed", "false");
         if ($("cm-gal-family")) $("cm-gal-family").value = "all";
         if ($("cm-gal-orient")) $("cm-gal-orient").value = "all";
+        if ($("cm-gal-album")) $("cm-gal-album").value = "all";
         renderGallery();
       });
       return;
@@ -1129,20 +1222,25 @@
       const cmpTag = idx === cmpA ? "A" : idx === cmpB ? "B" : "";
       const isVid = isVideoItem(im);
       const src = mediaSrc(im);
+      const k = itemKey(im);
+      const isSel = galSelectMode && galSelected.has(k);
+      const albNames = (albumState.map[k] || []).map(id => albumState.albums.find(a => a.id === id)?.name).filter(Boolean);
       const mediaHtml = isVid
         ? `<video ${src ? `src="${esc(src)}"` : ""} data-clip-id="${esc(im.localClipId || "")}" data-hover-play="1" loop muted playsinline preload="metadata" data-zoom="${idx}"></video>`
         : `<img src="${esc(src)}" alt="${esc(im.prompt || "Generated image")}" loading="lazy" data-zoom="${idx}">`;
       const durMeta = isAnimatedItem(im) ? `${im.durationSec ? `${im.durationSec}s` : (im.frames ? `${im.frames}f` : "anim")}${im.fps ? ` · ${im.fps}fps` : ""}` : `seed ${esc(im.seed ?? "–")}`;
       return `
-        <figure class="cm-card" data-idx="${idx}">
+        <figure class="cm-card${isSel ? " is-selected" : ""}${galSelectMode ? " is-selecting" : ""}" data-idx="${idx}" data-item-key="${esc(k)}">
+          ${galSelectMode ? `<button type="button" class="cm-card-sel" data-sel="${esc(k)}" aria-pressed="${isSel}" aria-label="Select item">${isSel ? "✓" : ""}</button>` : ""}
           <button type="button" class="cm-card-fav${im.favorite ? " on" : ""}" data-fav="${idx}" title="${im.favorite ? "Remove favorite" : "Favorite media"}" aria-label="Favorite">${im.favorite ? "★" : "☆"}</button>
           ${!isVid ? `<button type="button" class="cm-card-cmp${cmpTag ? " on" : ""}" data-cmp="${idx}" title="Pick for A/B compare">${cmpTag || "A/B"}</button>` : ""}
           ${mediaHtml}
           <figcaption>
             <div class="cm-cap">${esc((im.prompt || "").slice(0, 90) || im.filename)}</div>
-            <div class="cm-meta">${im.width || "?"}×${im.height || "?"} · ${durMeta}${famLbl ? ` · ${esc(famLbl)}` : ""}</div>
+            <div class="cm-meta">${im.width || "?"}×${im.height || "?"} · ${durMeta}${famLbl ? ` · ${esc(famLbl)}` : ""}${albNames.length ? ` · ${esc(albNames.join(", "))}` : ""}</div>
             <div class="row">
               <button type="button" class="quiet" data-dl="${idx}">Download</button>
+              ${!isVid ? `<button type="button" class="quiet" data-rerun="${idx}" title="Queue again with a new random seed">Re-run</button>` : ""}
               <button type="button" class="quiet" data-anim="${idx}">${isVid ? "Extend" : "Animate"}</button>
               ${!isVid ? `<button type="button" class="quiet" data-i2i="${idx}">Img2img</button>` : ""}
               ${!isVid && im.seed != null ? `<button type="button" class="quiet" data-seed="${idx}">Seed</button>` : ""}
@@ -1228,6 +1326,19 @@
     if ($("cm-cmp-line")) $("cm-cmp-line").style.left = pct + "%";
     if ($("cm-cmp-knob")) $("cm-cmp-knob").style.left = pct + "%";
     if (cap) cap.textContent = `A: ${a ? (a.prompt || a.filename).slice(0, 48) : "–"}  |  B: ${b ? (b.prompt || b.filename).slice(0, 48) : "–"}`;
+    const diffBox = $("cm-cmp-diff");
+    if (diffBox && window.SLMultitaskerQoL?.diffGenerationParams) {
+      const df = window.SLMultitaskerQoL.diffGenerationParams(a, b);
+      const rows = df.params.filter(p => cmpShowUnchanged || p.changed);
+      const tableHtml = rows.length
+        ? `<div class="cm-diff-grid">${rows.map(p => `<div class="cm-diff-row${p.changed ? " is-chg" : ""}"><span class="cm-diff-k">${esc(p.label)}</span><span class="cm-diff-a mono">${esc(p.a)}</span><span class="cm-diff-arr" aria-hidden="true">→</span><span class="cm-diff-b mono">${esc(p.b)}</span></div>`).join("")}</div>`
+        : `<div class="dim" style="font-size:12px">All core parameters match.</div>`;
+      const tagsHtml = (df.tagsAdded.length || df.tagsRemoved.length)
+        ? `<div class="cm-diff-tags">${df.tagsAdded.map(t => `<span class="cm-tag-add">+ ${esc(t)}</span>`).join("")}${df.tagsRemoved.map(t => `<span class="cm-tag-rem">− ${esc(t)}</span>`).join("")}</div>`
+        : "";
+      diffBox.innerHTML = `<div class="row" style="margin-bottom:6px"><strong class="grow" style="font-size:12px">Differences (A → B)</strong><label class="cm-check" style="font-size:11.5px"><input id="cm-cmp-show-all" type="checkbox" ${cmpShowUnchanged ? "checked" : ""}>Show unchanged</label></div>${tableHtml}${tagsHtml}`;
+      $("cm-cmp-show-all")?.addEventListener("change", e => { cmpShowUnchanged = e.target.checked; updateCompareView(); });
+    }
   }
 
   function openCompare() {
@@ -1414,28 +1525,42 @@
       : "ComfyUI was not found. Start it on 127.0.0.1:8188 or click Rescan PC.");
   }
 
-  function buildWorkflowFromUI(overridePrompt, overrideSize, uploaded = {}) {
+  function buildWorkflowFromUI(overridePrompt, overrideSize, uploaded = {}, paramOverrides = null) {
+    const ov = paramOverrides && typeof paramOverrides === "object" ? paramOverrides : {};
     const promptText = overridePrompt != null ? overridePrompt : settings.prompt;
-    const width = overrideSize?.width || Number(settings.width) || 1024;
-    const height = overrideSize?.height || Number(settings.height) || 1024;
-    const seed = settings.seed !== "" && Number.isFinite(Number(settings.seed)) && Number(settings.seed) >= 0
-      ? Math.floor(Number(settings.seed))
-      : Math.floor(Math.random() * 2147483647);
-    const ckpt = settings.checkpoint || mergedLists().checkpoints[0] || "";
+    const width = overrideSize?.width || Number(ov.width || settings.width) || 1024;
+    const height = overrideSize?.height || Number(ov.height || settings.height) || 1024;
+    const seed = ov.seed != null && Number.isFinite(Number(ov.seed)) && Number(ov.seed) >= 0
+      ? Math.floor(Number(ov.seed))
+      : settings.seed !== "" && Number.isFinite(Number(settings.seed)) && Number(settings.seed) >= 0
+        ? Math.floor(Number(settings.seed))
+        : Math.floor(Math.random() * 2147483647);
+    const ckpt = ov.checkpoint || settings.checkpoint || mergedLists().checkpoints[0] || "";
+    const baseLoras = Array.isArray(settings.loras) ? settings.loras.map(l => ({ ...l })) : [];
+    if (ov.lora_weight != null && Number.isFinite(Number(ov.lora_weight))) {
+      const target = baseLoras.find(l => l.enabled !== false) || baseLoras[0];
+      if (target) {
+        const w = Math.max(-2, Math.min(2, Number(ov.lora_weight)));
+        target.strengthModel = w;
+        target.strengthClip = w;
+        target.strength = w;
+        target.enabled = true;
+      }
+    }
     const params = {
       prompt: promptText,
       negative: settings.negative,
       checkpoint: ckpt,
       vae: settings.vae || "default",
       clipSkip: Number(settings.clipSkip) || 1,
-      batchSize: Number(settings.batchSize) || 1,
-      loras: settings.loras || [],
+      batchSize: ov.batchSize != null ? Number(ov.batchSize) || 1 : (Number(settings.batchSize) || 1),
+      loras: baseLoras,
       width, height,
-      steps: Number(settings.steps) || 24,
-      cfg: Number(settings.cfg) || 7,
-      sampler: settings.sampler || "euler",
-      scheduler: settings.scheduler || "normal",
-      denoise: Number(settings.denoise) || 0.72,
+      steps: ov.steps != null && Number.isFinite(Number(ov.steps)) ? Math.max(1, Math.round(Number(ov.steps))) : (Number(settings.steps) || 24),
+      cfg: ov.cfg != null && Number.isFinite(Number(ov.cfg)) ? Math.max(0.5, Number(ov.cfg)) : (Number(settings.cfg) || 7),
+      sampler: ov.sampler || settings.sampler || "euler",
+      scheduler: ov.scheduler || settings.scheduler || "normal",
+      denoise: ov.denoise != null && Number.isFinite(Number(ov.denoise)) ? Math.max(0.05, Math.min(1, Number(ov.denoise))) : (Number(settings.denoise) || 0.72),
       seed,
       img2img: uploaded.img2img ? { enabled: true, imageName: uploaded.img2img, hasMask: Boolean(uploaded.hasMask), maskGrow: Number(settings.maskGrow) || 6 } : null,
       controlNet: (settings.controlNetEnabled && settings.controlNetModel && uploaded.controlNet)
@@ -1538,9 +1663,18 @@
     }, 1000);
 
     try {
-      if (settings.unloadLlmFirst && window.SLMultitaskerModels?.getActiveModel?.() && window.SLMultitaskerModels?.isRouter?.()) {
+      const hasActiveLlm = Boolean(window.SLMultitaskerModels?.getActiveModel?.() && window.SLMultitaskerModels?.isRouter?.());
+      if (settings.unloadLlmFirst && hasActiveLlm) {
         setStage("Unloading local LLM from VRAM…", 6);
         await window.SLMultitaskerModels.unloadActiveModel().catch(() => {});
+      } else if (hasActiveLlm && window.SLMultitaskerQoL?.guardVramAsync) {
+        const proceed = await window.SLMultitaskerQoL.guardVramAsync({ target: "comfy", label: "ComfyUI generation" });
+        if (!proceed) {
+          generatingJob = false;
+          setRunBtn();
+          setStage("Cancelled", 0);
+          return;
+        }
       }
       setStage("Checking ComfyUI connection…", 8);
       const st = await ensureComfyReady(wrapStatus);
@@ -1563,7 +1697,7 @@
       }
       const { workflow, params } = opts.workflowOverride
         ? { workflow: opts.workflowOverride, params: opts.paramsOverride || {} }
-        : buildWorkflowFromUI(opts.prompt, opts.size, uploaded);
+        : buildWorkflowFromUI(opts.prompt, opts.size, uploaded, opts.paramOverrides || null);
       setStage("Submitting workflow to ComfyUI queue…", 18);
       const gen = await helper("/comfy/generate", { prompt: workflow });
       if (!gen.promptId) throw new Error("ComfyUI did not return a prompt id.");
@@ -2970,7 +3104,16 @@
       try { await helper("/comfy/interrupt", {}); toast("Stopping job…"); } catch {}
     });
     $("cm-gallery")?.addEventListener("click", async e => {
-      const b = e.target.closest("[data-fav],[data-cmp],[data-dl],[data-anim],[data-i2i],[data-seed],[data-copy],[data-portrait],[data-zoom]");
+      if (galSelectMode) {
+        const card = e.target.closest(".cm-card[data-item-key]");
+        if (card && !e.target.closest("[data-fav],[data-cmp]")) {
+          const k = card.dataset.itemKey;
+          if (galSelected.has(k)) galSelected.delete(k); else galSelected.add(k);
+          renderGallery();
+          return;
+        }
+      }
+      const b = e.target.closest("[data-fav],[data-cmp],[data-dl],[data-rerun],[data-anim],[data-i2i],[data-seed],[data-copy],[data-portrait],[data-zoom]");
       if (!b) return;
       const d = b.dataset;
       if (d.fav != null) {
@@ -2983,6 +3126,22 @@
         if (cmpA !== idx) { cmpB = cmpA; cmpA = idx; }
         renderGallery();
         toast(`Compare slot A: #${cmpA + 1}${gallery[cmpB] ? ` · B: #${cmpB + 1}` : ""}`);
+        return;
+      }
+      if (d.rerun != null) {
+        const im = gallery[+d.rerun];
+        if (!im) return;
+        settings.mode = "simple";
+        if (im.prompt) settings.prompt = im.prompt;
+        if (im.negative != null) settings.negative = im.negative;
+        if (im.width) settings.width = im.width;
+        if (im.height) settings.height = im.height;
+        if (im.steps) settings.steps = im.steps;
+        if (im.cfg) settings.cfg = im.cfg;
+        settings.seed = "";
+        saveSettings(); syncForm();
+        toast("Re-running with a fresh random seed");
+        doGen();
         return;
       }
       if (d.zoom != null) { const im = gallery[+d.zoom]; if (im) return openLightbox(im); return; }
@@ -3001,7 +3160,56 @@
       if (d.copy != null) { const im = gallery[+d.copy]; if (im) navigator.clipboard?.writeText(im.prompt || "").then(() => toast("Prompt copied")).catch(() => {}); }
       if (d.portrait != null) { const im = gallery[+d.portrait]; if (im) openPortraitPicker(im); }
     });
-    // Smart gallery filter bar
+    $("cm-gallery")?.addEventListener("contextmenu", e => {
+      const card = e.target.closest(".cm-card[data-idx]");
+      if (!card || !window.SLMultitaskerQoL?.openContextMenu) return;
+      const idx = +card.dataset.idx, im = gallery[idx];
+      if (!im) return;
+      e.preventDefault();
+      const isVid = isVideoItem(im);
+      window.SLMultitaskerQoL.openContextMenu(e.clientX, e.clientY, [
+        { label: "Inspect / Zoom", run: () => openLightbox(im) },
+        { label: im.favorite ? "Remove favorite" : "Add to favorites", run: () => { im.favorite = !im.favorite; saveGallery(); renderGallery(); } },
+        ...(!isVid ? [{ label: "Re-run (new seed)", run: () => card.querySelector("[data-rerun]")?.click() }] : []),
+        ...(!isVid ? [{ label: "Pick for Compare A/B", run: () => card.querySelector("[data-cmp]")?.click() }] : []),
+        { sep: true },
+        { label: "Copy prompt", run: () => navigator.clipboard?.writeText(im.prompt || "").then(() => toast("Prompt copied")) },
+        { label: "Download", run: () => downloadImage(im).catch(err => toast(err.message)) },
+        { sep: true },
+        { label: "Remove from gallery", hint: "Undoable", danger: true, run: () => {
+          const removed = gallery[idx];
+          const k = itemKey(removed);
+          const prevAlb = albumState.map[k] ? [...albumState.map[k]] : null;
+          gallery.splice(idx, 1);
+          delete albumState.map[k];
+          saveGallery(); saveAlbums(); renderGallery();
+          window.SLMultitaskerQoL.pushUndo({
+            label: "Removed item from gallery",
+            onUndo: () => {
+              gallery.splice(Math.min(idx, gallery.length), 0, removed);
+              if (prevAlb) albumState.map[k] = prevAlb;
+              saveGallery(); saveAlbums(); renderGallery();
+            },
+          });
+        }},
+      ]);
+    });
+    // Trigger chips toggle bar
+    $("cm-trig-bar")?.addEventListener("click", e => {
+      const btn = e.target.closest("[data-trig-toggle]");
+      if (!btn || !window.SLMultitaskerQoL?.togglePromptTrigger) return;
+      const ta = $("cm-prompt");
+      if (!ta) return;
+      ta.value = window.SLMultitaskerQoL.togglePromptTrigger(ta.value, btn.dataset.trigToggle);
+      settings.prompt = ta.value;
+      saveSettings();
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+      renderTriggerChips();
+    });
+    $("cm-prompt")?.addEventListener("input", () => renderTriggerChips());
+    window.addEventListener("sl-inventory-update", () => renderTriggerChips());
+
+    // Smart gallery filter bar, albums, bulk actions & presets
     $("cm-gal-q")?.addEventListener("input", e => { galFilter.query = e.target.value; renderGallery(); });
     $("cm-gal-fav-btn")?.addEventListener("click", e => {
       galFilter.favoritesOnly = !galFilter.favoritesOnly;
@@ -3010,7 +3218,87 @@
     });
     $("cm-gal-family")?.addEventListener("change", e => { galFilter.family = e.target.value; renderGallery(); });
     $("cm-gal-orient")?.addEventListener("change", e => { galFilter.orientation = e.target.value; renderGallery(); });
+    $("cm-gal-album")?.addEventListener("change", e => { galFilter.albumId = e.target.value; renderGallery(); });
     $("cm-gal-sort")?.addEventListener("change", e => { galFilter.sort = e.target.value; renderGallery(); });
+    $("cm-gal-select-btn")?.addEventListener("click", () => {
+      galSelectMode = !galSelectMode;
+      if (!galSelectMode) galSelected.clear();
+      renderGallery();
+    });
+    $("cm-gal-save-preset")?.addEventListener("click", () => {
+      const name = prompt("Name this filter preset (e.g. Anime Favorites):");
+      if (!name || !name.trim()) return;
+      galPresets.unshift({ id: `gp_${Date.now().toString(36)}`, name: name.trim().slice(0, 32), ...galFilter });
+      galPresets = galPresets.slice(0, 12);
+      saveGalPresets();
+      renderAlbumAndPresetUI();
+      toast(`Saved filter "${name.trim()}"`);
+    });
+    $("cm-gal-presets")?.addEventListener("click", e => {
+      const delBtn = e.target.closest("[data-gp-del]");
+      if (delBtn) {
+        galPresets = galPresets.filter(p => p.id !== delBtn.dataset.gpDel);
+        saveGalPresets(); renderAlbumAndPresetUI();
+        return;
+      }
+      const appBtn = e.target.closest("[data-gp-apply]");
+      if (!appBtn) return;
+      const p = galPresets.find(x => x.id === appBtn.dataset.gpApply);
+      if (!p) return;
+      Object.assign(galFilter, { query: p.query || "", favoritesOnly: Boolean(p.favoritesOnly), family: p.family || "all", orientation: p.orientation || "all", sort: p.sort || "newest", albumId: p.albumId || "all" });
+      if ($("cm-gal-q")) $("cm-gal-q").value = galFilter.query;
+      if ($("cm-gal-fav-btn")) $("cm-gal-fav-btn").setAttribute("aria-pressed", String(galFilter.favoritesOnly));
+      if ($("cm-gal-family")) $("cm-gal-family").value = galFilter.family;
+      if ($("cm-gal-orient")) $("cm-gal-orient").value = galFilter.orientation;
+      if ($("cm-gal-sort")) $("cm-gal-sort").value = galFilter.sort;
+      if ($("cm-gal-album")) $("cm-gal-album").value = galFilter.albumId;
+      renderGallery();
+    });
+    $("cm-bulk-fav")?.addEventListener("click", () => {
+      let count = 0;
+      gallery.forEach(im => { if (galSelected.has(itemKey(im))) { im.favorite = true; count++; } });
+      saveGallery(); renderGallery();
+      toast(`Favorited ${count} item${count === 1 ? "" : "s"}`);
+    });
+    $("cm-bulk-album-sel")?.addEventListener("change", e => {
+      let aid = e.target.value;
+      e.target.value = "";
+      if (!aid || !galSelected.size) return;
+      if (aid === "__new__") {
+        const name = prompt("New album name:");
+        if (!name || !name.trim()) return;
+        aid = `alb_${Date.now().toString(36)}`;
+        albumState.albums.push({ id: aid, name: name.trim().slice(0, 40), createdAt: Date.now() });
+      }
+      for (const k of galSelected) {
+        const cur = Array.isArray(albumState.map[k]) ? albumState.map[k] : [];
+        if (!cur.includes(aid)) albumState.map[k] = [...cur, aid];
+      }
+      saveAlbums(); renderGallery();
+      const alb = albumState.albums.find(a => a.id === aid);
+      toast(`Added ${galSelected.size} item${galSelected.size === 1 ? "" : "s"} to "${alb?.name || "album"}"`);
+    });
+    $("cm-bulk-del")?.addEventListener("click", () => {
+      if (!galSelected.size) return;
+      const snapshot = gallery.slice();
+      const prevMap = JSON.parse(JSON.stringify(albumState.map));
+      const before = gallery.length;
+      gallery = gallery.filter(im => !galSelected.has(itemKey(im)));
+      const removed = before - gallery.length;
+      galSelected.forEach(k => delete albumState.map[k]);
+      galSelected.clear();
+      galSelectMode = false;
+      saveGallery(); saveAlbums(); renderGallery();
+      window.SLMultitaskerQoL?.pushUndo?.({
+        label: `Removed ${removed} gallery item${removed === 1 ? "" : "s"}`,
+        onUndo: () => {
+          gallery = snapshot;
+          albumState.map = prevMap;
+          saveGallery(); saveAlbums(); renderGallery();
+        },
+      });
+    });
+    $("cm-bulk-cancel")?.addEventListener("click", () => { galSelectMode = false; galSelected.clear(); renderGallery(); });
 
     // Prompt enhance & undo
     $("cm-enhance-btn")?.addEventListener("click", enhancePromptWithLLM);
@@ -3036,6 +3324,201 @@
     $("cm-cmp-range")?.addEventListener("input", updateCompareView);
     $("cm-cmp-a")?.addEventListener("change", e => { cmpA = Number(e.target.value) || 0; updateCompareView(); });
     $("cm-cmp-b")?.addEventListener("change", e => { cmpB = Number(e.target.value) || 0; updateCompareView(); });
+    $("cm-cmp-swap")?.addEventListener("click", () => {
+      const t = cmpA; cmpA = cmpB; cmpB = t;
+      if ($("cm-cmp-a")) $("cm-cmp-a").value = String(cmpA);
+      if ($("cm-cmp-b")) $("cm-cmp-b").value = String(cmpB);
+      updateCompareView();
+    });
+
+    // X/Y Grid Plot modal
+    const XY_PREF_KEY = "sl_multitasker_xy_v1";
+    let xyRunning = false, xyCancel = false, xyGridData = null;
+    function getXyAxesMeta() {
+      return window.SLMultitaskerQoL?.XY_AXES || [
+        { id: "cfg", label: "CFG scale", sample: "4, 6, 8" },
+        { id: "steps", label: "Steps", sample: "16, 24, 32" },
+        { id: "sampler", label: "Sampler", sample: "euler, dpmpp_2m" },
+        { id: "scheduler", label: "Scheduler", sample: "normal, karras" },
+        { id: "seed", label: "Seed", sample: "101, 202, 303" },
+        { id: "denoise", label: "Denoise", sample: "0.45, 0.65, 0.85" },
+        { id: "lora_weight", label: "LoRA weight", sample: "0.4, 0.7, 1.0" },
+      ];
+    }
+    function loadXyPrefs() {
+      try {
+        const d = JSON.parse(localStorage.getItem(XY_PREF_KEY) || "null");
+        if (d && typeof d === "object") return d;
+      } catch {}
+      return { xAxis: "cfg", xVals: "4, 6, 8", yAxis: "steps", yVals: "16, 24" };
+    }
+    function saveXyPrefs() {
+      try {
+        localStorage.setItem(XY_PREF_KEY, JSON.stringify({
+          xAxis: $("cm-xy-x-axis")?.value || "cfg",
+          xVals: $("cm-xy-x-vals")?.value || "4, 6, 8",
+          yAxis: $("cm-xy-y-axis")?.value || "steps",
+          yVals: $("cm-xy-y-vals")?.value || "16, 24",
+        }));
+      } catch {}
+    }
+    function updateXyCount() {
+      const expand = window.SLMultitaskerQoL?.expandXYGrid;
+      if (!expand) return null;
+      const g = expand($("cm-xy-x-axis")?.value || "cfg", $("cm-xy-x-vals")?.value || "", $("cm-xy-y-axis")?.value || "steps", $("cm-xy-y-vals")?.value || "");
+      const info = $("cm-xy-info");
+      if (info) {
+        if (!g.total) info.textContent = "Enter at least one value for X and Y.";
+        else if (g.total > 16) info.textContent = `${g.xValues.length} × ${g.yValues.length} = ${g.total} images — warning: large grids take longer.`;
+        else info.textContent = `${g.xValues.length} × ${g.yValues.length} = ${g.total} images`;
+      }
+      if ($("cm-xy-run")) $("cm-xy-run").disabled = xyRunning || !g.total;
+      return g;
+    }
+    function renderXyMatrix() {
+      const host = $("cm-xy-matrix");
+      if (!host) return;
+      if (!xyGridData || !xyGridData.total) {
+        host.innerHTML = `<div class="dim" style="padding:18px;text-align:center">Configure X and Y values above, then click Run Grid.</div>`;
+        return;
+      }
+      const cols = xyGridData.xValues.length;
+      const headRow = `<div class="cm-xy-corner">${esc(xyGridData.yAxis)} \\ ${esc(xyGridData.xAxis)}</div>` +
+        xyGridData.xValues.map(v => `<div class="cm-xy-hdr mono">${esc(v)}</div>`).join("");
+      const bodyRows = xyGridData.yValues.map((yv, yi) => {
+        const rowHdr = `<div class="cm-xy-hdr cm-xy-rhdr mono">${esc(yv)}</div>`;
+        const cellsHtml = xyGridData.xValues.map((xv, xi) => {
+          const cell = xyGridData.cells[yi * cols + xi];
+          if (cell.item) {
+            return `<div class="cm-xy-cell is-done" data-xy-idx="${yi * cols + xi}">` +
+              `<img src="${esc(viewUrl(cell.item))}" alt="${esc(xyGridData.xAxis)}=${esc(xv)} ${esc(xyGridData.yAxis)}=${esc(yv)}" loading="lazy">` +
+              `<div class="cm-xy-acts">` +
+                `<button type="button" data-xy-apply="${yi * cols + xi}" title="Apply parameters to generator">Use</button>` +
+                `<button type="button" data-xy-save="${yi * cols + xi}" title="Add to Recent gallery">Save</button>` +
+              `</div></div>`;
+          }
+          const st = cell.status === "running" ? "Running…" : cell.status === "error" ? (cell.err || "Error") : "Queued";
+          return `<div class="cm-xy-cell is-${esc(cell.status || "queued")}"><span class="dim mono">${esc(st)}</span></div>`;
+        }).join("");
+        return rowHdr + cellsHtml;
+      }).join("");
+      host.style.gridTemplateColumns = `minmax(72px, 100px) repeat(${cols}, minmax(110px, 1fr))`;
+      host.innerHTML = headRow + bodyRows;
+    }
+    function openXYPlot() {
+      const dlg = $("cm-xy-box"); if (!dlg) return;
+      const axes = getXyAxesMeta();
+      const optsHtml = axes.map(a => `<option value="${esc(a.id)}">${esc(a.label)}</option>`).join("");
+      const p = loadXyPrefs();
+      if ($("cm-xy-x-axis")) { $("cm-xy-x-axis").innerHTML = optsHtml; $("cm-xy-x-axis").value = p.xAxis; }
+      if ($("cm-xy-y-axis")) { $("cm-xy-y-axis").innerHTML = optsHtml; $("cm-xy-y-axis").value = p.yAxis; }
+      if ($("cm-xy-x-vals")) $("cm-xy-x-vals").value = p.xVals;
+      if ($("cm-xy-y-vals")) $("cm-xy-y-vals").value = p.yVals;
+      updateXyCount();
+      renderXyMatrix();
+      if (!dlg.open) dlg.showModal();
+    }
+    async function runXYPlot() {
+      const g = updateXyCount();
+      if (!g || !g.total || xyRunning) return;
+      saveXyPrefs();
+      const fixedSeed = settings.seed !== "" && Number.isFinite(Number(settings.seed)) && Number(settings.seed) >= 0
+        ? Math.floor(Number(settings.seed))
+        : Math.floor(Math.random() * 2147483647);
+      xyGridData = {
+        ...g,
+        cells: g.cells.map(c => ({ ...c, status: "queued", item: null, err: "" })),
+      };
+      xyRunning = true;
+      xyCancel = false;
+      if ($("cm-xy-run")) $("cm-xy-run").disabled = true;
+      if ($("cm-xy-stop")) $("cm-xy-stop").hidden = false;
+      renderXyMatrix();
+      for (let i = 0; i < xyGridData.cells.length; i++) {
+        if (xyCancel) break;
+        const cell = xyGridData.cells[i];
+        cell.status = "running";
+        renderXyMatrix();
+        if ($("cm-xy-info")) $("cm-xy-info").textContent = `Running ${i + 1} / ${xyGridData.cells.length} (${cell.xAxis}=${cell.xVal}, ${cell.yAxis}=${cell.yVal})…`;
+        const overrides = { ...cell.overrides, batchSize: 1 };
+        if (overrides.seed == null) overrides.seed = fixedSeed;
+        try {
+          const item = await runImageJob({
+            paramOverrides: overrides,
+            skipGalleryAppend: true,
+            skipAttachments: true,
+            onStatus: () => {},
+          });
+          if (item) {
+            cell.item = { ...item, ...overrides };
+            cell.status = "done";
+          } else {
+            cell.status = xyCancel ? "queued" : "error";
+            cell.err = xyCancel ? "Stopped" : "Cancelled";
+          }
+        } catch (err) {
+          cell.status = "error";
+          cell.err = (err?.message || "Failed").slice(0, 60);
+        }
+        renderXyMatrix();
+      }
+      xyRunning = false;
+      if ($("cm-xy-run")) $("cm-xy-run").disabled = false;
+      if ($("cm-xy-stop")) $("cm-xy-stop").hidden = true;
+      const doneCount = xyGridData.cells.filter(c => c.status === "done").length;
+      if ($("cm-xy-info")) $("cm-xy-info").textContent = xyCancel ? `Stopped (${doneCount}/${xyGridData.cells.length} completed)` : `Done — ${doneCount}/${xyGridData.cells.length} generated (base seed ${fixedSeed})`;
+    }
+    $("cm-xy-open")?.addEventListener("click", openXYPlot);
+    $("cm-xy-close")?.addEventListener("click", () => { xyCancel = true; $("cm-xy-box")?.close(); });
+    $("cm-xy-run")?.addEventListener("click", runXYPlot);
+    $("cm-xy-stop")?.addEventListener("click", () => { xyCancel = true; $("cm-stop-job")?.click(); });
+    ["cm-xy-x-axis", "cm-xy-y-axis"].forEach(id => $(id)?.addEventListener("change", () => {
+      const meta = getXyAxesMeta().find(a => a.id === $(id).value);
+      const valEl = $(id === "cm-xy-x-axis" ? "cm-xy-x-vals" : "cm-xy-y-vals");
+      if (meta && valEl) valEl.placeholder = meta.sample;
+      updateXyCount();
+    }));
+    ["cm-xy-x-vals", "cm-xy-y-vals"].forEach(id => $(id)?.addEventListener("input", updateXyCount));
+    $("cm-xy-matrix")?.addEventListener("click", e => {
+      const appBtn = e.target.closest?.("[data-xy-apply]");
+      if (appBtn && xyGridData) {
+        const cell = xyGridData.cells[Number(appBtn.dataset.xyApply)];
+        if (cell?.item) {
+          for (const [k, v] of Object.entries(cell.overrides || {})) {
+            if (k === "lora_weight") {
+              const target = (settings.loras || []).find(l => l.enabled !== false) || settings.loras?.[0];
+              if (target) { target.strengthModel = target.strengthClip = target.strength = Number(v); }
+            } else if (k in settings) {
+              settings[k] = v;
+            }
+          }
+          if (cell.item.seed != null) settings.seed = cell.item.seed;
+          saveSettings();
+          syncForm();
+          $("cm-xy-box")?.close();
+          toast(`Applied ${cell.xAxis}=${cell.xVal}, ${cell.yAxis}=${cell.yVal}`);
+        }
+        return;
+      }
+      const saveBtn = e.target.closest?.("[data-xy-save]");
+      if (saveBtn && xyGridData) {
+        const cell = xyGridData.cells[Number(saveBtn.dataset.xySave)];
+        if (cell?.item) {
+          gallery = [cell.item, ...gallery.filter(x => x.filename !== cell.item.filename)].slice(0, 60);
+          saveGallery();
+          renderGallery();
+          toast("Saved cell to Recent gallery");
+        }
+        return;
+      }
+      const img = e.target.closest?.(".cm-xy-cell.is-done img");
+      if (img && xyGridData) {
+        const wrap = img.closest("[data-xy-idx]");
+        const cell = wrap ? xyGridData.cells[Number(wrap.dataset.xyIdx)] : null;
+        if (cell?.item) openLightbox(cell.item);
+      }
+    });
+    window.__cmOpenXYPlot = openXYPlot;
 
     $("cm-portrait-list")?.addEventListener("click", async e => {
       const b = e.target.closest("[data-cid]"); if (!b) return;
@@ -3203,6 +3686,7 @@
       setTimeout(() => populateSelectors(), 80);
     },
     openCompare,
+    openXYPlot: () => window.__cmOpenXYPlot?.(),
     exportWorkflowBundle,
     importWorkflowBundle,
     handleDroppedImage,

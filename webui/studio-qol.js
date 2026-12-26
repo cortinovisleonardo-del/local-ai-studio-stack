@@ -1,4 +1,6 @@
-// SL Multitasker: QoL hub (command palette, accent themes, density, notifications, chime, idle VRAM, prompt templates, drag-and-drop, workflow/character pack validation).
+// SL Multitasker: QoL hub (command palette, themes, density, notifications, chime, idle VRAM, live VRAM meter,
+// smart VRAM handoff guard, global downloads drawer, undo toast stack, context menu, offline reconnect banner,
+// workspace snapshot backup/restore, prompt templates, drag-and-drop, workflow/character pack validation).
 (function (root, factory) {
   const api = factory();
   if (typeof module === "object" && module.exports) module.exports = api;
@@ -9,6 +11,7 @@
   const PREFS_KEY = "sl_multitasker_prefs_v1";
   const TPL_KEY = "sl_multitasker_templates_v1";
   const ACCENTS = ["mint", "sky", "amber", "violet"];
+  const HANDOFF_MODES = ["ask", "auto", "off"];
   const STYLES = Object.freeze([
     { id: "studio", name: "Default Studio", inspo: "Clean dark glass", tone: "dark", keywords: "default classic modern slate glass", swatches: { bg: "#0b0d10", panel: "#141820", line: "#2a313d", accent: "#2ee59d", r: "3px", bw: "1px", sh: "none" } },
     { id: "phantom", name: "Phantom Zine", inspo: "Persona 5", tone: "dark", keywords: "persona p5 comic rebel crimson red zine skewed", swatches: { bg: "#0b0a0c", panel: "#18141a", line: "#f4f1ea", accent: "#e60012", r: "0px", bw: "2px", sh: "2px 2px 0 #e60012" } },
@@ -24,6 +27,122 @@
     { id: "manga", name: "Shōnen Panel", inspo: "Spider-Verse / Manga", tone: "light", keywords: "light manga comic spider-verse anime ink halftone panel pop", swatches: { bg: "#f8f6f0", panel: "#ffffff", line: "#111111", accent: "#1d4ed8", r: "1px", bw: "2px", sh: "2px 2px 0 #111111" } },
   ]);
   const STYLE_IDS = STYLES.map(s => s.id);
+  const KEYMAP_META = Object.freeze([
+    { id: "palette", label: "Open Command Palette", defaultKey: "Ctrl+K", allowInInput: true },
+    { id: "quickOpen", label: "Quick-Open file or symbol (Coding)", defaultKey: "Ctrl+P", allowInInput: true },
+    { id: "codeSearch", label: "Search text across Coding workspace", defaultKey: "Ctrl+Shift+F", allowInInput: true },
+    { id: "templates", label: "Open Prompt Templates", defaultKey: "Ctrl+Shift+T", allowInInput: true },
+    { id: "arena", label: "Open LLM Mini-Arena (A vs B)", defaultKey: "Ctrl+Shift+A", allowInInput: false },
+    { id: "xyPlot", label: "Open ComfyUI X/Y Grid Plot", defaultKey: "Ctrl+Shift+X", allowInInput: false },
+    { id: "undo", label: "Undo last deleted or cleared item", defaultKey: "Ctrl+Z", allowInInput: false },
+    { id: "shortcuts", label: "Show Keyboard Shortcuts", defaultKey: "?", allowInInput: false },
+  ]);
+  const DEFAULT_KEYMAP = Object.freeze(Object.fromEntries(KEYMAP_META.map(m => [m.id, m.defaultKey])));
+
+  const XY_AXES = Object.freeze([
+    { id: "cfg", label: "CFG scale", type: "number", sample: "4, 6, 8" },
+    { id: "steps", label: "Steps", type: "number", sample: "16, 24, 32" },
+    { id: "sampler", label: "Sampler", type: "string", sample: "euler, dpmpp_2m" },
+    { id: "scheduler", label: "Scheduler", type: "string", sample: "normal, karras" },
+    { id: "seed", label: "Seed", type: "number", sample: "101, 202, 303" },
+    { id: "denoise", label: "Denoise", type: "number", sample: "0.45, 0.65, 0.85" },
+    { id: "lora_weight", label: "LoRA weight", type: "number", sample: "0.4, 0.7, 1.0" },
+  ]);
+
+  function normalizeChord(input) {
+    if (!input) return "";
+    if (typeof input === "object" && "key" in input) {
+      const k = String(input.key || "");
+      if (["Control", "Shift", "Alt", "Meta"].includes(k)) return "";
+      const parts = [];
+      if (input.ctrlKey || input.metaKey) parts.push("Ctrl");
+      if (input.altKey) parts.push("Alt");
+      if (input.shiftKey && !(k.length === 1 && !input.ctrlKey && !input.metaKey && !input.altKey)) parts.push("Shift");
+      const keyLabel = k === " " ? "Space"
+        : k.length === 1 ? k.toUpperCase()
+        : k;
+      parts.push(keyLabel);
+      return parts.join("+");
+    }
+    const raw = String(input).trim();
+    if (!raw) return "";
+    if (raw === "?") return "?";
+    const tokens = raw.split("+").map(t => t.trim()).filter(Boolean);
+    const mods = [];
+    let main = "";
+    for (const tok of tokens) {
+      const low = tok.toLowerCase();
+      if (low === "ctrl" || low === "control" || low === "cmd" || low === "meta") { if (!mods.includes("Ctrl")) mods.push("Ctrl"); }
+      else if (low === "alt" || low === "option") { if (!mods.includes("Alt")) mods.push("Alt"); }
+      else if (low === "shift") { if (!mods.includes("Shift")) mods.push("Shift"); }
+      else main = tok.length === 1 ? tok.toUpperCase() : (low === "space" ? "Space" : tok[0].toUpperCase() + tok.slice(1));
+    }
+    return main ? [...mods, main].join("+") : "";
+  }
+
+  function normalizeKeymap(raw) {
+    const out = { ...DEFAULT_KEYMAP };
+    if (!raw || typeof raw !== "object") return out;
+    for (const m of KEYMAP_META) {
+      if (typeof raw[m.id] === "string") {
+        const chord = normalizeChord(raw[m.id]);
+        if (chord) out[m.id] = chord;
+      }
+    }
+    return out;
+  }
+
+  function detectKeymapConflict(keymap, actionId, candidate) {
+    const norm = normalizeChord(candidate);
+    if (!norm) return "";
+    const km = keymap && typeof keymap === "object" ? keymap : DEFAULT_KEYMAP;
+    for (const m of KEYMAP_META) {
+      if (m.id === actionId) continue;
+      if (normalizeChord(km[m.id] || m.defaultKey) === norm) return m.id;
+    }
+    return "";
+  }
+
+  function parseXYAxisValues(axisType, rawStr) {
+    const meta = XY_AXES.find(a => a.id === axisType) || XY_AXES[0];
+    const parts = String(rawStr || "").split(/[,;\n]+/).map(s => s.trim()).filter(Boolean);
+    const out = [];
+    const seen = new Set();
+    for (const p of parts) {
+      if (meta.type === "number") {
+        const n = Number(p);
+        if (!Number.isFinite(n)) continue;
+        const val = axisType === "steps" || axisType === "seed" ? Math.max(0, Math.round(n)) : Math.round(n * 1000) / 1000;
+        const key = String(val);
+        if (!seen.has(key)) { seen.add(key); out.push(val); }
+      } else {
+        const clean = p.slice(0, 64);
+        if (!seen.has(clean)) { seen.add(clean); out.push(clean); }
+      }
+      if (out.length >= 10) break;
+    }
+    return out;
+  }
+
+  function expandXYGrid(xAxis, xRaw, yAxis, yRaw) {
+    const xValues = parseXYAxisValues(xAxis, xRaw);
+    const yValues = parseXYAxisValues(yAxis, yRaw);
+    const cells = [];
+    for (let yi = 0; yi < yValues.length; yi++) {
+      for (let xi = 0; xi < xValues.length; xi++) {
+        cells.push({
+          xi, yi,
+          xAxis, xVal: xValues[xi],
+          yAxis, yVal: yValues[yi],
+          overrides: xAxis === yAxis
+            ? { [xAxis]: xValues[xi] }
+            : { [xAxis]: xValues[xi], [yAxis]: yValues[yi] },
+        });
+      }
+    }
+    return { xValues, yValues, cells, total: cells.length };
+  }
+
   const DEFAULT_PREFS = Object.freeze({
     style: "studio",
     accent: "mint",
@@ -32,6 +151,8 @@
     notifyDesktop: false,
     notifySound: false,
     idleUnloadMin: 0,
+    vramHandoff: "ask",
+    keymap: DEFAULT_KEYMAP,
   });
 
   const DEFAULT_TEMPLATES = Object.freeze([
@@ -41,6 +162,8 @@
     { id: "tpl_photo_cinematic", title: "Cinematic photo (natural text)", target: "images", text: "A candid cinematic photograph taken on a 35mm lens during golden hour, soft natural shadows, shallow depth of field, authentic textures, calm atmosphere.", negative: "" },
   ]);
 
+  const SECRET_KEY_RE = /(api[_-]?key|secret|token|password|oauth|auth_state|credential)/i;
+
   function normalizePrefs(raw) {
     const src = raw && typeof raw === "object" ? raw : {};
     const style = STYLE_IDS.includes(src.style) ? src.style : "studio";
@@ -48,6 +171,8 @@
     const density = src.density === "compact" ? "compact" : "comfortable";
     const idleRaw = Number(src.idleUnloadMin);
     const idleUnloadMin = [0, 5, 15, 30, 60].includes(idleRaw) ? idleRaw : 0;
+    const vramHandoff = HANDOFF_MODES.includes(src.vramHandoff) ? src.vramHandoff : "ask";
+    const keymap = normalizeKeymap(src.keymap);
     return {
       style,
       accent,
@@ -56,6 +181,8 @@
       notifyDesktop: Boolean(src.notifyDesktop),
       notifySound: Boolean(src.notifySound),
       idleUnloadMin,
+      vramHandoff,
+      keymap,
     };
   }
 
@@ -162,6 +289,55 @@
     return { ok: false, error: "Not a valid SL Multitasker character pack." };
   }
 
+  function buildWorkspaceSnapshot(entries) {
+    const clean = {};
+    const src = entries && typeof entries === "object" ? entries : {};
+    for (const [k, v] of Object.entries(src)) {
+      if (!k.startsWith("sl_multitasker_")) continue;
+      if (SECRET_KEY_RE.test(k)) continue;
+      if (typeof v === "string") clean[k] = v;
+    }
+    return {
+      format: "sl-multitasker-snapshot",
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      entries: clean,
+    };
+  }
+
+  function validateWorkspaceSnapshot(data) {
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      return { ok: false, error: "Snapshot file must be a JSON object." };
+    }
+    if (data.format !== "sl-multitasker-snapshot" || !data.entries || typeof data.entries !== "object" || Array.isArray(data.entries)) {
+      return { ok: false, error: "Unrecognized SL Multitasker workspace snapshot." };
+    }
+    const entries = {};
+    let keyCount = 0;
+    for (const [k, v] of Object.entries(data.entries)) {
+      if (!k.startsWith("sl_multitasker_") || SECRET_KEY_RE.test(k)) continue;
+      if (typeof v !== "string") continue;
+      entries[k] = v;
+      keyCount++;
+    }
+    if (!keyCount) return { ok: false, error: "Snapshot contains no restorable workspace data." };
+    const safeLen = k => {
+      try { const p = JSON.parse(entries[k] || "null"); return Array.isArray(p) ? p.length : 0; } catch { return 0; }
+    };
+    return {
+      ok: true,
+      exportedAt: String(data.exportedAt || ""),
+      entries,
+      counts: {
+        keys: keyCount,
+        chats: safeLen("sl_multitasker_chats"),
+        personas: safeLen("sl_multitasker_personas"),
+        libraries: safeLen("sl_multitasker_libraries"),
+        templates: safeLen("sl_multitasker_templates_v1"),
+      },
+    };
+  }
+
   function filterGallery(items, opts = {}) {
     const src = Array.isArray(items) ? items : [];
     const q = String(opts.query || "").trim().toLowerCase();
@@ -169,10 +345,17 @@
     const family = String(opts.family || "all").toLowerCase();
     const orient = String(opts.orientation || "all").toLowerCase();
     const sort = String(opts.sort || "newest").toLowerCase();
+    const albumId = String(opts.albumId || "all");
+    const albumMap = opts.albumMap && typeof opts.albumMap === "object" ? opts.albumMap : null;
 
     const out = src.map((item, idx) => ({ item, idx })).filter(({ item }) => {
       if (!item) return false;
       if (favOnly && !item.favorite) return false;
+      if (albumId && albumId !== "all" && albumMap) {
+        const key = String(item.filename || item.localClipId || "");
+        const list = Array.isArray(albumMap[key]) ? albumMap[key] : [];
+        if (!list.includes(albumId)) return false;
+      }
       if (family && family !== "all") {
         const f = String(item.family || "").toLowerCase();
         if (f !== family) return false;
@@ -239,11 +422,98 @@
     return `<svg class="sl-empty-ico" width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[kind] || paths.chat}</svg>`;
   }
 
+  function togglePromptTrigger(promptText, trigger) {
+    const trig = String(trigger || "").trim();
+    if (!trig) return String(promptText || "");
+    const parts = String(promptText || "").split(",").map(s => s.trim()).filter(Boolean);
+    const lower = trig.toLowerCase();
+    const idx = parts.findIndex(p => p.toLowerCase() === lower);
+    if (idx >= 0) parts.splice(idx, 1);
+    else parts.push(trig);
+    return parts.join(", ");
+  }
+
+  function hasPromptTrigger(promptText, trigger) {
+    const trig = String(trigger || "").trim().toLowerCase();
+    if (!trig) return false;
+    return String(promptText || "").split(",").some(s => s.trim().toLowerCase() === trig);
+  }
+
+  function diffGenerationParams(a, b) {
+    const A = a && typeof a === "object" ? a : {};
+    const B = b && typeof b === "object" ? b : {};
+    const fmtSize = x => (x.width && x.height) ? `${x.width}×${x.height}` : "–";
+    const fmtVal = v => (v === undefined || v === null || v === "") ? "–" : String(v);
+    const defs = [
+      ["model", "Model", x => x.model || x.checkpoint || ""],
+      ["family", "Family", x => x.family || ""],
+      ["size", "Size", fmtSize],
+      ["seed", "Seed", x => x.seed],
+      ["steps", "Steps", x => x.steps],
+      ["cfg", "CFG", x => x.cfg],
+      ["sampler", "Sampler", x => x.sampler],
+      ["scheduler", "Scheduler", x => x.scheduler],
+    ];
+    const params = defs.map(([key, label, fn]) => {
+      const av = fmtVal(fn(A)), bv = fmtVal(fn(B));
+      return { key, label, a: av, b: bv, changed: av !== bv };
+    });
+    const tokSet = s => {
+      const map = new Map();
+      String(s || "").split(/[,;\n]+/).map(t => t.trim()).filter(Boolean).forEach(t => {
+        const k = t.toLowerCase();
+        if (!map.has(k)) map.set(k, t);
+      });
+      return map;
+    };
+    const ta = tokSet(A.prompt), tb = tokSet(B.prompt);
+    const tagsAdded = [], tagsRemoved = [];
+    for (const [k, v] of tb.entries()) if (!ta.has(k)) tagsAdded.push(v);
+    for (const [k, v] of ta.entries()) if (!tb.has(k)) tagsRemoved.push(v);
+    return { params, tagsAdded, tagsRemoved, hasChanges: params.some(p => p.changed) || tagsAdded.length > 0 || tagsRemoved.length > 0 };
+  }
+
+  function findChatSearchMatch(chat, query, personaName = "") {
+    const q = String(query || "").trim().toLowerCase();
+    if (!q) return { hit: true, msgIdx: -1, snippet: "" };
+    const title = String(chat?.title || "");
+    const hay = `${title} ${personaName}`.toLowerCase();
+    if (hay.includes(q)) return { hit: true, msgIdx: -1, snippet: "" };
+    const msgs = Array.isArray(chat?.messages) ? chat.messages : [];
+    for (let i = 0; i < msgs.length; i++) {
+      const c = msgs[i]?.content;
+      if (typeof c !== "string") continue;
+      const idx = c.toLowerCase().indexOf(q);
+      if (idx >= 0) {
+        const start = Math.max(0, idx - 22);
+        const end = Math.min(c.length, idx + q.length + 38);
+        const snippet = (start ? "…" : "") + c.slice(start, end).replace(/\s+/g, " ").trim() + (end < c.length ? "…" : "");
+        return { hit: true, msgIdx: i, snippet };
+      }
+    }
+    return { hit: false, msgIdx: -1, snippet: "" };
+  }
+
+  function sanitizeAuthError(errMsg, src) {
+    const raw = String(errMsg || "");
+    if (/(401|403)/.test(raw) && /api key|sources\s*&\s*folders/i.test(raw)) {
+      const lbl = src === "hf" ? "Hugging Face" : src === "github" ? "GitHub" : "Civitai";
+      const code = raw.match(/\((401|403)\)/)?.[1] || "401";
+      return `Access denied (${code}). Sign in to ${lbl} to download this model.`;
+    }
+    return raw;
+  }
+
   // ---------- Browser runtime ----------
   if (typeof window !== "undefined" && typeof document !== "undefined") {
     const $ = id => document.getElementById(id);
     const esc = s => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     const toast = msg => window.SLMultitasker?.toast?.(msg);
+    const GB = 2 ** 30;
+    const fmtSize = b => {
+      const n = Number(b) || 0;
+      return n >= GB ? (n / GB).toFixed(1) + " GB" : n >= 2 ** 20 ? (n / 2 ** 20).toFixed(0) + " MB" : n > 0 ? Math.max(1, Math.round(n / 1024)) + " KB" : "0 B";
+    };
 
     let prefs = DEFAULT_PREFS;
     try { prefs = normalizePrefs(JSON.parse(localStorage.getItem(PREFS_KEY) || "{}")); } catch {}
@@ -286,6 +556,371 @@
       if (meta) toast(`Style: ${meta.name} (${meta.inspo})`);
     }
 
+    // ---------- Undo Toast Stack ----------
+    let undoSeq = 0;
+    const undoStack = [];
+    function renderUndoStack() {
+      const host = $("qol-undo-stack");
+      if (!host) return;
+      if (!undoStack.length) { host.innerHTML = ""; host.hidden = true; return; }
+      host.hidden = false;
+      host.innerHTML = undoStack.slice(-3).map(u => {
+        const dur = Math.max(1000, Number(u.durationMs) || 8000);
+        return `<div class="qol-undo-item" data-undo-id="${u.id}" role="status" aria-live="polite">` +
+          `<span class="qol-undo-msg">${esc(u.label)}</span>` +
+          `<button type="button" class="qol-undo-btn" data-undo-run="${u.id}">Undo</button>` +
+          `<button type="button" class="qol-undo-x" data-undo-dismiss="${u.id}" aria-label="Dismiss">×</button>` +
+          `<span class="qol-undo-bar" style="animation-duration:${dur}ms"></span>` +
+        `</div>`;
+      }).join("");
+    }
+    function removeUndo(id, runCommit = false) {
+      const idx = undoStack.findIndex(u => u.id === id);
+      if (idx < 0) return null;
+      const [item] = undoStack.splice(idx, 1);
+      clearTimeout(item.timer);
+      renderUndoStack();
+      if (runCommit) { try { item.onCommit?.(); } catch {} }
+      return item;
+    }
+    function triggerUndo(id) {
+      const item = id != null ? removeUndo(id, false) : (undoStack.length ? removeUndo(undoStack[undoStack.length - 1].id, false) : null);
+      if (!item) return false;
+      try { item.onUndo?.(); } catch (err) { toast("Could not undo: " + err.message); }
+      return true;
+    }
+    function pushUndo({ label = "Action completed", onUndo = null, onCommit = null, durationMs = 8000 } = {}) {
+      const id = ++undoSeq;
+      const entry = {
+        id,
+        label: String(label || "Undone"),
+        onUndo,
+        onCommit,
+        durationMs,
+        timer: setTimeout(() => removeUndo(id, true), durationMs),
+      };
+      undoStack.push(entry);
+      renderUndoStack();
+      return id;
+    }
+
+    // ---------- Shared Right-Click Context Menu ----------
+    let ctxItems = [], ctxIdx = -1;
+    function closeContextMenu() {
+      const m = $("qol-ctx-menu");
+      if (!m) return;
+      m.hidden = true;
+      m.innerHTML = "";
+      ctxItems = [];
+      ctxIdx = -1;
+    }
+    function highlightCtxItem(nextIdx) {
+      const m = $("qol-ctx-menu"); if (!m) return;
+      const btns = [...m.querySelectorAll("button.qol-ctx-item")];
+      if (!btns.length) return;
+      ctxIdx = (nextIdx + btns.length) % btns.length;
+      btns.forEach((b, i) => b.classList.toggle("on", i === ctxIdx));
+      btns[ctxIdx]?.focus?.({ preventScroll: true });
+    }
+    function openContextMenu(x, y, items) {
+      const m = $("qol-ctx-menu"); if (!m) return;
+      const clean = (Array.isArray(items) ? items : []).filter(it => it && (it.sep || it.label));
+      // Collapse leading/trailing/duplicate separators
+      const norm = [];
+      for (const it of clean) {
+        if (it.sep) { if (norm.length && !norm[norm.length - 1].sep) norm.push(it); }
+        else norm.push(it);
+      }
+      if (norm.length && norm[norm.length - 1].sep) norm.pop();
+      if (!norm.length) return;
+      ctxItems = norm;
+      let btnIdx = 0;
+      m.innerHTML = norm.map(it => {
+        if (it.sep) return `<div class="qol-ctx-sep" role="separator"></div>`;
+        const idx = btnIdx++;
+        return `<button type="button" class="qol-ctx-item${it.danger ? " is-danger" : ""}" data-ctx-idx="${idx}" role="menuitem">${esc(it.label)}${it.hint ? `<span class="qol-ctx-hint">${esc(it.hint)}</span>` : ""}</button>`;
+      }).join("");
+      m.hidden = false;
+      m.style.left = "0px";
+      m.style.top = "0px";
+      const rect = m.getBoundingClientRect();
+      const left = Math.max(8, Math.min(window.innerWidth - rect.width - 8, Number(x) || 0));
+      const top = Math.max(8, Math.min(window.innerHeight - rect.height - 8, Number(y) || 0));
+      m.style.left = `${Math.round(left)}px`;
+      m.style.top = `${Math.round(top)}px`;
+      ctxIdx = -1;
+    }
+
+    // ---------- Global Downloads & Transfers Drawer ----------
+    let dlJobs = [], dlDismissed = new Set();
+    try {
+      const d = JSON.parse(localStorage.getItem("sl_multitasker_dl_dismissed") || "[]");
+      if (Array.isArray(d)) dlDismissed = new Set(d);
+    } catch {}
+    const saveDlDismissed = () => { try { localStorage.setItem("sl_multitasker_dl_dismissed", JSON.stringify([...dlDismissed].slice(-200))); } catch {} };
+
+    function renderDownloadsDrawer() {
+      const btn = $("hud-dl-btn");
+      const active = dlJobs.filter(j => j.state === "downloading");
+      const visible = dlJobs.filter(j => !dlDismissed.has(j.id));
+      const doneOrErr = visible.filter(j => j.state !== "downloading");
+      if (btn) {
+        btn.hidden = false;
+        const lbl = $("hud-dl-lbl");
+        const bar = $("hud-dl-bar");
+        if (active.length) {
+          const sumSize = active.reduce((s, j) => s + (Number(j.size) || 0), 0);
+          const sumDone = active.reduce((s, j) => s + (Number(j.done) || 0), 0);
+          const pct = sumSize > 0 ? Math.min(99, Math.floor(100 * sumDone / sumSize)) : 0;
+          if (lbl) lbl.textContent = sumSize > 0 ? `Downloads ${active.length} · ${pct}%` : `Downloads ${active.length}`;
+          if (bar) { bar.hidden = false; bar.style.width = `${sumSize > 0 ? pct : 35}%`; }
+          btn.classList.add("is-active");
+        } else {
+          const errCount = visible.filter(j => j.state === "error").length;
+          if (lbl) lbl.textContent = errCount ? `Downloads (${errCount} failed)` : (visible.length ? `Downloads (${visible.length})` : "Downloads");
+          if (bar) { bar.hidden = true; bar.style.width = "0%"; }
+          btn.classList.toggle("is-active", false);
+          btn.classList.toggle("is-error", errCount > 0);
+        }
+      }
+      const drawer = $("qol-dl-drawer");
+      if (!drawer || drawer.hidden) return;
+      const body = $("qol-dl-list");
+      const meta = $("qol-dl-meta");
+      const clrBtn = $("qol-dl-clear");
+      if (clrBtn) clrBtn.hidden = !doneOrErr.length;
+      if (meta) {
+        if (active.length) {
+          const sumSize = active.reduce((s, j) => s + (Number(j.size) || 0), 0);
+          const sumDone = active.reduce((s, j) => s + (Number(j.done) || 0), 0);
+          meta.textContent = `${active.length} active${sumSize ? ` · ${fmtSize(sumDone)} / ${fmtSize(sumSize)}` : ""}`;
+        } else {
+          meta.textContent = visible.length ? `${visible.length} recent` : "Idle";
+        }
+      }
+      if (!body) return;
+      if (!visible.length) {
+        body.innerHTML = `<div class="qol-dl-empty">No active or recent transfers. Downloads started in Models appear here across every tab.</div>`;
+        return;
+      }
+      const srcLabel = s => s === "civitai" ? "Civitai" : s === "github" ? "GitHub" : "HF";
+      body.innerHTML = visible.map(j => {
+        const pc = j.size ? Math.min(100, Math.floor(100 * (j.done || 0) / Math.max(1, j.size || 1))) : 0;
+        const keySrc = j.authSource || j.source || "civitai";
+        const isAuthErr = j.state === "error" && (j.authRequired || /\((401|403)\)/.test(String(j.error || "")));
+        const sub = j.state === "downloading"
+          ? (j.speed === "verifying"
+              ? `Verifying ${pc}%${j.eta ? " · " + esc(j.eta) + " left" : ""}`
+              : (!j.speed && pc === 0 ? "Starting…" : `${j.size ? pc + "% of " + fmtSize(j.size) : fmtSize(j.done || 0)}${j.speed ? " · " + esc(j.speed) + "/s" : ""}${j.eta ? " · " + esc(j.eta) : ""}`))
+          : j.state === "done"
+            ? (j.replaced ? `Replaced ${esc(j.replaceName || "old file")}` : `Saved${j.subfolder && j.subfolder !== "strata" ? " to " + esc(j.subfolder) : ""}`)
+            : j.state === "cancelled"
+              ? "Cancelled"
+              : esc(sanitizeAuthError(j.error, keySrc));
+        const authLabel = keySrc === "hf" ? "Sign in to HF" : keySrc === "github" ? "Sign in to GitHub" : "Sign in to Civitai";
+        return `<div class="qol-dl-row is-${esc(j.state || "idle")}">
+          <div class="qol-dl-top">
+            <span class="qol-dl-src">${esc(srcLabel(j.source))}</span>
+            <b class="qol-dl-name grow" title="${esc(j.names?.[0] || "")}">${esc(j.names?.[0] || "Model file")}</b>
+            ${j.state === "downloading" ? `<button type="button" class="quiet" data-dl-cancel="${esc(j.id)}">Cancel</button>` : ""}
+            ${isAuthErr ? `<button type="button" class="quiet qol-dl-auth" data-dl-auth="${esc(keySrc)}">${authLabel}</button>` : ""}
+          </div>
+          <div class="qol-dl-sub mono">${sub}</div>
+          ${j.state === "downloading" ? `<div class="qol-dl-track"><i style="width:${pc}%"></i></div>` : ""}
+        </div>`;
+      }).join("");
+    }
+    function toggleDownloadsDrawer(force) {
+      const d = $("qol-dl-drawer");
+      if (!d) return;
+      const open = typeof force === "boolean" ? force : d.hidden;
+      d.hidden = !open;
+      $("hud-dl-btn")?.setAttribute("aria-expanded", String(open));
+      if (open) {
+        window.SLMultitaskerModels?.pollDownloads?.();
+        renderDownloadsDrawer();
+      }
+    }
+
+    // ---------- Live VRAM Meter & Offline Reconnect Banner ----------
+    let lastStats = null, helperMisses = 0, statsTimer = 0, offlineShown = false;
+    function updateVramHud(s) {
+      const wrap = $("hud-vram"), fill = $("hud-vram-fill"), txt = $("hud-vram-txt");
+      if (!wrap || !fill || !txt) return;
+      const total = Number(s?.gpu?.total) || 0;
+      const used = Number(s?.gpu?.used) || 0;
+      if (!total) { wrap.hidden = true; return; }
+      wrap.hidden = false;
+      const pct = Math.max(0, Math.min(100, (used / total) * 100));
+      fill.style.width = `${pct.toFixed(1)}%`;
+      wrap.classList.toggle("is-warn", pct >= 80 && pct < 92);
+      wrap.classList.toggle("is-crit", pct >= 92);
+      txt.textContent = `${(used / GB).toFixed(1)} / ${(total / GB).toFixed(1)} GB`;
+      const activeLlm = window.SLMultitaskerModels?.getActiveModel?.();
+      wrap.title = `VRAM: ${(used / GB).toFixed(1)} of ${(total / GB).toFixed(1)} GB (${Math.round(pct)}%)${activeLlm ? " · LLM loaded" : ""} · Click to free VRAM`;
+    }
+    function updateOfflineBanner(ok) {
+      const bar = $("qol-offline-bar");
+      if (!bar) return;
+      if (ok) {
+        helperMisses = 0;
+        if (offlineShown) { offlineShown = false; bar.hidden = true; toast("Reconnected to local helper"); }
+      } else {
+        helperMisses++;
+        if (helperMisses >= 2 && !offlineShown) { offlineShown = true; bar.hidden = false; }
+      }
+    }
+    async function pollHudStats() {
+      clearTimeout(statsTimer);
+      if (document.hidden) { statsTimer = setTimeout(pollHudStats, 5000); return; }
+      const helperFn = window.SLMultitaskerModels?.helper;
+      if (helperFn) {
+        try {
+          const s = await helperFn("/stats");
+          lastStats = s;
+          updateVramHud(s);
+          updateOfflineBanner(true);
+        } catch {
+          updateOfflineBanner(false);
+        }
+      }
+      syncIdleCountdown();
+      statsTimer = setTimeout(pollHudStats, 3000);
+    }
+
+    // ---------- Smart VRAM Handoff Guard ----------
+    function openHandoffDialog({ target = "comfy", label = "task", freeGb = null, totalGb = null }) {
+      return new Promise(resolve => {
+        const dlg = $("qol-handoff-box");
+        if (!dlg) { resolve("continue"); return; }
+        const desc = $("qol-handoff-desc");
+        const rem = $("qol-handoff-remember");
+        if (rem) rem.checked = false;
+        const vramTxt = freeGb != null && totalGb != null
+          ? ` Only ${freeGb.toFixed(1)} GB of ${totalGb.toFixed(1)} GB VRAM is currently free.`
+          : "";
+        if (desc) {
+          desc.textContent = target === "comfy"
+            ? `A local LLM is currently loaded in GPU memory.${vramTxt} Unloading it before starting ${label} prevents out-of-memory crashes.`
+            : `ComfyUI is currently holding GPU memory.${vramTxt} Clearing ComfyUI cache before loading ${label} helps it fit cleanly in VRAM.`;
+        }
+        const finish = choice => {
+          if (choice === "free" && rem?.checked) {
+            prefs.vramHandoff = "auto";
+            savePrefs();
+            syncPrefsUI();
+            toast("Smart VRAM handoff set to Auto (change anytime in Preferences)");
+          }
+          dlg.removeEventListener("close", onClose);
+          if (dlg.open) dlg.close();
+          resolve(choice);
+        };
+        const onClose = () => resolve("cancel");
+        $("qol-ho-free").onclick = () => finish("free");
+        $("qol-ho-keep").onclick = () => finish("continue");
+        $("qol-ho-cancel").onclick = () => finish("cancel");
+        dlg.addEventListener("close", onClose, { once: true });
+        if (!dlg.open) dlg.showModal();
+      });
+    }
+    async function guardVramAsync({ target = "comfy", label = "task" } = {}) {
+      if (prefs.vramHandoff === "off") return true;
+      const total = Number(lastStats?.gpu?.total) || 0;
+      const used = Number(lastStats?.gpu?.used) || 0;
+      const freeGb = total > 0 ? Math.max(0, (total - used) / GB) : null;
+      const totalGb = total > 0 ? total / GB : null;
+      const tight = freeGb === null ? true : (totalGb <= 8.5 ? freeGb < 3.5 : freeGb < 4.5);
+      const hasLlm = Boolean(window.SLMultitaskerModels?.getActiveModel?.() && window.SLMultitaskerModels?.isRouter?.());
+      if (target === "comfy" && !hasLlm) return true;
+      if (target === "llm" && !tight) return true;
+      if (target === "comfy" && !tight && prefs.vramHandoff === "ask") return true;
+
+      if (prefs.vramHandoff === "auto") {
+        if (target === "comfy" && hasLlm) {
+          await window.SLMultitaskerModels.unloadActiveModel?.().catch(() => {});
+          toast("Auto-unloaded LLM to free VRAM for Images");
+        } else if (target === "llm" && window.SLMultitaskerModels?.helper) {
+          await window.SLMultitaskerModels.helper("/comfy/free", { unload_models: true, free_memory: true }).catch(() => {});
+          toast("Auto-cleared ComfyUI VRAM before loading LLM");
+        }
+        return true;
+      }
+
+      const choice = await openHandoffDialog({ target, label, freeGb, totalGb });
+      if (choice === "cancel") return false;
+      if (choice === "free") {
+        if (target === "comfy" && hasLlm) {
+          await window.SLMultitaskerModels.unloadActiveModel?.().catch(() => {});
+          toast("LLM unloaded — starting ComfyUI job");
+        } else if (target === "llm" && window.SLMultitaskerModels?.helper) {
+          await window.SLMultitaskerModels.helper("/comfy/free", { unload_models: true, free_memory: true }).catch(() => {});
+          toast("ComfyUI cache freed — loading LLM");
+        }
+      }
+      return true;
+    }
+    async function guardVram(opts = {}) {
+      const ok = await guardVramAsync(opts);
+      if (ok) await opts.onContinue?.();
+    }
+
+    // ---------- Workspace Snapshot Backup & Restore ----------
+    let pendingSnapshot = null;
+    function exportSnapshot() {
+      const entries = {};
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith("sl_multitasker_")) entries[k] = localStorage.getItem(k);
+        }
+      } catch {}
+      const snap = buildWorkspaceSnapshot(entries);
+      const blob = new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `sl-multitasker-snapshot-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast(`Snapshot exported (${Object.keys(snap.entries).length} workspace keys)`);
+    }
+    function openRestoreFilePicker() {
+      const inp = $("qol-snap-file");
+      if (!inp) return;
+      inp.value = "";
+      inp.click();
+    }
+    function previewRestoreSnapshot(parsed) {
+      const res = validateWorkspaceSnapshot(parsed);
+      if (!res.ok) { toast(res.error); return; }
+      pendingSnapshot = res;
+      const dlg = $("qol-restore-box");
+      const info = $("qol-restore-summary");
+      if (info) {
+        const dt = res.exportedAt ? new Date(res.exportedAt).toLocaleString() : "unknown date";
+        info.innerHTML = `<div class="qol-snap-meta">Snapshot from <b>${esc(dt)}</b></div>` +
+          `<div class="qol-snap-grid mono">` +
+          `<div><span>Chats</span><b>${res.counts.chats}</b></div>` +
+          `<div><span>Characters</span><b>${res.counts.personas}</b></div>` +
+          `<div><span>Libraries</span><b>${res.counts.libraries}</b></div>` +
+          `<div><span>Templates</span><b>${res.counts.templates}</b></div>` +
+          `</div>`;
+      }
+      if (dlg && !dlg.open) dlg.showModal();
+    }
+    function applyPendingSnapshot() {
+      if (!pendingSnapshot?.entries) return;
+      for (const [k, v] of Object.entries(pendingSnapshot.entries)) {
+        try { localStorage.setItem(k, v); } catch {}
+      }
+      pendingSnapshot = null;
+      $("qol-restore-box")?.close();
+      toast("Workspace restored — reloading…");
+      setTimeout(() => location.reload(), 450);
+    }
+
     // Subtle two-tone harmonic chime via Web Audio (zero external files).
     function playChime(isError = false) {
       try {
@@ -315,7 +950,6 @@
       try { new Notification(title, { body, silent: prefs.notifySound }); } catch {}
     }
 
-    // Wrap SLMultitaskerTasks.set to fire optional desktop alert + chime on off-tab completion/failure.
     const lastTaskState = {};
     function hookTasks() {
       const api = window.SLMultitaskerTasks;
@@ -345,6 +979,20 @@
     window.addEventListener("sl-tick", () => {
       if (window.slTelemetry?.status === "GENERATING") lastLlmActiveAt = Date.now();
     });
+    function syncIdleCountdown() {
+      const pill = $("qol-idle-countdown");
+      if (!pill) return;
+      const active = window.SLMultitaskerModels?.getActiveModel?.();
+      if (!prefs.idleUnloadMin || !active || !window.SLMultitaskerModels?.isRouter?.()) {
+        pill.hidden = true;
+        return;
+      }
+      const remMs = Math.max(0, prefs.idleUnloadMin * 60 * 1000 - (Date.now() - lastLlmActiveAt));
+      const mins = Math.floor(remMs / 60000);
+      const secs = Math.floor((remMs % 60000) / 1000);
+      pill.hidden = false;
+      pill.textContent = `Idle unload in ${mins}:${String(secs).padStart(2, "0")}`;
+    }
 
     async function freeVram() {
       const freed = [];
@@ -361,6 +1009,7 @@
         }
       } catch {}
       toast(freed.length ? `VRAM freed: ${freed.join(" · ")}` : "Nothing to unload right now.");
+      pollHudStats();
     }
 
     setInterval(() => {
@@ -376,7 +1025,6 @@
       }
     }, 30000);
 
-    // Apply a saved prompt template directly into its target tab.
     function applyTemplate(tpl) {
       if (!tpl) return;
       const show = v => window.SLMultitaskerModels?.show?.(v);
@@ -415,15 +1063,21 @@
         { title: "Go to Coding", subtitle: "Editor, Git, terminal & preview", category: "Navigate", keywords: "tab code ide", run: go("coding") },
         { title: "Go to Models", subtitle: "Local LLMs, HF, Civitai, GitHub", category: "Navigate", keywords: "tab download gguf lora", run: go("models") },
         { title: "Go to PC usage", subtitle: "Live CPU, GPU, VRAM & sparklines", category: "Navigate", keywords: "tab stats monitor", run: go("usage") },
+        { title: "Open Downloads drawer", subtitle: "Active transfers, speed, ETA & errors", category: "Action", keywords: "queue transfer progress cancel", run: () => toggleDownloadsDrawer(true) },
         { title: "New chat", subtitle: "Start a fresh conversation", category: "Action", keywords: "reset clear", run: () => { $("new-chat")?.click(); } },
         { title: "Free VRAM now", subtitle: "Unload LLM & clear ComfyUI cache", category: "Action", keywords: "memory gpu unload clear", run: freeVram },
+        { title: "Export workspace snapshot", subtitle: "Save all chats, characters, libraries & prefs JSON", category: "Backup", keywords: "export backup json save", run: exportSnapshot },
+        { title: "Restore workspace snapshot", subtitle: "Import a full workspace backup JSON", category: "Backup", keywords: "import restore json load", run: openRestoreFilePicker },
         { title: "Compare images (A/B)", subtitle: "Side-by-side wipe slider", category: "Images", keywords: "diff before after slider", run: () => { go("images")(); setTimeout(() => window.SLMultitaskerComfy?.openCompare?.(), 80); } },
+        { title: "ComfyUI X/Y Grid Plot", subtitle: "Sweep two parameters in a labeled matrix", category: "Images", keywords: "matrix sweep grid cfg steps sampler", run: () => { go("images")(); setTimeout(() => window.SLMultitaskerComfy?.openXYPlot?.(), 80); } },
         { title: "Export ComfyUI workflow bundle", subtitle: "Download settings, graph & presets JSON", category: "Images", keywords: "backup save json", run: () => { window.SLMultitaskerComfy?.exportWorkflowBundle?.(); } },
+        { title: "LLM Mini-Arena (A vs B)", subtitle: "Compare two setups side by side and promote winner", category: "Chat", keywords: "arena compare benchmark model persona", run: () => openArena() },
         { title: "Export character pack", subtitle: "Save characters & libraries JSON", category: "Characters", keywords: "backup share", run: () => { $("c-backup")?.click(); } },
+        { title: "Quick-Open file or symbol", subtitle: "Jump to file or #symbol in Coding", category: "Coding", keywords: "open file symbol fuzzy ctrl+p", run: () => { go("coding")(); setTimeout(() => window.SLMultitaskerCoding?.openQuickOpen?.(), 80); } },
         { title: "Search in coding files", subtitle: "Jump to text across workspace", category: "Coding", keywords: "grep find ctrl+shift+f", run: () => { go("coding")(); setTimeout(() => window.SLMultitaskerCoding?.openSearch?.(), 80); } },
-        { title: "Open Preferences", subtitle: "Themes, density, sound, idle VRAM", category: "Settings", keywords: "theme accent dark compact notify", run: () => openPrefs() },
+        { title: "Open Preferences", subtitle: "Themes, density, sound, VRAM handoff", category: "Settings", keywords: "theme accent dark compact notify", run: () => openPrefs() },
         { title: "Prompt templates", subtitle: "Saved reusable prompts across tabs", category: "Action", keywords: "snippets saved preset", run: () => openTemplates() },
-        { title: "Keyboard shortcuts", subtitle: "View all quick keys", category: "Help", keywords: "hotkeys keys ?", run: () => openShortcuts() },
+        { title: "Keyboard shortcuts & remapper", subtitle: "View or remap quick keys", category: "Help", keywords: "hotkeys keys remap ?", run: () => openShortcuts() },
         { title: `Density: ${prefs.density === "compact" ? "Switch to Comfortable" : "Switch to Compact"}`, subtitle: "Adjust UI spacing", category: "Theme", keywords: "size padding", run: () => { prefs.density = prefs.density === "compact" ? "comfortable" : "compact"; savePrefs(); applyPrefs(); toast(`Density: ${prefs.density}`); } },
       ];
       for (const st of STYLES) {
@@ -450,21 +1104,17 @@
           },
         });
       }
-      // Coding project scripts
       const scripts = window.SLMultitaskerCoding?.getScripts?.() || [];
       for (const name of scripts.slice(0, 8)) {
         items.push({ title: `Run script: ${name}`, subtitle: "Coding confirm-first terminal", category: "Coding", keywords: "npm test build lint", run: () => { go("coding")(); setTimeout(() => window.SLMultitaskerCoding?.runScript?.(name), 80); } });
       }
-      // Prompt templates
       for (const tpl of templates) {
         items.push({ title: tpl.title, subtitle: `${tpl.target} · ${tpl.text.slice(0, 56)}`, category: "Template", keywords: "prompt snippet", run: () => applyTemplate(tpl) });
       }
-      // Characters
       const chars = window.SLMultitasker?.list?.() || [];
       for (const c of chars.slice(0, 20)) {
         items.push({ title: c.name, subtitle: c.tagline || c.category || "Character", category: "Character", keywords: "persona chat", run: () => { window.SLMultitaskerModels?.show?.("characters"); window.SLMultitasker?.edit?.(c.id); } });
       }
-      // Recent image prompts (cross-tab history search)
       const gal = window.SLMultitaskerComfy?.getGallery?.() || [];
       for (let i = 0; i < Math.min(12, gal.length); i++) {
         const im = gal[i];
@@ -521,14 +1171,252 @@
       const showAccActive = prefs.style === "studio" || prefs.accentOverride;
       document.querySelectorAll("[data-qol-accent]").forEach(b => b.setAttribute("aria-pressed", String(showAccActive && b.dataset.qolAccent === prefs.accent)));
       document.querySelectorAll("[data-qol-density]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.qolDensity === prefs.density)));
+      document.querySelectorAll("[data-qol-handoff]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.qolHandoff === prefs.vramHandoff)));
       const resetBtn = $("qol-accent-reset");
       if (resetBtn) resetBtn.hidden = !(prefs.style !== "studio" && prefs.accentOverride);
       if ($("qol-notify-desk")) $("qol-notify-desk").checked = prefs.notifyDesktop;
       if ($("qol-notify-sound")) $("qol-notify-sound").checked = prefs.notifySound;
       if ($("qol-idle-min")) $("qol-idle-min").value = String(prefs.idleUnloadMin);
+      syncIdleCountdown();
     }
     function openPrefs() { syncPrefsUI(); const d = $("qol-prefs-box"); if (d && !d.open) d.showModal(); }
-    function openShortcuts() { const d = $("qol-keys-box"); if (d && !d.open) d.showModal(); }
+    // ---------- Custom keyboard shortcut remapper ----------
+    let capturingActionId = "";
+    let pendingConflict = null;
+    function renderKeymapTable() {
+      const box = $("qol-key-grid");
+      if (!box) return;
+      const km = normalizeKeymap(prefs.keymap);
+      const rows = KEYMAP_META.map(m => {
+        const cur = km[m.id] || m.defaultKey;
+        const isDef = cur === m.defaultKey;
+        const isCap = capturingActionId === m.id;
+        return `<div class="qol-km-row${isCap ? " is-capturing" : ""}">` +
+          `<div class="qol-km-label"><span>${esc(m.label)}</span>${isDef ? "" : ` <span class="dim" style="font-size:11px">· default ${esc(m.defaultKey)}</span>`}</div>` +
+          `<kbd class="qol-km-kbd">${isCap ? "Press key…" : esc(cur)}</kbd>` +
+          `<button type="button" class="quiet qol-km-btn" data-km-remap="${esc(m.id)}">${isCap ? "Cancel" : "Remap"}</button>` +
+          `<button type="button" class="quiet qol-km-btn" data-km-reset="${esc(m.id)}" ${isDef ? "disabled" : ""}>Reset</button>` +
+        `</div>`;
+      });
+      rows.push(`<div class="qol-km-row qol-km-static"><div class="qol-km-label"><span>Generate image (Images tab) · Save active file (Coding)</span></div><kbd class="qol-km-kbd">Ctrl+Enter / Ctrl+S</kbd><span class="dim" style="font-size:11px">Fixed</span><span></span></div>`);
+      box.innerHTML = rows.join("");
+      const warn = $("qol-km-conflict");
+      if (warn) {
+        if (pendingConflict) {
+          const aMeta = KEYMAP_META.find(x => x.id === pendingConflict.actionId);
+          const bMeta = KEYMAP_META.find(x => x.id === pendingConflict.conflictId);
+          warn.hidden = false;
+          warn.innerHTML = `<span><b>${esc(pendingConflict.chord)}</b> is already used by <b>${esc(bMeta?.label || pendingConflict.conflictId)}</b>.</span> ` +
+            `<button type="button" id="qol-km-swap" class="quiet">Swap with ${esc(aMeta?.label || "")}</button>` +
+            `<button type="button" id="qol-km-dismiss" class="quiet">Cancel</button>`;
+        } else {
+          warn.hidden = true;
+          warn.innerHTML = "";
+        }
+      }
+      const palKbd = document.querySelector("#qol-open-pal kbd");
+      if (palKbd) palKbd.textContent = (km.palette || "Ctrl+K").replace("Ctrl+", "^");
+    }
+    function openShortcuts() {
+      capturingActionId = "";
+      pendingConflict = null;
+      renderKeymapTable();
+      const d = $("qol-keys-box");
+      if (d && !d.open) d.showModal();
+    }
+
+    // ---------- LLM Mini-Arena (A vs B) ----------
+    let arenaAbort = null;
+    let arenaRunning = false;
+    let arenaState = { prompt: "", a: null, b: null };
+
+    function populateArenaPersonas(selId, selectedVal) {
+      const sel = $(selId); if (!sel) return;
+      const people = window.SLMultitasker?.list?.() || [];
+      sel.innerHTML = people.map(p => `<option value="${esc(p.id)}" ${p.id === selectedVal ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+    }
+    async function populateArenaModels() {
+      const active = window.SLMultitaskerModels?.getActiveModel?.() || "";
+      let list = active ? [active] : [];
+      try {
+        const r = await fetch("/v1/models");
+        if (r.ok) {
+          const d = await r.json();
+          const ids = (d?.data || []).map(x => x.id).filter(Boolean);
+          if (ids.length) list = [...new Set([...list, ...ids])];
+        }
+      } catch {}
+      const opts = list.length
+        ? list.map(id => `<option value="${esc(id)}">${esc(id)}</option>`).join("")
+        : `<option value="">Active model (none loaded)</option>`;
+      if ($("qol-arena-a-model")) $("qol-arena-a-model").innerHTML = opts;
+      if ($("qol-arena-b-model")) $("qol-arena-b-model").innerHTML = opts;
+    }
+    function openArena() {
+      populateArenaPersonas("qol-arena-a-persona", $("qol-arena-a-persona")?.value || "default");
+      populateArenaPersonas("qol-arena-b-persona", $("qol-arena-b-persona")?.value || "default");
+      populateArenaModels();
+      const curPrompt = $("prompt")?.value?.trim() || "";
+      if (curPrompt && $("qol-arena-prompt") && !$("qol-arena-prompt").value.trim()) {
+        $("qol-arena-prompt").value = curPrompt;
+      }
+      const d = $("qol-arena-box");
+      if (d && !d.open) d.showModal();
+    }
+    function readArenaSide(side) {
+      const pId = $(`qol-arena-${side}-persona`)?.value || "default";
+      const model = $(`qol-arena-${side}-model`)?.value || window.SLMultitaskerModels?.getActiveModel?.() || "";
+      const temp = Math.max(0, Math.min(2, Number($(`qol-arena-${side}-temp`)?.value ?? 0.7)));
+      const maxTokens = Math.max(64, Math.min(4096, Number($(`qol-arena-${side}-max`)?.value ?? 512)));
+      const think = $(`qol-arena-${side}-think`)?.value || "compact";
+      const person = window.SLMultitasker?.get?.(pId);
+      const label = `${person?.name || "Assistant"} · T ${temp.toFixed(1)} · ${think}`;
+      return { side, pId, person, model, temp, maxTokens, think, label };
+    }
+    function renderArenaCard(side, res) {
+      const meta = $(`qol-arena-${side}-meta`);
+      const out = $(`qol-arena-${side}-out`);
+      const btn = $(`qol-arena-use-${side}`);
+      if (meta) {
+        if (!res) meta.textContent = "Ready";
+        else if (res.running) meta.textContent = `Generating… ${res.tokens || 0} tok`;
+        else if (res.error) meta.textContent = `Error: ${res.error}`;
+        else meta.textContent = `${(res.elapsedMs / 1000).toFixed(1)}s · ~${res.tokens} tok · ${res.tokPerSec} tok/s`;
+      }
+      if (out) {
+        if (!res) out.textContent = "Click Run A vs B to compare responses.";
+        else if (res.error) out.textContent = res.error;
+        else out.textContent = res.text || (res.running ? "Thinking…" : "(empty reply)");
+      }
+      if (btn) btn.disabled = !res || res.running || Boolean(res.error) || !res.text;
+    }
+    async function streamArenaSide(cfg, promptText, signal, onUpdate) {
+      const start = Date.now();
+      const sysParts = [];
+      if (cfg.person?.system) sysParts.push(cfg.person.system);
+      if (cfg.think === "off") sysParts.push("Respond directly without hidden reasoning steps.");
+      else if (cfg.think === "compact") sysParts.push("Keep reasoning brief and give a clear final answer.");
+      const messages = [];
+      if (sysParts.length) messages.push({ role: "system", content: sysParts.join("\n\n") });
+      messages.push({ role: "user", content: promptText });
+      const body = {
+        model: cfg.model || undefined,
+        temperature: cfg.temp,
+        max_tokens: cfg.maxTokens,
+        messages,
+        stream: true,
+      };
+      const resp = await fetch("/v1/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal,
+      });
+      if (!resp.ok) {
+        const d = await resp.json().catch(() => null);
+        throw new Error(d?.error?.message || `HTTP ${resp.status}`);
+      }
+      const ctype = resp.headers.get("content-type") || "";
+      let text = "";
+      if (ctype.includes("text/event-stream") && resp.body) {
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder();
+        let buf = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split("\n");
+          buf = lines.pop() || "";
+          for (const line of lines) {
+            if (!line.startsWith("data:")) continue;
+            const data = line.slice(5).trim();
+            if (!data || data === "[DONE]") continue;
+            try {
+              const j = JSON.parse(data);
+              const delta = j?.choices?.[0]?.delta?.content || "";
+              if (delta) {
+                text += delta;
+                const elapsedMs = Math.max(1, Date.now() - start);
+                const tokens = Math.max(1, Math.round(text.length / 3.8));
+                onUpdate({ running: true, text, elapsedMs, tokens, tokPerSec: (tokens / (elapsedMs / 1000)).toFixed(1) });
+              }
+            } catch {}
+          }
+        }
+      } else {
+        const j = await resp.json().catch(() => ({}));
+        text = j?.choices?.[0]?.message?.content || "";
+      }
+      const elapsedMs = Math.max(1, Date.now() - start);
+      const tokens = Math.max(1, Math.round(text.length / 3.8));
+      return { running: false, text, elapsedMs, tokens, tokPerSec: (tokens / (elapsedMs / 1000)).toFixed(1), cfg };
+    }
+    async function runArena() {
+      const promptText = $("qol-arena-prompt")?.value?.trim() || "";
+      if (!promptText) { toast("Enter a prompt to compare."); return; }
+      if (arenaRunning) return;
+      const cfgA = readArenaSide("a");
+      const cfgB = readArenaSide("b");
+      if (!cfgA.model && !cfgB.model) {
+        toast("Load an LLM model first in the Models tab.");
+        return;
+      }
+      arenaRunning = true;
+      arenaAbort = new AbortController();
+      arenaState = { prompt: promptText, a: null, b: null };
+      if ($("qol-arena-run")) $("qol-arena-run").disabled = true;
+      if ($("qol-arena-stop")) $("qol-arena-stop").hidden = false;
+      renderArenaCard("a", { running: true, text: "", tokens: 0 });
+      renderArenaCard("b", { running: false, text: "Waiting for Side A…" });
+      try {
+        const resA = await streamArenaSide(cfgA, promptText, arenaAbort.signal, u => {
+          arenaState.a = u;
+          renderArenaCard("a", u);
+        });
+        arenaState.a = resA;
+        renderArenaCard("a", resA);
+      } catch (err) {
+        arenaState.a = { running: false, error: err?.name === "AbortError" ? "Stopped" : (err.message || "Failed") };
+        renderArenaCard("a", arenaState.a);
+      }
+      if (!arenaAbort.signal.aborted) {
+        renderArenaCard("b", { running: true, text: "", tokens: 0 });
+        try {
+          const resB = await streamArenaSide(cfgB, promptText, arenaAbort.signal, u => {
+            arenaState.b = u;
+            renderArenaCard("b", u);
+          });
+          arenaState.b = resB;
+          renderArenaCard("b", resB);
+        } catch (err) {
+          arenaState.b = { running: false, error: err?.name === "AbortError" ? "Stopped" : (err.message || "Failed") };
+          renderArenaCard("b", arenaState.b);
+        }
+      } else {
+        renderArenaCard("b", { running: false, error: "Stopped" });
+      }
+      arenaRunning = false;
+      arenaAbort = null;
+      if ($("qol-arena-run")) $("qol-arena-run").disabled = false;
+      if ($("qol-arena-stop")) $("qol-arena-stop").hidden = true;
+    }
+    function promoteArenaWinner(side) {
+      const winner = arenaState[side];
+      if (!winner?.text || !arenaState.prompt) return;
+      window.dispatchEvent(new CustomEvent("sl-arena-promote", {
+        detail: {
+          prompt: arenaState.prompt,
+          reply: winner.text,
+          side: side.toUpperCase(),
+          label: winner.cfg?.label || `Side ${side.toUpperCase()}`,
+          personaId: winner.cfg?.pId || "default",
+        }
+      }));
+      $("qol-arena-box")?.close();
+      window.SLMultitaskerModels?.show?.("chat");
+      toast(`Added Arena Side ${side.toUpperCase()} to chat`);
+    }
 
     // ---------- Prompt templates modal ----------
     function renderTemplates() {
@@ -615,16 +1503,14 @@
           }
           return;
         }
-        // Default: Chat
-        if (lower.endsWith(".json") || (lower.endsWith(".png") && !e.shiftKey)) {
+        if (lower.endsWith(".json")) {
           try {
-            if (lower.endsWith(".json")) {
-              const parsed = JSON.parse(await f.text());
-              if (parsed.format === "sl-multitasker-workflow" || parsed.format === "sl-multitasker-characters" || Array.isArray(parsed.personas)) {
-                if (parsed.format === "sl-multitasker-workflow") { window.SLMultitaskerComfy?.importWorkflowBundle?.(parsed); return; }
-                const inp = $("c-file");
-                if (inp) { const dt = new DataTransfer(); dt.items.add(f); inp.files = dt.files; inp.dispatchEvent(new Event("change")); return; }
-              }
+            const parsed = JSON.parse(await f.text());
+            if (parsed.format === "sl-multitasker-snapshot") { previewRestoreSnapshot(parsed); return; }
+            if (parsed.format === "sl-multitasker-workflow") { window.SLMultitaskerComfy?.importWorkflowBundle?.(parsed); return; }
+            if (parsed.format === "sl-multitasker-characters" || Array.isArray(parsed.personas)) {
+              const inp = $("c-file");
+              if (inp) { const dt = new DataTransfer(); dt.items.add(f); inp.files = dt.files; inp.dispatchEvent(new Event("change")); return; }
             }
           } catch {}
         }
@@ -656,6 +1542,106 @@
       $("qol-free-vram")?.addEventListener("click", freeVram);
       $("qol-tpl-open-chat")?.addEventListener("click", () => openTemplates("chat"));
       $("qol-tpl-open-img")?.addEventListener("click", () => openTemplates("images"));
+
+      // Top HUD VRAM meter & Downloads drawer
+      $("hud-vram")?.addEventListener("click", freeVram);
+      $("hud-dl-btn")?.addEventListener("click", () => toggleDownloadsDrawer());
+      $("qol-dl-close")?.addEventListener("click", () => toggleDownloadsDrawer(false));
+      $("qol-dl-clear")?.addEventListener("click", async () => {
+        const clearedIds = dlJobs.filter(j => j.state !== "downloading" && !dlDismissed.has(j.id)).map(j => j.id);
+        if (!clearedIds.length) return;
+        clearedIds.forEach(id => dlDismissed.add(id));
+        saveDlDismissed();
+        renderDownloadsDrawer();
+        pushUndo({
+          label: `Cleared ${clearedIds.length} transfer${clearedIds.length === 1 ? "" : "s"}`,
+          onUndo: () => {
+            clearedIds.forEach(id => dlDismissed.delete(id));
+            saveDlDismissed();
+            renderDownloadsDrawer();
+          },
+          onCommit: () => {
+            window.SLMultitaskerModels?.helper?.("/downloads/clear", {}).then(() => {
+              window.SLMultitaskerModels?.pollDownloads?.();
+            }).catch(() => {});
+          },
+        });
+      });
+      $("qol-dl-list")?.addEventListener("click", async e => {
+        const cancelBtn = e.target.closest?.("[data-dl-cancel]");
+        if (cancelBtn) {
+          await window.SLMultitaskerModels?.helper?.("/cancel", { id: cancelBtn.dataset.dlCancel }).catch(() => {});
+          window.SLMultitaskerModels?.pollDownloads?.();
+          return;
+        }
+        const authBtn = e.target.closest?.("[data-dl-auth]");
+        if (authBtn) {
+          toggleDownloadsDrawer(false);
+          if (window.SLMultitaskerSources?.openAuth) window.SLMultitaskerSources.openAuth(authBtn.dataset.dlAuth);
+          else window.SLMultitaskerSources?.openConfig?.(authBtn.dataset.dlAuth);
+        }
+      });
+      window.addEventListener("sl-downloads-update", e => {
+        dlJobs = Array.isArray(e.detail) ? e.detail : [];
+        renderDownloadsDrawer();
+      });
+      window.addEventListener("sl-helper-status", e => {
+        if (e.detail?.ok) {
+          if (e.detail.stats) { lastStats = e.detail.stats; updateVramHud(e.detail.stats); }
+          updateOfflineBanner(true);
+        } else {
+          updateOfflineBanner(false);
+        }
+      });
+      document.addEventListener("pointerdown", e => {
+        const d = $("qol-dl-drawer");
+        if (d && !d.hidden && !d.contains(e.target) && !e.target.closest?.("#hud-dl-btn")) {
+          toggleDownloadsDrawer(false);
+        }
+        const cm = $("qol-ctx-menu");
+        if (cm && !cm.hidden && !cm.contains(e.target)) {
+          closeContextMenu();
+        }
+      });
+
+      // Undo toast stack interactions
+      $("qol-undo-stack")?.addEventListener("click", e => {
+        const runBtn = e.target.closest?.("[data-undo-run]");
+        if (runBtn) { triggerUndo(Number(runBtn.dataset.undoRun)); return; }
+        const xBtn = e.target.closest?.("[data-undo-dismiss]");
+        if (xBtn) removeUndo(Number(xBtn.dataset.undoDismiss), true);
+      });
+
+      // Context menu interactions
+      $("qol-ctx-menu")?.addEventListener("click", e => {
+        const btn = e.target.closest?.("[data-ctx-idx]");
+        if (!btn) return;
+        const runnable = ctxItems.filter(it => !it.sep);
+        const item = runnable[Number(btn.dataset.ctxIdx)];
+        closeContextMenu();
+        try { item?.run?.(); } catch (err) { toast(err.message); }
+      });
+      window.addEventListener("scroll", closeContextMenu, true);
+      window.addEventListener("resize", closeContextMenu);
+
+      // Reconnect banner
+      $("qol-offline-retry")?.addEventListener("click", async () => {
+        toast("Checking local helper…");
+        await pollHudStats();
+        window.SLMultitaskerModels?.loadInfo?.();
+      });
+
+      // Snapshot backup / restore
+      $("qol-snap-export")?.addEventListener("click", exportSnapshot);
+      $("qol-snap-import")?.addEventListener("click", openRestoreFilePicker);
+      $("qol-snap-file")?.addEventListener("change", async e => {
+        const f = e.target.files?.[0];
+        if (!f) return;
+        try { previewRestoreSnapshot(JSON.parse(await f.text())); }
+        catch { toast("Could not read JSON snapshot file."); }
+      });
+      $("qol-restore-cancel")?.addEventListener("click", () => { pendingSnapshot = null; $("qol-restore-box")?.close(); });
+      $("qol-restore-apply")?.addEventListener("click", applyPendingSnapshot);
 
       // Palette interactions
       $("qol-pal-input")?.addEventListener("input", () => { palIdx = 0; renderPalette(); });
@@ -694,6 +1680,10 @@
       document.querySelectorAll("[data-qol-density]").forEach(b => b.addEventListener("click", () => {
         prefs.density = b.dataset.qolDensity; savePrefs(); applyPrefs(false); syncPrefsUI();
       }));
+      document.querySelectorAll("[data-qol-handoff]").forEach(b => b.addEventListener("click", () => {
+        prefs.vramHandoff = b.dataset.qolHandoff; savePrefs(); syncPrefsUI();
+        toast(`VRAM handoff: ${prefs.vramHandoff}`);
+      }));
       $("qol-notify-desk")?.addEventListener("change", async e => {
         if (e.target.checked && "Notification" in window && Notification.permission === "default") {
           try { await Notification.requestPermission(); } catch {}
@@ -703,8 +1693,58 @@
         savePrefs();
       });
       $("qol-notify-sound")?.addEventListener("change", e => { prefs.notifySound = e.target.checked; savePrefs(); if (prefs.notifySound) playChime(false); });
-      $("qol-idle-min")?.addEventListener("change", e => { prefs.idleUnloadMin = Number(e.target.value) || 0; savePrefs(); });
-      $("qol-keys-close")?.addEventListener("click", () => $("qol-keys-box")?.close());
+      $("qol-idle-min")?.addEventListener("change", e => { prefs.idleUnloadMin = Number(e.target.value) || 0; savePrefs(); syncIdleCountdown(); });
+      $("qol-keys-close")?.addEventListener("click", () => { capturingActionId = ""; pendingConflict = null; $("qol-keys-box")?.close(); });
+      $("qol-keys-reset-all")?.addEventListener("click", () => {
+        prefs.keymap = { ...DEFAULT_KEYMAP };
+        savePrefs();
+        capturingActionId = "";
+        pendingConflict = null;
+        renderKeymapTable();
+        toast("Keyboard shortcuts reset to defaults");
+      });
+      $("qol-key-grid")?.addEventListener("click", e => {
+        const remapBtn = e.target.closest?.("[data-km-remap]");
+        if (remapBtn) {
+          const id = remapBtn.dataset.kmRemap;
+          capturingActionId = capturingActionId === id ? "" : id;
+          pendingConflict = null;
+          renderKeymapTable();
+          return;
+        }
+        const resetBtn = e.target.closest?.("[data-km-reset]");
+        if (resetBtn) {
+          const id = resetBtn.dataset.kmReset;
+          prefs.keymap = { ...normalizeKeymap(prefs.keymap), [id]: DEFAULT_KEYMAP[id] };
+          savePrefs();
+          pendingConflict = null;
+          renderKeymapTable();
+          toast("Shortcut reset");
+        }
+      });
+      $("qol-km-conflict")?.addEventListener("click", e => {
+        if (e.target.id === "qol-km-swap" && pendingConflict) {
+          const km = normalizeKeymap(prefs.keymap);
+          const prev = km[pendingConflict.actionId];
+          km[pendingConflict.actionId] = pendingConflict.chord;
+          km[pendingConflict.conflictId] = prev;
+          prefs.keymap = km;
+          savePrefs();
+          pendingConflict = null;
+          renderKeymapTable();
+          toast("Shortcuts swapped");
+        } else if (e.target.id === "qol-km-dismiss") {
+          pendingConflict = null;
+          renderKeymapTable();
+        }
+      });
+      // Arena interactions
+      $("qol-arena-close")?.addEventListener("click", () => { arenaAbort?.abort(); $("qol-arena-box")?.close(); });
+      $("qol-arena-run")?.addEventListener("click", runArena);
+      $("qol-arena-stop")?.addEventListener("click", () => arenaAbort?.abort());
+      $("qol-arena-use-a")?.addEventListener("click", () => promoteArenaWinner("a"));
+      $("qol-arena-use-b")?.addEventListener("click", () => promoteArenaWinner("b"));
+      $("qol-arena-open-chat")?.addEventListener("click", openArena);
 
       // Templates interactions
       $("qol-tpl-close")?.addEventListener("click", () => $("qol-tpl-box")?.close());
@@ -730,54 +1770,139 @@
           $("qol-tpl-box")?.close();
           applyTemplate(tpl);
         } else if (delId) {
+          const idx = templates.findIndex(t => t.id === delId);
+          const removed = idx >= 0 ? templates[idx] : null;
+          if (!removed) return;
           templates = templates.filter(t => t.id !== delId);
           saveTemplates();
           renderTemplates();
+          pushUndo({
+            label: `Deleted template "${removed.title}"`,
+            onUndo: () => {
+              templates.splice(Math.min(idx, templates.length), 0, removed);
+              saveTemplates();
+              renderTemplates();
+            },
+          });
         }
       });
 
-      // Global shortcuts
+      // Global shortcuts (dynamic custom keymap + capture mode)
       window.addEventListener("keydown", e => {
+        if (capturingActionId && $("qol-keys-box")?.open) {
+          if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); capturingActionId = ""; renderKeymapTable(); return; }
+          const chord = normalizeChord(e);
+          if (!chord) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const km = normalizeKeymap(prefs.keymap);
+          const conflictId = detectKeymapConflict(km, capturingActionId, chord);
+          if (conflictId) {
+            pendingConflict = { actionId: capturingActionId, conflictId, chord };
+            capturingActionId = "";
+            renderKeymapTable();
+            return;
+          }
+          km[capturingActionId] = chord;
+          prefs.keymap = km;
+          savePrefs();
+          capturingActionId = "";
+          pendingConflict = null;
+          renderKeymapTable();
+          toast(`Bound to ${chord}`);
+          return;
+        }
+        const cm = $("qol-ctx-menu");
+        if (cm && !cm.hidden) {
+          if (e.key === "Escape") { e.preventDefault(); closeContextMenu(); return; }
+          if (e.key === "ArrowDown") { e.preventDefault(); highlightCtxItem(ctxIdx + 1); return; }
+          if (e.key === "ArrowUp") { e.preventDefault(); highlightCtxItem(ctxIdx - 1); return; }
+        }
         const tag = (e.target?.tagName || "").toLowerCase();
         const typing = tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable;
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        if (e.key === "Escape" && $("qol-dl-drawer") && !$("qol-dl-drawer").hidden) {
+          toggleDownloadsDrawer(false);
+          return;
+        }
+        const chord = normalizeChord(e);
+        if (!chord) return;
+        const km = normalizeKeymap(prefs.keymap);
+        const match = id => {
+          const meta = KEYMAP_META.find(m => m.id === id);
+          if (!meta) return false;
+          if (typing && !meta.allowInInput) return false;
+          return chord === normalizeChord(km[id] || meta.defaultKey);
+        };
+        if (match("palette")) {
           e.preventDefault();
           openPalette();
-        } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") {
+        } else if (match("quickOpen")) {
+          e.preventDefault();
+          window.SLMultitaskerModels?.show?.("coding");
+          setTimeout(() => window.SLMultitaskerCoding?.openQuickOpen?.(), 60);
+        } else if (match("undo") && !typing && undoStack.length) {
+          e.preventDefault();
+          triggerUndo();
+        } else if (match("codeSearch")) {
           e.preventDefault();
           window.SLMultitaskerModels?.show?.("coding");
           setTimeout(() => window.SLMultitaskerCoding?.openSearch?.(), 80);
-        } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "t") {
+        } else if (match("templates")) {
           e.preventDefault();
           openTemplates();
-        } else if (e.key === "?" && !typing && !e.ctrlKey && !e.metaKey) {
+        } else if (match("arena")) {
+          e.preventDefault();
+          openArena();
+        } else if (match("xyPlot")) {
+          e.preventDefault();
+          window.SLMultitaskerModels?.show?.("images");
+          setTimeout(() => window.SLMultitaskerComfy?.openXYPlot?.(), 80);
+        } else if (match("shortcuts")) {
           e.preventDefault();
           openShortcuts();
         }
       });
+
+      // Start lightweight HUD polling after initial settle
+      renderDownloadsDrawer();
+      setTimeout(pollHudStats, 1200);
     }
 
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", wireUI);
     else wireUI();
 
     return {
-      PREFS_KEY, TPL_KEY, ACCENTS, STYLES, STYLE_IDS, DEFAULT_PREFS, DEFAULT_TEMPLATES,
+      PREFS_KEY, TPL_KEY, ACCENTS, HANDOFF_MODES, STYLES, STYLE_IDS, DEFAULT_PREFS, DEFAULT_TEMPLATES,
+      KEYMAP_META, DEFAULT_KEYMAP, XY_AXES,
       normalizePrefs, rankCommands, validateTemplate, upsertTemplate,
       buildWorkflowBundle, validateWorkflowBundle,
       buildCharacterPack, validateCharacterPack,
-      filterGallery, buildPromptEnhanceMessages,
+      buildWorkspaceSnapshot, validateWorkspaceSnapshot,
+      filterGallery, buildPromptEnhanceMessages, sanitizeAuthError,
+      togglePromptTrigger, hasPromptTrigger, diffGenerationParams, findChatSearchMatch,
+      normalizeChord, normalizeKeymap, detectKeymapConflict, parseXYAxisValues, expandXYGrid,
       logoSvg, emptyStateSvg,
-      openPalette, openPrefs, openShortcuts, openTemplates, freeVram, playChime, setStyle,
+      openPalette, openPrefs, openShortcuts, openTemplates, openArena,
+      freeVram, playChime, setStyle,
+      pushUndo, triggerUndo,
+      openContextMenu, closeContextMenu,
+      toggleDownloadsDrawer,
+      guardVram, guardVramAsync,
+      exportSnapshot, openRestoreFilePicker,
       getPrefs: () => ({ ...prefs }),
     };
   }
 
   return {
-    PREFS_KEY, TPL_KEY, ACCENTS, STYLES, STYLE_IDS, DEFAULT_PREFS, DEFAULT_TEMPLATES,
+    PREFS_KEY, TPL_KEY, ACCENTS, HANDOFF_MODES, STYLES, STYLE_IDS, DEFAULT_PREFS, DEFAULT_TEMPLATES,
+    KEYMAP_META, DEFAULT_KEYMAP, XY_AXES,
     normalizePrefs, rankCommands, validateTemplate, upsertTemplate,
     buildWorkflowBundle, validateWorkflowBundle,
     buildCharacterPack, validateCharacterPack,
-    filterGallery, buildPromptEnhanceMessages,
+    buildWorkspaceSnapshot, validateWorkspaceSnapshot,
+    filterGallery, buildPromptEnhanceMessages, sanitizeAuthError,
+    togglePromptTrigger, hasPromptTrigger, diffGenerationParams, findChatSearchMatch,
+    normalizeChord, normalizeKeymap, detectKeymapConflict, parseXYAxisValues, expandXYGrid,
     logoSvg, emptyStateSvg,
   };
 });

@@ -4,6 +4,11 @@ const {
   isRiskyCommand,
   computeUnifiedDiff,
   applyUnifiedPatch,
+  parseDiffHunks,
+  applySelectedHunks,
+  extractSymbols,
+  rankQuickOpen,
+  parseTerminalLinks,
   parseCodeBlocks,
   buildCodingMessages,
   safePreviewDoc,
@@ -165,6 +170,51 @@ assert.throws(() => applyUnifiedPatch("alpha\nbeta\ngamma", "@@ -1,3 +1,3 @@\n a
   const js = safePreviewDoc("console.log('</script>');", "javascript");
   assert.ok(!js.includes("</script>');"));
   assert.ok(js.includes("<\\/script>"));
+}
+
+// Phase 3: parseDiffHunks & applySelectedHunks
+{
+  const oldLines = Array.from({ length: 24 }, (_, i) => `L${i + 1}`);
+  const newLines = oldLines.slice();
+  newLines[1] = "L2-edited";
+  newLines[20] = "L21-edited";
+  const parsed = parseDiffHunks(oldLines.join("\n"), newLines.join("\n"), "multi.js", 2);
+  assert.equal(parsed.hunks.length, 2);
+  assert.equal(parsed.added, 2);
+  assert.equal(parsed.removed, 2);
+  // Apply only hunk 1 (skip hunk 0)
+  const partial = applySelectedHunks(oldLines.join("\n"), parsed.hunks, new Set([1])).split("\n");
+  assert.equal(partial[1], "L2");
+  assert.equal(partial[20], "L21-edited");
+  // Apply both hunks
+  const full = applySelectedHunks(oldLines.join("\n"), parsed.hunks, new Set([0, 1])).split("\n");
+  assert.equal(full[1], "L2-edited");
+  assert.equal(full[20], "L21-edited");
+}
+
+// Phase 3: extractSymbols & rankQuickOpen
+{
+  const src = "export function renderHeader() {}\nclass WorkspaceStore {}\nconst calcRatio = () => 1;\n";
+  const syms = extractSymbols(src, "src/app.js");
+  assert.equal(syms.some(s => s.name === "renderHeader" && s.line === 1), true);
+  assert.equal(syms.some(s => s.name === "WorkspaceStore" && s.line === 2), true);
+  assert.equal(syms.some(s => s.name === "calcRatio" && s.line === 3), true);
+
+  const tree = [{ path: "src/app.js", type: "file" }, { path: "src/utils/math.js", type: "file" }, { path: "README.md", type: "file" }];
+  const fileHits = rankQuickOpen(tree, src, "src/app.js", "mth");
+  assert.equal(fileHits[0].path, "src/utils/math.js");
+  const symHits = rankQuickOpen(tree, src, "src/app.js", "#render");
+  assert.equal(symHits[0].kind, "symbol");
+  assert.equal(symHits[0].label, "renderHeader");
+}
+
+// Phase 3: parseTerminalLinks
+{
+  const segs = parseTerminalLinks("Error at src/app.js:42:7 and ./tests/a.py:12\nok");
+  const links = segs.filter(s => s.type === "link");
+  assert.equal(links.length, 2);
+  assert.deepEqual(links[0], { type: "link", value: "src/app.js:42:7", path: "src/app.js", line: 42, col: 7 });
+  assert.deepEqual(links[1], { type: "link", value: "./tests/a.py:12", path: "tests/a.py", line: 12, col: 1 });
 }
 
 console.log("coding.test.js passed");

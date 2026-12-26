@@ -423,6 +423,7 @@
           ? "Search GitHub or paste owner/repo"
           : "Search Hugging Face image models (e.g. flux, sdxl, lora)";
     }
+    window.SLMultitaskerModels?.syncTabScope?.();
   }
 
   async function loadConfig() {
@@ -1264,7 +1265,7 @@
       const descHtml = x.description ? renderDescBlock(x.description, `local:${key}`, "src-desc inv-row-desc") : "";
       const badge = invMatchBadge(x, isBusy);
       const rematchHtml = renderRematchRow(x, key, isBusy);
-      return `<article class="inv-card">
+      return `<article class="inv-card" data-inv-idx="${realIdx}" data-inv-key="${esc(key)}">
         <div class="inv-card-head">
           ${renderInvThumb(x, false)}
           <div class="inv-card-body">
@@ -1313,6 +1314,7 @@
       return;
     }
     const list = invData.items || [];
+    window.dispatchEvent(new CustomEvent("sl-inventory-update", { detail: invData }));
     const ckptCount = list.filter(x => x.subfolder === "checkpoints").length;
     const loraCount = list.filter(x => x.subfolder === "loras").length;
     const breakdown = [
@@ -2860,6 +2862,30 @@
       await loadInventory();
       window.SLMultitaskerComfy?.refreshDiscovery?.(true);
     });
+    $("m-comfy-local")?.addEventListener("contextmenu", e => {
+      const card = e.target.closest?.(".inv-card[data-inv-idx]");
+      if (!card || !window.SLMultitaskerQoL?.openContextMenu) return;
+      const idx = Number(card.dataset.invIdx);
+      const x = invData?.items?.[idx];
+      if (!x) return;
+      e.preventDefault();
+      const key = card.dataset.invKey || invModelKey(x);
+      const items = [];
+      if (invUpdates.get(key)?.hasUpdate) items.push({ label: "Update model…", run: () => openUpdateDialog(key) });
+      if (x.subfolder === "checkpoints") items.push({ label: "Use in Images", run: () => card.querySelector("[data-use-ckpt]")?.click() });
+      if (x.subfolder === "loras") items.push({ label: "Add LoRA in Images", run: () => card.querySelector("[data-use-lora]")?.click() });
+      items.push({ label: "Open Gallery", run: () => card.querySelector("[data-local-gal]")?.click() });
+      if (["checkpoints", "loras", "diffusion_models", "embeddings"].includes(x.subfolder)) {
+        items.push({ label: x.civitaiModelId ? "Re-match metadata" : "Find metadata", run: () => card.querySelector("[data-local-find]")?.click() });
+      }
+      items.push({ sep: true });
+      items.push({ label: "Copy filename", run: () => navigator.clipboard?.writeText(x.name || "").then(() => toast("Filename copied")) });
+      if (x.relPath) items.push({ label: "Copy relative path", run: () => navigator.clipboard?.writeText(x.relPath).then(() => toast("Path copied")) });
+      if (x.civitaiUrl) items.push({ label: "Open source page", run: () => window.open(x.civitaiUrl, "_blank", "noopener") });
+      items.push({ sep: true });
+      items.push({ label: "Delete file…", danger: true, run: () => card.querySelector("[data-del-path]")?.click() });
+      window.SLMultitaskerQoL.openContextMenu(e.clientX, e.clientY, items);
+    });
     $("cfg-form")?.addEventListener("submit", async e => {
       e.preventDefault();
       const payload = {
@@ -2944,6 +2970,7 @@
         if (src !== "hf-gguf") searchExt(false);
       }, 90);
     },
+    getInventory: () => invData,
   };
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", wireUI);

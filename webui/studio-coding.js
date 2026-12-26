@@ -229,12 +229,218 @@
     return `<!doctype html><html><body style="font-family:system-ui;background:#0e1217;color:#cbd5e1;padding:16px">Open an HTML, CSS, or JS file to preview it live.</body></html>`;
   }
 
+  // ---------- Phase 3 pure helpers: multi-hunk diff, Quick-Open, terminal links ----------
+  function parseDiffHunks(oldText = "", newText = "", filePath = "file", context = 3) {
+    const a = String(oldText).replace(/\r\n/g, "\n").split("\n");
+    const b = String(newText).replace(/\r\n/g, "\n").split("\n");
+    if (a.length === 1 && a[0] === "" && b.length === 1 && b[0] === "") {
+      return { hunks: [], added: 0, removed: 0, diff: "" };
+    }
+    // Build line-level edit ops (LCS for moderate sizes, fallback to trimmed block)
+    let start = 0;
+    while (start < a.length && start < b.length && a[start] === b[start]) start++;
+    let endA = a.length - 1, endB = b.length - 1;
+    while (endA >= start && endB >= start && a[endA] === b[endB]) { endA--; endB--; }
+    if (start > endA && start > endB) {
+      return { hunks: [], added: 0, removed: 0, diff: "" };
+    }
+    const ops = [];
+    for (let i = 0; i < start; i++) ops.push({ t: " ", s: a[i], oi: i, ni: i });
+    const midA = a.slice(start, endA + 1);
+    const midB = b.slice(start, endB + 1);
+    if (midA.length * midB.length <= 60000) {
+      const m = midA.length, n = midB.length;
+      const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+      for (let i = m - 1; i >= 0; i--) {
+        for (let j = n - 1; j >= 0; j--) {
+          dp[i][j] = midA[i] === midB[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+        }
+      }
+      let i = 0, j = 0;
+      while (i < m && j < n) {
+        if (midA[i] === midB[j]) { ops.push({ t: " ", s: midA[i], oi: start + i, ni: start + j }); i++; j++; }
+        else if (dp[i + 1][j] >= dp[i][j + 1]) { ops.push({ t: "-", s: midA[i], oi: start + i, ni: -1 }); i++; }
+        else { ops.push({ t: "+", s: midB[j], oi: -1, ni: start + j }); j++; }
+      }
+      while (i < m) { ops.push({ t: "-", s: midA[i], oi: start + i, ni: -1 }); i++; }
+      while (j < n) { ops.push({ t: "+", s: midB[j], oi: -1, ni: start + j }); j++; }
+    } else {
+      for (let i = 0; i < midA.length; i++) ops.push({ t: "-", s: midA[i], oi: start + i, ni: -1 });
+      for (let j = 0; j < midB.length; j++) ops.push({ t: "+", s: midB[j], oi: -1, ni: start + j });
+    }
+    const tailOffset = b.length - a.length;
+    for (let i = endA + 1; i < a.length; i++) ops.push({ t: " ", s: a[i], oi: i, ni: i + tailOffset });
+
+    // Group changed ops into independent hunks separated by > 2 * context equal lines
+    const changeIdxs = [];
+    for (let i = 0; i < ops.length; i++) if (ops[i].t !== " ") changeIdxs.push(i);
+    const groups = [];
+    for (const ci of changeIdxs) {
+      const s = Math.max(0, ci - context);
+      const e = Math.min(ops.length - 1, ci + context);
+      if (groups.length && s <= groups[groups.length - 1].end + 1) groups[groups.length - 1].end = e;
+      else groups.push({ start: s, end: e });
+    }
+    let totalAdded = 0, totalRemoved = 0;
+    const hunks = groups.map((g, idx) => {
+      const slice = ops.slice(g.start, g.end + 1);
+      let added = 0, removed = 0, oldStart = -1, newStart = -1;
+      for (const o of slice) {
+        if (o.t === "+") { added++; if (newStart < 0 && o.ni >= 0) newStart = o.ni + 1; }
+        else if (o.t === "-") { removed++; if (oldStart < 0 && o.oi >= 0) oldStart = o.oi + 1; }
+        else {
+          if (oldStart < 0 && o.oi >= 0) oldStart = o.oi + 1;
+          if (newStart < 0 && o.ni >= 0) newStart = o.ni + 1;
+        }
+      }
+      totalAdded += added;
+      totalRemoved += removed;
+      const oldLen = slice.filter(o => o.t !== "+").length;
+      const newLen = slice.filter(o => o.t !== "-").length;
+      const os = Math.max(1, oldStart > 0 ? oldStart : 1);
+      const ns = Math.max(1, newStart > 0 ? newStart : 1);
+      const lines = slice.map(o => o.t + o.s);
+      return {
+        id: idx,
+        oldStart: os,
+        oldLen,
+        newStart: ns,
+        newLen,
+        added,
+        removed,
+        header: `@@ -${os},${oldLen} +${ns},${newLen} @@`,
+        lines,
+      };
+    });
+    const diff = hunks.length
+      ? [`--- a/${filePath}`, `+++ b/${filePath}`, ...hunks.flatMap(h => [h.header, ...h.lines])].join("\n")
+      : "";
+    return { hunks, added: totalAdded, removed: totalRemoved, diff };
+  }
+
+  function applySelectedHunks(oldText = "", hunks = [], selectedSet = new Set()) {
+    const out = String(oldText).replace(/\r\n/g, "\n").split("\n");
+    const chosen = Array.isArray(hunks)
+      ? hunks.filter(h => (selectedSet instanceof Set ? selectedSet.has(h.id) : Boolean(selectedSet?.[h.id])))
+      : [];
+    chosen.sort((a, b) => a.oldStart - b.oldStart);
+    let delta = 0;
+    for (const h of chosen) {
+      const expected = h.lines.filter(l => !l.startsWith("+")).map(l => l.slice(1));
+      const replacement = h.lines.filter(l => !l.startsWith("-")).map(l => l.slice(1));
+      const idx = Math.max(0, Math.min(out.length, h.oldStart - 1 + delta));
+      out.splice(idx, expected.length, ...replacement);
+      delta += replacement.length - expected.length;
+    }
+    return out.join("\n");
+  }
+
+  function extractSymbols(content = "", filePath = "") {
+    const lines = String(content || "").split(/\r?\n/);
+    const syms = [];
+    const seen = new Set();
+    const patterns = [
+      { re: /^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(/, kind: "fn" },
+      { re: /^\s*(?:export\s+)?class\s+([A-Za-z_$][\w$]*)/, kind: "class" },
+      { re: /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/, kind: "fn" },
+      { re: /^\s*def\s+([A-Za-z_][\w]*)\s*\(/, kind: "def" },
+      { re: /^\s*class\s+([A-Za-z_][\w]*)\s*[:(]/, kind: "class" },
+      { re: /^\s*(?:id|class)="([^"]+)"/, kind: "dom" },
+    ];
+    for (let i = 0; i < lines.length && syms.length < 250; i++) {
+      const ln = lines[i];
+      if (!ln || ln.length > 220) continue;
+      for (const p of patterns) {
+        const m = ln.match(p.re);
+        if (m) {
+          const name = m[1];
+          const k = `${p.kind}:${name}:${i + 1}`;
+          if (!seen.has(k)) { seen.add(k); syms.push({ name, kind: p.kind, line: i + 1, path: filePath }); }
+          break;
+        }
+      }
+    }
+    return syms;
+  }
+
+  function fuzzyScore(text, query) {
+    const t = String(text || "").toLowerCase();
+    const q = String(query || "").toLowerCase();
+    if (!q) return 1;
+    if (t === q) return 1000;
+    const idx = t.indexOf(q);
+    if (idx >= 0) return 500 - idx + (idx === 0 ? 120 : 0);
+    let ti = 0, qi = 0, score = 0, streak = 0;
+    while (ti < t.length && qi < q.length) {
+      if (t[ti] === q[qi]) {
+        score += 10 + streak * 6;
+        streak++;
+        qi++;
+      } else {
+        streak = 0;
+      }
+      ti++;
+    }
+    return qi === q.length ? score : 0;
+  }
+
+  function rankQuickOpen(tree = [], activeContent = "", activePath = "", query = "") {
+    const raw = String(query || "").trim();
+    const symOnly = raw.startsWith("#");
+    const q = symOnly ? raw.slice(1).trim() : raw;
+    const results = [];
+    if (!symOnly) {
+      for (const entry of (Array.isArray(tree) ? tree : [])) {
+        const p = typeof entry === "string" ? entry : (entry?.path || "");
+        if (!p || (typeof entry === "object" && entry?.type === "dir")) continue;
+        const base = p.split("/").pop() || p;
+        const score = q ? Math.max(fuzzyScore(base, q) * 1.4, fuzzyScore(p, q)) : 10;
+        if (score > 0) results.push({ kind: "file", path: p, label: base, detail: p, line: 0, score });
+      }
+    }
+    if (activeContent && activePath && (symOnly || q.length >= 2)) {
+      const syms = extractSymbols(activeContent, activePath);
+      for (const s of syms) {
+        const score = q ? fuzzyScore(s.name, q) * 1.15 : 8;
+        if (score > 0) results.push({ kind: "symbol", symKind: s.kind, path: activePath, label: s.name, detail: `${s.kind} · line ${s.line}`, line: s.line, score });
+      }
+    }
+    results.sort((a, b) => (b.score - a.score) || a.label.localeCompare(b.label));
+    return results.slice(0, 40);
+  }
+
+  function parseTerminalLinks(text = "") {
+    const out = [];
+    const re = /((?:[A-Za-z0-9_.\-/\\]+)\.(?:js|mjs|cjs|jsx|ts|tsx|py|css|scss|html|json|md|rs|go|java|c|cpp|h|cs)):(\d+)(?::(\d+))?/g;
+    let m;
+    let last = 0;
+    const s = String(text || "");
+    while ((m = re.exec(s)) !== null) {
+      if (m.index > last) out.push({ type: "text", value: s.slice(last, m.index) });
+      out.push({
+        type: "link",
+        value: m[0],
+        path: m[1].replace(/\\/g, "/").replace(/^\.\//, ""),
+        line: parseInt(m[2], 10) || 1,
+        col: m[3] ? parseInt(m[3], 10) : 1,
+      });
+      last = m.index + m[0].length;
+    }
+    if (last < s.length) out.push({ type: "text", value: s.slice(last) });
+    return out;
+  }
+
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
       detectLanguage,
       isRiskyCommand,
       computeUnifiedDiff,
       applyUnifiedPatch,
+      parseDiffHunks,
+      applySelectedHunks,
+      extractSymbols,
+      rankQuickOpen,
+      parseTerminalLinks,
       parseCodeBlocks,
       buildCodingMessages,
       safePreviewDoc,
@@ -267,12 +473,100 @@
     execTimer: 0,
     previewMobile: false,
     helperOnline: true,
+    pendingDiff: null,    // { path, oldText, newText, hunks, selected:Set, onApply }
     pendingDiffAction: null,
     pendingCmd: "",
+    splitRatio: 52,
+    termTabs: [],         // [{ id, name, output, exitCode, badgeColor, lastCmd, updatedAt }]
+    activeTermId: "",
   };
 
+  const TERM_STORE_KEY = "sl_multitasker_term_v1";
+  const SPLIT_STORE_KEY = "sl_multitasker_cd_split_v1";
   try { state.cmdHistory = JSON.parse(localStorage.getItem("sl_multitasker_code_cmd_hist") || "[]").slice(0, 40); } catch {}
+  try {
+    const r = Number(localStorage.getItem(SPLIT_STORE_KEY));
+    if (Number.isFinite(r) && r >= 25 && r <= 75) state.splitRatio = r;
+  } catch {}
   const saveCmdHist = () => { try { localStorage.setItem("sl_multitasker_code_cmd_hist", JSON.stringify(state.cmdHistory.slice(0, 40))); } catch {} };
+  const saveSplitRatio = () => { try { localStorage.setItem(SPLIT_STORE_KEY, String(Math.round(state.splitRatio))); } catch {} };
+
+  function termWsKey() {
+    return (state.workspace?.root || "__scratch__").replace(/\\/g, "/").toLowerCase();
+  }
+  function activeTermTab() {
+    let t = state.termTabs.find(x => x.id === state.activeTermId);
+    if (!t) {
+      if (!state.termTabs.length) {
+        state.termTabs.push({ id: "t1", name: "Shell 1", output: "", exitCode: "", badgeColor: "", lastCmd: "", updatedAt: Date.now() });
+      }
+      t = state.termTabs[0];
+      state.activeTermId = t.id;
+    }
+    return t;
+  }
+  function loadTermTabsForWorkspace() {
+    let store = {};
+    try { store = JSON.parse(localStorage.getItem(TERM_STORE_KEY) || "{}") || {}; } catch {}
+    const saved = store[termWsKey()];
+    if (saved && Array.isArray(saved.tabs) && saved.tabs.length) {
+      state.termTabs = saved.tabs.slice(0, 8).map((t, i) => ({
+        id: String(t.id || `t${i + 1}`),
+        name: String(t.name || `Shell ${i + 1}`).slice(0, 28),
+        output: String(t.output || "").slice(-24000),
+        exitCode: String(t.exitCode || ""),
+        badgeColor: String(t.badgeColor || ""),
+        lastCmd: String(t.lastCmd || ""),
+        updatedAt: Number(t.updatedAt) || Date.now(),
+      }));
+      state.activeTermId = saved.activeTabId && state.termTabs.some(x => x.id === saved.activeTabId) ? saved.activeTabId : state.termTabs[0].id;
+    } else {
+      state.termTabs = [{ id: "t_" + Date.now().toString(36), name: "Shell 1", output: "", exitCode: "", badgeColor: "", lastCmd: "", updatedAt: Date.now() }];
+      state.activeTermId = state.termTabs[0].id;
+    }
+    renderTermTabs();
+    renderTermOutput();
+  }
+  function saveTermTabsForWorkspace() {
+    let store = {};
+    try { store = JSON.parse(localStorage.getItem(TERM_STORE_KEY) || "{}") || {}; } catch {}
+    store[termWsKey()] = {
+      activeTabId: state.activeTermId,
+      tabs: state.termTabs.slice(0, 8).map(t => ({
+        id: t.id,
+        name: t.name,
+        output: String(t.output || "").slice(-24000),
+        exitCode: t.exitCode || "",
+        badgeColor: t.badgeColor || "",
+        lastCmd: t.lastCmd || "",
+        updatedAt: t.updatedAt || Date.now(),
+      })),
+    };
+    try { localStorage.setItem(TERM_STORE_KEY, JSON.stringify(store)); } catch {}
+  }
+  function renderTermTabs() {
+    const bar = $("cd-term-tabs");
+    if (!bar) return;
+    bar.innerHTML = state.termTabs.map(t => `<span class="cd-ttab${t.id === state.activeTermId ? " active" : ""}">` +
+      `<button type="button" class="cd-ttab-sel" data-term-sel="${esc(t.id)}">${esc(t.name)}</button>` +
+      (state.termTabs.length > 1 ? `<button type="button" class="cd-ttab-x" data-term-close="${esc(t.id)}" aria-label="Close terminal tab">×</button>` : "") +
+    `</span>`).join("") + (state.termTabs.length < 8 ? `<button type="button" id="cd-term-add" class="quiet cd-ttab-add" title="New terminal tab">+</button>` : "");
+  }
+  function renderTermOutput() {
+    const out = $("cd-term-out"), badge = $("cd-term-badge");
+    const t = activeTermTab();
+    if (out) {
+      const segs = parseTerminalLinks(t.output || "");
+      out.innerHTML = segs.map(s => s.type === "link"
+        ? `<button type="button" class="cd-term-link" data-term-path="${esc(s.path)}" data-term-line="${s.line}">${esc(s.value)}</button>`
+        : esc(s.value)).join("");
+      out.scrollTop = out.scrollHeight;
+    }
+    if (badge) {
+      badge.textContent = t.exitCode || "";
+      badge.style.color = t.badgeColor || "";
+    }
+  }
 
   function ensureScratchpad() {
     if (!state.tabs.length) {
@@ -314,6 +608,7 @@
         state.tree = [];
         ensureScratchpad();
       }
+      loadTermTabsForWorkspace();
     } catch {
       state.helperOnline = false;
       ensureScratchpad();
@@ -372,13 +667,55 @@
     ta.setSelectionRange(pos, pos + (lines[lineNo - 1]?.length || 0));
   }
 
+  function renderPendingDiffHunks() {
+    const pd = state.pendingDiff;
+    if (!pd) return;
+    const body = $("cd-diff-body");
+    const stats = $("cd-diff-stats");
+    const applyBtn = $("cd-diff-apply");
+    const total = pd.hunks.length;
+    const chosen = pd.hunks.filter(h => pd.selected.has(h.id));
+    const addSel = chosen.reduce((n, h) => n + h.added, 0);
+    const remSel = chosen.reduce((n, h) => n + h.removed, 0);
+    if (stats) stats.textContent = `${pd.path} · ${chosen.length}/${total} hunks selected (+${addSel} / -${remSel})`;
+    if (applyBtn) {
+      applyBtn.disabled = total > 0 && chosen.length === 0;
+      applyBtn.textContent = total > 1 ? `Apply selected (${chosen.length}/${total})` : "Apply changes";
+    }
+    if (!body) return;
+    if (!total) {
+      body.innerHTML = renderDiffLines(`--- a/${pd.path}\n+++ b/${pd.path}\n(New empty file)`);
+      return;
+    }
+    const toolbar = total > 1
+      ? `<div class="cd-hunk-bar"><button type="button" class="quiet" id="cd-hunk-all">Select all</button><button type="button" class="quiet" id="cd-hunk-none">Select none</button><span class="dim mono" style="font-size:11px;margin-left:auto">${total} hunks</span></div>`
+      : "";
+    body.innerHTML = toolbar + pd.hunks.map(h => {
+      const checked = pd.selected.has(h.id);
+      return `<div class="cd-hunk-card${checked ? "" : " is-skipped"}">` +
+        `<label class="cd-hunk-head"><input type="checkbox" data-hunk-id="${h.id}" ${checked ? "checked" : ""}><span class="mono">${esc(h.header)}</span><span class="dim mono" style="margin-left:auto">+${h.added} / -${h.removed}</span></label>` +
+        `<div class="cd-hunk-lines">${renderDiffLines(h.lines.join("\n"))}</div>` +
+      `</div>`;
+    }).join("");
+  }
+
   function askConfirmDiff({ title, path, oldText, newText, onApply }) {
-    const res = computeUnifiedDiff(oldText, newText, path);
-    if (!res.diff && oldText === newText) { toast("No changes to save."); return; }
+    const res = parseDiffHunks(oldText, newText, path);
+    if (!res.hunks.length && oldText === newText && title && !/^Create new file/i.test(title)) {
+      toast("No changes to save.");
+      return;
+    }
+    state.pendingDiff = {
+      path,
+      oldText: String(oldText ?? ""),
+      newText: String(newText ?? ""),
+      hunks: res.hunks,
+      selected: new Set(res.hunks.map(h => h.id)),
+      onApply,
+    };
     state.pendingDiffAction = onApply;
     $("cd-diff-title").textContent = title || `Apply changes to ${path}`;
-    $("cd-diff-stats").textContent = `${path} · +${res.added} / -${res.removed}`;
-    $("cd-diff-body").innerHTML = renderDiffLines(res.diff || `--- a/${path}\n+++ b/${path}\n(New empty file)`);
+    renderPendingDiffHunks();
     $("cd-diff-box").showModal();
   }
 
@@ -432,10 +769,15 @@
     state.cmdHistory = [cmd, ...state.cmdHistory.filter(x => x !== cmd)].slice(0, 40);
     saveCmdHist();
     state.cmdIdx = -1;
-    const out = $("cd-term-out"), badge = $("cd-term-badge"), stopBtn = $("cd-term-stop");
-    out.textContent = `$ ${cmd}\n`;
-    badge.textContent = "Running…";
-    badge.style.color = "#38bdf8";
+    const stopBtn = $("cd-term-stop");
+    const termTab = activeTermTab();
+    termTab.lastCmd = cmd;
+    termTab.output = `$ ${cmd}\n`;
+    termTab.exitCode = "Running…";
+    termTab.badgeColor = "#38bdf8";
+    termTab.updatedAt = Date.now();
+    renderTermOutput();
+    saveTermTabsForWorkspace();
     stopBtn.hidden = false;
     execCmdLabel = cmd.length > 36 ? cmd.slice(0, 35) + "…" : cmd;
     execStartAt = Date.now();
@@ -447,15 +789,18 @@
       state.execTimer = setInterval(async () => {
         try {
           const poll = await helper(`/code/exec/poll?id=${encodeURIComponent(state.execJobId)}`);
-          out.textContent = `$ ${cmd}\n${poll.output || ""}`;
-          out.scrollTop = out.scrollHeight;
+          termTab.output = `$ ${cmd}\n${poll.output || ""}`.slice(-24000);
+          termTab.updatedAt = Date.now();
+          if (state.activeTermId === termTab.id) renderTermOutput();
           if (poll.state !== "running") {
             clearInterval(state.execTimer);
             state.execJobId = "";
             stopBtn.hidden = true;
             const ok = poll.state === "done" && poll.exitCode === 0;
-            badge.textContent = poll.state === "stopped" ? "Stopped" : `Exit ${poll.exitCode ?? "?"}`;
-            badge.style.color = ok ? "#2ee59d" : poll.state === "stopped" ? "#fbbf24" : "#f87171";
+            termTab.exitCode = poll.state === "stopped" ? "Stopped" : `Exit ${poll.exitCode ?? "?"}`;
+            termTab.badgeColor = ok ? "#2ee59d" : poll.state === "stopped" ? "#fbbf24" : "#f87171";
+            if (state.activeTermId === termTab.id) renderTermOutput();
+            saveTermTabsForWorkspace();
             syncCodingTask(poll.state === "stopped" ? "clear" : ok ? "done" : "error");
             refreshTree();
             refreshGit();
@@ -466,13 +811,16 @@
           clearInterval(state.execTimer);
           state.execJobId = "";
           stopBtn.hidden = true;
+          saveTermTabsForWorkspace();
           syncCodingTask("error");
         }
       }, 350);
     } catch (err) {
-      out.textContent += `[error] ${err.message}\n`;
-      badge.textContent = "Failed";
-      badge.style.color = "#f87171";
+      termTab.output += `[error] ${err.message}\n`;
+      termTab.exitCode = "Failed";
+      termTab.badgeColor = "#f87171";
+      renderTermOutput();
+      saveTermTabsForWorkspace();
       stopBtn.hidden = true;
       state.execJobId = "";
       syncCodingTask("error");
@@ -604,16 +952,22 @@
       </div>`).join("");
     }
     document.querySelectorAll("#cd-center-tabs button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.center === state.centerTab)));
-    const codeWrap = $("cd-code-wrap"), diffWrap = $("cd-diff-wrap"), prevWrap = $("cd-preview-wrap");
-    if (codeWrap) codeWrap.hidden = state.centerTab !== "code";
+    const codeWrap = $("cd-code-wrap"), diffWrap = $("cd-diff-wrap"), prevWrap = $("cd-preview-wrap"), splitHandle = $("cd-split-handle"), stage = $("cd-center-stage");
+    const isSplit = state.centerTab === "split";
+    if (stage) {
+      stage.classList.toggle("is-split", isSplit);
+      stage.style.gridTemplateColumns = isSplit ? `${state.splitRatio}% 6px 1fr` : "";
+    }
+    if (codeWrap) codeWrap.hidden = state.centerTab !== "code" && !isSplit;
     if (diffWrap) diffWrap.hidden = state.centerTab !== "diff";
-    if (prevWrap) prevWrap.hidden = state.centerTab !== "preview";
+    if (prevWrap) prevWrap.hidden = state.centerTab !== "preview" && !isSplit;
+    if (splitHandle) splitHandle.hidden = !isSplit;
 
     const tab = activeTab();
     if ($("cd-save-btn")) $("cd-save-btn").disabled = !tab || tab.scratch || !tab.dirty;
     if ($("cd-del-btn")) $("cd-del-btn").disabled = !tab || tab.scratch || !state.helperOnline;
 
-    if (state.centerTab === "code") {
+    if (state.centerTab === "code" || isSplit) {
       const ta = $("cd-editor");
       if (ta) {
         const val = tab ? tab.content : "";
@@ -621,7 +975,8 @@
         ta.disabled = !tab;
         updateGutter();
       }
-    } else if (state.centerTab === "diff") {
+    }
+    if (state.centerTab === "diff") {
       const head = $("cd-diff-view-head"), body = $("cd-diff-view-body");
       if (tab && tab.dirty && !tab.scratch) {
         const d = computeUnifiedDiff(tab.original, tab.content, tab.path);
@@ -634,7 +989,7 @@
         head.textContent = tab ? `No unsaved changes in ${tab.path}` : "Diff view";
         body.innerHTML = `<div class="dim" style="padding:14px">Edit a file or click a Git change to inspect its unified diff.</div>`;
       }
-    } else if (state.centerTab === "preview") {
+    } else if (state.centerTab === "preview" || isSplit) {
       renderPreview();
     }
   }
@@ -774,6 +1129,8 @@
     renderEditor();
     renderChatContext();
     renderChat();
+    if (!state.termTabs.length) loadTermTabsForWorkspace();
+    else { renderTermTabs(); renderTermOutput(); }
   }
 
   function wireUI() {
@@ -949,6 +1306,7 @@
         if (tab.dirty && !curDot) dirtyDot.insertAdjacentHTML("beforeend", `<span class="cd-dirty">●</span>`);
         else if (!tab.dirty && curDot) curDot.remove();
       }
+      if (state.centerTab === "split") renderPreview();
     });
     ta?.addEventListener("scroll", () => { if ($("cd-gutter")) $("cd-gutter").scrollTop = ta.scrollTop; });
     ta?.addEventListener("keydown", e => {
@@ -970,13 +1328,26 @@
         path: tab.path,
         oldText: tab.original,
         newText: tab.content,
-        onApply: async () => {
-          await helper("/code/file", { path: tab.path, content: tab.content });
-          tab.original = tab.content;
+        onApply: async (patchedContent) => {
+          const next = typeof patchedContent === "string" ? patchedContent : tab.content;
+          const prev = tab.original;
+          await helper("/code/file", { path: tab.path, content: next });
+          tab.content = tab.original = next;
           tab.dirty = false;
           renderEditor();
           refreshGit();
-          toast(`Saved ${tab.path}`);
+          if (window.SLMultitaskerQoL?.pushUndo && prev !== next) {
+            window.SLMultitaskerQoL.pushUndo({
+              label: `Saved ${tab.path}`,
+              onUndo: async () => {
+                await helper("/code/file", { path: tab.path, content: prev });
+                tab.content = tab.original = prev;
+                tab.dirty = false;
+                renderEditor();
+                refreshGit();
+              },
+            });
+          } else toast(`Saved ${tab.path}`);
         },
       });
     });
@@ -992,14 +1363,37 @@
         toast("File deleted");
       } catch (err) { toast(err.message); }
     });
+    $("cd-diff-body")?.addEventListener("change", e => {
+      const cb = e.target.closest?.("[data-hunk-id]");
+      if (!cb || !state.pendingDiff) return;
+      const id = Number(cb.dataset.hunkId);
+      if (cb.checked) state.pendingDiff.selected.add(id);
+      else state.pendingDiff.selected.delete(id);
+      renderPendingDiffHunks();
+    });
+    $("cd-diff-body")?.addEventListener("click", e => {
+      if (!state.pendingDiff) return;
+      if (e.target.id === "cd-hunk-all") {
+        state.pendingDiff.selected = new Set(state.pendingDiff.hunks.map(h => h.id));
+        renderPendingDiffHunks();
+      } else if (e.target.id === "cd-hunk-none") {
+        state.pendingDiff.selected.clear();
+        renderPendingDiffHunks();
+      }
+    });
     $("cd-diff-apply")?.addEventListener("click", async () => {
-      const fn = state.pendingDiffAction;
+      const pd = state.pendingDiff;
+      const fn = pd?.onApply || state.pendingDiffAction;
+      state.pendingDiff = null;
       state.pendingDiffAction = null;
       $("cd-diff-box").close();
       if (!fn) return;
-      try { await fn(); } catch (err) { toast("Apply failed: " + err.message); }
+      const patchedContent = pd && pd.hunks.length
+        ? applySelectedHunks(pd.oldText, pd.hunks, pd.selected)
+        : pd?.newText;
+      try { await fn(patchedContent, pd); } catch (err) { toast("Apply failed: " + err.message); }
     });
-    $("cd-diff-cancel")?.addEventListener("click", () => { state.pendingDiffAction = null; $("cd-diff-box").close(); });
+    $("cd-diff-cancel")?.addEventListener("click", () => { state.pendingDiff = null; state.pendingDiffAction = null; $("cd-diff-box").close(); });
     $("cd-cmd-run")?.addEventListener("click", () => {
       const cmd = state.pendingCmd;
       state.pendingCmd = "";
@@ -1030,7 +1424,126 @@
     $("cd-term-stop")?.addEventListener("click", async () => {
       try { await helper("/code/exec/stop", { id: state.execJobId }); toast("Stopping command…"); } catch {}
     });
-    $("cd-term-clear")?.addEventListener("click", () => { $("cd-term-out").textContent = ""; $("cd-term-badge").textContent = ""; });
+    $("cd-term-clear")?.addEventListener("click", () => {
+      const t = activeTermTab();
+      const prevOut = t.output;
+      const prevExit = t.exitCode;
+      t.output = ""; t.exitCode = ""; t.badgeColor = "";
+      renderTermOutput();
+      saveTermTabsForWorkspace();
+      if (prevOut && window.SLMultitaskerQoL?.pushUndo) {
+        window.SLMultitaskerQoL.pushUndo({
+          label: `Cleared ${t.name}`,
+          onUndo: () => { t.output = prevOut; t.exitCode = prevExit; renderTermOutput(); saveTermTabsForWorkspace(); },
+        });
+      }
+    });
+    $("cd-term-tabs")?.addEventListener("click", e => {
+      if (e.target.id === "cd-term-add") {
+        if (state.termTabs.length >= 8) { toast("Maximum 8 terminal tabs per workspace."); return; }
+        const n = state.termTabs.length + 1;
+        const tab = { id: "t_" + Date.now().toString(36), name: `Shell ${n}`, output: "", exitCode: "", badgeColor: "", lastCmd: "", updatedAt: Date.now() };
+        state.termTabs.push(tab);
+        state.activeTermId = tab.id;
+        renderTermTabs(); renderTermOutput(); saveTermTabsForWorkspace();
+        $("cd-term-cmd")?.focus();
+        return;
+      }
+      const sel = e.target.closest?.("[data-term-sel]");
+      if (sel) {
+        state.activeTermId = sel.dataset.termSel;
+        renderTermTabs(); renderTermOutput(); saveTermTabsForWorkspace();
+        return;
+      }
+      const cls = e.target.closest?.("[data-term-close]");
+      if (cls && state.termTabs.length > 1) {
+        const id = cls.dataset.termClose;
+        const idx = state.termTabs.findIndex(x => x.id === id);
+        if (idx < 0) return;
+        const removed = state.termTabs[idx];
+        state.termTabs.splice(idx, 1);
+        if (state.activeTermId === id) state.activeTermId = state.termTabs[Math.max(0, idx - 1)].id;
+        renderTermTabs(); renderTermOutput(); saveTermTabsForWorkspace();
+        if (removed.output && window.SLMultitaskerQoL?.pushUndo) {
+          window.SLMultitaskerQoL.pushUndo({
+            label: `Closed ${removed.name}`,
+            onUndo: () => {
+              state.termTabs.splice(Math.min(idx, state.termTabs.length), 0, removed);
+              state.activeTermId = removed.id;
+              renderTermTabs(); renderTermOutput(); saveTermTabsForWorkspace();
+            },
+          });
+        }
+      }
+    });
+    $("cd-term-out")?.addEventListener("click", e => {
+      const lnk = e.target.closest?.("[data-term-path]");
+      if (!lnk) return;
+      const rel = lnk.dataset.termPath;
+      const line = Number(lnk.dataset.termLine) || 1;
+      if (rel) openFile(rel, line);
+    });
+    // Quick-Open button & modal
+    let qoResults = [], qoIdx = 0;
+    function renderQuickOpen() {
+      const box = $("cd-qo-list"); if (!box) return;
+      const q = $("cd-qo-input")?.value || "";
+      const tab = activeTab();
+      qoResults = rankQuickOpen(state.tree, tab?.content || "", tab?.path || "", q);
+      if (qoIdx >= qoResults.length) qoIdx = 0;
+      box.innerHTML = qoResults.length
+        ? qoResults.map((it, i) => `<button type="button" class="qol-pal-row${i === qoIdx ? " on" : ""}" data-qi="${i}">` +
+            `<span class="qol-pal-cat">${esc(it.kind === "symbol" ? it.symKind : "file")}</span>` +
+            `<span class="qol-pal-main"><b>${esc(it.label)}</b><small>${esc(it.detail)}</small></span>` +
+          `</button>`).join("")
+        : `<div class="dim" style="padding:14px">${state.workspace.root ? "No matching files or symbols." : "Open a project folder or type # to jump symbols in scratchpad."}</div>`;
+    }
+    function runQuickOpenIdx(i) {
+      const it = qoResults[i];
+      if (!it) return;
+      $("cd-qo-box")?.close();
+      openFile(it.path, it.line || 0);
+    }
+    $("cd-qo-btn")?.addEventListener("click", openQuickOpen);
+    $("cd-qo-input")?.addEventListener("input", () => { qoIdx = 0; renderQuickOpen(); });
+    $("cd-qo-input")?.addEventListener("keydown", e => {
+      if (e.key === "ArrowDown") { e.preventDefault(); qoIdx = (qoIdx + 1) % Math.max(1, qoResults.length); renderQuickOpen(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); qoIdx = (qoIdx - 1 + Math.max(1, qoResults.length)) % Math.max(1, qoResults.length); renderQuickOpen(); }
+      else if (e.key === "Enter") { e.preventDefault(); runQuickOpenIdx(qoIdx); }
+    });
+    $("cd-qo-list")?.addEventListener("click", e => {
+      const b = e.target.closest?.("[data-qi]");
+      if (b) runQuickOpenIdx(Number(b.dataset.qi));
+    });
+    $("cd-qo-box")?.addEventListener("click", e => { if (e.target.id === "cd-qo-box") e.target.close(); });
+    // Draggable split divider
+    const splitEl = $("cd-split-handle");
+    if (splitEl) {
+      let dragging = false;
+      splitEl.addEventListener("pointerdown", e => {
+        dragging = true;
+        splitEl.setPointerCapture(e.pointerId);
+      });
+      splitEl.addEventListener("pointermove", e => {
+        if (!dragging) return;
+        const stage = $("cd-center-stage");
+        if (!stage) return;
+        const r = stage.getBoundingClientRect();
+        const pct = ((e.clientX - r.left) / Math.max(1, r.width)) * 100;
+        state.splitRatio = Math.max(25, Math.min(75, Math.round(pct)));
+        stage.style.gridTemplateColumns = `${state.splitRatio}% 6px 1fr`;
+      });
+      const endDrag = () => { if (dragging) { dragging = false; saveSplitRatio(); } };
+      splitEl.addEventListener("pointerup", endDrag);
+      splitEl.addEventListener("pointercancel", endDrag);
+      splitEl.addEventListener("dblclick", () => {
+        state.splitRatio = 50;
+        const stage = $("cd-center-stage");
+        if (stage) stage.style.gridTemplateColumns = "50% 6px 1fr";
+        saveSplitRatio();
+      });
+    }
+    window.__cdRenderQuickOpen = renderQuickOpen;
     $("cd-ai-form")?.addEventListener("submit", e => {
       e.preventDefault();
       const q = $("cd-ai-input").value.trim();
@@ -1089,15 +1602,27 @@
           path: targetPath,
           oldText: baseContent,
           newText: nextContent,
-          onApply: async () => {
+          onApply: async (patchedContent) => {
             if (!state.helperOnline || !state.workspace.root) throw new Error("Open a local project folder first.");
-            await helper("/code/file", { path: targetPath, content: nextContent });
+            const finalText = typeof patchedContent === "string" ? patchedContent : nextContent;
+            await helper("/code/file", { path: targetPath, content: finalText });
             await openFile(targetPath);
             const t = state.tabs.find(x => x.path === targetPath);
-            if (t) { t.content = t.original = nextContent; t.dirty = false; }
+            if (t) { t.content = t.original = finalText; t.dirty = false; }
             renderEditor();
             refreshGit();
-            toast(`Applied changes to ${targetPath}`);
+            if (window.SLMultitaskerQoL?.pushUndo && baseContent !== finalText) {
+              window.SLMultitaskerQoL.pushUndo({
+                label: `Applied patch to ${targetPath}`,
+                onUndo: async () => {
+                  await helper("/code/file", { path: targetPath, content: baseContent });
+                  const tx = state.tabs.find(x => x.path === targetPath);
+                  if (tx) { tx.content = tx.original = baseContent; tx.dirty = false; }
+                  renderEditor();
+                  refreshGit();
+                },
+              });
+            } else toast(`Applied changes to ${targetPath}`);
           },
         });
       }
@@ -1117,6 +1642,16 @@
     state.railTab = "search";
     renderRail();
     setTimeout(() => $("cd-search-q")?.focus(), 40);
+  }
+
+  function openQuickOpen() {
+    const dlg = $("cd-qo-box");
+    if (!dlg) return;
+    const inp = $("cd-qo-input");
+    if (inp) inp.value = "";
+    window.__cdRenderQuickOpen?.();
+    if (!dlg.open) dlg.showModal();
+    setTimeout(() => inp?.focus(), 20);
   }
 
   function openDroppedFile(name, text) {
@@ -1149,6 +1684,7 @@
     refreshWorkspace,
     openFile,
     openSearch,
+    openQuickOpen,
     openDroppedFile,
     runScript,
     getScripts: () => Object.keys(state.workspace.scripts || {}),

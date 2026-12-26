@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-25.13" />
+  <meta name="sl-ui-version" content="2026-12-26.3" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -1115,7 +1115,8 @@
   </style>
 </head>
 <body>
-  <div id="hud"><div id="hud-info"></div><div id="hud-tasks" hidden aria-live="polite"></div><div id="hud-actions"><button type="button" id="hud-reload" title="Clear browser cache and reload the latest UI (keeps your chats, characters, and libraries)">Hard reload</button><button type="button" id="stop-btn" title="Save cache and safely shut down llama-server and studio.py">Shut down</button></div></div>
+  <div id="hud"><div id="hud-info"></div><div id="hud-tasks" hidden aria-live="polite"></div><div id="hud-actions"><button type="button" id="hud-vram" class="hud-vram" hidden title="Live GPU memory — click to free VRAM"><span class="hud-vram-bar" aria-hidden="true"><i id="hud-vram-fill"></i></span><span id="hud-vram-txt" class="mono">0 / 0 GB</span></button><button type="button" id="hud-dl-btn" class="hud-dl-btn" aria-expanded="false" aria-controls="qol-dl-drawer" title="Downloads &amp; transfers"><span id="hud-dl-bar" class="hud-dl-bar" hidden aria-hidden="true"></span><span id="hud-dl-lbl">Downloads</span></button><button type="button" id="hud-reload" title="Clear browser cache and reload the latest UI (keeps your chats, characters, and libraries)">Hard reload</button><button type="button" id="stop-btn" title="Save cache and safely shut down llama-server and studio.py">Shut down</button></div></div>
+  <div id="qol-offline-bar" hidden role="alert"><span>Local helper unreachable — models, ComfyUI, and stats paused. Run <code>code-llm -restart</code> if needed.</span><button type="button" id="qol-offline-retry" class="quiet">Retry now</button></div>
   <aside id="sidebar">
     <button id="new-chat">New chat</button>
     <nav id="views" role="tablist" aria-orientation="vertical">
@@ -1169,6 +1170,7 @@
               <button id="who" class="chipbtn" title="Choose a character"></button>
               <details class="pop"><summary class="chipbtn" id="lib-count">Libraries</summary><div id="lib-menu"></div></details>
               <button type="button" id="qol-tpl-open-chat" class="chipbtn" title="Insert or save prompt templates (Ctrl+Shift+T)">Templates</button>
+              <button type="button" id="qol-arena-open-chat" class="chipbtn" title="Compare two setups side by side (Ctrl+Shift+A)">Arena</button>
               <button type="button" id="rp-look-btn" class="chipbtn" title="Customize how you look for this roleplay character" hidden>Your look</button>
               <button type="button" id="comfy-chat-btn" class="chipbtn" title="Generate an inline image with ComfyUI (or type /imagine ...)">Image</button>
               <button id="send">Send</button>
@@ -1237,6 +1239,7 @@
             <button type="button" id="cm-enhance-undo" class="quiet" hidden title="Restore your previous prompt text">Undo</button>
             <button type="button" id="qol-tpl-open-img" class="quiet" title="Insert or save prompt templates">Templates</button>
           </div>
+          <div id="cm-trig-bar" class="cm-trig-bar" hidden role="group" aria-label="Active model trigger words"></div>
           <div id="cm-prompt-lint" hidden></div>
           <label>Negative prompt<textarea id="cm-negative" rows="2" placeholder="Things to avoid…"></textarea></label>
           <div id="cm-simple-fields" style="display:flex;flex-direction:column;gap:8px">
@@ -1469,11 +1472,14 @@
           </div>
           <div id="cm-gal-head">
             <h2 class="grow" style="margin:0">Recent gallery</h2>
-            <button type="button" id="cm-cmp-open" class="quiet" title="Compare two gallery images with a wipe slider">Compare A/B</button>
+            <button type="button" id="cm-gal-select-btn" class="quiet" aria-pressed="false" title="Select multiple images for bulk actions">Select</button>
+            <button type="button" id="cm-xy-open" class="quiet" title="Generate an X/Y parameter grid matrix (Ctrl+Shift+X)">X/Y Plot</button>
+            <button type="button" id="cm-cmp-open" class="quiet" title="Compare two gallery images with a wipe slider and parameter diff">Compare A/B</button>
           </div>
           <div id="cm-gal-bar">
             <input id="cm-gal-q" type="text" placeholder="Search prompts, seeds, models…" aria-label="Search gallery">
             <button type="button" id="cm-gal-fav-btn" aria-pressed="false" title="Show favorites only">★ Favorites</button>
+            <select id="cm-gal-album" aria-label="Filter by album"><option value="all">All albums</option></select>
             <select id="cm-gal-family" aria-label="Filter by base model"><option value="all">All models</option></select>
             <select id="cm-gal-orient" aria-label="Filter by orientation">
               <option value="all">Any shape</option>
@@ -1486,6 +1492,15 @@
               <option value="favorites">Favorites first</option>
               <option value="oldest">Oldest</option>
             </select>
+            <button type="button" id="cm-gal-save-preset" class="quiet" title="Save current filters as a quick preset">Save view</button>
+          </div>
+          <div id="cm-gal-presets" class="cm-gal-presets" hidden aria-label="Saved gallery filter presets"></div>
+          <div id="cm-gal-bulk" class="cm-gal-bulk" hidden role="region" aria-label="Bulk gallery actions">
+            <span id="cm-bulk-cnt" class="mono">0 selected</span>
+            <button type="button" id="cm-bulk-fav" class="quiet">Favorite</button>
+            <select id="cm-bulk-album-sel" aria-label="Move selected to album"><option value="">Add to album…</option></select>
+            <button type="button" id="cm-bulk-del" class="quiet danger">Delete</button>
+            <button type="button" id="cm-bulk-cancel" class="quiet" style="margin-left:auto">Done</button>
           </div>
           <div id="cm-gallery"></div>
         </div>
@@ -1496,6 +1511,7 @@
         <button type="button" id="cd-open-ws" class="main-btn">Open Folder</button>
         <span id="cd-ws-label" class="grow">No project folder open</span>
         <div id="cd-quick-run" aria-label="Quick project actions"></div>
+        <button type="button" id="cd-qo-btn" class="quiet" title="Quick-Open file or #symbol (Ctrl+P)">Quick Open</button>
         <button type="button" id="cd-refresh" class="quiet" title="Refresh files and Git status">Refresh</button>
         <button type="button" id="cd-toggle-term" title="Toggle terminal drawer">Terminal</button>
         <button type="button" id="cd-toggle-ai" title="Toggle AI coding chat">AI Chat</button>
@@ -1519,28 +1535,32 @@
             <div id="cd-tabs"></div>
             <div id="cd-center-tabs" class="cm-seg" role="group" aria-label="Editor view">
               <button type="button" data-center="code" aria-pressed="true">Code</button>
+              <button type="button" data-center="split" aria-pressed="false">Split</button>
               <button type="button" data-center="diff" aria-pressed="false">Diff</button>
               <button type="button" data-center="preview" aria-pressed="false">Preview</button>
             </div>
             <button type="button" id="cd-save-btn" class="main-btn cd-act-btn" disabled>Save</button>
             <button type="button" id="cd-del-btn" class="quiet danger cd-act-btn" title="Delete active file" disabled>Delete</button>
           </div>
-          <div id="cd-code-wrap">
-            <div id="cd-gutter" aria-hidden="true">1</div>
-            <textarea id="cd-editor" spellcheck="false" autocomplete="off" aria-label="File editor" placeholder="Open a file from the left panel to edit…"></textarea>
-          </div>
-          <div id="cd-diff-wrap" hidden>
-            <div id="cd-diff-view-head">Diff view</div>
-            <div id="cd-diff-view-body"></div>
-          </div>
-          <div id="cd-preview-wrap" hidden>
-            <div id="cd-preview-bar">
-              <span class="dim grow">Sandboxed preview (HTML / CSS / JS)</span>
-              <button type="button" id="cd-preview-mob" class="quiet">Mobile</button>
-              <button type="button" id="cd-preview-reload" class="quiet">Reload</button>
+          <div id="cd-center-stage">
+            <div id="cd-code-wrap">
+              <div id="cd-gutter" aria-hidden="true">1</div>
+              <textarea id="cd-editor" spellcheck="false" autocomplete="off" aria-label="File editor" placeholder="Open a file from the left panel to edit…"></textarea>
             </div>
-            <div id="cd-preview-stage">
-              <iframe id="cd-preview-frame" sandbox="allow-scripts" title="Live HTML/JS preview"></iframe>
+            <div id="cd-split-handle" role="separator" aria-orientation="vertical" aria-label="Resize editor and preview" title="Drag to resize · double-click to reset" hidden></div>
+            <div id="cd-diff-wrap" hidden>
+              <div id="cd-diff-view-head">Diff view</div>
+              <div id="cd-diff-view-body"></div>
+            </div>
+            <div id="cd-preview-wrap" hidden>
+              <div id="cd-preview-bar">
+                <span class="dim grow">Sandboxed preview (HTML / CSS / JS)</span>
+                <button type="button" id="cd-preview-mob" class="quiet">Mobile</button>
+                <button type="button" id="cd-preview-reload" class="quiet">Reload</button>
+              </div>
+              <div id="cd-preview-stage">
+                <iframe id="cd-preview-frame" sandbox="allow-scripts" title="Live HTML/JS preview"></iframe>
+              </div>
             </div>
           </div>
         </section>
@@ -1565,10 +1585,10 @@
       </div>
       <section id="cd-term" aria-label="Terminal command runner">
         <div id="cd-term-head">
-          <b style="font-size:12px">Terminal</b>
+          <div id="cd-term-tabs" role="tablist" aria-label="Terminal tabs"></div>
           <div id="cd-term-presets"></div>
           <span class="grow"></span>
-          <span id="cd-term-badge"></span>
+          <span id="cd-term-badge" class="mono"></span>
           <button type="button" id="cd-term-stop" class="quiet danger" hidden>Stop</button>
           <button type="button" id="cd-term-clear" class="quiet">Clear</button>
         </div>
@@ -1581,6 +1601,7 @@
     </div>
     <div id="view-models" class="view page" hidden>
       <div id="m-hw"></div>
+      <div id="m-disk-health" class="dh-strip" hidden></div>
       <div class="m-sec-head">
         <button type="button" class="m-sec-toggle" data-m-collapse="llms" aria-expanded="true" aria-controls="m-sec-llms">
           <span class="m-sec-chev" aria-hidden="true">▾</span>
@@ -1845,6 +1866,7 @@
     <div id="ctx-meter">
       <div id="ctx-bar" aria-label="Context usage breakdown"></div>
       <div id="ctx-legend"></div>
+      <div id="ctx-lib-toggles" class="ctx-lib-toggles" hidden></div>
       <div id="ctx-savings" hidden></div>
       <div id="ctx-cal-row"><span id="ctx-cal-text"></span><button type="button" id="ctx-cal-reset" class="quiet">Reset calibration</button></div>
       <div class="ctx-slot-row"><span id="ctx-slot-text">KV cache: checking…</span><span class="spacer"></span><button type="button" id="ctx-slot-save" class="quiet">Save slot</button><button type="button" id="ctx-slot-clear" class="quiet danger">Clear cache</button></div>
@@ -1935,23 +1957,50 @@
         (live && !m.content ? `<span class="wait ${m.reasoning ? "hushed" : ""}" aria-label="Writing"><i></i><i></i><i></i></span>` : formatText(m.content)) + (m.note ? `<div class="${noteCls}">${esc(m.note)}</div>` : "");
     }
 
+    let pendingJumpMsgIdx = -1;
+    function highlightSnippet(text, q) {
+      if (!q) return esc(text);
+      const raw = String(text || "");
+      const idx = raw.toLowerCase().indexOf(q);
+      if (idx < 0) return esc(raw);
+      return esc(raw.slice(0, idx)) + `<mark class="chat-hit-mark">${esc(raw.slice(idx, idx + q.length))}</mark>` + esc(raw.slice(idx + q.length));
+    }
     function chatMatch(c, q) {
-      if (!q) return { hit: true, snippet: "" };
-      const p = who(c), hay = `${c.title || ""} ${p.name}`.toLowerCase();
-      if (hay.includes(q)) return { hit: true, snippet: "" };
-      const m = c.messages.find(x => typeof x.content === "string" && x.content.toLowerCase().includes(q));
-      if (!m) return { hit: false, snippet: "" };
+      const p = who(c);
+      if (window.SLMultitaskerQoL?.findChatSearchMatch) return window.SLMultitaskerQoL.findChatSearchMatch(c, q, p.name);
+      if (!q) return { hit: true, msgIdx: -1, snippet: "" };
+      const hay = `${c.title || ""} ${p.name}`.toLowerCase();
+      if (hay.includes(q)) return { hit: true, msgIdx: -1, snippet: "" };
+      const msgIdx = c.messages.findIndex(x => typeof x.content === "string" && x.content.toLowerCase().includes(q));
+      if (msgIdx < 0) return { hit: false, msgIdx: -1, snippet: "" };
+      const m = c.messages[msgIdx];
       const idx = m.content.toLowerCase().indexOf(q), start = Math.max(0, idx - 18), end = Math.min(m.content.length, idx + q.length + 34);
-      return { hit: true, snippet: (start ? "…" : "") + m.content.slice(start, end).replace(/\s+/g, " ").trim() + (end < m.content.length ? "…" : "") };
+      return { hit: true, msgIdx, snippet: (start ? "…" : "") + m.content.slice(start, end).replace(/\s+/g, " ").trim() + (end < m.content.length ? "…" : "") };
     }
     function renderSidebar() {
       const q = ($("chat-q")?.value || "").trim().toLowerCase();
       const shown = chats.filter(c => started(c) || (!q && c.id === activeId)).map(c => ({ c, ...chatMatch(c, q) })).filter(x => x.hit);
-      $("chat-list").innerHTML = shown.length ? shown.map(({ c, snippet }) => {
+      $("chat-list").innerHTML = shown.length ? shown.map(({ c, snippet, msgIdx }) => {
         const p = who(c), plain = p.id === "default";
-        const sub = snippet || (plain ? "" : (started(c) ? c.title : "New chat"));
-        return `<div class="chat-item ${c.id === activeId ? "active" : ""}"><button class="pickchat" data-id="${esc(c.id)}">${SLMultitasker.face(p)}<span><b>${esc(plain ? c.title || "New chat" : p.name)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span></button><button class="x" data-del="${esc(c.id)}" aria-label="Delete this chat">×</button></div>`;
+        const subHtml = snippet ? highlightSnippet(snippet, q) : esc(plain ? "" : (started(c) ? c.title : "New chat"));
+        return `<div class="chat-item ${c.id === activeId ? "active" : ""}"><button class="pickchat" data-id="${esc(c.id)}" data-jump="${msgIdx}">${SLMultitasker.face(p)}<span><b>${highlightSnippet(plain ? c.title || "New chat" : p.name, q)}</b>${subHtml ? `<small>${subHtml}</small>` : ""}</span></button><button class="x" data-del="${esc(c.id)}" aria-label="Delete this chat">×</button></div>`;
       }).join("") : (q ? `<div id="chat-empty" class="dim">No chats match “${esc(q)}”.</div>` : "");
+    }
+    function renderCtxLibToggles() {
+      const box = $("ctx-lib-toggles");
+      if (!box) return;
+      const chat = currentChat();
+      const p = who(chat);
+      const libs = SLMultitasker.usedLibs ? SLMultitasker.usedLibs(p) : [];
+      if (!libs.length) { box.hidden = true; box.innerHTML = ""; return; }
+      const muted = new Set(Array.isArray(chat?.mutedLibs) ? chat.mutedLibs : []);
+      box.hidden = false;
+      box.innerHTML = `<div class="ctx-lib-head">Knowledge libraries (this chat)</div>` + libs.map(l => {
+        const on = !muted.has(l.id);
+        const chars = (l.files || []).reduce((s, f) => s + (String(f.text || "").length || 0), 0);
+        const estTok = Math.round(chars / 4);
+        return `<label class="ctx-lib-row"><input type="checkbox" data-ctx-lib="${esc(l.id)}" ${on ? "checked" : ""}><span class="grow">${esc(l.name)}</span><span class="mono dim">${estTok > 0 ? "~" + estTok.toLocaleString() + " tok" : "files"}</span></label>`;
+      }).join("");
     }
     function tools(m, i, last) {
       if (m === writing) return "";
@@ -1961,8 +2010,10 @@
         return `<div class="tools"><button class="quiet" data-do="img-dl">Download</button><button class="quiet" data-do="img-regen">Regenerate</button><button class="quiet" data-do="img-open">Open in Images</button></div>`;
       }
       const n = m.alts?.length || 0, swipe = n > 1 && last ? `<button class="quiet" data-do="prev" aria-label="Previous version" ${m.alt ? "" : "disabled"}>‹</button>${m.alt + 1} of ${n}<button class="quiet" data-do="next" aria-label="Next version" ${m.alt < n - 1 ? "" : "disabled"}>›</button>` : "";
+      const bn = m.branches?.length || 0, bIdx = Number(m.branchIdx) || 0;
+      const bSwipe = m.role === "user" && bn > 1 ? `<span class="branch-nav"><button class="quiet" data-do="bprev" aria-label="Previous branch" ${bIdx > 0 ? "" : "disabled"}>‹</button><span class="mono">${bIdx + 1}/${bn}</span><button class="quiet" data-do="bnext" aria-label="Next branch" ${bIdx < bn - 1 ? "" : "disabled"}>›</button></span>` : "";
       const imagineBtn = m.role === "assistant" && !m.greeting ? `<button class="quiet" data-do="imagine-scene" title="Generate an inline ComfyUI image for this reply">Imagine scene</button>` : "";
-      return `<div class="tools">${swipe}${m.role === "assistant" && last && !m.greeting ? `<button class="quiet" data-do="again">Try again</button>` : ""}${imagineBtn}${m.role === "user" ? `<button class="quiet" data-do="edit">Edit</button>` : ""}<button class="quiet" data-do="copy">Copy</button></div>`;
+      return `<div class="tools">${bSwipe}${swipe}${m.role === "assistant" && last && !m.greeting ? `<button class="quiet" data-do="again">Try again</button>` : ""}${imagineBtn}${m.role === "user" ? `<button class="quiet" data-do="edit">Edit</button>` : ""}<button class="quiet" data-do="copy">Copy</button></div>`;
     }
     function bubble(c, m, i) {
       const p = who(c), user = m.role === "user";
@@ -2248,23 +2299,124 @@
       }
       else if (d.do === "prev") pick(m, m.alt - 1);
       else if (d.do === "next") pick(m, m.alt + 1);
+      else if (d.do === "bprev" || d.do === "bnext") {
+        if (writing || !Array.isArray(m.branches) || m.branches.length < 2) return;
+        const curIdx = Number(m.branchIdx) || 0;
+        const nextIdx = d.do === "bprev" ? curIdx - 1 : curIdx + 1;
+        if (nextIdx < 0 || nextIdx >= m.branches.length) return;
+        // Persist live tail of current branch before switching
+        m.branches[curIdx] = { content: m.content, tail: JSON.parse(JSON.stringify(chat.messages.slice(i + 1))) };
+        const target = m.branches[nextIdx];
+        m.content = target.content;
+        m.branchIdx = nextIdx;
+        chat.messages = [...chat.messages.slice(0, i + 1), ...JSON.parse(JSON.stringify(target.tail || []))];
+        saveChats(); render();
+        return;
+      }
       else if (d.do === "again") { if (!ready()) return; m.alts ||= [version(m)]; m.alt = m.alts.push({}) - 1; m.content = ""; delete m.reasoning; delete m.note; delete m.stopped; generate(chat, m); }
-      else if (d.do === "edit") { if (writing) return; box.querySelector(".body").innerHTML = `<textarea aria-label="Edit your message">${esc(m.content)}</textarea><div class="tools"><button class="quiet" data-do="cancel">Cancel</button><button class="quiet" data-do="resend">Send again</button></div>`; box.querySelector("textarea").focus(); }
+      else if (d.do === "edit") { if (writing) return; box.querySelector(".body").innerHTML = `<textarea aria-label="Edit your message">${esc(m.content)}</textarea><div class="tools"><button class="quiet" data-do="cancel">Cancel</button><button class="quiet" data-do="resend">Save as branch &amp; send</button></div>`; box.querySelector("textarea").focus(); }
       else if (d.do === "cancel") renderMessages();
       else if (d.do === "resend") {
         const text = box.querySelector("textarea").value.trim(); if (!text || !ready()) return;
-        if (i < chat.messages.length - 2 && !confirm("The messages after this one will be replaced. Continue?")) return;
-        chat.messages.length = i; say(text);
+        // Always save current timeline as a navigable sibling branch (capped at 12) + offer Undo
+        const prevMsgs = JSON.parse(JSON.stringify(chat.messages));
+        const prevTail = JSON.parse(JSON.stringify(chat.messages.slice(i + 1)));
+        const existingBranches = Array.isArray(m.branches) ? m.branches.map(b => ({ content: b.content, tail: b.tail || [] })) : [];
+        const curBIdx = Number(m.branchIdx) || 0;
+        if (!existingBranches.length) existingBranches.push({ content: m.content, tail: prevTail });
+        else existingBranches[curBIdx] = { content: m.content, tail: prevTail };
+        if (existingBranches.length >= 12) existingBranches.shift();
+        const newIdx = existingBranches.push({ content: text, tail: [] }) - 1;
+        const nextUserMsg = { role: "user", content: text, branches: existingBranches, branchIdx: newIdx };
+        chat.messages = [...chat.messages.slice(0, i), nextUserMsg];
+        const reply = { role: "assistant", content: "" };
+        chat.messages.push(reply);
+        saveChats();
+        window.SLMultitaskerQoL?.pushUndo?.({
+          label: `Created branch ${newIdx + 1} of ${existingBranches.length}`,
+          onUndo: () => {
+            if (writing === reply) aborter.abort();
+            chat.messages = prevMsgs;
+            saveChats(); render();
+          },
+        });
+        generate(chat, reply);
       }
     };
+    $("ctx-lib-toggles")?.addEventListener("change", e => {
+      const inp = e.target.closest("[data-ctx-lib]");
+      if (!inp) return;
+      const chat = currentChat(); if (!chat) return;
+      const lid = inp.dataset.ctxLib;
+      const set = new Set(Array.isArray(chat.mutedLibs) ? chat.mutedLibs : []);
+      if (inp.checked) set.delete(lid); else set.add(lid);
+      chat.mutedLibs = [...set];
+      saveChats();
+      SLMultitasker.measureContext?.(chat, parseInt($("max").value), $("prompt").value);
+      renderCtxLibToggles();
+    });
+    $("ctx-btn")?.addEventListener("click", () => setTimeout(renderCtxLibToggles, 20));
     $("chat-list").onclick = e => {
-      const b = e.target.closest("button"); if (!b) return; if (b.dataset.id) return openChat(b.dataset.id);
+      const b = e.target.closest("button"); if (!b) return;
+      if (b.dataset.id) {
+        const jumpIdx = Number(b.dataset.jump);
+        openChat(b.dataset.id);
+        if (Number.isInteger(jumpIdx) && jumpIdx >= 0) {
+          setTimeout(() => {
+            const target = $("messages")?.querySelector(`[data-i="${jumpIdx}"]`);
+            if (target) {
+              target.scrollIntoView({ behavior: "smooth", block: "center" });
+              target.classList.remove("msg-search-flash");
+              void target.offsetWidth;
+              target.classList.add("msg-search-flash");
+              setTimeout(() => target.classList.remove("msg-search-flash"), 1800);
+            }
+          }, 60);
+        }
+        return;
+      }
       const c = chats.find(x => x.id === b.dataset.del); if (!c) return;
-      if (started(c) && !confirm("Delete this chat? It can't be restored.")) return;
+      const idx = chats.indexOf(c);
+      const prevActive = activeId;
+      const wasStarted = started(c);
       if (c.messages.includes(writing)) aborter.abort();
       chats = chats.filter(x => x !== c); if (activeId === c.id) activeId = chats[0]?.id || null;
       saveChats(); if (activeId) render(); else newChat();
+      if (wasStarted && window.SLMultitaskerQoL?.pushUndo) {
+        window.SLMultitaskerQoL.pushUndo({
+          label: `Deleted chat "${(c.title || "Untitled").slice(0, 36)}"`,
+          onUndo: () => {
+            if (!chats.some(x => x.id === c.id)) {
+              chats.splice(Math.min(idx, chats.length), 0, c);
+              activeId = prevActive === c.id ? c.id : activeId;
+              saveChats(); render();
+            }
+          },
+        });
+      }
     };
+    $("chat-list").addEventListener("contextmenu", e => {
+      const row = e.target.closest(".chat-row");
+      const openBtn = row?.querySelector("button[data-id]");
+      if (!openBtn || !window.SLMultitaskerQoL?.openContextMenu) return;
+      const c = chats.find(x => x.id === openBtn.dataset.id);
+      if (!c) return;
+      e.preventDefault();
+      window.SLMultitaskerQoL.openContextMenu(e.clientX, e.clientY, [
+        { label: "Open chat", run: () => openChat(c.id) },
+        { label: "Copy title", run: () => navigator.clipboard?.writeText(c.title || "New chat").then(() => SLMultitasker.toast("Title copied")) },
+        { label: "Export chat JSON", run: () => {
+          const blob = new Blob([JSON.stringify(c, null, 2)], { type: "application/json" });
+          const u = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = u; a.download = `${(c.title || "chat").replace(/[^\w.-]+/g, "-").slice(0, 48)}.json`;
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(u), 1000);
+        }},
+        { sep: true },
+        { label: "Delete chat", hint: "Undoable", danger: true, run: () => row.querySelector("button[data-del]")?.click() },
+      ]);
+    });
     const fmtLookTok = n => `${n.toLocaleString()} ${n === 1 ? "token" : "tokens"}`;
     let rpModalOrig = { name: "", about: "" };
     const syncRpModal = () => {
@@ -2379,6 +2531,18 @@
     window.addEventListener("sl-user-look", () => { if (currentChat()) renderMessages(); });
     $("who").onclick = () => goTo("characters");
     $("new-chat").onclick = () => { newChat(); goTo("chat"); $("sidebar").classList.remove("on"); $("prompt").focus(); };
+    window.addEventListener("sl-arena-promote", e => {
+      const d = e.detail;
+      if (!d?.prompt || !d?.reply) return;
+      let chat = currentChat();
+      if (!chat) { newChat(d.personaId || "default"); chat = currentChat(); }
+      if (d.personaId && !started(chat)) chat.persona = d.personaId;
+      chat.messages.push({ role: "user", content: d.prompt });
+      chat.messages.push({ role: "assistant", content: d.reply, arenaLabel: d.label || `Arena ${d.side}` });
+      if (!chat.title || chat.title === "New chat") chat.title = d.prompt.slice(0, 48);
+      saveChats();
+      render();
+    });
     $("menu").onclick = e => { e.stopPropagation(); $("sidebar").classList.toggle("on"); };
     $("main").addEventListener("click", () => $("sidebar").classList.remove("on"));
     $("views").addEventListener("click", () => $("sidebar").classList.remove("on"));
@@ -3046,8 +3210,9 @@
       <h3 class="grow" style="margin:0">Compare images</h3>
       <button type="button" id="cm-cmp-close" class="quiet">Close</button>
     </div>
-    <div class="row" style="margin-top:8px;gap:8px">
+    <div class="row" style="margin-top:8px;gap:8px;align-items:flex-end">
       <label class="grow dim">Image A (left)<select id="cm-cmp-a" style="width:100%;margin-top:3px"></select></label>
+      <button type="button" id="cm-cmp-swap" class="quiet" title="Swap Image A and Image B" aria-label="Swap A and B">⇄</button>
       <label class="grow dim">Image B (right)<select id="cm-cmp-b" style="width:100%;margin-top:3px"></select></label>
     </div>
     <div id="cm-cmp-stage">
@@ -3060,6 +3225,7 @@
       <input id="cm-cmp-range" type="range" min="0" max="100" value="50" aria-label="Comparison slider">
     </div>
     <div id="cm-cmp-cap" class="dim" style="font-size:12px"></div>
+    <div id="cm-cmp-diff" class="cm-cmp-diff"></div>
   </dialog>
 
   <dialog id="qol-pal-box" aria-label="Command palette">
@@ -3108,7 +3274,15 @@
           <button type="button" id="qol-test-sound" class="quiet">Test sound</button>
         </div>
       </div>
-      <div class="row">
+      <div class="row" style="flex-wrap:wrap;gap:8px">
+        <span class="dim grow">Smart VRAM handoff (LLM ↔ ComfyUI)</span>
+        <div class="qol-seg" role="group" aria-label="Smart VRAM handoff mode">
+          <button type="button" data-qol-handoff="ask" aria-pressed="true">Ask</button>
+          <button type="button" data-qol-handoff="auto" aria-pressed="false">Auto</button>
+          <button type="button" data-qol-handoff="off" aria-pressed="false">Off</button>
+        </div>
+      </div>
+      <div class="row" style="flex-wrap:wrap;gap:8px">
         <label class="grow dim">Auto-unload idle LLM
           <select id="qol-idle-min" style="margin-left:8px">
             <option value="0">Off</option>
@@ -3118,7 +3292,14 @@
             <option value="60">After 60 min</option>
           </select>
         </label>
+        <span id="qol-idle-countdown" class="mono dim" style="font-size:11.5px" hidden></span>
         <button type="button" id="qol-prefs-vram">Free VRAM now</button>
+      </div>
+      <div class="row" style="flex-wrap:wrap;gap:8px;border-top:1px solid var(--line);padding-top:12px">
+        <span class="dim grow">Workspace backup (chats, characters, libraries, prefs)</span>
+        <button type="button" id="qol-snap-export">Export snapshot</button>
+        <button type="button" id="qol-snap-import" class="quiet">Restore…</button>
+        <input type="file" id="qol-snap-file" accept=".json,application/json" hidden>
       </div>
     </div>
   </dialog>
@@ -3145,19 +3326,135 @@
     </div>
   </dialog>
 
-  <dialog id="qol-keys-box" aria-label="Keyboard shortcuts">
+  <dialog id="qol-keys-box" class="qol-keys-wide" aria-label="Keyboard shortcuts">
     <div class="qol-dlg-body">
-      <div class="row"><h2 class="grow">Keyboard shortcuts</h2><button type="button" id="qol-keys-close" class="quiet">Close</button></div>
-      <div class="qol-key-grid">
-        <kbd>Ctrl+K</kbd><span>Open Command Palette (tabs, actions, templates, history)</span>
-        <kbd>Ctrl+Shift+F</kbd><span>Search text across Coding workspace</span>
-        <kbd>Ctrl+Shift+T</kbd><span>Open Prompt Templates</span>
-        <kbd>Ctrl+Enter</kbd><span>Generate image in Images tab</span>
-        <kbd>Ctrl+S</kbd><span>Save active file in Coding tab (diff preview)</span>
-        <kbd>?</kbd><span>Show this shortcut sheet</span>
+      <div class="row">
+        <h2 class="grow">Keyboard shortcuts</h2>
+        <button type="button" id="qol-keys-reset-all" class="quiet">Reset all</button>
+        <button type="button" id="qol-keys-close" class="quiet">Close</button>
+      </div>
+      <div id="qol-km-conflict" class="qol-km-conflict" role="alert" hidden></div>
+      <div id="qol-key-grid" class="qol-km-list"></div>
+    </div>
+  </dialog>
+
+  <dialog id="cd-qo-box" class="qol-qo-box" aria-label="Quick Open">
+    <input id="cd-qo-input" type="text" placeholder="Type a file name, path, or #symbol…" autocomplete="off" spellcheck="false" aria-label="Quick Open">
+    <div id="cd-qo-list" role="listbox"></div>
+    <div class="qol-pal-foot-mini"><span>↑↓ navigate</span><span>Enter open</span><span># symbols</span><span>Esc close</span></div>
+  </dialog>
+
+  <dialog id="cm-xy-box" class="cm-xy-dlg" aria-labelledby="cm-xy-title">
+    <div class="qol-dlg-body">
+      <div class="row">
+        <h2 id="cm-xy-title" class="grow">X/Y Grid Plot</h2>
+        <span id="cm-xy-info" class="dim mono" style="font-size:12px"></span>
+        <button type="button" id="cm-xy-stop" class="quiet danger" hidden>Stop</button>
+        <button type="button" id="cm-xy-run" class="main-btn">Run Grid</button>
+        <button type="button" id="cm-xy-close" class="quiet">Close</button>
+      </div>
+      <div class="cm-xy-controls">
+        <label class="field">Axis X
+          <select id="cm-xy-x-axis"></select>
+        </label>
+        <label class="field">X values (comma separated)
+          <input id="cm-xy-x-vals" type="text" class="mono" placeholder="4, 6, 8">
+        </label>
+        <label class="field">Axis Y
+          <select id="cm-xy-y-axis"></select>
+        </label>
+        <label class="field">Y values (comma separated)
+          <input id="cm-xy-y-vals" type="text" class="mono" placeholder="16, 24">
+        </label>
+      </div>
+      <div id="cm-xy-matrix-wrap">
+        <div id="cm-xy-matrix"></div>
       </div>
     </div>
   </dialog>
+
+  <dialog id="qol-arena-box" class="qol-arena-dlg" aria-labelledby="qol-arena-title">
+    <div class="qol-dlg-body">
+      <div class="row">
+        <h2 id="qol-arena-title" class="grow">LLM Mini-Arena (A vs B)</h2>
+        <button type="button" id="qol-arena-stop" class="quiet danger" hidden>Stop</button>
+        <button type="button" id="qol-arena-run" class="main-btn">Run A vs B</button>
+        <button type="button" id="qol-arena-close" class="quiet">Close</button>
+      </div>
+      <textarea id="qol-arena-prompt" rows="2" placeholder="Enter one prompt to test across Side A and Side B…" aria-label="Arena prompt"></textarea>
+      <div class="qol-arena-grid">
+        <div class="qol-arena-col">
+          <div class="row" style="margin-bottom:6px"><b>Side A</b><span id="qol-arena-a-meta" class="dim mono" style="font-size:11px;margin-left:auto">Ready</span></div>
+          <div class="qol-arena-cfg">
+            <select id="qol-arena-a-persona" aria-label="Side A character"></select>
+            <select id="qol-arena-a-model" aria-label="Side A model"></select>
+            <label class="mono" style="font-size:11px">Temp <input id="qol-arena-a-temp" type="number" step="0.1" min="0" max="2" value="0.4"></label>
+            <label class="mono" style="font-size:11px">Max <input id="qol-arena-a-max" type="number" step="64" min="64" max="4096" value="512"></label>
+            <select id="qol-arena-a-think" aria-label="Side A reasoning">
+              <option value="off">Think: Off</option>
+              <option value="compact" selected>Think: Compact</option>
+              <option value="full">Think: Full</option>
+            </select>
+          </div>
+          <pre id="qol-arena-a-out" class="qol-arena-out">Click Run A vs B to compare responses.</pre>
+          <button type="button" id="qol-arena-use-a" class="main-btn" disabled>Use Side A in chat</button>
+        </div>
+        <div class="qol-arena-col">
+          <div class="row" style="margin-bottom:6px"><b>Side B</b><span id="qol-arena-b-meta" class="dim mono" style="font-size:11px;margin-left:auto">Ready</span></div>
+          <div class="qol-arena-cfg">
+            <select id="qol-arena-b-persona" aria-label="Side B character"></select>
+            <select id="qol-arena-b-model" aria-label="Side B model"></select>
+            <label class="mono" style="font-size:11px">Temp <input id="qol-arena-b-temp" type="number" step="0.1" min="0" max="2" value="1.0"></label>
+            <label class="mono" style="font-size:11px">Max <input id="qol-arena-b-max" type="number" step="64" min="64" max="4096" value="512"></label>
+            <select id="qol-arena-b-think" aria-label="Side B reasoning">
+              <option value="off">Think: Off</option>
+              <option value="compact" selected>Think: Compact</option>
+              <option value="full">Think: Full</option>
+            </select>
+          </div>
+          <pre id="qol-arena-b-out" class="qol-arena-out">Click Run A vs B to compare responses.</pre>
+          <button type="button" id="qol-arena-use-b" class="main-btn" disabled>Use Side B in chat</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <aside id="qol-dl-drawer" class="qol-dl-drawer" hidden aria-label="Downloads and transfers">
+    <div class="qol-dl-head">
+      <div class="grow"><b>Downloads &amp; transfers</b><div id="qol-dl-meta" class="dim mono" style="font-size:11px">Idle</div></div>
+      <button type="button" id="qol-dl-clear" class="quiet" hidden style="font-size:11.5px;padding:3px 8px">Clear done</button>
+      <button type="button" id="qol-dl-close" class="quiet" aria-label="Close downloads drawer" style="font-size:17px;line-height:1;padding:2px 7px">×</button>
+    </div>
+    <div id="qol-dl-list" class="qol-dl-list"></div>
+  </aside>
+
+  <dialog id="qol-handoff-box" class="qol-mini-dlg" aria-labelledby="qol-ho-title">
+    <div class="qol-dlg-body">
+      <h3 id="qol-ho-title">Free VRAM before continuing?</h3>
+      <p id="qol-handoff-desc" class="dim" style="font-size:13px;line-height:1.5;margin:0"></p>
+      <label class="cm-check" style="font-size:12.5px"><input id="qol-handoff-remember" type="checkbox">Remember choice (auto-handoff automatically)</label>
+      <div class="row" style="justify-content:flex-end;gap:8px;margin-top:4px">
+        <button type="button" id="qol-ho-cancel" class="quiet">Cancel</button>
+        <button type="button" id="qol-ho-keep">Continue anyway</button>
+        <button type="button" id="qol-ho-free" class="main-btn">Free &amp; continue</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="qol-restore-box" class="qol-mini-dlg" aria-labelledby="qol-res-title">
+    <div class="qol-dlg-body">
+      <h3 id="qol-res-title">Restore workspace snapshot?</h3>
+      <div id="qol-restore-summary"></div>
+      <p class="dim" style="font-size:12.5px;margin:0">Existing keys present in this snapshot will be updated. No API keys or OAuth tokens are included.</p>
+      <div class="row" style="justify-content:flex-end;gap:8px">
+        <button type="button" id="qol-restore-cancel" class="quiet">Cancel</button>
+        <button type="button" id="qol-restore-apply" class="main-btn">Restore &amp; reload</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="qol-ctx-menu" class="qol-ctx-menu" role="menu" hidden></div>
+  <div id="qol-undo-stack" class="qol-undo-stack" hidden></div>
 
   <div id="qol-drop-overlay" hidden aria-hidden="true">
     <strong>Drop files to open</strong>

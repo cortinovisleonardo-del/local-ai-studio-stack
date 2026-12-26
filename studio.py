@@ -7071,6 +7071,13 @@ class Handler(BaseHTTPRequestHandler):
                     if job.get("proc"):
                         job["proc"].terminate()
                 return self.reply(200, public(job))
+            if route == "/downloads/clear":
+                with jobs_lock:
+                    keep = {k: v for k, v in jobs.items() if v.get("state") == "downloading"}
+                    removed = len(jobs) - len(keep)
+                    jobs.clear()
+                    jobs.update(keep)
+                return self.reply(200, {"ok": True, "removed": removed})
             if route == "/context":
                 return self.reply(200, set_model_ctx(body.get("model"), body.get("ctx")))
             if route == "/slot-cache/save":

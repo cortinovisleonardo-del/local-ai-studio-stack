@@ -784,12 +784,16 @@
   }
   const get = id => people.find(p => p.id === id) || people.find(p => p.id === "default") || people[0];
   const usedLibs = p => libraries.filter(l => activeLibs.includes(l.id) || p.libs.includes(l.id));
+  const activeLibsFor = (p, chat) => {
+    const muted = new Set(Array.isArray(chat?.mutedLibs) ? chat.mutedLibs : []);
+    return usedLibs(p).filter(l => !muted.has(l.id));
+  };
   const joinParts = (...parts) => parts.filter(Boolean).join("\n\n");
   const NOTES_OPEN = "[Relevant library notes]\n", NOTES_CLOSE = "\n[/Relevant library notes]\n\n";
 
   // Build a stable snapshot of context breakdown for both live typing previews and real requests.
   function computeContextBreakdown(chat, messages, maxTokens, draftText = "", opts = {}) {
-    const p = get(chat?.persona || "default"), libs = usedLibs(p), cal = getCalibration();
+    const p = get(chat?.persona || "default"), libs = activeLibsFor(p, chat), cal = getCalibration();
     const rawCtx = opts.ctxOverride || knownCtx.get(ctxKey()) || modelCtx() || 8192;
     const ctx = Math.floor(rawCtx);
     const scale = Number.isFinite(opts.tokenScale) && opts.tokenScale > 0 ? opts.tokenScale : (cal.scale * safetyBias(cal.samples));
@@ -1088,7 +1092,7 @@
 
   function measureContext(chat, maxTokens, draftText = "") {
     if (!chat) return null;
-    const p = get(chat.persona || "default"), libs = usedLibs(p);
+    const p = get(chat.persona || "default"), libs = activeLibsFor(p, chat);
     const picCount = libs.reduce((n, l) => n + l.files.filter(f => f.isImage && f.dataUrl).length, 0);
     const history = (chat.messages || []).slice();
     const snap = computeContextBreakdown(chat, history, maxTokens || 2048, draftText, { picCount });
@@ -1111,7 +1115,7 @@
   }
 
   async function prepareRequest(chat, messages, maxTokens, opts = {}) {
-    const p = get(chat.persona), libs = usedLibs(p);
+    const p = get(chat.persona), libs = activeLibsFor(p, chat);
     const modelRes = await fetchJsonQuick("/v1/models", {}, 2000);
     const model = modelRes.data?.data?.find(m => m.id === activeModel);
     const rawCtx = opts.ctxOverride || await detectRuntimeCtx(model);

@@ -173,6 +173,18 @@ app.post("/cancel", (req, res) => {
   return res.json(job);
 });
 
+app.post("/downloads/clear", (_req, res) => {
+  setNoStore(res);
+  let removed = 0;
+  for (const [id, job] of jobs.entries()) {
+    if (job.state !== "downloading") {
+      jobs.delete(id);
+      removed += 1;
+    }
+  }
+  return res.json({ ok: true, removed });
+});
+
 app.post("/context", (req, res) => {
   setNoStore(res);
   const ctx = Number(req.body?.ctx);

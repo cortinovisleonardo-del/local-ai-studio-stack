@@ -136,15 +136,26 @@
     return joined.slice(0, maxLen).replace(/\s+\S*$/, "").trim();
   }
 
-  function formatComfyStatus(disc, st) {
+  function stripAnsi(s) {
+    return String(s || "")
+      .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+      .replace(/\[(?:\d{1,3};)*\d{1,3}m/g, "")
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "")
+      .trim();
+  }
+
+  function formatComfyStatus(disc, st, boot = null) {
     if (st?.reachable) {
       const gb = b => b ? (b / 2 ** 30).toFixed(1) + " GB" : "";
       const vram = st.vramFree ? ` · ${gb(st.vramFree)} VRAM free` : "";
       const q = (st.queueRunning || st.queuePending) ? ` · ${st.queueRunning} running, ${st.queuePending} queued` : "";
       return { state: "online", label: `Connected · 127.0.0.1:${st.port || disc?.port || 8188}${vram}${q}` };
     }
-    if (st?.starting || disc?.starting) {
-      return { state: "starting", label: `Starting ComfyUI on 127.0.0.1:${st?.port || disc?.port || 8188}…` };
+    if (st?.starting || disc?.starting || boot?.active) {
+      const port = st?.port || disc?.port || boot?.port || 8188;
+      const pctTxt = Number.isFinite(Number(boot?.pct)) && boot.pct > 0 ? ` · ${Math.round(boot.pct)}%` : "";
+      const cueTxt = boot?.cue ? ` — ${boot.cue}` : "";
+      return { state: "starting", label: `Starting ComfyUI on 127.0.0.1:${port}${pctTxt}${cueTxt}` };
     }
     if (disc?.installed && disc.selected) {
       const v = disc.selected.variant ? ` (${disc.selected.variant})` : "";
@@ -333,7 +344,7 @@
     return url;
   }
 
-  let lastDisc = null, lastStatus = null, generatingJob = false, activePromptId = "", timerTick = 0, jobStart = 0;
+  let lastDisc = null, lastStatus = null, bootState = null, generatingJob = false, activePromptId = "", timerTick = 0, jobStart = 0;
   let logTimer = 0, queueTimer = 0;
   let inpaintPad = null, graphEditor = null, cnImageDataUrl = "";
   let lastParsedMeta = null;
@@ -667,7 +678,7 @@
     if (!out) return;
     try {
       const r = await helper("/comfy/log?lines=160");
-      out.textContent = r.text || "No startup log entries yet.";
+      out.textContent = stripAnsi(r.text || "") || "No startup log entries yet.";
       out.scrollTop = out.scrollHeight;
     } catch (err) {
       out.textContent = err.message;
@@ -689,7 +700,19 @@
   function renderStatusBar() {
     const bar = $("cm-status-bar");
     if (!bar) return;
-    const info = formatComfyStatus(lastDisc, lastStatus);
+    const info = formatComfyStatus(lastDisc, lastStatus, bootState);
+    const unsupported = lastDisc?.unsupported || lastStatus?.unsupported;
+    const labelText = unsupported ? "ComfyUI scanning & generation require the local SL Multitasker helper (studio.py)." : info.label;
+    const bootPct = bootState?.active ? Math.max(4, Math.min(99, Math.round(Number(bootState.pct) || 8))) : 0;
+    // Update in place while already starting so open launcher/install selects don't collapse
+    if (info.state === "starting" && bar.dataset.state === "starting" && !unsupported) {
+      const lbl = bar.querySelector("#cm-status-label");
+      const prog = bar.querySelector("#cm-status-prog");
+      if (lbl) lbl.textContent = labelText;
+      if (prog) { prog.hidden = false; prog.value = bootPct; }
+      return;
+    }
+    bar.dataset.state = info.state;
     const dotColor = info.state === "online" ? "#2ee59d" : info.state === "starting" ? "#38bdf8" : info.state === "sleeping" ? "#fbbf24" : "#f87171";
     const installs = lastDisc?.installs || [];
     const installPicker = installs.length > 1
@@ -699,21 +722,21 @@
     const launcherPicker = launchers.length
       ? `<select id="cm-launcher-pick" aria-label="Select ComfyUI launcher">${launchers.map(l => `<option value="${esc(l.id)}" ${lastDisc?.launcherId === l.id ? "selected" : ""}>${esc(l.label)}</option>`).join("")}</select>`
       : "";
-    const unsupported = lastDisc?.unsupported || lastStatus?.unsupported;
     bar.innerHTML = `
       <div class="cm-status-line">
         <span style="color:${dotColor}">●</span>
-        <span class="grow">${esc(unsupported ? "ComfyUI scanning & generation require the local SL Multitasker helper (studio.py)." : info.label)}</span>
+        <span id="cm-status-label" class="grow">${esc(labelText)}</span>
         ${installPicker}
         ${launcherPicker}
         ${info.state === "online" ? `<button type="button" id="cm-free" title="Unload ComfyUI models and free GPU memory">Free VRAM</button>` : ""}
-        ${(info.state === "online" || info.state === "starting") && lastStatus?.startedBySL ? `<button type="button" id="cm-stop-srv" class="quiet">Stop ComfyUI</button>` : ""}
+        ${(info.state === "online" || info.state === "starting") && (lastStatus?.startedBySL || bootState?.active) ? `<button type="button" id="cm-stop-srv" class="quiet">Stop ComfyUI</button>` : ""}
         ${info.state === "sleeping" ? `<button type="button" id="cm-start-srv" class="main-btn">Start ComfyUI</button>` : ""}
         ${info.state === "starting" ? `<button type="button" id="cm-start-srv" class="main-btn" disabled>Starting…</button>` : ""}
         <button type="button" id="cm-toggle-log" class="quiet">Startup Log</button>
         <button type="button" id="cm-rescan" class="quiet" title="Scan PC for ComfyUI installs and models">Rescan PC</button>
         <button type="button" id="cm-find-models" class="quiet">Find Models</button>
       </div>
+      ${info.state === "starting" && !unsupported ? `<progress id="cm-status-prog" class="cm-status-prog" max="100" value="${bootPct}"></progress>` : ""}
       ${info.state === "missing" && !unsupported ? `<div class="cm-offline-note">Install ComfyUI (Portable, Desktop, Stability Matrix, or Pinokio), or set the folder manually in <b>Models → Sources &amp; Folders</b>, then click <b>Rescan PC</b>.</div>` : ""}
     `;
     $("cm-toggle-log")?.addEventListener("click", () => toggleLogDrawer());
@@ -732,25 +755,50 @@
       catch (err) { toast("Could not free VRAM: " + err.message); }
     });
     $("cm-start-srv")?.addEventListener("click", async e => {
+      const startTs = Date.now();
+      const port = lastDisc?.port || lastStatus?.port || 8188;
       e.target.disabled = true; e.target.textContent = "Starting…";
       toggleLogDrawer(true);
+      const syncBootUi = (msg, pct) => {
+        const p = Math.max(4, Math.min(99, Math.round(Number(pct) || 8)));
+        const sec = Math.max(0, Math.floor((Date.now() - startTs) / 1000));
+        const summary = `${msg} · ${p}% · ${sec}s`;
+        const stEl = $("cm-job-status");
+        const pb = $("cm-prog-bar");
+        if (stEl && !generatingJob) stEl.textContent = summary;
+        if (pb && !generatingJob) { pb.hidden = false; pb.value = p; }
+        if (!generatingJob) {
+          window.SLMultitaskerTasks?.set("images", { active: true, percent: p, label: `${p}%`, detail: summary });
+        }
+      };
       try {
         const lid = $("cm-launcher-pick")?.value || lastDisc?.launcherId || "";
+        bootState = { active: true, port, pct: 8, cue: `waiting for port ${port}…`, startedAt: startTs };
+        renderStatusBar();
+        syncBootUi(`Starting ComfyUI on port ${port}…`, 8);
         const res = await helper("/comfy/start", { waitSecs: 2, launcherId: lid });
         if (res.started || res.alreadyRunning) {
           toast("ComfyUI is ready");
         } else {
           toast("Starting ComfyUI… streaming boot log");
-          await waitForComfyBoot(null, 150000);
+          await waitForComfyBoot(syncBootUi, 360000);
           toast("ComfyUI is ready");
         }
         await refreshDiscovery(false);
         await refreshLog();
       } catch (err) {
         toast("Start failed: " + err.message);
+        const stEl = $("cm-job-status");
+        if (stEl && !generatingJob) stEl.textContent = "Start failed: " + err.message;
         await refreshDiscovery(false);
         await refreshLog();
       } finally {
+        bootState = null;
+        if (!generatingJob) {
+          const pb = $("cm-prog-bar");
+          if (pb) { pb.hidden = true; pb.value = 0; }
+          window.SLMultitaskerTasks?.set("images", { active: false, percent: 0, label: "", detail: "" });
+        }
         renderStatusBar();
       }
     });
@@ -1518,44 +1566,57 @@
     }
   }
 
-  async function waitForComfyBoot(onStatus, maxMs = 150000) {
+  async function waitForComfyBoot(onStatus, maxMs = 360000) {
     const port = lastDisc?.port || lastStatus?.port || 8188;
     const deadline = Date.now() + maxMs;
     let notStartingStreak = 0;
     let i = 0;
-    while (Date.now() < deadline) {
-      await new Promise(r => setTimeout(r, 800));
-      let st = null;
-      try { st = await helper("/comfy/status"); } catch {}
-      if (st) lastStatus = st;
-      if (st?.reachable) return st;
-      if (st?.exited || st?.lastError) {
-        throw new Error(st.lastError || `ComfyUI exited early (code ${st.exitCode ?? "?"}). Open Startup Log for details.`);
-      }
-      if (st && !st.starting) {
-        notStartingStreak++;
-        if (notStartingStreak >= 5) {
-          throw new Error("ComfyUI stopped booting before the server became reachable. Check Startup Log for details.");
+    bootState = { active: true, port, pct: 8, cue: `waiting for port ${port}…`, startedAt: bootState?.startedAt || Date.now() };
+    renderStatusBar();
+    try {
+      while (Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 800));
+        let st = null;
+        try { st = await helper("/comfy/status"); } catch {}
+        if (st) lastStatus = st;
+        if (st?.reachable) {
+          bootState = null;
+          renderStatusBar();
+          return st;
         }
-      } else {
-        notStartingStreak = 0;
+        if (st?.exited || st?.lastError) {
+          throw new Error(st.lastError || `ComfyUI exited early (code ${st.exitCode ?? "?"}). Open Startup Log for details.`);
+        }
+        if (st && !st.starting) {
+          notStartingStreak++;
+          if (notStartingStreak >= 5) {
+            throw new Error("ComfyUI stopped booting before the server became reachable. Check Startup Log for details.");
+          }
+        } else {
+          notStartingStreak = 0;
+        }
+        const pct = 8 + Math.min(8, Math.floor(i / 4));
+        let cue = `waiting for port ${port}…`;
+        try {
+          const logRes = await helper("/comfy/log?lines=10");
+          const lastLine = String(logRes?.text || "")
+            .split(/\r?\n/)
+            .map(l => stripAnsi(l))
+            .filter(Boolean)
+            .reverse()
+            .find(l => !/^---/.test(l));
+          if (lastLine) cue = `${lastLine.slice(0, 64)}${lastLine.length > 64 ? "…" : ""}`;
+        } catch {}
+        bootState = { ...bootState, active: true, port, pct, cue };
+        renderStatusBar();
+        onStatus?.(`Starting ComfyUI — ${cue}`, pct);
+        i++;
       }
-      try {
-        const logRes = await helper("/comfy/log?lines=10");
-        const lastLine = String(logRes?.text || "")
-          .split(/\r?\n/)
-          .map(l => l.trim())
-          .filter(Boolean)
-          .reverse()
-          .find(l => !/^---/.test(l));
-        const cue = lastLine ? ` — ${lastLine.slice(0, 56)}${lastLine.length > 56 ? "…" : ""}` : ` — waiting for port ${port}`;
-        onStatus?.(`Starting ComfyUI${cue}`, 8 + Math.min(8, Math.floor(i / 4)));
-      } catch {
-        onStatus?.(`Starting ComfyUI — waiting for port ${port}…`, 10);
-      }
-      i++;
+      throw new Error(`Timed out waiting for ComfyUI on port ${port} after ${Math.round(maxMs / 60000)}m. If it is still loading, click Rescan PC or open Startup Log.`);
+    } finally {
+      bootState = null;
+      renderStatusBar();
     }
-    throw new Error(`Timed out waiting for ComfyUI on port ${port}. Open Startup Log to check progress.`);
   }
 
   async function ensureComfyReady(onStatus) {
@@ -1567,7 +1628,7 @@
       const port = lastDisc?.port || st.port || 8188;
       onStatus?.(`Waiting for ComfyUI startup on port ${port}…`, 8);
       toggleLogDrawer(true);
-      st = await waitForComfyBoot(onStatus, 150000);
+      st = await waitForComfyBoot(onStatus, 360000);
       lastStatus = st;
       renderStatusBar();
       populateSelectors();
@@ -1581,7 +1642,7 @@
       if (startRes.started || startRes.alreadyRunning) {
         st = await helper("/comfy/status");
       } else {
-        st = await waitForComfyBoot(onStatus, 150000);
+        st = await waitForComfyBoot(onStatus, 360000);
       }
       if (st?.reachable) {
         lastStatus = st;

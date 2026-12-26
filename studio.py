@@ -7,7 +7,8 @@ from ctypes import wintypes as W
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlparse, urlsplit, urlunsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, urlopen
+_LOCAL_OPENER = build_opener(ProxyHandler({}))
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--base", default=os.path.dirname(os.path.abspath(__file__)))
@@ -2502,7 +2503,7 @@ def _check_comfy_http(port=None, timeout=1.5):
         return None
     url = _comfy_base_url(p) + "/system_stats"
     try:
-        with urlopen(Request(url), timeout=timeout) as resp:
+        with _LOCAL_OPENER.open(Request(url), timeout=max(timeout, 3.0)) as resp:
             if resp.status == 200:
                 return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
     except Exception:
@@ -4046,7 +4047,7 @@ def _comfy_json(method, path, payload=None, timeout=10):
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Content-Type": "application/json"} if data is not None else {}
     req = Request(url, data=data, headers=headers, method=method)
-    with urlopen(req, timeout=timeout) as resp:
+    with _LOCAL_OPENER.open(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
 
 
@@ -4082,7 +4083,9 @@ def comfy_status():
         "startedBySL": bool(comfy_state["started_by_sl"]),
     }
     try:
-        st = _comfy_json("GET", "/system_stats", timeout=2)
+        with socket.create_connection(("127.0.0.1", port), timeout=0.35):
+            pass
+        st = _comfy_json("GET", "/system_stats", timeout=4)
         out["reachable"] = True
         out["offline"] = False
         with comfy_lock:

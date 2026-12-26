@@ -2535,6 +2535,8 @@ def _clean_model_description(raw, max_len=900):
             continue
         if re.fullmatch(r"[-=*_|:\s]{3,}", ln):
             continue
+        # Strip inline ASCII table dividers like "参数 ------------------ 值"
+        ln = re.sub(r"[-=_]{3,}", " ", ln)
         ln = re.sub(r"^#{1,6}\s+", "", ln)
         ln = re.sub(r"^>\s*", "", ln)
         ln = re.sub(r"[*_]{2,3}([^*_]+)[*_]{2,3}", r"\1", ln)
@@ -4561,8 +4563,9 @@ class _SafeRedirectHandler(HTTPRedirectHandler):
             return None
         old_host = (urlparse(req.full_url).hostname or "").lower()
         new_host = (urlparse(newurl).hostname or "").lower()
-        if old_host != new_host:
-            # Never forward API credentials to a different host / signed S3 bucket
+        same_civitai = old_host in ("civitai.red", "civitai.com") and new_host in ("civitai.red", "civitai.com")
+        if old_host != new_host and not same_civitai:
+            # Never forward API credentials to a different host / signed S3 or R2 bucket
             for h in ("Authorization", "authorization"):
                 new_req.headers.pop(h, None)
                 new_req.unredirected_hdrs.pop(h, None)
@@ -6251,6 +6254,8 @@ def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, so
     except HTTPError as he:
         if he.code in (401, 403):
             msg = f"Access denied ({he.code}). Add an API key in Models → Sources & Folders if this model requires login."
+            job["authRequired"] = True
+            job["authSource"] = source
         elif he.code == 404:
             msg = "File not found (404). It may have been moved or deleted."
         else:

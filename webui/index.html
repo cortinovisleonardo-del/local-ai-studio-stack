@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-25.10" />
+  <meta name="sl-ui-version" content="2026-12-25.11" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -738,9 +738,21 @@
     .inv-card-meta .inv-pickle { color: #fbbf24; font-weight: 600; }
     .inv-card-acts { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: auto; padding-top: 4px; }
     .inv-card-acts button { padding: 4px 10px; font-size: 12px; }
-    .inv-card-acts .src-ext-link { font-size: 11.5px; color: var(--muted); text-decoration: none; padding: 0 4px; }
+    .inv-card-acts .src-ext-link { font-size: 11.5px; color: var(--muted); text-decoration: none; padding: 0 4px; display: inline-flex; align-items: center; align-self: center; line-height: 1.2; }
     .inv-card-acts .src-ext-link:hover { color: var(--mint); text-decoration: underline; }
     .inv-card-acts .danger { margin-left: auto; }
+    .gl-term { background: none; border: 0; border-bottom: 1px dotted color-mix(in srgb, var(--mint) 48%, var(--muted)); padding: 0; margin: 0; font: inherit; color: var(--text); cursor: pointer; line-height: inherit; border-radius: 0; }
+    .gl-term:hover, .gl-term:focus-visible { color: var(--mint); border-bottom-color: var(--mint); outline: none; }
+    .gl-badge-btn { cursor: pointer; font: inherit; }
+    .gl-badge-btn:hover { filter: brightness(1.15); }
+    .gl-pop { position: fixed; z-index: 950; background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); border-radius: 10px; padding: 12px 13px; box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55); font-size: 12.5px; line-height: 1.45; }
+    .gl-pop-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+    .gl-pop-cat { display: block; font: 600 10px/1.2 var(--mono); text-transform: uppercase; letter-spacing: .06em; color: var(--mint); margin-bottom: 2px; }
+    .gl-pop-cat.is-warn { color: #fbbf24; }
+    .gl-pop-title { font: 650 14px/1.25 var(--display); color: var(--text); }
+    .gl-pop-x { font-size: 17px; line-height: 1; padding: 0 4px !important; }
+    .gl-pop-body { margin: 0 0 6px; color: var(--text); }
+    .gl-pop-tip { margin: 0; font-size: 11.5px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 6px; }
     .inv-card-match { font: 500 10.5px var(--mono); color: var(--muted); }
     .inv-card-match.is-hash { color: var(--mint); }
     .inv-card-match.is-search { color: #93c5fd; }
@@ -2978,6 +2990,7 @@
       </div>
     </div>
   </dialog>
+  <div id="sl-glossary-pop" class="gl-pop" role="dialog" aria-label="Model term description" aria-live="polite" hidden></div>
 
   <dialog id="qol-tpl-box" aria-label="Prompt templates">
     <div class="qol-dlg-body">

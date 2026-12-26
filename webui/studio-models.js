@@ -722,11 +722,12 @@
       const desc = found?.meta?.description || cachedInfo?.description || "";
       const info = parseLocalLlmDisplay(m.id, found?.meta);
       const effRepo = info.repo || cachedInfo?.repo || "";
-      const effStats = [
-        info.metaLine,
-        cachedInfo?.author ? `by ${cachedInfo.author}` : "",
-        cachedInfo?.downloads ? `↓ ${compact(cachedInfo.downloads)}` : "",
-        cachedInfo?.likes ? `♥ ${compact(cachedInfo.likes)}` : "",
+      const gl = window.SLMultitaskerSafety?.termBtnHTML;
+      const metaPartsHtml = [
+        ...(String(info.metaLine || "").split(" · ").filter(Boolean).map(p => gl ? gl(p) : esc(p))),
+        cachedInfo?.author ? esc(`by ${cachedInfo.author}`) : "",
+        cachedInfo?.downloads ? esc(`↓ ${compact(cachedInfo.downloads)}`) : "",
+        cachedInfo?.likes ? esc(`♥ ${compact(cachedInfo.likes)}`) : "",
       ].filter(Boolean).join(" · ");
       if (!cachedInfo && !mDescInflight.has(`llmi:${m.id}`) && !mDescCache.has(`llmi:${m.id}`)) {
         toHydrate.push({ id: m.id, fn: found?.fn || m.id, repo: info.repo });
@@ -741,7 +742,7 @@
               <b class="m-local-name grow" title="${esc(m.id)}">${esc(info.title)}</b>
               <span class="m-local-state${on ? "" : " idle"}">${stateText}</span>
             </div>
-            <div class="m-local-meta">${esc(effStats)}</div>
+            <div class="m-local-meta">${metaPartsHtml}</div>
             <div class="m-local-id" title="${esc(m.id)}">${esc(effRepo || m.id)}</div>
           </div>
         </div>
@@ -882,9 +883,10 @@
     const eligible = ready.filter(m => matchesModelFilter(m, trees.get(m.id), rf));
     const clsMap = new Map();
     repos.forEach(m => clsMap.set(m.id, classifyRepo(m)));
+    const onHfGguf = Boolean(el("m-form") && !el("m-form").hidden);
     const sfBox = el("m-safety-filters");
     if (sfBox && s) {
-      sfBox.hidden = !repos.length;
+      sfBox.hidden = !onHfGguf || !repos.length;
       sfBox.innerHTML = repos.length ? s.buildFilterBarHTML(repos.map(m => clsMap.get(m.id)), safetyFilter) : "";
     }
     const eligibleSafety = eligible.filter(m => !s || s.matchesSafetyFilter(clsMap.get(m.id), safetyFilter));
@@ -903,7 +905,7 @@
     el("m-msg").textContent = ready.length < repos.length
       ? `Checking sizes ${ready.length}/${repos.length}…${shown.length !== repos.length ? ` (${shown.length} shown)` : ""}`
       : repos.length ? `${shown.length} of ${repos.length} models${filterSuffix}` : "No GGUF models found.";
-    el("m-more").hidden = !next;
+    el("m-more").hidden = !onHfGguf || !next;
     el("m-list").innerHTML = shown.map(m => {
       const groups = trees.get(m.id);
       const matched = rf.hasSize && groups ? matchingVersions(groups, rf.sizeMinGB, rf.sizeMaxGB) : groups;
@@ -1037,8 +1039,12 @@
                   ? `Installed alongside in ${esc(j.subfolder)}`
                   : (j.subfolder && j.subfolder !== "strata" ? `Saved to ${esc(j.subfolder)}` : "Downloaded")))
           : "Failed: " + esc(j.error);
+      const isAuthErr = j.state === "error" && (j.authRequired || /\((401|403)\)/.test(String(j.error || "")));
+      const keySrc = j.authSource || j.source || "civitai";
+      const keyBtnLabel = keySrc === "hf" ? "Add HF token" : keySrc === "github" ? "Add GitHub token" : "Add Civitai key";
+      const authBtn = isAuthErr ? `<button type="button" class="quiet" data-open-cfg-key="${esc(keySrc)}" style="color:var(--mint);border-color:color-mix(in srgb,var(--mint) 45%,transparent)">${keyBtnLabel}</button>` : "";
       return `<div class="job"><div class="row"><span class="grow">${badge} ${esc(j.names?.[0] || "")}${dest}</span><span class="dim">${label}</span>
-        ${j.state === "downloading" ? `<button data-cancel="${esc(j.id)}">Cancel</button>` : ""}</div>${j.state === "downloading" ? `<progress max="100" value="${pc}"></progress>` : ""}</div>`;
+        ${authBtn}${j.state === "downloading" ? `<button data-cancel="${esc(j.id)}">Cancel</button>` : ""}</div>${j.state === "downloading" ? `<progress max="100" value="${pc}"></progress>` : ""}</div>`;
     }).join("");
     const fresh = jobs.filter(j => j.state === "done" && !finished.has(j.id));
     if (fresh.length) {
@@ -1077,7 +1083,14 @@
     if (now !== pollDownloads.seen) { pollDownloads.seen = now; renderRepos(); }
     if (activeDl.length) timer = setTimeout(pollDownloads, 1000);
   }
-  el("m-jobs").onclick = async e => { if (e.target.dataset.cancel) { await helper("/cancel", { id: e.target.dataset.cancel }).catch(() => {}); pollDownloads(); } };
+  el("m-jobs").onclick = async e => {
+    const cfgBtn = e.target.closest?.("[data-open-cfg-key]");
+    if (cfgBtn) {
+      window.SLMultitaskerSources?.openConfig?.(cfgBtn.dataset.openCfgKey);
+      return;
+    }
+    if (e.target.dataset.cancel) { await helper("/cancel", { id: e.target.dataset.cancel }).catch(() => {}); pollDownloads(); }
+  };
   window.SLMultitaskerModels = {
     show, helper, api, apiUrl, refreshLocal, loadInfo, pollDownloads,
     getHw: () => hw,

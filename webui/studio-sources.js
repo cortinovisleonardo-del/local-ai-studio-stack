@@ -99,7 +99,7 @@
     for (const rawLine of s.split("\n")) {
       let ln = rawLine.trim();
       if (!ln || /^[-=*_|:\s]{3,}$/.test(ln)) continue;
-      ln = ln.replace(/^#{1,6}\s+/, "").replace(/^>\s*/, "").replace(/[*_]{2,3}([^*_]+)[*_]{2,3}/g, "$1").replace(/\s+/g, " ").trim();
+      ln = ln.replace(/[-=_]{3,}/g, " ").replace(/^#{1,6}\s+/, "").replace(/^>\s*/, "").replace(/[*_]{2,3}([^*_]+)[*_]{2,3}/g, "$1").replace(/\s+/g, " ").trim();
       if (!ln || /^(null|none|n\/a|readme|model card)$/i.test(ln)) continue;
       lines.push(ln);
     }
@@ -404,7 +404,7 @@
 
   function syncSourcePanels() {
     const isLegacyHf = activeSource === "hf-gguf";
-    const legacyEls = [$("m-form"), $("m-range"), $("m-filters"), $("m-msg"), $("m-list"), $("m-more")];
+    const legacyEls = [$("m-form"), $("m-range"), $("m-filters"), $("m-safety-filters"), $("m-msg"), $("m-list"), $("m-more")];
     legacyEls.forEach(el => { if (el) el.hidden = !isLegacyHf; });
     const extBox = $("src-panel");
     if (extBox) extBox.hidden = isLegacyHf;
@@ -625,13 +625,14 @@
     const chosenFile = files[Number(fileSel?.value || 0)] || files[0];
     const metaEl = $("inv-upd-meta");
     if (metaEl) {
+      const fmtLabel = chosenFile?.pickle ? "LEGACY PICKLE" : (chosenFile?.ext ? chosenFile.ext.replace(".", "").toUpperCase() : "");
       const parts = [
-        chosenVer.baseModel || "",
-        chosenVer.publishedAt ? `Released ${chosenVer.publishedAt}` : "",
-        chosenFile ? size(chosenFile.size) : "",
-        chosenFile?.pickle ? "LEGACY PICKLE" : (chosenFile?.ext ? chosenFile.ext.replace(".", "").toUpperCase() : ""),
+        chosenVer.baseModel ? glTerm(chosenVer.baseModel, chosenVer.baseModel) : "",
+        chosenVer.publishedAt ? esc(`Released ${chosenVer.publishedAt}`) : "",
+        chosenFile ? esc(size(chosenFile.size)) : "",
+        fmtLabel ? glTerm(fmtLabel, chosenFile?.pickle ? "pickle" : fmtLabel) : "",
       ].filter(Boolean);
-      metaEl.textContent = parts.join(" · ");
+      metaEl.innerHTML = parts.join(" · ");
     }
     const descEl = $("inv-upd-desc");
     if (descEl) {
@@ -810,17 +811,23 @@
     runInventoryUpdateCheck(false);
   }
 
+  function glTerm(label, keyHint = "") {
+    return window.SLMultitaskerSafety?.termBtnHTML
+      ? window.SLMultitaskerSafety.termBtnHTML(label, keyHint)
+      : esc(label);
+  }
+
   function invMetaParts(x) {
     const fmt = classifyModelFormat(x.name);
     const fam = x.civitaiBase || (x.family && x.family !== "other" ? x.family.toUpperCase() : "");
     return [
-      x.subfolder + (x.isExtra ? " · extra" : ""),
-      fam,
-      size(x.size),
-      fmt.label,
-      x.author ? `by ${x.author}` : "",
-      x.downloads ? `↓ ${compact(x.downloads)}` : "",
-      x.likes ? `♥ ${compact(x.likes)}` : "",
+      `${glTerm(x.subfolder)}${x.isExtra ? " · extra" : ""}`,
+      fam ? glTerm(fam) : "",
+      esc(size(x.size)),
+      glTerm(fmt.label),
+      x.author ? esc(`by ${x.author}`) : "",
+      x.downloads ? esc(`↓ ${compact(x.downloads)}`) : "",
+      x.likes ? esc(`♥ ${compact(x.likes)}`) : "",
     ].filter(Boolean).join(" · ");
   }
 
@@ -918,7 +925,7 @@
             ${renderInvThumb(x, true)}
             <div class="grow" style="min-width:0">
               <div class="inv-row-name" title="${esc(x.name)}">${esc(title)}${x.versionName ? ` <span class="dim" style="font-weight:400">· ${esc(x.versionName)}</span>` : ""}${badge ? ` ${badge}` : ""}</div>
-              <div class="inv-row-meta">${esc(metaParts)}${fmt.pickle ? ` · <span class="inv-pickle">pickle</span>` : ""}</div>
+              <div class="inv-row-meta">${metaParts}${fmt.pickle ? ` · <span class="inv-pickle">${glTerm("pickle", "pickle")}</span>` : ""}</div>
             </div>
             <div class="inv-row-acts">
               ${invUpdates.get(key)?.hasUpdate ? `<button type="button" class="inv-upd-btn" data-local-update="${esc(key)}">Update</button>` : ""}
@@ -960,7 +967,7 @@
               ${badge}
             </div>
             ${x.versionName ? `<div class="inv-card-sub" title="${esc(x.versionName)}">${esc(x.versionName)}</div>` : ""}
-            <div class="inv-card-meta">${esc(metaParts)}${fmt.pickle ? ` · <span class="inv-pickle">Legacy pickle</span>` : ""}</div>
+            <div class="inv-card-meta">${metaParts}${fmt.pickle ? ` · <span class="inv-pickle">${glTerm("Legacy pickle", "pickle")}</span>` : ""}</div>
             ${descHtml}
             ${trigHtml}
             ${rematchHtml}
@@ -1162,14 +1169,14 @@
       const cardUpdated = activeVer ? activeVer.publishedAt : m.updated;
       const cardThumb = activeVer ? activeVer.thumbnail : m.thumbnail;
       const metaParts = [
-        m.author,
-        m.type,
-        cardBase,
-        statsStr,
-        cardUpdated,
-        m.nsfw ? "18+" : "",
-        m.gated ? "Login required" : "",
-        subText,
+        m.author ? esc(m.author) : "",
+        m.type ? glTerm(m.type) : "",
+        cardBase ? glTerm(cardBase) : "",
+        esc(statsStr),
+        cardUpdated ? esc(cardUpdated) : "",
+        m.nsfw ? esc("18+") : "",
+        m.gated ? esc("Login required") : "",
+        subText ? esc(subText) : "",
       ].filter(Boolean).join(" · ");
 
       // Strict per-version isolation: Civitai cards never mix triggers/descriptions from sibling versions.
@@ -1211,7 +1218,7 @@
               const destOptions = ["strata", ...COMFY_SUBFOLDERS].map(sf => `<option value="${sf}" ${f.subfolder === sf ? "selected" : ""}>${sf === "strata" ? "SL Multitasker models/" : sf + "/"}</option>`).join("");
               return `<div class="row file src-file">
                 <span class="grow">${esc(f.name)} ${!activeVer && f.version ? `<span class="dim">(${esc(f.version)})</span>` : ""} <span class="dim">${size(f.size)}</span></span>
-                <span class="tag plain" style="--c:${fmt.pickle ? "#fbbf24" : "#2ee59d"}" title="${fmt.pickle ? "Pickle format — only download from creators you trust" : "Safe model format"}">${fmt.label}</span>
+                <button type="button" class="tag plain gl-badge-btn" data-gl-term="${esc(fmt.pickle ? "pickle" : fmt.label.toLowerCase())}" style="--c:${fmt.pickle ? "#fbbf24" : "#2ee59d"}" title="Click for info about ${esc(fmt.label)}">${esc(fmt.label)}</button>
                 <select class="src-dest" data-dest="${esc(key)}:${origIdx}" aria-label="Destination folder">${destOptions}</select>
                 <button type="button" data-dl-key="${esc(key)}" data-dl-idx="${origIdx}">Download</button>
               </div>`;
@@ -1233,7 +1240,7 @@
               ${cls && s?.safetyBadgeHTML ? s.safetyBadgeHTML(cls) : ""}
             </div>
             ${verSelectHtml}
-            <div class="src-meta">${esc(metaParts)}</div>
+            <div class="src-meta">${metaParts}</div>
             <div class="src-desc-slot" data-desc-slot="${esc(key)}">${cardDesc ? renderDescBlock(cardDesc, descKey, "src-desc") : ""}</div>
             ${trigHtml}
             <div class="src-actions">
@@ -2427,6 +2434,13 @@
   window.SLMultitaskerSources = {
     loadInventory,
     loadConfig,
+    openConfig: async (focusSource = "") => {
+      await loadConfig();
+      const dlg = $("src-cfg-box");
+      if (dlg && !dlg.open) dlg.showModal();
+      const targetId = focusSource === "hf" ? "cfg-hf-key" : focusSource === "github" ? "cfg-gh-key" : focusSource === "civitai" ? "cfg-civitai-key" : "";
+      if (targetId) setTimeout(() => $(targetId)?.focus(), 60);
+    },
     openGallery: openModelGallery,
     focusComfy: () => {
       activeSource = "civitai";

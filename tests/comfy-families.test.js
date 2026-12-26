@@ -86,4 +86,30 @@ assert.ok(vpredWarns.some(w => w.id === "vpred-sched"));
 assert.ok(fam.lintPromptForModel("1girl", "", { family: "illustrious" }, { width: 512, height: 512 }).some(w => w.id === "res-low-xl"));
 assert.ok(fam.lintPromptForModel("1girl", "", { family: "sd15" }, { width: 1024, height: 1024 }).some(w => w.id === "res-high-15"));
 
+// 8. MOSS Image & Anima classification (and animagine stays sdxl)
+assert.equal(fam.classifyModelByName("MiaoMiao RealSkin MOSS SFT 1.0 INT8.safetensors").family, "moss");
+assert.equal(fam.classifyModelByName("anima-base-v1.0.safetensors").family, "anima");
+assert.equal(fam.classifyModelByName("animagineXL_v31.safetensors").family, "sdxl");
+
+// 9. classifyVaeByName & groupVaesByFamily sort VAEs by base model with active family first
+assert.equal(fam.classifyVaeByName("flux2-vae_small.safetensors"), "moss");
+assert.equal(fam.classifyVaeByName("qwen_image_vae.safetensors"), "anima");
+assert.equal(fam.classifyVaeByName("ae.safetensors"), "flux");
+assert.equal(fam.classifyVaeByName("sdxl_vae.safetensors"), "sdxl");
+assert.equal(fam.classifyVaeByName("vae-ft-mse-840000-ema-pruned.safetensors"), "sd15");
+assert.equal(fam.classifyVaeByName("wan_2.1_vae.safetensors"), "video");
+
+const groupedVaes = fam.groupVaesByFamily([
+  "vae-ft-mse-840000-ema-pruned.safetensors",
+  "sdxl_vae.safetensors",
+  "qwen_image_vae.safetensors",
+  "flux2-vae_small.safetensors",
+], {}, "anima");
+assert.equal(groupedVaes.hasRecommended, true);
+assert.equal(groupedVaes.groups[0].id, "anima");
+assert.equal(groupedVaes.groups[0].recommended, true);
+assert.deepEqual(groupedVaes.groups[0].items, ["qwen_image_vae.safetensors"]);
+assert.equal(fam.bestVaeSpecForFamily("moss").filename, "flux2-vae_small.safetensors");
+assert.equal(fam.bestVaeSpecForFamily("anima").filename, "qwen_image_vae.safetensors");
+
 console.log("comfy-families tests ok");

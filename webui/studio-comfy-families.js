@@ -1,7 +1,7 @@
 // SL Multitasker: ComfyUI base-model families, offline classification fallback,
 // grouped picker builder, prompting guide presets, LoRA compatibility, and live prompt linter.
 (() => {
-  const FAMILY_ORDER = ["illustrious", "noobai", "pony", "sdxl", "flux", "sd3", "sd15", "other"];
+  const FAMILY_ORDER = ["illustrious", "noobai", "pony", "sdxl", "flux", "moss", "anima", "sd3", "sd15", "other"];
 
   const MODEL_FAMILIES = {
     illustrious: {
@@ -72,6 +72,32 @@
       schnellRecommended: { cfg: 1.0, steps: 4, sampler: "euler", scheduler: "simple", clipSkip: 1, width: 1024, height: 1024 },
       cfgRange: "3.0 - 4.0 (Dev) / 1.0 (Schnell)",
     },
+    moss: {
+      id: "moss",
+      label: "MOSS Image",
+      short: "MOSS",
+      arch: "moss",
+      promptStyle: "Natural language / detailed description",
+      summary: "Requires a MOSS / FLUX.2 VAE (e.g. flux2-vae). Use clear lighting, skin texture, and framing details.",
+      qualityPreset: "high quality, detailed, natural lighting",
+      negativePreset: "blurry, low quality, distorted, watermark",
+      supportsNegative: true,
+      recommended: { cfg: 4.0, steps: 28, sampler: "euler", scheduler: "simple", clipSkip: 1, width: 1024, height: 1024 },
+      cfgRange: "3.0 - 5.5",
+    },
+    anima: {
+      id: "anima",
+      label: "Anima",
+      short: "Anima",
+      arch: "anima",
+      promptStyle: "Danbooru tags / concise phrases",
+      summary: "Requires qwen_image_vae.safetensors. Works cleanly with anime style, character, and lighting tags.",
+      qualityPreset: "masterpiece, best quality, highres",
+      negativePreset: "lowres, worst quality, low quality, blurry, watermark",
+      supportsNegative: true,
+      recommended: { cfg: 4.5, steps: 28, sampler: "euler", scheduler: "normal", clipSkip: 1, width: 1024, height: 1024 },
+      cfgRange: "3.5 - 6.0",
+    },
     sd3: {
       id: "sd3",
       label: "SD 3.5",
@@ -140,6 +166,12 @@
     }
     if (/\bpony\b|pdxl|autismmix|ebara[_-]?pony|ponyrealism|cyberrealistic[_-]?pony|pony[-_ ]?diff/i.test(s)) {
       return { family: "pony", prediction: "epsilon", variant: "", source: "filename", confidence: "high" };
+    }
+    if (/\bmoss\b|moss[-_ ]?image/i.test(s)) {
+      return { family: "moss", prediction: "flow", variant: "", source: "filename", confidence: "high" };
+    }
+    if (/\banima\b|circlestone.*anima/i.test(s) && !/animagine/i.test(s)) {
+      return { family: "anima", prediction: "flow", variant: "", source: "filename", confidence: "high" };
     }
     if (/\bflux\b|flux\.?1|flux1|kontext|chroma/i.test(s)) {
       return { family: "flux", prediction: "flow", variant: isSchnell ? "schnell" : "dev", source: "filename", confidence: "high" };
@@ -291,9 +323,85 @@
     return warnings;
   }
 
+  const VAE_GROUP_META = {
+    moss: { label: "MOSS Image", families: ["moss"] },
+    anima: { label: "Anima / Qwen Image", families: ["anima"] },
+    flux: { label: "Flux / Z-Image", families: ["flux"] },
+    sdxl: { label: "SDXL / Illustrious / Pony", families: ["sdxl", "illustrious", "noobai", "pony"] },
+    sd3: { label: "SD 3.5", families: ["sd3"] },
+    sd15: { label: "SD 1.5", families: ["sd15"] },
+    video: { label: "Video (Wan / LTXV / Hunyuan)", families: [] },
+    other: { label: "Other VAEs", families: [] },
+  };
+  const VAE_GROUP_ORDER = ["moss", "anima", "flux", "sdxl", "sd3", "sd15", "video", "other"];
+
+  function vaeGroupForFamily(familyId = "") {
+    const f = String(familyId || "").toLowerCase();
+    for (const gid of VAE_GROUP_ORDER) {
+      if (VAE_GROUP_META[gid].families.includes(f)) return gid;
+    }
+    return "other";
+  }
+
+  function classifyVaeByName(relPath = "", metaMap = {}) {
+    const key = `vae:${relPath}`;
+    const stored = metaMap && (metaMap[key] || metaMap[`vae:${String(relPath).replace(/\\/g, "/")}`]);
+    const hint = `${relPath} ${stored?.civitaiBase || ""} ${stored?.modelName || ""} ${stored?.family || ""}`.toLowerCase();
+    if (/flux[-_ ]?2|\bmoss\b/.test(hint)) return "moss";
+    if (/qwen[-_ ]?image|\banima\b/.test(hint) && !/animagine/.test(hint)) return "anima";
+    if (/(?:^|[\\/])ae(?:\.|[-_])|flux[-_ ]?1|\bflux\b|z[-_ ]?image|chroma/.test(hint)) return "flux";
+    if (/wan|ltx|hunyuan.*video|cogvideo|svd/.test(hint)) return "video";
+    if (/sd[-_ ]?3(?:\.?5)?/.test(hint)) return "sd3";
+    if (/sdxl|fp16[-_ ]?fix|illustrious|noob|pony|animagine|\bxl\b/.test(hint)) return "sdxl";
+    if (/ft[-_ ]?mse|ft[-_ ]?ema|sd[-_ ]?1\.?5|kl[-_ ]?f8|orangemix|anything|vae[-_ ]?ft/.test(hint)) return "sd15";
+    return "other";
+  }
+
+  function groupVaesByFamily(vaes = [], metaMap = {}, preferredFamily = "") {
+    const buckets = {};
+    for (const gid of VAE_GROUP_ORDER) buckets[gid] = [];
+    for (const name of (Array.isArray(vaes) ? vaes : [])) {
+      const gid = classifyVaeByName(name, metaMap);
+      buckets[gid].push(name);
+    }
+    for (const gid of VAE_GROUP_ORDER) {
+      buckets[gid].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    }
+    const prefGroup = vaeGroupForFamily(preferredFamily);
+    const orderedIds = prefGroup !== "other"
+      ? [prefGroup, ...VAE_GROUP_ORDER.filter(id => id !== prefGroup)]
+      : VAE_GROUP_ORDER;
+    const groups = [];
+    for (const gid of orderedIds) {
+      if (!buckets[gid].length) continue;
+      groups.push({
+        id: gid,
+        label: VAE_GROUP_META[gid].label,
+        recommended: prefGroup !== "other" && gid === prefGroup,
+        items: buckets[gid],
+      });
+    }
+    return { groups, preferredGroup: prefGroup, hasRecommended: prefGroup !== "other" && buckets[prefGroup].length > 0 };
+  }
+
+  const AUTO_VAE_SPECS = {
+    moss: { group: "moss", filename: "flux2-vae_small.safetensors", label: "MOSS Image VAE (flux2-vae_small)" },
+    anima: { group: "anima", filename: "qwen_image_vae.safetensors", label: "Anima VAE (qwen_image_vae)" },
+    flux: { group: "flux", filename: "ae.safetensors", label: "Flux / Z-Image VAE (ae.safetensors)" },
+    sdxl: { group: "sdxl", filename: "sdxl_vae.safetensors", label: "SDXL VAE (sdxl_vae)" },
+    sd15: { group: "sd15", filename: "vae-ft-mse-840000-ema-pruned.safetensors", label: "SD 1.5 VAE (ft-mse)" },
+  };
+
+  function bestVaeSpecForFamily(familyId = "") {
+    const gid = vaeGroupForFamily(familyId);
+    return AUTO_VAE_SPECS[gid] || null;
+  }
+
   const api = {
     FAMILY_ORDER,
     MODEL_FAMILIES,
+    VAE_GROUP_META,
+    VAE_GROUP_ORDER,
     getFamily,
     getRecommendedSettings,
     classifyModelByName,
@@ -303,6 +411,10 @@
     insertPresetTags,
     stripPonyScoreTags,
     lintPromptForModel,
+    vaeGroupForFamily,
+    classifyVaeByName,
+    groupVaesByFamily,
+    bestVaeSpecForFamily,
   };
 
   if (typeof module !== "undefined" && module.exports) module.exports = api;

@@ -1334,7 +1334,7 @@ comfy_state = {
     "jobs": {},
 }
 meta_cache_lock = threading.Lock()
-_VALID_FAMILIES = ("illustrious", "noobai", "pony", "sdxl", "flux", "sd3", "sd15", "other")
+_VALID_FAMILIES = ("illustrious", "noobai", "pony", "sdxl", "flux", "moss", "anima", "sd3", "sd15", "other")
 _MAX_ST_HEADER_BYTES = 4 * 1024 * 1024
 
 
@@ -2909,6 +2909,10 @@ def _classify_model_filename(rel_path):
         return {"family": "illustrious", "prediction": "vpred" if is_vpred else "epsilon", "variant": "", "source": "filename", "confidence": "high"}
     if re.search(r"\bpony\b|pdxl|autismmix|ebara[_-]?pony|ponyrealism|cyberrealistic[_-]?pony|pony[-_ ]?diff", s):
         return {"family": "pony", "prediction": "epsilon", "variant": "", "source": "filename", "confidence": "high"}
+    if re.search(r"\bmoss\b|moss[-_ ]?image", s):
+        return {"family": "moss", "prediction": "flow", "variant": "", "source": "filename", "confidence": "high"}
+    if re.search(r"\banima\b|circlestone.*anima", s) and "animagine" not in s:
+        return {"family": "anima", "prediction": "flow", "variant": "", "source": "filename", "confidence": "high"}
     if re.search(r"\bflux\b|flux\.?1|flux1|kontext|chroma", s):
         return {"family": "flux", "prediction": "flow", "variant": "schnell" if is_schnell else "dev", "source": "filename", "confidence": "high"}
     if re.search(r"\bsd[-_ ]?3(?:\.?5)?\b|stable[-_ ]?diffusion[-_ ]?3", s):
@@ -2932,6 +2936,10 @@ def _map_civitai_base_model(base_model, base_model_type=""):
         return {"family": "illustrious", "prediction": "vpred" if is_vpred else "epsilon", "variant": ""}
     if "pony" in bm:
         return {"family": "pony", "prediction": "epsilon", "variant": ""}
+    if "moss" in bm:
+        return {"family": "moss", "prediction": "flow", "variant": ""}
+    if "anima" in bm and "animagine" not in bm:
+        return {"family": "anima", "prediction": "flow", "variant": ""}
     if "flux" in bm:
         var = "schnell" if "flux.1 s" in bm or "schnell" in bm else "dev"
         return {"family": "flux", "prediction": "flow", "variant": var}
@@ -6943,6 +6951,146 @@ def _open_ext_download(url, base_headers, source, timeout=45):
     return _EXT_OPENER.open(Request(url, headers=dict(base_headers)), timeout=timeout), tokens
 
 
+AUTO_VAE_CATALOG = {
+    "moss": {
+        "group": "moss",
+        "filename": "flux2-vae_small.safetensors",
+        "repo": "Comfy-Org/MOSS-Image",
+        "match_re": r"flux[-_ ]?2|\bmoss\b",
+        "urls": [
+            "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae_small.safetensors",
+            "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae.safetensors",
+            "https://huggingface.co/t8star/Moss-Image-Comfy/resolve/main/vae/flux2-vae.safetensors",
+        ],
+    },
+    "anima": {
+        "group": "anima",
+        "filename": "qwen_image_vae.safetensors",
+        "repo": "Comfy-Org/Qwen-Image",
+        "match_re": r"qwen[-_ ]?image|\banima\b",
+        "urls": [
+            "https://huggingface.co/Comfy-Org/Qwen-Image/resolve/main/split_files/vae/qwen_image_vae.safetensors",
+            "https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/vae/qwen_image_vae.safetensors",
+        ],
+    },
+    "flux": {
+        "group": "flux",
+        "filename": "ae.safetensors",
+        "repo": "Comfy-Org/Z-Image-Turbo",
+        "match_re": r"(?:^|[\\/])ae(?:\.|[-_])|flux[-_ ]?1|\bflux\b|z[-_ ]?image|chroma",
+        "urls": [
+            "https://huggingface.co/Comfy-Org/Z-Image-Turbo/resolve/main/split_files/vae/ae.safetensors",
+            "https://huggingface.co/black-forest-labs/FLUX.1-dev/resolve/main/ae.safetensors",
+        ],
+    },
+    "sdxl": {
+        "group": "sdxl",
+        "filename": "sdxl_vae.safetensors",
+        "repo": "stabilityai/sdxl-vae",
+        "match_re": r"sdxl|fp16[-_ ]?fix|illustrious|noob|pony|\bxl\b",
+        "urls": [
+            "https://huggingface.co/stabilityai/sdxl-vae/resolve/main/sdxl_vae.safetensors",
+        ],
+    },
+    "sd15": {
+        "group": "sd15",
+        "filename": "vae-ft-mse-840000-ema-pruned.safetensors",
+        "repo": "stabilityai/sd-vae-ft-mse-original",
+        "match_re": r"ft[-_ ]?mse|ft[-_ ]?ema|sd[-_ ]?1\.?5|kl[-_ ]?f8|orangemix|vae[-_ ]?ft",
+        "urls": [
+            "https://huggingface.co/stabilityai/sd-vae-ft-mse-original/resolve/main/vae-ft-mse-840000-ema-pruned.safetensors",
+        ],
+    },
+}
+
+
+def _ensure_vae_worker(job, urls, target_dir, filename):
+    """Try each official Hugging Face URL in order until the VAE downloads cleanly."""
+    chosen = ""
+    last_err = ""
+    for cand in urls:
+        if not _is_allowed_ext_url(cand, allow_cdn=False):
+            continue
+        hdrs = {"User-Agent": "SL-Multitasker/1.0"}
+        hdrs.update(_auth_header_for_url(cand))
+        try:
+            with _EXT_OPENER.open(Request(cand, headers=hdrs, method="HEAD"), timeout=12) as resp:
+                if 200 <= getattr(resp, "status", 200) < 400:
+                    chosen = cand
+                    break
+        except HTTPError as he:
+            if he.code in (401, 403, 404):
+                last_err = f"HTTP {he.code}"
+                continue
+            chosen = cand
+            break
+        except Exception as ex:
+            last_err = str(ex)
+            continue
+    if not chosen:
+        chosen = urls[0] if urls else ""
+    if not chosen:
+        job["state"], job["error"] = "error", f"No reachable VAE URL ({last_err or 'missing'})."
+        return
+    _download_ext_worker(job, chosen, target_dir, filename, 0, "", "hf", "vae")
+
+
+def ensure_vae_for_family(body):
+    fam = str(body.get("family") or "").strip().lower()
+    ckpt = str(body.get("checkpoint") or "").strip()
+    if (not fam or fam == "other") and ckpt:
+        fam = _classify_model_filename(ckpt).get("family") or "other"
+    if fam in ("illustrious", "noobai", "pony"):
+        group = "sdxl"
+    else:
+        group = fam
+    spec = AUTO_VAE_CATALOG.get(group)
+    if not spec:
+        return {"ok": True, "status": "none", "family": fam, "message": "No auto-VAE configured for this family."}
+
+    disc = discover_comfyui(force=False)
+    base_models = disc.get("modelsDir") or ""
+    if not base_models:
+        return {"ok": False, "status": "no_comfy", "family": fam, "error": "ComfyUI models folder not configured yet."}
+    off = disc.get("offlineModels") or {}
+    vaes = list(off.get("vae") or [])
+    pat = re.compile(spec["match_re"], re.I)
+    existing = next((v for v in vaes if pat.search(v)), "")
+    if existing:
+        return {"ok": True, "status": "present", "family": fam, "group": group, "vae": existing}
+
+    target_dir, filename, _sf = _resolve_ext_target("vae", spec["filename"])
+    final_dest = os.path.join(target_dir, filename)
+    if os.path.isfile(final_dest):
+        with comfy_lock:
+            comfy_state["last_scan_at"] = 0.0
+        return {"ok": True, "status": "present", "family": fam, "group": group, "vae": filename}
+
+    with jobs_lock:
+        active = next((j for j in jobs.values() if j["state"] == "downloading" and filename in j["names"]), None)
+        if active:
+            return {"ok": True, "status": "downloading", "family": fam, "group": group, "filename": filename, "job": public(active)}
+        job = {
+            "id": uuid.uuid4().hex,
+            "source": "hf",
+            "subfolder": "vae",
+            "targetDir": target_dir,
+            "repo": spec["repo"],
+            "names": [filename],
+            "size": 0,
+            "done": 0,
+            "speed": "",
+            "eta": "",
+            "state": "downloading",
+            "error": "",
+            "model": "",
+            "autoVaeFamily": group,
+        }
+        jobs[job["id"]] = job
+    threading.Thread(target=_ensure_vae_worker, args=(job, list(spec["urls"]), target_dir, filename), daemon=True).start()
+    return {"ok": True, "status": "downloading", "family": fam, "group": group, "filename": filename, "job": public(job)}
+
+
 def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, source, sf, replace_real="", old_meta_key="", civitai_model_id="", civitai_ver_id=""):
     part_path = os.path.join(target_dir, filename + ".part")
     final_path = os.path.join(target_dir, filename)
@@ -7507,6 +7655,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, stop_comfyui())
             if route == "/comfy/generate":
                 return self.reply(200, comfy_generate(body))
+            if route == "/comfy/ensure-vae":
+                return self.reply(200, ensure_vae_for_family(body))
             if route == "/comfy/stitch":
                 return self.reply(200, comfy_stitch_videos(body))
             if route == "/comfy/upload":

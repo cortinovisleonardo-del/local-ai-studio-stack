@@ -923,11 +923,7 @@
       const ck = $("cm-ckpt"); if (ck) ck.value = lists.checkpoints[0];
       saveSettings();
     }
-    const vaeNode = $("cm-vae");
-    if (vaeNode) {
-      vaeNode.innerHTML = `<option value="default" ${settings.vae === "default" ? "selected" : ""}>Checkpoint built-in VAE</option>` +
-        lists.vaes.map(x => `<option value="${esc(x)}" ${settings.vae === x ? "selected" : ""}>${esc(x)}</option>`).join("");
-    }
+    renderVaeOptions(lists, meta, f);
     fill("cm-sampler", lists.samplers, settings.sampler, "euler");
     fill("cm-scheduler", lists.schedulers, settings.scheduler, "normal");
     fill("cm-cn-model", lists.controlnets, settings.controlNetModel, "No ControlNet models found");
@@ -957,6 +953,80 @@
     renderPromptGuide();
     renderPromptLint();
     renderLoraStack();
+    autoEnsureVaeForCheckpoint(lists, meta, f);
+  }
+
+  const autoVaeAttempted = new Set();
+
+  function renderVaeOptions(lists, meta, f) {
+    const vaeNode = $("cm-vae");
+    if (!vaeNode) return;
+    const vaes = Array.isArray(lists?.vaes) ? lists.vaes : [];
+    const activeMeta = f && settings.checkpoint ? f.resolveModelMeta("checkpoints", settings.checkpoint, meta) : null;
+    const activeFamily = activeMeta?.family || "";
+    const baseOpt = `<option value="default" ${settings.vae === "default" ? "selected" : ""}>Checkpoint built-in VAE</option>`;
+    if (vaes.length && f?.groupVaesByFamily) {
+      const grouped = f.groupVaesByFamily(vaes, meta, activeFamily);
+      const body = grouped.groups.map(g => {
+        const lbl = g.recommended ? `★ ${g.label} (${g.items.length})` : `${g.label} (${g.items.length})`;
+        const opts = g.items.map(x => `<option value="${esc(x)}" ${settings.vae === x ? "selected" : ""}>${esc(x)}</option>`).join("");
+        return `<optgroup label="${esc(lbl)}">${opts}</optgroup>`;
+      }).join("");
+      vaeNode.innerHTML = baseOpt + body;
+    } else {
+      vaeNode.innerHTML = baseOpt + vaes.map(x => `<option value="${esc(x)}" ${settings.vae === x ? "selected" : ""}>${esc(x)}</option>`).join("");
+    }
+    const hint = $("cm-vae-hint");
+    if (hint && activeFamily && activeFamily !== "other" && f?.groupVaesByFamily) {
+      const grouped = f.groupVaesByFamily(vaes, meta, activeFamily);
+      const spec = f.bestVaeSpecForFamily?.(activeFamily);
+      if (grouped.hasRecommended) {
+        hint.hidden = true;
+        hint.textContent = "";
+      } else if (spec && autoVaeAttempted.has(spec.group)) {
+        hint.hidden = false;
+        hint.textContent = `Fetching recommended ${spec.label} into models/vae/…`;
+      } else {
+        hint.hidden = true;
+        hint.textContent = "";
+      }
+    } else if (hint) {
+      hint.hidden = true;
+      hint.textContent = "";
+    }
+  }
+
+  async function autoEnsureVaeForCheckpoint(lists, meta, f) {
+    if (!f || !settings.checkpoint) return;
+    const activeMeta = f.resolveModelMeta("checkpoints", settings.checkpoint, meta);
+    const fam = activeMeta?.family || "";
+    const spec = f.bestVaeSpecForFamily?.(fam);
+    if (!spec) return;
+    const vaes = Array.isArray(lists?.vaes) ? lists.vaes : [];
+    const grouped = f.groupVaesByFamily?.(vaes, meta, fam);
+    const mustFetch = !vaes.length || (["moss", "anima", "flux"].includes(spec.group) && !grouped?.hasRecommended);
+    if (!mustFetch || autoVaeAttempted.has(spec.group)) return;
+    autoVaeAttempted.add(spec.group);
+    const hint = $("cm-vae-hint");
+    if (hint) {
+      hint.hidden = false;
+      hint.textContent = `No ${f.getFamily(fam).short} VAE found — auto-fetching ${spec.filename}…`;
+    }
+    try {
+      const res = await helper("/comfy/ensure-vae", { family: fam, checkpoint: settings.checkpoint });
+      if (res?.status === "present" && res.vae) {
+        if (hint) { hint.hidden = true; hint.textContent = ""; }
+        refreshDiscovery(false);
+      } else if (res?.status === "downloading") {
+        toast(`Auto-fetching ${spec.label} into models/vae/`);
+        window.SLMultitaskerModels?.pollDownloads?.();
+      } else if (hint) {
+        hint.hidden = true;
+      }
+    } catch {
+      autoVaeAttempted.delete(spec.group);
+      if (hint) { hint.hidden = true; }
+    }
   }
 
   function renderLoraStack() {
@@ -2360,7 +2430,14 @@
         if (id === "cm-clip-skip") $("cm-clip-skip-val").textContent = node.value;
         if (id === "cm-denoise") $("cm-denoise-val").textContent = Number(node.value).toFixed(2);
         saveSettings();
-        if (id === "cm-ckpt") { editingMetaOpen = false; renderPromptGuide(); renderLoraStack(); renderPromptLint(); }
+        if (id === "cm-ckpt") {
+          editingMetaOpen = false;
+          const lists = mergedAssets();
+          const meta = lastDiscovery?.modelMeta || {};
+          renderVaeOptions(lists, meta, Fams());
+          renderPromptGuide(); renderLoraStack(); renderPromptLint();
+          autoEnsureVaeForCheckpoint(lists, meta, Fams());
+        }
         else if (id === "cm-prompt" || id === "cm-negative" || id === "cm-cfg" || id === "cm-steps" || id === "cm-scheduler" || id === "cm-sampler" || id === "cm-width" || id === "cm-height") {
           renderPromptLint();
         }
@@ -3609,8 +3686,25 @@
       clearInterval(logTimer);
     }
   });
-  window.addEventListener("sl-downloads-done", e => {
-    if ((e.detail || []).some(j => j.subfolder && j.subfolder !== "strata")) refreshDiscovery(true);
+  window.addEventListener("sl-downloads-done", async e => {
+    const done = e.detail || [];
+    if (done.some(j => j.subfolder && j.subfolder !== "strata")) {
+      await refreshDiscovery(true);
+      const vaeDone = done.find(j => j.subfolder === "vae" && j.names?.[0]);
+      if (vaeDone) {
+        const fname = vaeDone.names[0];
+        const f = Fams();
+        const activeFam = f && settings.checkpoint ? f.resolveModelMeta("checkpoints", settings.checkpoint, lastDiscovery?.modelMeta || {})?.family : "";
+        const hint = $("cm-vae-hint");
+        if (hint) { hint.hidden = true; hint.textContent = ""; }
+        if (f && (!settings.vae || settings.vae === "default") && f.classifyVaeByName(fname) === f.vaeGroupForFamily(activeFam)) {
+          settings.vae = fname;
+          if ($("cm-vae")) $("cm-vae").value = fname;
+          saveSettings();
+          toast(`Selected ${fname} for ${f.getFamily(activeFam).short}`);
+        }
+      }
+    }
   });
 
   function matchInstalledModel(candidates, query) {

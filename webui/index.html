@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-26.5" />
+  <meta name="sl-ui-version" content="2026-12-26.6" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -793,7 +793,10 @@
     .auth-adv { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; font-size: 12px; color: var(--muted); }
     .auth-adv > summary { cursor: pointer; user-select: none; color: var(--muted); font-weight: 500; }
     .auth-adv > summary:hover { color: var(--fg); }
-    .auth-adv-body { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+    .auth-adv-body { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+    .auth-adv-body .row { align-items: flex-end; gap: 8px; flex-wrap: nowrap; }
+    .auth-adv-body label { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); min-width: 0; }
+    .auth-adv-body input { width: 100%; box-sizing: border-box; }
     .cfg-accts-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: color-mix(in srgb, var(--panel) 85%, #000); }
     .auth-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--line); margin-right: 6px; vertical-align: middle; }
     .auth-dot.is-on { background: #2ee59d; }
@@ -2738,15 +2741,15 @@
         <div class="dim" style="font-size:11.5px">Prefer a personal token? Paste it here (local desktop helper only):</div>
         <div class="row">
           <label class="grow">Civitai API Key<input id="auth-key-civitai" type="password" placeholder="Paste Civitai API key…"></label>
-          <button type="button" class="quiet" data-auth-save-key="civitai" style="margin-top:16px">Save</button>
+          <button type="button" class="quiet" data-auth-save-key="civitai">Save</button>
         </div>
         <div class="row">
           <label class="grow">Hugging Face Token<input id="auth-key-hf" type="password" placeholder="Paste Hugging Face token…"></label>
-          <button type="button" class="quiet" data-auth-save-key="hf" style="margin-top:16px">Save</button>
+          <button type="button" class="quiet" data-auth-save-key="hf">Save</button>
         </div>
         <div class="row">
           <label class="grow">GitHub Token<input id="auth-key-github" type="password" placeholder="Paste GitHub token…"></label>
-          <button type="button" class="quiet" data-auth-save-key="github" style="margin-top:16px">Save</button>
+          <button type="button" class="quiet" data-auth-save-key="github">Save</button>
         </div>
       </div>
     </details>

@@ -778,7 +778,7 @@
     }
   }
 
-  async function openAuthDialog(focusProvider = "") {
+  async function openAuthDialog(focusProvider = "", opts = {}) {
     const pid = focusProvider === "huggingface" ? "hf" : focusProvider;
     authState.focusProvider = pid || "";
     const cfgDlg = $("src-cfg-box");
@@ -790,9 +790,15 @@
       authState.setupOpen.add(pid);
     }
     renderAuthDialog();
+    const adv = $("auth-adv-details");
+    if (opts?.openAdvanced && adv && !adv.hidden) adv.open = true;
     if (!dlg.open) dlg.showModal();
     if (pid) {
       setTimeout(() => {
+        if (opts?.openAdvanced && adv && !adv.hidden) {
+          const inp = $(`auth-key-${pid}`);
+          if (inp) { inp.scrollIntoView({ block: "nearest", behavior: "smooth" }); inp.focus(); return; }
+        }
         const card = dlg.querySelector(`[data-auth-card="${pid}"]`);
         card?.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }, 40);

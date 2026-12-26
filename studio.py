@@ -6,7 +6,7 @@ import argparse, base64, csv, ctypes, glob, hashlib, hmac, html as html_mod, io,
 from ctypes import wintypes as W
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, quote, urlencode, urlparse
+from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlparse, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 ap = argparse.ArgumentParser()
@@ -1254,7 +1254,8 @@ def _oauth_logout(provider):
     return _oauth_status_payload()
 
 
-def _get_token(name):
+def _get_provider_tokens(name):
+    """Return ordered distinct candidate tokens (OAuth session, config API key, env var)."""
     env_map = {
         "civitaiKey": "CIVITAI_API_KEY",
         "hfToken": "HF_TOKEN",
@@ -1265,17 +1266,29 @@ def _get_token(name):
         "hfToken": "hf",
         "githubToken": "github",
     }
+    out = []
+    seen = set()
+
+    def _push(v):
+        s = str(v or "").strip()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+
     pid = provider_map.get(name, "")
     if pid:
-        oa_tok = _oauth_refresh_if_needed(pid)
-        if oa_tok:
-            return oa_tok
+        _push(_oauth_refresh_if_needed(pid))
     cfg = _load_config()
-    val = str(cfg.get(name) or "").strip()
-    if val:
-        return val
+    _push(cfg.get(name))
     env_name = env_map.get(name, "")
-    return str(os.environ.get(env_name) or "").strip() if env_name else ""
+    if env_name:
+        _push(os.environ.get(env_name))
+    return out
+
+
+def _get_token(name):
+    toks = _get_provider_tokens(name)
+    return toks[0] if toks else ""
 
 
 def _effective_comfy_port():
@@ -6720,11 +6733,111 @@ def _resolve_ext_target(subfolder, filename):
     return target_dir, clean_name, sf
 
 
+def _civitai_download_url_candidates(url):
+    """Return ordered Civitai download URL candidates (.com first, then .red) for auth compatibility."""
+    parts = urlsplit(str(url or "").strip())
+    host = (parts.hostname or "").lower()
+    if host not in ("civitai.com", "civitai.red"):
+        return [url]
+    netloc_base = parts.netloc
+    port_suffix = f":{parts.port}" if parts.port else ""
+    com_url = urlunsplit((parts.scheme, "civitai.com" + port_suffix, parts.path, parts.query, parts.fragment))
+    red_url = urlunsplit((parts.scheme, "civitai.red" + port_suffix, parts.path, parts.query, parts.fragment))
+    if not _is_allowed_ext_url(com_url, allow_cdn=False):
+        return [url]
+    out = [com_url]
+    if red_url != com_url and _is_allowed_ext_url(red_url, allow_cdn=False):
+        out.append(red_url)
+    return out
+
+
+def _append_query_token(url, token):
+    parts = urlsplit(str(url or "").strip())
+    q = [(k, v) for (k, v) in parse_qsl(parts.query, keep_blank_values=True) if k.lower() != "token"]
+    q.append(("token", str(token or "")))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(q), parts.fragment))
+
+
+def _scrub_secret(text, secrets_list):
+    s = str(text or "")
+    for tok in (secrets_list or []):
+        t = str(tok or "").strip()
+        if len(t) >= 4 and t in s:
+            s = s.replace(t, "[redacted]")
+    s = re.sub(r"([?&]token=)[^&\s\"']+", r"\1[redacted]", s, flags=re.I)
+    return s
+
+
+def _read_http_err_detail(he):
+    try:
+        raw = he.read(512).decode("utf-8", errors="replace").strip()
+    except Exception:
+        return ""
+    if not raw:
+        return ""
+    try:
+        obj = json.loads(raw)
+        if isinstance(obj, dict):
+            msg = str(obj.get("message") or obj.get("error") or obj.get("reason") or "").strip()
+            if msg and msg.lower() not in ("unauthorized", "forbidden"):
+                return msg[:180]
+    except Exception:
+        pass
+    return ""
+
+
+def _open_ext_download(url, base_headers, source, timeout=45):
+    """Open download stream; for Civitai, try .com/.red domains, all credentials, and Bearer -> ?token= fallback."""
+    token_name = {"hf": "hfToken", "github": "githubToken", "civitai": "civitaiKey"}.get(source, "")
+    tokens = _get_provider_tokens(token_name) if token_name else []
+    if source != "civitai":
+        hdrs = dict(base_headers)
+        if tokens:
+            hdrs["Authorization"] = f"Bearer {tokens[0]}"
+        return _EXT_OPENER.open(Request(url, headers=hdrs), timeout=timeout), tokens
+
+    cand_urls = _civitai_download_url_candidates(url)
+    last_err = None
+    attempts = []
+    if tokens:
+        for tok in tokens:
+            for u in cand_urls:
+                attempts.append((u, tok, "bearer"))
+        for tok in tokens:
+            for u in cand_urls:
+                attempts.append((u, tok, "query"))
+    else:
+        for u in cand_urls:
+            attempts.append((u, "", "none"))
+
+    for cand_url, tok, mode in attempts:
+        hdrs = dict(base_headers)
+        req_url = cand_url
+        if mode == "bearer" and tok:
+            hdrs["Authorization"] = f"Bearer {tok}"
+        elif mode == "query" and tok:
+            req_url = _append_query_token(cand_url, tok)
+        try:
+            return _EXT_OPENER.open(Request(req_url, headers=hdrs), timeout=timeout), tokens
+        except HTTPError as he:
+            last_err = he
+            if he.code in (401, 403, 404):
+                # Keep trying other credentials/domains/modes; don't retry query-token on plain 404
+                if he.code == 404 and mode == "query":
+                    continue
+                continue
+            raise
+    if last_err is not None:
+        raise last_err
+    return _EXT_OPENER.open(Request(url, headers=dict(base_headers)), timeout=timeout), tokens
+
+
 def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, source, sf, replace_real="", old_meta_key="", civitai_model_id="", civitai_ver_id=""):
     part_path = os.path.join(target_dir, filename + ".part")
     final_path = os.path.join(target_dir, filename)
     aria = shutil.which("aria2c", path=A.base + os.pathsep + os.environ["PATH"])
     auth_hdrs = _auth_header_for_url(url)
+    used_tokens = []
     try:
         if job["state"] != "downloading":
             return
@@ -6765,7 +6878,6 @@ def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, so
                 return
             job["speed"], job["eta"] = "downloading", ""
             headers = {"User-Agent": "SL-Multitasker/1.0"}
-            headers.update(auth_hdrs)
             existing = os.path.getsize(part_path) if os.path.isfile(part_path) and not os.path.exists(part_path + ".aria2") else 0
             if fsize > 0 and 0 < existing < fsize:
                 headers["Range"] = f"bytes={existing}-"
@@ -6777,7 +6889,8 @@ def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, so
                         except OSError:
                             pass
                 existing = 0
-            with _EXT_OPENER.open(Request(url, headers=headers), timeout=45) as resp:
+            resp, used_tokens = _open_ext_download(url, headers, source, timeout=45)
+            with resp:
                 status = getattr(resp, "status", 200)
                 cl = int(resp.headers.get("Content-Length") or 0)
                 if fsize <= 0 and cl > 0:
@@ -6891,18 +7004,32 @@ def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, so
             comfy_state["last_scan_at"] = 0.0
         job["state"] = "done"
     except HTTPError as he:
+        token_name = {"hf": "hfToken", "github": "githubToken", "civitai": "civitaiKey"}.get(source, "")
+        toks_present = used_tokens or (_get_provider_tokens(token_name) if token_name else [])
+        api_detail = _scrub_secret(_read_http_err_detail(he), toks_present)
         if he.code in (401, 403):
             label = {"hf": "Hugging Face", "github": "GitHub", "civitai": "Civitai"}.get(source, "the provider")
-            msg = f"Access denied ({he.code}). Sign in to {label} to download this model."
             job["authRequired"] = True
             job["authSource"] = source
+            job["authAlreadySignedIn"] = bool(toks_present)
+            if source == "civitai" and toks_present:
+                suffix = f" ({api_detail})" if api_detail else ""
+                msg = f"Access denied ({he.code}){suffix}. Civitai rejected your current sign-in for this file — add a personal Civitai API key in Accounts → Advanced (or check early access)."
+            else:
+                suffix = f" ({api_detail})" if api_detail else ""
+                msg = f"Access denied ({he.code}){suffix}. Sign in to {label} to download this model."
         elif he.code == 404:
             msg = "File not found (404). It may have been moved or deleted."
         else:
-            msg = f"HTTP error {he.code}: {he.reason}"
+            msg = f"HTTP error {he.code}: {_scrub_secret(he.reason, toks_present)}"
         job["state"], job["error"] = "error", msg
     except Exception as e:
-        job["state"], job["error"] = "error", str(e) + (f" ({detail})" if detail and str(e) not in detail else "")
+        token_name = {"hf": "hfToken", "github": "githubToken", "civitai": "civitaiKey"}.get(source, "")
+        scrub_list = used_tokens or (_get_provider_tokens(token_name) if token_name else [])
+        msg = _scrub_secret(str(e), scrub_list)
+        if detail and str(e) not in detail:
+            msg += f" ({_scrub_secret(detail, scrub_list)})"
+        job["state"], job["error"] = "error", msg
 
 
 # ---------- http ----------

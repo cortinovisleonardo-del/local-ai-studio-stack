@@ -1153,9 +1153,9 @@
   el("m-sort").onchange = () => search();
   el("m-more").onclick = () => search(true);
 
-  function cleanAuthErr(errMsg, src) {
+  function cleanAuthErr(errMsg, src, alreadySignedIn = false) {
     const raw = String(errMsg || "");
-    if (/(401|403)/.test(raw) && /api key|sources\s*&\s*folders/i.test(raw)) {
+    if (!alreadySignedIn && !/rejected your current sign-in/i.test(raw) && /(401|403)/.test(raw) && /api key|sources\s*&\s*folders/i.test(raw)) {
       const lbl = src === "hf" ? "Hugging Face" : src === "github" ? "GitHub" : "Civitai";
       const code = raw.match(/\((401|403)\)/)?.[1] || "401";
       return `Access denied (${code}). Sign in to ${lbl} to download this model.`;
@@ -1254,10 +1254,13 @@
               : (j.sideBySide && j.subfolder && j.subfolder !== "strata"
                   ? `Installed alongside in ${esc(j.subfolder)}`
                   : (j.subfolder && j.subfolder !== "strata" ? `Saved to ${esc(j.subfolder)}` : "Downloaded")))
-          : "Failed: " + esc(cleanAuthErr(j.error, keySrc));
+          : "Failed: " + esc(cleanAuthErr(j.error, keySrc, Boolean(j.authAlreadySignedIn)));
       const isAuthErr = j.state === "error" && (j.authRequired || /\((401|403)\)/.test(String(j.error || "")));
-      const keyBtnLabel = keySrc === "hf" ? "Sign in to HF" : keySrc === "github" ? "Sign in to GitHub" : "Sign in to Civitai";
-      const authBtn = isAuthErr ? `<button type="button" class="quiet" data-open-cfg-key="${esc(keySrc)}" style="color:var(--mint);border-color:color-mix(in srgb,var(--mint) 45%,transparent)">${keyBtnLabel}</button>` : "";
+      const keyBtnLabel = j.authAlreadySignedIn
+        ? (keySrc === "civitai" ? "Add API key" : keySrc === "hf" ? "Manage HF" : "Manage GitHub")
+        : (keySrc === "hf" ? "Sign in to HF" : keySrc === "github" ? "Sign in to GitHub" : "Sign in to Civitai");
+      const advAttr = j.authAlreadySignedIn ? ` data-open-auth-adv="1"` : "";
+      const authBtn = isAuthErr ? `<button type="button" class="quiet" data-open-cfg-key="${esc(keySrc)}"${advAttr} style="color:var(--mint);border-color:color-mix(in srgb,var(--mint) 45%,transparent)">${keyBtnLabel}</button>` : "";
       return `<div class="job"><div class="row"><span class="grow">${badge} ${esc(j.names?.[0] || "")}${dest}</span><span class="dim mono">${label}</span>
         ${authBtn}${j.state === "downloading" ? `<button data-cancel="${esc(j.id)}">Cancel</button>` : ""}</div>${j.state === "downloading" ? `<progress max="100" value="${pc}"></progress>` : ""}</div>`;
     }).join("");
@@ -1301,7 +1304,8 @@
   el("m-jobs").onclick = async e => {
     const cfgBtn = e.target.closest?.("[data-open-cfg-key]");
     if (cfgBtn) {
-      if (window.SLMultitaskerSources?.openAuth) window.SLMultitaskerSources.openAuth(cfgBtn.dataset.openCfgKey);
+      const openAdv = cfgBtn.dataset.openAuthAdv === "1";
+      if (window.SLMultitaskerSources?.openAuth) window.SLMultitaskerSources.openAuth(cfgBtn.dataset.openCfgKey, { openAdvanced: openAdv });
       else window.SLMultitaskerSources?.openConfig?.(cfgBtn.dataset.openCfgKey);
       return;
     }

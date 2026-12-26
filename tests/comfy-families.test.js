@@ -90,6 +90,12 @@ assert.ok(fam.lintPromptForModel("1girl", "", { family: "sd15" }, { width: 1024,
 assert.equal(fam.classifyModelByName("MiaoMiao RealSkin MOSS SFT 1.0 INT8.safetensors").family, "moss");
 assert.equal(fam.classifyModelByName("anima-base-v1.0.safetensors").family, "anima");
 assert.equal(fam.classifyModelByName("animagineXL_v31.safetensors").family, "sdxl");
+const staleMeta = {
+  "checkpoints:MiaoMiao RealSkin MOSS SFT 1.0 INT8.safetensors": { family: "other", source: "civitai", label: "MOSS" },
+  "checkpoints:manual_moss.safetensors": { family: "other", source: "manual" },
+};
+assert.equal(fam.resolveModelMeta("checkpoints", "MiaoMiao RealSkin MOSS SFT 1.0 INT8.safetensors", staleMeta).family, "moss");
+assert.equal(fam.resolveModelMeta("checkpoints", "manual_moss.safetensors", staleMeta).family, "other");
 
 // 9. classifyVaeByName & groupVaesByFamily sort VAEs by base model with active family first
 assert.equal(fam.classifyVaeByName("flux2-vae_small.safetensors"), "moss");

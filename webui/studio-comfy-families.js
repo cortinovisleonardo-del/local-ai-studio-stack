@@ -195,6 +195,16 @@
     const key = `${category}:${relPath}`;
     const stored = metaMap && (metaMap[key] || metaMap[`${category}:${String(relPath).replace(/\\/g, "/")}`]);
     if (stored && stored.family && MODEL_FAMILIES[stored.family]) {
+      if (stored.family === "other" && stored.source !== "manual") {
+        const inferred = classifyModelByName(relPath);
+        if (inferred.family !== "other") {
+          return {
+            ...inferred,
+            label: stored.label || "",
+            civitaiUrl: stored.civitaiUrl || "",
+          };
+        }
+      }
       return {
         family: stored.family,
         prediction: stored.prediction || (stored.family === "flux" || stored.family === "sd3" ? "flow" : ""),
@@ -385,11 +395,11 @@
   }
 
   const AUTO_VAE_SPECS = {
-    moss: { group: "moss", filename: "flux2-vae_small.safetensors", label: "MOSS Image VAE (flux2-vae_small)" },
-    anima: { group: "anima", filename: "qwen_image_vae.safetensors", label: "Anima VAE (qwen_image_vae)" },
-    flux: { group: "flux", filename: "ae.safetensors", label: "Flux / Z-Image VAE (ae.safetensors)" },
-    sdxl: { group: "sdxl", filename: "sdxl_vae.safetensors", label: "SDXL VAE (sdxl_vae)" },
-    sd15: { group: "sd15", filename: "vae-ft-mse-840000-ema-pruned.safetensors", label: "SD 1.5 VAE (ft-mse)" },
+    moss: { group: "moss", filename: "flux2-vae_small.safetensors", repo: "Comfy-Org/MOSS-Image", label: "MOSS Image VAE (flux2-vae_small)" },
+    anima: { group: "anima", filename: "qwen_image_vae.safetensors", repo: "Comfy-Org/Qwen-Image", label: "Anima VAE (qwen_image_vae)" },
+    flux: { group: "flux", filename: "ae.safetensors", repo: "Comfy-Org/Z-Image-Turbo", label: "Flux / Z-Image VAE (ae.safetensors)" },
+    sdxl: { group: "sdxl", filename: "sdxl_vae.safetensors", repo: "stabilityai/sdxl-vae", label: "SDXL VAE (sdxl_vae)" },
+    sd15: { group: "sd15", filename: "vae-ft-mse-840000-ema-pruned.safetensors", repo: "stabilityai/sd-vae-ft-mse-original", label: "SD 1.5 VAE (ft-mse)" },
   };
 
   function bestVaeSpecForFamily(familyId = "") {

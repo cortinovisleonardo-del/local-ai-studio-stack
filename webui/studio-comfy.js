@@ -985,7 +985,7 @@
         hint.textContent = "";
       } else if (spec && autoVaeAttempted.has(spec.group)) {
         hint.hidden = false;
-        hint.textContent = `Fetching recommended ${spec.label} into models/vae/…`;
+        hint.textContent = `Fetching ${spec.filename} from Hugging Face (${spec.repo}) → models/vae/…`;
       } else {
         hint.hidden = true;
         hint.textContent = "";
@@ -1010,7 +1010,7 @@
     const hint = $("cm-vae-hint");
     if (hint) {
       hint.hidden = false;
-      hint.textContent = `No ${f.getFamily(fam).short} VAE found — auto-fetching ${spec.filename}…`;
+      hint.textContent = `No ${f.getFamily(fam).short} VAE found — auto-fetching ${spec.filename} from Hugging Face (${spec.repo}) → models/vae/…`;
     }
     try {
       const res = await helper("/comfy/ensure-vae", { family: fam, checkpoint: settings.checkpoint });
@@ -1018,7 +1018,7 @@
         if (hint) { hint.hidden = true; hint.textContent = ""; }
         refreshDiscovery(false);
       } else if (res?.status === "downloading") {
-        toast(`Auto-fetching ${spec.label} into models/vae/`);
+        toast(`Auto-fetching ${spec.filename} from ${spec.repo} into models/vae/`);
         window.SLMultitaskerModels?.pollDownloads?.();
       } else if (hint) {
         hint.hidden = true;
@@ -2432,8 +2432,8 @@
         saveSettings();
         if (id === "cm-ckpt") {
           editingMetaOpen = false;
-          const lists = mergedAssets();
-          const meta = lastDiscovery?.modelMeta || {};
+          const lists = mergedLists();
+          const meta = modelMetaMap();
           renderVaeOptions(lists, meta, Fams());
           renderPromptGuide(); renderLoraStack(); renderPromptLint();
           autoEnsureVaeForCheckpoint(lists, meta, Fams());
@@ -3694,7 +3694,7 @@
       if (vaeDone) {
         const fname = vaeDone.names[0];
         const f = Fams();
-        const activeFam = f && settings.checkpoint ? f.resolveModelMeta("checkpoints", settings.checkpoint, lastDiscovery?.modelMeta || {})?.family : "";
+        const activeFam = f && settings.checkpoint ? f.resolveModelMeta("checkpoints", settings.checkpoint, modelMetaMap())?.family : "";
         const hint = $("cm-vae-hint");
         if (hint) { hint.hidden = true; hint.textContent = ""; }
         if (f && (!settings.vae || settings.vae === "default") && f.classifyVaeByName(fname) === f.vaeGroupForFamily(activeFam)) {

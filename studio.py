@@ -3413,20 +3413,30 @@ def _build_offline_model_meta(models_dir, extra_dirs, offline_by_cat):
             cached = cache.get(key)
             if isinstance(cached, dict) and cached.get("family") in _VALID_FAMILIES:
                 src = cached.get("source")
-                # Manual overrides always win; Civitai & header entries stay valid while file signature matches & description/triggers exist
-                if src == "manual" or (sig and cached.get("sig") == sig and "triggerWords" in cached and "description" in cached):
+                # Manual overrides always win; Civitai & header entries stay valid unless stale 'other' could now match a newer family
+                if src == "manual":
+                    out[key] = {k: v for k, v in cached.items() if k != "sig"}
+                    continue
+                if cached.get("family") != "other" and sig and cached.get("sig") == sig and "triggerWords" in cached and "description" in cached:
                     out[key] = {k: v for k, v in cached.items() if k != "sig"}
                     continue
             fn_info = _classify_model_filename(rel)
             hdr_info = _inspect_safetensors_header(fp) if fp else None
             side_info = _read_local_sidecar_meta(fp) if fp else {}
+            cb_raw = (cached.get("civitaiBase") if isinstance(cached, dict) else "") or side_info.get("civitaiBase") or ""
+            cb_info = _map_civitai_base_model(cb_raw) if cb_raw else None
             # Prefer specific filename sub-family (illustrious/noobai/pony) over generic header "sdxl"
             chosen = fn_info
-            if hdr_info:
+            if cb_info and cb_info.get("family") not in (None, "other") and fn_info["family"] in ("other", "sdxl"):
+                chosen = {"family": cb_info["family"], "prediction": cb_info.get("prediction", ""), "variant": cb_info.get("variant", ""), "source": (cached.get("source") if isinstance(cached, dict) else "") or "civitai", "confidence": "high"}
+            elif hdr_info:
                 if fn_info["family"] in ("other", "sdxl") and hdr_info["family"] != "other":
                     chosen = hdr_info
                 elif fn_info["family"] == "noobai" and hdr_info.get("prediction") == "vpred":
                     chosen = dict(fn_info, prediction="vpred")
+            if chosen.get("family") == "other" and isinstance(cached, dict) and cached.get("sig") == sig and sig and "triggerWords" in cached and "description" in cached:
+                out[key] = {k: v for k, v in cached.items() if k != "sig"}
+                continue
             triggers = list((hdr_info or {}).get("triggerWords") or side_info.get("triggerWords") or [])
             if isinstance(cached, dict) and cached.get("triggerWords") and not triggers:
                 triggers = list(cached.get("triggerWords") or [])[:12]

@@ -175,4 +175,50 @@ assert.deepStrictEqual(grid.yValues, [18, 24, 30]);
 assert.deepStrictEqual(grid.cells[0].overrides, { cfg: 5, steps: 18 });
 assert.deepStrictEqual(grid.cells[5].overrides, { cfg: 7, steps: 30 });
 
+// Shutdown summary & outcome formatting
+const GB = 2 ** 30;
+const sumActive = qol.buildShutdownSummary({
+  activeModel: "models/Qwen2.5-14B-Instruct.gguf",
+  gpuUsedBytes: 12 * GB,
+  gpuTotalBytes: 16 * GB,
+  comfyRunning: true,
+  comfyStartedBySL: true,
+  comfyPort: 8188,
+  comfyQueue: 2,
+  activeDownloads: 1,
+  codingRunningJobs: 2,
+  activeSlotActive: true,
+  activeSlotModel: "Qwen2.5-14B-Instruct.gguf",
+  helperPort: 8081,
+  helperSupported: true,
+});
+assert.ok(sumActive.vramLine.includes("12.0 / 16.0 GB"));
+assert.strictEqual(sumActive.rows.length, 5);
+assert.ok(sumActive.rows.find(r => r.id === "llm").stateText.includes("Active (Qwen2.5-14B-Instruct)"));
+assert.ok(sumActive.rows.find(r => r.id === "comfy").stateText.includes("2 queued"));
+assert.ok(sumActive.rows.find(r => r.id === "downloads").stateText.includes("1 active"));
+assert.ok(sumActive.rows.find(r => r.id === "coding").stateText.includes("2 running"));
+assert.strictEqual(sumActive.rows.find(r => r.id === "helper").tone, "active");
+assert.ok(sumActive.cacheNote.includes("Ready for Qwen2.5-14B-Instruct"));
+
+const sumExt = qol.buildShutdownSummary({
+  comfyRunning: true,
+  comfyStartedBySL: false,
+  helperSupported: false,
+});
+assert.ok(sumExt.rows.find(r => r.id === "comfy").stateText.includes("External instance"));
+assert.strictEqual(sumExt.rows.find(r => r.id === "helper").tone, "warn");
+assert.strictEqual(sumExt.vramLine, "");
+
+const outTxt = qol.formatShutdownOutcome({
+  stoppedComfy: true,
+  savedSlot: { ok: true },
+  cancelledDownloads: 2,
+  stoppedCodeJobs: 1,
+});
+assert.ok(outTxt.includes("ComfyUI stopped and VRAM released."));
+assert.ok(outTxt.includes("Active KV cache was saved."));
+assert.ok(outTxt.includes("2 downloads paused cleanly for resume."));
+assert.ok(outTxt.includes("1 coding command terminated."));
+
 console.log("qol.test.js: all checks passed");

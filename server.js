@@ -354,6 +354,14 @@ app.post("/tokenize", (req, res) => {
   return res.status(404).json({ error: "No llama.cpp server connected." });
 });
 
+app.get("/shutdown/status", (_req, res) => {
+  setNoStore(res);
+  return res.json({
+    supported: false,
+    reason: "Safe shutdown requires the local SL Multitasker helper (studio.py) or running code-llm -stop."
+  });
+});
+
 app.post("/shutdown", (_req, res) => {
   setNoStore(res);
   return res.status(501).json({

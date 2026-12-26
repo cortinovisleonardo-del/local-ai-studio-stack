@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-26.14" />
+  <meta name="sl-ui-version" content="2026-12-26.15" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -303,9 +303,27 @@
     dialog { margin: auto; background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); border-radius: 14px; padding: 0; width: min(880px, 94vw); max-height: 90vh; box-shadow: 0 24px 64px #000b; }
     dialog::backdrop { background: #04060ac8; backdrop-filter: blur(6px); }
     dialog h1 { font: 650 22px var(--display); }
-    #me-box, #srv-box, #ctx-box, #stop-box { width: min(460px, 94vw); } #rp-look-box { width: min(560px, 94vw); } #me-form, #srv-form, #ctx-form, #stop-form, #rp-look-form { padding: 22px; display: flex; flex-direction: column; gap: 13px; }
-    #srv-status, #ctx-status, #stop-status { min-height: 18px; }
-    #stop-list { margin-left: 18px; display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 13px; }
+    #me-box, #srv-box, #ctx-box { width: min(460px, 94vw); } #stop-box { width: min(500px, 94vw); } #rp-look-box { width: min(560px, 94vw); } #me-form, #srv-form, #ctx-form, #stop-form, #rp-look-form { padding: 22px; display: flex; flex-direction: column; gap: 14px; }
+    #srv-status, #ctx-status { min-height: 18px; font-size: 12.5px; }
+    #stop-status { font-size: 12.5px; margin-top: 0; }
+    #stop-status:empty { display: none; }
+    .stop-head { display: flex; flex-direction: column; gap: 4px; }
+    .stop-sub { color: var(--muted); font-size: 13px; line-height: 1.45; }
+    .stop-vram { font: 12px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; margin-top: 2px; }
+    #stop-list { margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--bg); overflow: hidden; }
+    .stop-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 12px; border-top: 1px solid var(--line); font-size: 12.5px; }
+    .stop-row:first-child { border-top: 0; }
+    .stop-row-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+    .stop-row-name { color: var(--text); font-weight: 500; white-space: nowrap; }
+    .stop-row-sub { color: var(--muted); font: 11px var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .stop-row-state { text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 58%; color: var(--muted); }
+    .stop-row-state.is-active { color: var(--mint); }
+    .stop-row-state.is-warn { color: #fbbf24; }
+    .stop-row-state.is-idle { color: var(--muted); opacity: 0.78; }
+    .stop-opt { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; color: var(--text); cursor: pointer; user-select: none; }
+    .stop-opt-l { display: inline-flex; align-items: center; gap: 8px; }
+    .stop-opt input { accent-color: var(--mint); width: 15px; height: 15px; flex: none; }
+    .stop-cache-note { color: var(--muted); font-size: 11.5px; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 44%; }
     #stop-confirm { background: #dc2626; border-color: #ef4444; color: #fff; font-weight: 600; }
     #stop-confirm:hover:not(:disabled) { background: #ef4444; border-color: #f87171; }
     #stopped-screen { position: fixed; inset: 0; z-index: 9500; background: var(--bg); display: flex; align-items: center; justify-content: center; padding: 24px; }
@@ -1165,7 +1183,7 @@
   </style>
 </head>
 <body>
-  <div id="hud"><div id="hud-info"></div><div id="hud-tasks" hidden aria-live="polite"></div><div id="hud-actions"><button type="button" id="hud-vram" class="hud-vram" hidden title="Live GPU memory — click to free VRAM"><span class="hud-vram-bar" aria-hidden="true"><i id="hud-vram-fill"></i></span><span id="hud-vram-txt" class="mono">0 / 0 GB</span></button><button type="button" id="hud-dl-btn" class="hud-dl-btn" aria-expanded="false" aria-controls="qol-dl-drawer" title="Downloads &amp; transfers"><span id="hud-dl-bar" class="hud-dl-bar" hidden aria-hidden="true"></span><span id="hud-dl-lbl">Downloads</span></button><button type="button" id="hud-reload" title="Clear browser cache and reload the latest UI (keeps your chats, characters, and libraries)">Hard reload</button><button type="button" id="stop-btn" title="Save cache and safely shut down llama-server and studio.py">Shut down</button></div></div>
+  <div id="hud"><div id="hud-info"></div><div id="hud-tasks" hidden aria-live="polite"></div><div id="hud-actions"><button type="button" id="hud-vram" class="hud-vram" hidden title="Live GPU memory — click to free VRAM"><span class="hud-vram-bar" aria-hidden="true"><i id="hud-vram-fill"></i></span><span id="hud-vram-txt" class="mono">0 / 0 GB</span></button><button type="button" id="hud-dl-btn" class="hud-dl-btn" aria-expanded="false" aria-controls="qol-dl-drawer" title="Downloads &amp; transfers"><span id="hud-dl-bar" class="hud-dl-bar" hidden aria-hidden="true"></span><span id="hud-dl-lbl">Downloads</span></button><button type="button" id="hud-reload" title="Clear browser cache and reload the latest UI (keeps your chats, characters, and libraries)">Hard reload</button><button type="button" id="stop-btn" title="Safely shut down llama-server, ComfyUI, downloads, and studio.py">Shut down</button></div></div>
   <div id="qol-offline-bar" hidden role="alert"><span>Local helper unreachable — models, ComfyUI, and stats paused. Run <code>code-llm -restart</code> if needed.</span><button type="button" id="qol-offline-retry" class="quiet">Retry now</button></div>
   <aside id="sidebar">
     <button id="new-chat">New chat</button>
@@ -2104,15 +2122,18 @@
     <div class="row" style="flex-wrap:nowrap"><button type="button" id="ctx-reset" class="quiet">Reset to Auto</button><span class="spacer"></span><button type="button" id="ctx-cancel">Cancel</button><button type="submit" id="ctx-apply" class="main-btn">Apply</button></div>
   </form></dialog>
   <dialog id="stop-box" aria-labelledby="stop-title"><form id="stop-form">
-    <h1 id="stop-title">Shut down SL Multitasker?</h1>
-    <span class="dim">This safely closes every background process so nothing stays open in RAM or VRAM:</span>
-    <ul id="stop-list">
-      <li>Saves the active KV-cache slot (best effort)</li>
-      <li>Cancels any running model downloads (resumable later)</li>
-      <li>Stops <code>llama-server</code> and the local <code>studio.py</code> helper</li>
-    </ul>
+    <div class="stop-head">
+      <h1 id="stop-title">Shut down SL Multitasker?</h1>
+      <span class="stop-sub">Stops SL-managed background processes cleanly so nothing remains open in RAM or VRAM.</span>
+      <span id="stop-vram-line" class="stop-vram" hidden></span>
+    </div>
+    <ul id="stop-list" aria-label="Services affected by shutdown"></ul>
+    <label class="stop-opt">
+      <span class="stop-opt-l"><input id="stop-save-cache" type="checkbox" checked>Save active KV-cache slot before closing</span>
+      <span id="stop-cache-note" class="stop-cache-note"></span>
+    </label>
     <span id="stop-status" class="dim" role="status"></span>
-    <div class="row" style="justify-content:flex-end;flex-wrap:nowrap"><button type="button" id="stop-cancel">Cancel</button><button type="button" id="stop-confirm">Shut down</button></div>
+    <div class="row" style="justify-content:flex-end;gap:8px;flex-wrap:nowrap"><button type="button" id="stop-cancel">Cancel</button><button type="button" id="stop-confirm">Shut down</button></div>
   </form></dialog>
   <div id="stopped-screen" hidden>
     <div id="stopped-card">
@@ -2761,36 +2782,107 @@
       localStorage.setItem("sl_multitasker_think_mode", thinkMode);
       applyThinkUI();
     };
-    $("stop-btn").onclick = () => {
+    function renderStopSummary(snap) {
+      const sum = window.SLMultitaskerQoL?.buildShutdownSummary
+        ? SLMultitaskerQoL.buildShutdownSummary(snap)
+        : { vramLine: "", rows: [], cacheNote: "" };
+      const vramEl = $("stop-vram-line");
+      if (vramEl) {
+        vramEl.textContent = sum.vramLine || "";
+        vramEl.hidden = !sum.vramLine;
+      }
+      const listEl = $("stop-list");
+      if (listEl) {
+        listEl.innerHTML = sum.rows.map(r => {
+          const cls = r.tone === "active" ? " is-active" : r.tone === "warn" ? " is-warn" : r.tone === "idle" ? " is-idle" : "";
+          return `<li class="stop-row" data-stop-row="${esc(r.id)}">` +
+            `<div class="stop-row-main"><span class="stop-row-name">${esc(r.name)}</span><span class="stop-row-sub">${esc(r.sub)}</span></div>` +
+            `<span class="stop-row-state${cls}">${esc(r.stateText)}</span>` +
+            `</li>`;
+        }).join("");
+      }
+      const noteEl = $("stop-cache-note");
+      if (noteEl) noteEl.textContent = sum.cacheNote || "";
+    }
+    $("stop-btn").onclick = async () => {
       $("stop-status").textContent = "";
       $("stop-status").className = "dim";
       $("stop-cancel").disabled = false;
       $("stop-confirm").disabled = false;
       $("stop-confirm").textContent = "Shut down";
+      const cacheToggle = $("stop-save-cache");
+      if (cacheToggle) { cacheToggle.disabled = false; cacheToggle.checked = true; }
+      const comfySt = window.SLComfy?.getState?.()?.status || null;
+      const dlJobs = window.SLMultitaskerModels?.getJobs?.() || [];
+      const gpuStat = window.SLMultitaskerQoL?.getLastStats?.()?.gpu || null;
+      const baseSnap = {
+        activeModel: window.SLMultitaskerModels?.getActiveModel?.() || activeModel || "",
+        gpuUsedBytes: gpuStat?.used || 0,
+        gpuTotalBytes: gpuStat?.total || 0,
+        comfyRunning: Boolean(comfySt?.reachable),
+        comfyStarting: Boolean(comfySt?.starting),
+        comfyStartedBySL: Boolean(comfySt?.startedBySL),
+        comfyPort: comfySt?.port || 0,
+        comfyQueue: (Number(comfySt?.queueRunning) || 0) + (Number(comfySt?.queuePending) || 0),
+        activeDownloads: dlJobs.filter(j => j.state === "downloading").length,
+        codingRunningJobs: 0,
+        activeSlotActive: Boolean(window.slContext?.slotCache?.active),
+        helperSupported: true,
+        helperReachable: true,
+      };
+      renderStopSummary(baseSnap);
       $("stop-box").showModal();
+      if (window.SLMultitasker?.getShutdownStatus) {
+        const res = await SLMultitasker.getShutdownStatus();
+        if (!$("stop-box").open) return;
+        if (res.ok && res.data) {
+          const d = res.data;
+          renderStopSummary({
+            ...baseSnap,
+            uiPort: d.uiPort || baseSnap.uiPort,
+            helperPort: d.helperPort || 0,
+            helperSupported: d.supported !== false,
+            helperReachable: true,
+            activeSlotActive: d.activeSlot ? Boolean(d.activeSlot.active) : baseSnap.activeSlotActive,
+            activeSlotModel: d.activeSlot?.model || "",
+            activeDownloads: typeof d.downloads?.active === "number" ? d.downloads.active : baseSnap.activeDownloads,
+            comfyRunning: typeof d.comfy?.running === "boolean" ? d.comfy.running : baseSnap.comfyRunning,
+            comfyStarting: typeof d.comfy?.starting === "boolean" ? d.comfy.starting : baseSnap.comfyStarting,
+            comfyStartedBySL: typeof d.comfy?.startedBySL === "boolean" ? d.comfy.startedBySL : baseSnap.comfyStartedBySL,
+            comfyPort: d.comfy?.port || baseSnap.comfyPort,
+            comfyQueue: typeof d.comfy?.queueActive === "number" ? d.comfy.queueActive : baseSnap.comfyQueue,
+            codingRunningJobs: typeof d.coding?.runningJobs === "number" ? d.coding.runningJobs : baseSnap.codingRunningJobs,
+          });
+        } else if (res.unreachable) {
+          renderStopSummary({ ...baseSnap, helperReachable: false });
+        }
+      }
     };
     $("stop-cancel").onclick = () => $("stop-box").close();
     $("stop-confirm").onclick = async () => {
-      const btn = $("stop-confirm"), cancel = $("stop-cancel"), st = $("stop-status");
-      btn.disabled = true; cancel.disabled = true; btn.textContent = "Stopping…";
-      st.className = "dim"; st.textContent = "Saving active cache and stopping processes…";
+      const btn = $("stop-confirm"), cancel = $("stop-cancel"), st = $("stop-status"), cacheToggle = $("stop-save-cache");
+      const saveCache = cacheToggle ? Boolean(cacheToggle.checked) : true;
+      btn.disabled = true; cancel.disabled = true; if (cacheToggle) cacheToggle.disabled = true; btn.textContent = "Stopping…";
+      st.className = "dim";
+      st.textContent = saveCache
+        ? "Saving active cache and stopping background processes…"
+        : "Stopping background processes…";
       if (aborter) { try { aborter.abort(); } catch {} }
       const res = window.SLMultitasker?.shutdownStudio
-        ? await SLMultitasker.shutdownStudio({ saveCache: true })
+        ? await SLMultitasker.shutdownStudio({ saveCache })
         : { ok: false, unreachable: true, error: "Helper script not loaded." };
       if (res.ok) {
         $("stop-box").close();
-        const saved = res.data?.savedSlot?.ok;
-        const cancelled = res.data?.cancelledDownloads || 0;
-        const notes = ["All background processes have been stopped safely."];
-        if (saved) notes.push("Active KV cache was saved.");
-        if (cancelled > 0) notes.push(`${cancelled} download${cancelled === 1 ? "" : "s"} paused cleanly for resume.`);
-        $("stopped-detail").textContent = notes.join(" ") + " You can close this tab.";
+        const detail = window.SLMultitaskerQoL?.formatShutdownOutcome
+          ? SLMultitaskerQoL.formatShutdownOutcome(res.data)
+          : "All SL-managed background processes stopped safely. You can close this tab.";
+        $("stopped-detail").textContent = detail;
         $("stopped-screen").hidden = false;
         return;
       }
       cancel.disabled = false;
       btn.disabled = false;
+      if (cacheToggle) cacheToggle.disabled = false;
       btn.textContent = "Try again";
       st.className = "warn";
       st.textContent = `${res.error || "Could not stop SL Multitasker automatically."} You can also run code-llm -stop in PowerShell.`;

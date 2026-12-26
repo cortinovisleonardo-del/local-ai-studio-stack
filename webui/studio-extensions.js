@@ -1025,6 +1025,19 @@
     if (res?.ok && window.slContext) { window.slContext.slotCache = { count: 0, totalBytes: 0, capBytes: res.capBytes }; emitContext(); }
     return res;
   };
+  async function getShutdownStatus() {
+    const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), 2500);
+    try {
+      const r = await origFetch(helperBase() + "/shutdown/status", { signal: ctrl.signal });
+      const data = await r.json().catch(() => null);
+      if (!r.ok) return { ok: false, status: r.status, error: data?.error || `HTTP ${r.status}` };
+      return { ok: true, status: r.status, data };
+    } catch (e) {
+      return { ok: false, unreachable: true, error: e?.name === "AbortError" ? "Timed out" : "Unreachable" };
+    } finally {
+      clearTimeout(t);
+    }
+  }
   async function shutdownStudio(opts = {}) {
     const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), 10000);
     try {
@@ -1232,7 +1245,7 @@
   window.SLMultitasker = {
     get, face, art, fill, prepare, prepareRequest, measureContext, compactChatWithModel,
     rememberModelCtx, clearModelCtx, recordCalibration, resetCalibration, getCalibration,
-    saveSlot, restoreSlot, getSlotCacheInfo, clearSlotCache, clearChunkCache, shutdownStudio,
+    saveSlot, restoreSlot, getSlotCacheInfo, clearSlotCache, clearChunkCache, getShutdownStatus, shutdownStudio,
     thinkCapFor, applyThinkingMode,
     isRoleplayCategory, cleanExampleMessages, formatExampleMessages, buildLoreLibrary, computeCharacterTokens,
     resolveUserLook, getUserLook, setUserLook, effectiveUser,

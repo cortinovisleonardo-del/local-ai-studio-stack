@@ -504,6 +504,108 @@
     return raw;
   }
 
+  function buildShutdownSummary(snap = {}) {
+    const s = snap && typeof snap === "object" ? snap : {};
+    const gb = 2 ** 30;
+    const gpuTotal = Number(s.gpuTotalBytes) || 0;
+    const gpuUsed = Number(s.gpuUsedBytes) || 0;
+    const vramLine = gpuTotal > 0
+      ? `GPU memory: ${(gpuUsed / gb).toFixed(1)} / ${(gpuTotal / gb).toFixed(1)} GB used (${Math.round(Math.max(0, Math.min(100, (gpuUsed / gpuTotal) * 100)))}%)`
+      : "";
+    const shortName = name => {
+      const base = String(name || "").split(/[\\/]/).pop().replace(/\.gguf$/i, "");
+      return base.length > 28 ? base.slice(0, 27) + "…" : base;
+    };
+    const activeModel = String(s.activeModel || "").trim();
+    const uiPort = Number(s.uiPort) || 0;
+    const comfyPort = Number(s.comfyPort) || 0;
+    const comfyQueue = Math.max(0, Number(s.comfyQueue) || 0);
+    const dlCount = Math.max(0, Number(s.activeDownloads) || 0);
+    const cmdCount = Math.max(0, Number(s.codingRunningJobs) || 0);
+
+    const rows = [
+      {
+        id: "llm",
+        name: "Local LLM",
+        sub: "llama-server",
+        stateText: activeModel
+          ? `Active (${shortName(activeModel)}) · stops & frees VRAM`
+          : (uiPort ? `Standby (port ${uiPort}) · closes server` : "Standby · closes server"),
+        tone: activeModel ? "active" : "muted",
+      },
+      {
+        id: "comfy",
+        name: "ComfyUI",
+        sub: comfyPort ? `Image & video backend · port ${comfyPort}` : "Image & video backend",
+        stateText: s.comfyStarting
+          ? "Starting · cancels boot"
+          : (s.comfyRunning && s.comfyStartedBySL)
+            ? (comfyQueue > 0 ? `Running (${comfyQueue} queued) · interrupts & stops` : "Running · stops & frees VRAM")
+            : s.comfyRunning
+              ? "External instance · kept open"
+              : "Offline",
+        tone: s.comfyStarting
+          ? "warn"
+          : (s.comfyRunning && s.comfyStartedBySL)
+            ? "active"
+            : s.comfyRunning
+              ? "muted"
+              : "idle",
+      },
+      {
+        id: "downloads",
+        name: "Downloads & transfers",
+        sub: "Hugging Face · Civitai · GitHub",
+        stateText: dlCount > 0
+          ? `${dlCount} active · pauses cleanly for resume`
+          : "None running",
+        tone: dlCount > 0 ? "warn" : "idle",
+      },
+      {
+        id: "coding",
+        name: "Coding commands",
+        sub: "Workspace terminal tasks",
+        stateText: cmdCount > 0
+          ? `${cmdCount} running · terminates`
+          : "None running",
+        tone: cmdCount > 0 ? "warn" : "idle",
+      },
+      {
+        id: "helper",
+        name: "Local helper",
+        sub: Number(s.helperPort) ? `studio.py · port ${Number(s.helperPort)}` : "studio.py",
+        stateText: s.helperSupported === false
+          ? "Not connected · use code-llm -stop"
+          : s.helperReachable === false
+            ? "Unreachable · retry or use CLI"
+            : "Connected · shuts down",
+        tone: (s.helperSupported === false || s.helperReachable === false) ? "warn" : "active",
+      },
+    ];
+
+    const slotActive = Boolean(s.activeSlotActive);
+    const slotModel = String(s.activeSlotModel || activeModel || "").trim();
+    const cacheNote = slotActive
+      ? (slotModel ? `Ready for ${shortName(slotModel)}` : "Active slot ready")
+      : activeModel
+        ? "Best effort for current chat"
+        : "No active chat slot loaded";
+
+    return { vramLine, rows, cacheNote };
+  }
+
+  function formatShutdownOutcome(data = {}) {
+    const d = data && typeof data === "object" ? data : {};
+    const notes = ["All SL-managed background processes stopped safely."];
+    if (d.stoppedComfy) notes.push("ComfyUI stopped and VRAM released.");
+    if (d.savedSlot?.ok) notes.push("Active KV cache was saved.");
+    const cancelled = Math.max(0, Number(d.cancelledDownloads) || 0);
+    if (cancelled > 0) notes.push(`${cancelled} download${cancelled === 1 ? "" : "s"} paused cleanly for resume.`);
+    const codeStopped = Math.max(0, Number(d.stoppedCodeJobs) || 0);
+    if (codeStopped > 0) notes.push(`${codeStopped} coding command${codeStopped === 1 ? "" : "s"} terminated.`);
+    return notes.join(" ") + " You can close this tab.";
+  }
+
   // ---------- Browser runtime ----------
   if (typeof window !== "undefined" && typeof document !== "undefined") {
     const $ = id => document.getElementById(id);
@@ -1881,6 +1983,7 @@
       filterGallery, buildPromptEnhanceMessages, sanitizeAuthError,
       togglePromptTrigger, hasPromptTrigger, diffGenerationParams, findChatSearchMatch,
       normalizeChord, normalizeKeymap, detectKeymapConflict, parseXYAxisValues, expandXYGrid,
+      buildShutdownSummary, formatShutdownOutcome,
       logoSvg, emptyStateSvg,
       openPalette, openPrefs, openShortcuts, openTemplates, openArena,
       freeVram, playChime, setStyle,
@@ -1889,6 +1992,7 @@
       toggleDownloadsDrawer,
       guardVram, guardVramAsync,
       exportSnapshot, openRestoreFilePicker,
+      getLastStats: () => lastStats,
       getPrefs: () => ({ ...prefs }),
     };
   }
@@ -1903,6 +2007,7 @@
     filterGallery, buildPromptEnhanceMessages, sanitizeAuthError,
     togglePromptTrigger, hasPromptTrigger, diffGenerationParams, findChatSearchMatch,
     normalizeChord, normalizeKeymap, detectKeymapConflict, parseXYAxisValues, expandXYGrid,
+    buildShutdownSummary, formatShutdownOutcome,
     logoSvg, emptyStateSvg,
   };
 });

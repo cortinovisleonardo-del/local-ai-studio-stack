@@ -691,8 +691,65 @@ def _remove_daemon_state():
         pass
 
 
+def shutdown_status():
+    """Return a fast snapshot of active SL-managed processes and resources before shutdown."""
+    with jobs_lock:
+        dl_names = [
+            (j.get("names") or [j.get("repo") or "download"])[0]
+            for j in jobs.values()
+            if j.get("state") == "downloading"
+        ]
+    comfy_port = _effective_comfy_port()
+    with comfy_lock:
+        comfy_owned = bool(comfy_state.get("started_by_sl"))
+        comfy_proc = comfy_state.get("proc")
+    comfy_running = False
+    comfy_starting = False
+    comfy_queue = 0
+    try:
+        with socket.create_connection(("127.0.0.1", comfy_port), timeout=0.25):
+            pass
+        comfy_running = _check_comfy_http(comfy_port, timeout=0.6) is not None
+        if comfy_running:
+            try:
+                q = _comfy_json("GET", "/queue", timeout=0.8)
+                comfy_queue = len(q.get("queue_running") or []) + len(q.get("queue_pending") or [])
+            except Exception:
+                comfy_queue = 0
+    except Exception:
+        comfy_running = False
+    if not comfy_running and comfy_proc is not None and comfy_proc.poll() is None:
+        comfy_starting = True
+    with code_lock:
+        coding_running = sum(1 for j in code_exec_jobs.values() if j.get("state") == "running")
+    return {
+        "supported": True,
+        "uiPort": int(A.ui_port),
+        "helperPort": int(A.port),
+        "activeSlot": {
+            "active": bool(last_active_slot.get("model") and last_active_slot.get("chat")),
+            "model": last_active_slot.get("model") or "",
+            "chat": last_active_slot.get("chat") or "",
+        },
+        "downloads": {
+            "active": len(dl_names),
+            "names": dl_names[:3],
+        },
+        "comfy": {
+            "running": comfy_running,
+            "starting": comfy_starting,
+            "startedBySL": comfy_owned,
+            "port": comfy_port,
+            "queueActive": comfy_queue,
+        },
+        "coding": {
+            "runningJobs": coding_running,
+        },
+    }
+
+
 def shutdown_all(save_cache=True):
-    """Cancel downloads, best-effort save active KV slot, then asynchronously stop llama-server and studio.py."""
+    """Cancel downloads, best-effort save active KV slot, then asynchronously stop llama-server, ComfyUI, coding jobs, and studio.py."""
     global shutdown_started
     with shutdown_lock:
         if shutdown_started:
@@ -727,13 +784,23 @@ def shutdown_all(save_cache=True):
 
     stopped_comfy = False
     try:
-        if comfy_state.get("started_by_sl") and comfy_state.get("proc") is not None:
+        with comfy_lock:
+            comfy_owned = bool(comfy_state.get("started_by_sl"))
+            comfy_proc = comfy_state.get("proc")
+        if comfy_owned and comfy_proc is not None:
+            try:
+                _comfy_json("POST", "/interrupt", {}, timeout=1.2)
+            except Exception:
+                pass
             res = stop_comfyui()
             stopped_comfy = bool(res.get("stopped"))
     except Exception:
         pass
+
+    stopped_code = 0
     try:
-        code_exec_stop()
+        cres = code_exec_stop()
+        stopped_code = int((cres or {}).get("stopped") or 0)
     except Exception:
         pass
 
@@ -751,7 +818,14 @@ def shutdown_all(save_cache=True):
         os._exit(0)
 
     threading.Thread(target=_teardown, daemon=True).start()
-    return {"ok": True, "stopping": True, "savedSlot": saved_slot, "cancelledDownloads": cancelled, "stoppedComfy": stopped_comfy}
+    return {
+        "ok": True,
+        "stopping": True,
+        "savedSlot": saved_slot,
+        "cancelledDownloads": cancelled,
+        "stoppedComfy": stopped_comfy,
+        "stoppedCodeJobs": stopped_code,
+    }
 
 
 # ---------- local config (never returns raw API keys) ----------
@@ -7460,6 +7534,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, snap)
             if route == "/slot-cache":
                 return self.reply(200, slot_cache_info())
+            if route == "/shutdown/status":
+                return self.reply(200, shutdown_status())
             if route == "/comfy/discover":
                 force = (qs.get("force", ["0"])[0] or "0") in ("1", "true", "yes")
                 return self.reply(200, discover_comfyui(force=force))

@@ -289,6 +289,14 @@
   const invRematchOpen = new Set(); // stable modelKey strings showing inline custom search
   const invRematchDraft = new Map(); // stable modelKey -> typed search query draft
   const invEnrichBusy = new Set(); // stable modelKey strings currently fetching
+  const invUpdates = new Map(); // stable modelKey -> /comfy/model-updates payload
+  const invUpdBusy = new Set(); // stable modelKey strings checking updates
+  let invUpdCheckRunning = false;
+  let invUpdCheckStop = false;
+  let invUpdDone = 0;
+  let invUpdTotal = 0;
+  let invUpdActive = null; // { key, entry, data }
+  let searchAnimOnly = false;
 
   function invModelKey(x) {
     return `${x?.subfolder || ""}:${x?.relPath || x?.name || ""}`;
@@ -507,16 +515,215 @@
   function updateInvEnrichStatus() {
     const st = $("inv-enrich-status");
     const btn = $("inv-fetch-all");
+    const updBtn = $("inv-check-updates");
     if (st) {
       if (invEnrichRunning) {
         st.hidden = false;
         st.textContent = `Looking up ${invEnrichDone}/${invEnrichTotal}…`;
+      } else if (invUpdCheckRunning) {
+        st.hidden = false;
+        st.textContent = `Checking updates ${invUpdDone}/${invUpdTotal}…`;
       } else {
-        st.hidden = true;
-        st.textContent = "";
+        const updCount = [...invUpdates.values()].filter(u => u?.hasUpdate).length;
+        if (updCount > 0) {
+          st.hidden = false;
+          st.textContent = `${updCount} ${updCount === 1 ? "update" : "updates"} available`;
+        } else {
+          st.hidden = true;
+          st.textContent = "";
+        }
       }
     }
     if (btn) btn.textContent = invEnrichRunning ? "Stop lookup" : "Fetch info";
+    if (updBtn) updBtn.textContent = invUpdCheckRunning ? "Stop check" : "Check updates";
+  }
+
+  async function checkUpdatesForItem(key, refresh = false) {
+    const x = findInvItemByKey(key);
+    if (!x || !x.civitaiModelId || !x.civitaiVersionId) return null;
+    invUpdBusy.add(key);
+    try {
+      const qs = new URLSearchParams({
+        category: x.subfolder,
+        relPath: x.relPath,
+        modelId: String(x.civitaiModelId),
+        versionId: String(x.civitaiVersionId),
+      });
+      if (refresh) qs.set("refresh", "1");
+      const res = await helper(`/comfy/model-updates?${qs.toString()}`);
+      if (res?.ok) invUpdates.set(key, res);
+      return res;
+    } catch {
+      return null;
+    } finally {
+      invUpdBusy.delete(key);
+      renderInventoryList();
+    }
+  }
+
+  async function runInventoryUpdateCheck(forceAll = false) {
+    if (invUpdCheckRunning) {
+      invUpdCheckStop = true;
+      updateInvEnrichStatus();
+      return;
+    }
+    const list = invData?.items || [];
+    const nowSec = Math.floor(Date.now() / 1000);
+    const targets = [];
+    list.forEach(x => {
+      if (!x.civitaiModelId || !x.civitaiVersionId) return;
+      const key = invModelKey(x);
+      const prev = invUpdates.get(key);
+      if (!forceAll && prev && prev.checkedAt && (nowSec - prev.checkedAt < 900)) return;
+      targets.push(key);
+    });
+    if (!targets.length) {
+      if (forceAll) toast("No Civitai-matched models to check for updates yet.");
+      return;
+    }
+    invUpdCheckRunning = true;
+    invUpdCheckStop = false;
+    invUpdDone = 0;
+    invUpdTotal = targets.length;
+    updateInvEnrichStatus();
+    let cursor = 0;
+    const worker = async () => {
+      while (!invUpdCheckStop && cursor < targets.length) {
+        const key = targets[cursor++];
+        await checkUpdatesForItem(key, forceAll);
+        invUpdDone += 1;
+        updateInvEnrichStatus();
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    invUpdCheckRunning = false;
+    invUpdCheckStop = false;
+    updateInvEnrichStatus();
+    if (forceAll) {
+      const n = [...invUpdates.values()].filter(u => u?.hasUpdate).length;
+      toast(n ? `Found ${n} model ${n === 1 ? "update" : "updates"} available` : "All matched models are up to date.");
+    }
+  }
+
+  function renderUpdateDialogSelection() {
+    const ctx = invUpdActive;
+    if (!ctx) return;
+    const verSel = $("inv-upd-ver");
+    const fileSel = $("inv-upd-file");
+    const newer = ctx.data?.newerVersions || [];
+    const chosenVer = newer.find(v => String(v.id) === String(verSel?.value || "")) || newer[0];
+    if (!chosenVer) return;
+    const files = Array.isArray(chosenVer.files) ? chosenVer.files : [];
+    if (fileSel) {
+      const curFileIdx = Math.max(0, Math.min(files.length - 1, Number(fileSel.dataset.forVer === String(chosenVer.id) ? fileSel.value : 0)));
+      if (fileSel.dataset.forVer !== String(chosenVer.id)) {
+        fileSel.dataset.forVer = String(chosenVer.id);
+        fileSel.innerHTML = files.map((f, i) => `<option value="${i}" ${i === 0 ? "selected" : ""}>${esc(f.name)} · ${esc(size(f.size))}${f.pickle ? " (pickle)" : ""}</option>`).join("");
+      }
+      fileSel.value = String(curFileIdx);
+    }
+    const chosenFile = files[Number(fileSel?.value || 0)] || files[0];
+    const metaEl = $("inv-upd-meta");
+    if (metaEl) {
+      const parts = [
+        chosenVer.baseModel || "",
+        chosenVer.publishedAt ? `Released ${chosenVer.publishedAt}` : "",
+        chosenFile ? size(chosenFile.size) : "",
+        chosenFile?.pickle ? "LEGACY PICKLE" : (chosenFile?.ext ? chosenFile.ext.replace(".", "").toUpperCase() : ""),
+      ].filter(Boolean);
+      metaEl.textContent = parts.join(" · ");
+    }
+    const descEl = $("inv-upd-desc");
+    if (descEl) {
+      const d = cleanModelDescription(chosenVer.description || "", 1000);
+      descEl.hidden = !d;
+      descEl.textContent = d;
+    }
+    const trigsEl = $("inv-upd-trigs");
+    const trigs = normalizeTriggerList(chosenVer.triggerWords, 12);
+    if (trigsEl) {
+      trigsEl.hidden = !trigs.length;
+      trigsEl.innerHTML = trigs.length
+        ? `<span class="src-triggers-lbl">${esc(chosenVer.name)} triggers</span>` + trigs.map(t => `<span class="src-trig-tok">${esc(t)}</span>`).join("")
+        : "";
+    }
+    const disableBtns = !chosenFile;
+    if ($("inv-upd-side")) $("inv-upd-side").disabled = disableBtns;
+    if ($("inv-upd-replace")) $("inv-upd-replace").disabled = disableBtns;
+  }
+
+  function openUpdateDialog(key) {
+    const entry = findInvItemByKey(key);
+    const data = invUpdates.get(key);
+    const dlg = $("inv-update-box");
+    if (!entry || !data?.hasUpdate || !dlg) return;
+    invUpdActive = { key, entry, data };
+    if ($("inv-upd-title")) $("inv-upd-title").textContent = `Update ${invCleanTitle(entry)}`;
+    if ($("inv-upd-cur")) {
+      const curBits = [
+        entry.versionName || data.installedVersionName || "Current version",
+        entry.civitaiBase || (entry.family && entry.family !== "other" ? entry.family.toUpperCase() : ""),
+        size(entry.size),
+        entry.name,
+      ].filter(Boolean).join(" · ");
+      $("inv-upd-cur").innerHTML = `<b>Installed:</b> ${esc(curBits)}`;
+    }
+    const verSel = $("inv-upd-ver");
+    if (verSel) {
+      verSel.innerHTML = (data.newerVersions || []).map(v => `<option value="${esc(v.id)}">${esc(v.name)}${v.baseModel ? ` · ${esc(v.baseModel)}` : ""}${v.publishedAt ? ` (${esc(v.publishedAt)})` : ""}</option>`).join("");
+    }
+    if ($("inv-upd-file")) $("inv-upd-file").dataset.forVer = "";
+    if ($("inv-upd-status")) { $("inv-upd-status").hidden = true; $("inv-upd-status").textContent = ""; $("inv-upd-status").classList.remove("is-err"); }
+    renderUpdateDialogSelection();
+    if (!dlg.open) dlg.showModal();
+  }
+
+  async function startModelUpdate(mode) {
+    const ctx = invUpdActive;
+    if (!ctx) return;
+    const newer = ctx.data?.newerVersions || [];
+    const chosenVer = newer.find(v => String(v.id) === String($("inv-upd-ver")?.value || "")) || newer[0];
+    const files = Array.isArray(chosenVer?.files) ? chosenVer.files : [];
+    const chosenFile = files[Number($("inv-upd-file")?.value || 0)] || files[0];
+    if (!chosenFile) return;
+    const fmt = classifyModelFormat(chosenFile.name);
+    if (fmt.pickle && !confirm(`${chosenFile.name} uses a legacy pickle format (${fmt.ext}). Only download pickle files from creators you trust.\n\nContinue?`)) return;
+    if (mode === "replace" && !confirm(`Download "${chosenFile.name}" and replace "${ctx.entry.name}"?\n\nThe old file is only deleted after the new download completes and verifies.`)) return;
+
+    const stEl = $("inv-upd-status");
+    const sideBtn = $("inv-upd-side");
+    const repBtn = $("inv-upd-replace");
+    if (sideBtn) sideBtn.disabled = true;
+    if (repBtn) repBtn.disabled = true;
+    if (stEl) { stEl.hidden = false; stEl.classList.remove("is-err"); stEl.textContent = "Starting download…"; }
+    try {
+      const payload = {
+        source: "civitai",
+        url: chosenFile.url,
+        filename: chosenFile.name,
+        subfolder: ctx.entry.subfolder,
+        size: chosenFile.size || 0,
+        sha: chosenFile.sha || "",
+        repo: String(ctx.entry.civitaiModelId || ""),
+        versionTag: chosenVer.name || "",
+      };
+      if (mode === "replace") {
+        payload.replacePath = ctx.entry.path;
+        payload.oldMetaKey = `${ctx.entry.subfolder}:${ctx.entry.relPath}`;
+      } else {
+        payload.sideBySide = true;
+      }
+      await helper("/download/ext", payload);
+      invUpdates.delete(ctx.key);
+      $("inv-update-box")?.close();
+      toast(mode === "replace" ? `Downloading ${chosenVer.name} to replace ${ctx.entry.name}…` : `Downloading ${chosenVer.name} alongside ${ctx.entry.name}…`);
+      window.SLMultitaskerModels?.pollDownloads?.();
+      renderInventoryList();
+    } catch (err) {
+      if (stEl) { stEl.hidden = false; stEl.classList.add("is-err"); stEl.textContent = err.message || "Could not start update download."; }
+      if (sideBtn) sideBtn.disabled = false;
+      if (repBtn) repBtn.disabled = false;
+    }
   }
 
   async function identifyLocalItem(target, opts = {}) {
@@ -600,6 +807,7 @@
     invEnrichStop = false;
     updateInvEnrichStatus();
     if (forceAll) window.SLMultitaskerComfy?.refreshDiscovery?.(false);
+    runInventoryUpdateCheck(false);
   }
 
   function invMetaParts(x) {
@@ -618,10 +826,14 @@
 
   function invMatchBadge(x, isBusy) {
     if (isBusy) return `<span class="inv-card-match">Searching…</span>`;
-    if (x.matchType === "hash") return `<span class="inv-card-match is-hash" title="Verified exact file hash match on Civitai">Hash match</span>`;
-    if (x.matchType === "search") return `<span class="inv-card-match is-search" title="Matched by model name on Civitai — click Re-match if this is the wrong model">Name match</span>`;
+    const upd = invUpdates.get(invModelKey(x));
+    const updBadge = upd?.hasUpdate && upd.latestVersion
+      ? ` <span class="inv-card-match is-update" title="Newer version available on Civitai: ${esc(upd.latestVersion.name)}">Update: ${esc(upd.latestVersion.name)}</span>`
+      : "";
+    if (x.matchType === "hash") return `<span class="inv-card-match is-hash" title="Verified exact file hash match on Civitai">Hash match</span>${updBadge}`;
+    if (x.matchType === "search") return `<span class="inv-card-match is-search" title="Matched by model name on Civitai — click Re-match if this is the wrong model">Name match</span>${updBadge}`;
     if (x.notFound) return `<span class="inv-card-match" title="No automatic match found — click Find info to search manually">Unmatched</span>`;
-    return "";
+    return updBadge.trim();
   }
 
   function renderInventoryList() {
@@ -709,6 +921,7 @@
               <div class="inv-row-meta">${esc(metaParts)}${fmt.pickle ? ` · <span class="inv-pickle">pickle</span>` : ""}</div>
             </div>
             <div class="inv-row-acts">
+              ${invUpdates.get(key)?.hasUpdate ? `<button type="button" class="inv-upd-btn" data-local-update="${esc(key)}">Update</button>` : ""}
               ${x.subfolder === "checkpoints" ? `<button type="button" class="main-btn" data-use-ckpt="${esc(x.relPath)}">Use in Images</button>` : ""}
               ${x.subfolder === "loras" ? `<button type="button" class="main-btn" data-use-lora="${realIdx}">Add LoRA</button>` : ""}
               <button type="button" data-local-gal="${realIdx}">Gallery</button>
@@ -752,6 +965,7 @@
             ${trigHtml}
             ${rematchHtml}
             <div class="inv-card-acts">
+              ${invUpdates.get(key)?.hasUpdate ? `<button type="button" class="inv-upd-btn" data-local-update="${esc(key)}">Update</button>` : ""}
               ${x.subfolder === "checkpoints" ? `<button type="button" class="main-btn" data-use-ckpt="${esc(x.relPath)}">Use in Images</button>` : ""}
               ${x.subfolder === "loras" ? `<button type="button" class="main-btn" data-use-lora="${realIdx}">Add LoRA</button>` : ""}
               <button type="button" data-local-gal="${realIdx}">Gallery</button>
@@ -813,6 +1027,7 @@
             <button type="button" data-inv-view="list" aria-pressed="${invView === "list"}">List</button>
           </div>` : ""}
           ${list.length ? `<button type="button" id="inv-fetch-all" title="Search Civitai for thumbnails, descriptions, triggers, and author stats on installed models">Fetch info</button>` : ""}
+          ${list.length ? `<button type="button" id="inv-check-updates" title="Check matched Civitai models for newer versions">Check updates</button>` : ""}
           <button type="button" class="quiet" id="inv-refresh">Rescan</button>
         </div>
       </div>
@@ -829,6 +1044,7 @@
       renderInventoryList();
     });
     $("inv-fetch-all")?.addEventListener("click", () => runInventoryLookup(true));
+    $("inv-check-updates")?.addEventListener("click", () => runInventoryUpdateCheck(true));
     $("inv-refresh")?.addEventListener("click", async () => {
       await helper("/comfy/discover?force=1").catch(() => {});
       await loadInventory();
@@ -851,6 +1067,7 @@
     params.set("source", src);
     const q = ($("src-q")?.value || "").trim();
     if (q) params.set("q", q);
+    if (searchAnimOnly) params.set("animation", "true");
     if (src === "civitai") {
       params.set("type", $("src-civ-type")?.value || "All");
       params.set("baseModel", $("src-civ-base")?.value || "All");
@@ -858,7 +1075,7 @@
       params.set("nsfw", $("src-civ-nsfw")?.checked ? "true" : "false");
       if (more && nextCursor) params.set("cursor", nextCursor);
     } else if (src === "hf") {
-      params.set("filter", "safetensors");
+      params.set("filter", searchAnimOnly ? "image-to-video" : "safetensors");
       params.set("sort", "downloads");
     }
     try {
@@ -1041,6 +1258,7 @@
     loading: false,
     sort: "Most Reactions",
     period: "AllTime",
+    mediaFilter: "all",
     nsfw: true,
     blur: true,
     versionId: "",
@@ -1053,6 +1271,31 @@
     sourceUrl: "",
     note: "",
   };
+
+  function getVisibleGalleryIndices() {
+    const out = [];
+    galState.items.forEach((it, idx) => {
+      if (galState.mediaFilter === "image" && it.mediaType === "video") return;
+      if (galState.mediaFilter === "video" && it.mediaType !== "video") return;
+      out.push(idx);
+    });
+    return out;
+  }
+
+  function updateGalleryMediaBar() {
+    const bar = $("src-gal-media");
+    if (!bar) return;
+    const total = galState.items.length;
+    const vids = galState.items.filter(x => x.mediaType === "video").length;
+    const imgs = total - vids;
+    bar.querySelectorAll("[data-gal-media]").forEach(btn => {
+      const m = btn.dataset.galMedia;
+      btn.setAttribute("aria-pressed", String(galState.mediaFilter === m));
+      if (m === "all") btn.textContent = total ? `All ${total}` : "All";
+      else if (m === "image") btn.textContent = total ? `Pictures ${imgs}` : "Pictures";
+      else if (m === "video") btn.textContent = total ? `Videos ${vids}` : "Videos";
+    });
+  }
 
   function matchingLocalRenders(ctx) {
     const all = window.SLMultitaskerComfy?.getGallery?.() || [];
@@ -1068,9 +1311,11 @@
       const hit = (rel && (ck === rel || loras.includes(rel)))
         || (targetName && targetName.length >= 3 && (stem(ck).includes(targetName) || loras.some(l => stem(l).includes(targetName))));
       if (hit && viewUrl) {
+        const isVid = im.mediaType === "video" || /\.(mp4|webm|mov|mkv)$/i.test(String(im.filename || ""));
         matched.push(normalizeGalleryItem({
           id: `local-${im.filename}`,
           localUrl: viewUrl(im),
+          mediaType: isVid ? "video" : "image",
           width: im.width,
           height: im.height,
           author: "Your Studio",
@@ -1312,9 +1557,11 @@
         if (zoomBar) zoomBar.hidden = false;
       }
     }
+    const vis = getVisibleGalleryIndices();
+    const posInVis = vis.indexOf(galState.selectedIdx);
     const titleBits = [galState.ctx?.title || "Gallery preview", galState.versionName].filter(Boolean);
     if ($("src-gal-lb-title")) $("src-gal-lb-title").textContent = titleBits.join(" · ");
-    if ($("src-gal-lb-counter")) $("src-gal-lb-counter").textContent = `${galState.selectedIdx + 1} / ${galState.items.length}`;
+    if ($("src-gal-lb-counter")) $("src-gal-lb-counter").textContent = vis.length ? `${(posInVis >= 0 ? posInVis : 0) + 1} / ${vis.length}` : "0 / 0";
     if ($("src-gal-lb-dims")) $("src-gal-lb-dims").textContent = item.width && item.height ? `${item.width}×${item.height}` : "";
     if ($("src-gal-lb-credit")) $("src-gal-lb-credit").textContent = item.author ? `Author: ${item.author}` : (item.isLocal ? "Your Studio render" : "Community render");
     if ($("src-gal-lb-stats")) $("src-gal-lb-stats").textContent = formatItemStats(item);
@@ -1359,7 +1606,7 @@
       extA.hidden = !href || item.isLocal;
       if (href) extA.href = href;
     }
-    const multi = galState.items.length > 1;
+    const multi = vis.length > 1;
     if ($("src-gal-lb-prev")) $("src-gal-lb-prev").hidden = !multi;
     if ($("src-gal-lb-next")) $("src-gal-lb-next").hidden = !multi;
     if (!keepMedia) ensureItemImageMeta(item);
@@ -1376,8 +1623,11 @@
   }
 
   function stepGalleryLightbox(delta) {
-    if (!galState.items.length) return;
-    galState.selectedIdx = (galState.selectedIdx + delta + galState.items.length) % galState.items.length;
+    const vis = getVisibleGalleryIndices();
+    if (!vis.length) return;
+    const curPos = vis.indexOf(galState.selectedIdx);
+    const nextPos = curPos >= 0 ? (curPos + delta + vis.length) % vis.length : 0;
+    galState.selectedIdx = vis[nextPos];
     renderGalleryGrid();
     renderGalleryLightbox(false);
   }
@@ -1456,17 +1706,30 @@
     const localGrid = $("src-gal-local-grid");
     if (!grid) return;
 
-    const remoteItems = galState.items.filter(x => !x.isLocal);
-    const localItems = galState.items.filter(x => x.isLocal);
+    updateGalleryMediaBar();
+    const visSet = new Set(getVisibleGalleryIndices());
+    if (!visSet.has(galState.selectedIdx)) {
+      const firstVis = [...visSet][0];
+      galState.selectedIdx = firstVis !== undefined ? firstVis : -1;
+    }
+
+    const remoteItems = galState.items.filter((x, i) => !x.isLocal && visSet.has(i));
+    const localItems = galState.items.filter((x, i) => x.isLocal && visSet.has(i));
 
     const tileHtml = (item, globalIdx) => {
       const blurCls = item.nsfw && galState.blur ? "nsfw-blur" : "";
       const sel = globalIdx === galState.selectedIdx ? "true" : "false";
       const hasPrompt = Boolean(item.prompt);
-      const stat = item.isLocal ? "Local" : (item.reactions ? `♥ ${compact(item.reactions)}` : (item.mediaType === "video" ? "Video" : ""));
+      const isVid = item.mediaType === "video";
+      const stat = item.isLocal ? "Local" : (item.reactions ? `♥ ${compact(item.reactions)}` : (isVid ? "Video" : ""));
+      const thumbIsVidFile = isVid && /\.(mp4|webm|mov|mkv)(\?|$)/i.test(String(item.thumb || ""));
+      const mediaEl = thumbIsVidFile
+        ? `<video src="${esc(item.thumb)}" muted preload="metadata" playsinline class="${blurCls}" referrerpolicy="no-referrer"></video>`
+        : `<img src="${esc(item.thumb)}" alt="" loading="lazy" class="${blurCls}" referrerpolicy="no-referrer" onerror="this.style.opacity='0.2';">`;
       return `<div class="gal-tile-wrap">
         <button type="button" class="gal-tile" data-gal-pick="${globalIdx}" aria-selected="${sel}" title="Click to inspect · Double-click to zoom">
-          <img src="${esc(item.thumb)}" alt="" loading="lazy" class="${blurCls}" referrerpolicy="no-referrer" onerror="this.style.opacity='0.2';">
+          ${mediaEl}
+          ${isVid ? `<span class="gal-tile-vid">VIDEO</span>` : ""}
           <div class="gal-tile-meta"><span>${esc(stat)}</span>${hasPrompt ? `<span class="gal-tile-p" title="Includes author prompt & parameters">P</span>` : ""}</div>
         </button>
         <button type="button" class="gal-tile-zoom" data-gal-zoom="${globalIdx}" aria-label="Zoom image and view author prompt" title="Zoom & view prompt">Zoom</button>
@@ -1474,21 +1737,25 @@
     };
 
     if (!remoteItems.length && !galState.loading) {
-      const msg = galState.note || (galState.ctx?.source === "local"
-        ? "No Civitai community images matched this local file's hash or filename."
-        : galState.ctx?.source === "github"
-          ? "No preview images found in this GitHub repository."
-          : "No community gallery images found for this version and filter.");
-      grid.innerHTML = `<div class="sl-empty" style="grid-column:1 / -1"><strong>No community images found</strong><p>${esc(msg)}</p></div>`;
+      const allRemoteCount = galState.items.filter(x => !x.isLocal).length;
+      const filterLabel = galState.mediaFilter === "video" ? "videos" : (galState.mediaFilter === "image" ? "pictures" : "community images");
+      const msg = allRemoteCount && galState.mediaFilter !== "all"
+        ? `No ${filterLabel} in the ${allRemoteCount} loaded items yet.${galState.nextCursor ? " Click Load more to fetch additional results." : ""}`
+        : (galState.note || (galState.ctx?.source === "local"
+          ? "No Civitai community images matched this local file's hash or filename."
+          : galState.ctx?.source === "github"
+            ? "No preview images found in this GitHub repository."
+            : `No ${filterLabel} found for this version and filter.`));
+      grid.innerHTML = `<div class="sl-empty" style="grid-column:1 / -1"><strong>No ${esc(filterLabel)} shown</strong><p>${esc(msg)}</p></div>`;
     } else if (!remoteItems.length && galState.loading) {
       grid.innerHTML = `<div class="dim" style="grid-column:1 / -1;padding:24px;text-align:center">Loading community renders…</div>`;
     } else {
-      grid.innerHTML = galState.items.map((item, idx) => item.isLocal ? "" : tileHtml(item, idx)).join("");
+      grid.innerHTML = galState.items.map((item, idx) => (!item.isLocal && visSet.has(idx)) ? tileHtml(item, idx) : "").join("");
     }
 
     if (localSec && localGrid) {
       localSec.hidden = !localItems.length;
-      localGrid.innerHTML = galState.items.map((item, idx) => item.isLocal ? tileHtml(item, idx) : "").join("");
+      localGrid.innerHTML = galState.items.map((item, idx) => (item.isLocal && visSet.has(idx)) ? tileHtml(item, idx) : "").join("");
     }
     if ($("src-gal-more")) $("src-gal-more").hidden = !galState.nextCursor;
     renderGalleryInspector();
@@ -1621,6 +1888,7 @@
     galState.note = "";
     galState.sort = $("src-gal-sort")?.value || "Most Reactions";
     galState.period = $("src-gal-period")?.value || "AllTime";
+    galState.mediaFilter = "all";
     galState.nsfw = $("src-gal-nsfw") ? $("src-gal-nsfw").checked : ($("src-civ-nsfw")?.checked ?? true);
     galState.blur = $("src-gal-blur") ? $("src-gal-blur").checked : blurNsfw;
 
@@ -1671,6 +1939,11 @@
     };
     $("src-form")?.addEventListener("submit", e => { e.preventDefault(); searchExt(false); });
     $("src-more")?.addEventListener("click", () => searchExt(true));
+    $("src-tag-anim")?.addEventListener("click", e => {
+      searchAnimOnly = !searchAnimOnly;
+      e.currentTarget.setAttribute("aria-pressed", String(searchAnimOnly));
+      searchExt(false);
+    });
     $("src-civ-type")?.addEventListener("change", () => searchExt(false));
     $("src-civ-base")?.addEventListener("change", () => searchExt(false));
     $("src-civ-sort")?.addEventListener("change", () => searchExt(false));
@@ -1882,6 +2155,10 @@
         await identifyLocalItem(key, { customQuery: qVal, force: true });
         return;
       }
+      if (d.localUpdate != null) {
+        openUpdateDialog(String(d.localUpdate));
+        return;
+      }
       if (d.rematchClose != null) {
         const key = String(d.rematchClose);
         invRematchOpen.delete(key);
@@ -1930,9 +2207,22 @@
     });
     $("src-gal-sort")?.addEventListener("change", e => { galState.sort = e.target.value; fetchGalleryFeed(false); });
     $("src-gal-period")?.addEventListener("change", e => { galState.period = e.target.value; fetchGalleryFeed(false); });
+    $("src-gal-media")?.addEventListener("click", e => {
+      const btn = e.target.closest("[data-gal-media]");
+      if (!btn) return;
+      galState.mediaFilter = btn.dataset.galMedia || "all";
+      renderGalleryGrid();
+    });
     $("src-gal-nsfw")?.addEventListener("change", e => { galState.nsfw = e.target.checked; fetchGalleryFeed(false); });
     $("src-gal-blur")?.addEventListener("change", e => { galState.blur = e.target.checked; renderGalleryGrid(); });
     $("src-gal-more")?.addEventListener("click", () => fetchGalleryFeed(true));
+    // Installed model update dialog wiring
+    $("inv-upd-close")?.addEventListener("click", () => $("inv-update-box")?.close());
+    $("inv-update-box")?.addEventListener("click", e => { if (e.target === $("inv-update-box")) $("inv-update-box").close(); });
+    $("inv-upd-ver")?.addEventListener("change", renderUpdateDialogSelection);
+    $("inv-upd-file")?.addEventListener("change", renderUpdateDialogSelection);
+    $("inv-upd-side")?.addEventListener("click", () => startModelUpdate("side"));
+    $("inv-upd-replace")?.addEventListener("click", () => startModelUpdate("replace"));
     $("src-gal-feed")?.addEventListener("click", e => {
       const zoomBtn = e.target.closest("[data-gal-zoom]");
       if (zoomBtn) {
@@ -2127,7 +2417,11 @@
     if (e.detail === "models") { loadInventory(); loadConfig(); }
   });
   window.addEventListener("sl-downloads-done", e => {
-    if ((e.detail || []).some(j => j.subfolder && j.subfolder !== "strata")) loadInventory();
+    const doneList = e.detail || [];
+    if (doneList.some(j => j.subfolder && j.subfolder !== "strata")) {
+      loadInventory();
+      if (doneList.some(j => j.replaced)) window.SLMultitaskerComfy?.refreshDiscovery?.(true);
+    }
   });
 
   window.SLMultitaskerSources = {

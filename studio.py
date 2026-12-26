@@ -4762,11 +4762,142 @@ def _get_civitai_model_versions(model_id, max_versions=20):
         return [], "civitai.red", {}
 
 
+_model_updates_cache = {}
+_model_updates_cache_lock = threading.Lock()
+
+
+def _validate_comfy_replace_path(target_path):
+    """Validate that a model path targeted for replacement is a real model file inside allowed ComfyUI dirs."""
+    if not isinstance(target_path, str) or not target_path.strip():
+        raise ValueError("Missing replace target path")
+    rp = os.path.realpath(target_path)
+    if not os.path.isfile(rp):
+        raise ValueError("Original model file no longer exists")
+    if os.path.splitext(rp)[1].lower() not in MODEL_EXTS:
+        raise ValueError("Refusing to replace non-model file type")
+    _base, roots = _allowed_comfy_model_roots()
+    for dirs in roots.values():
+        for d in dirs:
+            rd = os.path.realpath(d)
+            if rp.startswith(rd + os.sep):
+                return rp
+    raise ValueError("Original file is outside configured ComfyUI model folders")
+
+
+def _unique_side_by_side_name(target_dir, filename, version_tag=""):
+    """Pick a collision-free filename inside target_dir when installing side-by-side."""
+    clean = os.path.basename(filename)
+    if not os.path.exists(os.path.join(target_dir, clean)):
+        return clean
+    stem, ext = os.path.splitext(clean)
+    tag = re.sub(r"[^A-Za-z0-9._-]+", "_", str(version_tag or "").strip()).strip("_.")[:24]
+    candidates = ([f"{stem}_{tag}{ext}"] if tag else []) + [f"{stem}_{i}{ext}" for i in range(2, 100)]
+    for cand in candidates:
+        if not os.path.exists(os.path.join(target_dir, cand)):
+            return cand
+    return f"{stem}_{uuid.uuid4().hex[:6]}{ext}"
+
+
+def _pick_newer_versions(versions, installed_ver_id="", installed_pub=""):
+    """Return strictly newer downloadable versions relative to an installed version (never merges metadata)."""
+    if not versions:
+        return [], None
+    inst_id = str(installed_ver_id or "").strip()
+    inst_idx = next((i for i, v in enumerate(versions) if inst_id and str(v.get("id") or "") == inst_id), -1)
+    inst_ver = versions[inst_idx] if inst_idx >= 0 else None
+    inst_date = str((inst_ver or {}).get("publishedAt") or installed_pub or "").strip()[:10]
+    newer = []
+    for i, v in enumerate(versions):
+        vid = str(v.get("id") or "")
+        if inst_id and vid == inst_id:
+            continue
+        if not (v.get("files") or []):
+            continue
+        v_date = str(v.get("publishedAt") or "").strip()[:10]
+        is_newer = False
+        if inst_date and v_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", inst_date) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v_date):
+            if v_date > inst_date:
+                is_newer = True
+            elif v_date == inst_date and inst_idx >= 0 and i < inst_idx:
+                is_newer = True
+        elif inst_idx >= 0:
+            is_newer = i < inst_idx
+        if is_newer:
+            newer.append(v)
+    return newer, inst_ver
+
+
+def check_comfy_model_updates(qs):
+    """Check if a matched local ComfyUI model has newer Civitai versions available."""
+    cat = (qs.get("category", [""])[0] or "").strip()
+    rel = (qs.get("relPath", [""])[0] or "").replace("\\", "/").strip()
+    req_mid = (qs.get("modelId", [""])[0] or "").strip()
+    req_vid = (qs.get("versionId", [""])[0] or "").strip()
+    refresh = (qs.get("refresh", ["0"])[0] or "0").lower() in ("1", "true", "yes")
+
+    meta = {}
+    if cat and rel:
+        with meta_cache_lock:
+            cache = _load_model_meta_cache()
+            meta = cache.get(f"{cat}:{rel}") if isinstance(cache.get(f"{cat}:{rel}"), dict) else {}
+    mid = req_mid or str(meta.get("civitaiModelId") or "").strip()
+    vid = req_vid or str(meta.get("civitaiVersionId") or "").strip()
+    if not re.fullmatch(r"\d{1,12}", mid):
+        return {"ok": True, "matched": False, "hasUpdate": False, "newerVersions": [], "latestVersion": None}
+
+    now = time.monotonic()
+    entry = None
+    if not refresh:
+        with _model_updates_cache_lock:
+            cached = _model_updates_cache.get(mid)
+            if cached and now - cached[0] < 900:
+                entry = cached[1]
+    if entry is None:
+        mdata, domain = _civitai_fetch(f"/api/v1/models/{mid}", timeout=12)
+        mtype = str(mdata.get("type") or "")
+        vers = [
+            _normalize_civitai_version(v, model_type=mtype, include_files=True, domain=domain)
+            for v in (mdata.get("modelVersions") or [])[:20]
+        ]
+        entry = {
+            "domain": domain,
+            "modelType": mtype,
+            "title": str(mdata.get("name") or ""),
+            "versions": vers,
+        }
+        with _model_updates_cache_lock:
+            if len(_model_updates_cache) > 150:
+                _model_updates_cache.clear()
+            _model_updates_cache[mid] = (now, entry)
+
+    newer, inst_ver = _pick_newer_versions(
+        entry["versions"],
+        installed_ver_id=vid,
+        installed_pub=str(meta.get("publishedAt") or ""),
+    )
+    latest = newer[0] if newer else None
+    return {
+        "ok": True,
+        "matched": True,
+        "modelId": mid,
+        "apiDomain": entry["domain"],
+        "installedVersionId": vid,
+        "installedVersionName": str((inst_ver or {}).get("name") or meta.get("versionName") or ""),
+        "installedPublishedAt": str((inst_ver or {}).get("publishedAt") or meta.get("publishedAt") or ""),
+        "hasUpdate": bool(latest),
+        "latestVersion": latest,
+        "newerVersions": newer[:10],
+        "checkedAt": int(time.time()),
+    }
+
+
 def _sources_search(qs):
     source = (qs.get("source", ["hf"])[0] or "hf").lower()
     q = (qs.get("q", [""])[0] or "").strip()[:160]
     sort = (qs.get("sort", [""])[0] or "").strip()
     limit = max(1, min(40, int(qs.get("limit", ["20"])[0] or 20)))
+    animation = (qs.get("animation", ["false"])[0] or "false").lower() in ("true", "1", "yes")
+    custom_tag = re.sub(r"[^\w\s-]+", "", (qs.get("tag", [""])[0] or "")).strip()[:40]
 
     if source == "civitai":
         params = {"limit": str(limit)}
@@ -4778,6 +4909,10 @@ def _sources_search(qs):
         base_m = (qs.get("baseModel", [""])[0] or "").strip()
         if base_m and base_m != "All":
             params["baseModels"] = base_m
+        if custom_tag:
+            params["tag"] = custom_tag
+        elif animation and mtype != "MotionModule":
+            params["tag"] = "animation"
         params["sort"] = sort if sort in ("Highest Rated", "Most Downloaded", "Newest") else "Most Downloaded"
         nsfw = (qs.get("nsfw", ["true"])[0] or "true").lower() in ("true", "1", "yes")
         params["nsfw"] = "true" if nsfw else "false"
@@ -4785,8 +4920,17 @@ def _sources_search(qs):
         if cursor:
             params["cursor"] = cursor
         data, domain = _civitai_fetch("/api/v1/models?" + urlencode(params))
+        raw_models = data.get("items") or []
+        # If tag=animation combined with a niche query yielded 0 items, retry with keyword fallback
+        if not raw_models and animation and not custom_tag and q and not cursor:
+            fb_params = dict(params)
+            fb_params.pop("tag", None)
+            if "anim" not in q.lower() and "video" not in q.lower() and "motion" not in q.lower():
+                fb_params["query"] = f"{q} animation"
+            data, domain = _civitai_fetch("/api/v1/models?" + urlencode(fb_params))
+            raw_models = data.get("items") or []
         items = []
-        for m in data.get("items") or []:
+        for m in raw_models:
             raw_vers = m.get("modelVersions") or []
             mtype_item = m.get("type") or ""
             vers = [
@@ -4811,6 +4955,7 @@ def _sources_search(qs):
                 "nsfw": bool(m.get("nsfw")),
                 "url": f"https://{domain}/models/{m.get('id', '')}",
                 "description": v0.get("description", ""),
+                "tags": [str(t) for t in (m.get("tags") or [])[:12] if str(t).strip()],
                 "versionsCount": len(raw_vers),
                 "versions": vers,
                 "triggerWords": list(v0.get("triggerWords") or []),
@@ -4842,7 +4987,8 @@ def _sources_search(qs):
                 "subfolder": "checkpoints",
             }]
             return {"source": "github", "items": items, "next": ""}
-        gh_q = (q + " " if q else "") + "(safetensors OR gguf OR lora OR comfyui OR checkpoint)"
+        anim_clause = " (animation OR animatediff OR video OR i2v OR t2v)" if animation else ""
+        gh_q = (q + " " if q else "") + "(safetensors OR gguf OR lora OR comfyui OR checkpoint)" + anim_clause
         gh_sort = sort if sort in ("stars", "updated") else "stars"
         params = {"q": gh_q.strip(), "sort": gh_sort, "order": "desc", "per_page": str(limit)}
         data, _hdrs = _ext_get_json("https://api.github.com/search/repositories?" + urlencode(params))
@@ -4866,17 +5012,34 @@ def _sources_search(qs):
             })
         return {"source": "github", "items": items, "next": ""}
 
-    # Default: Hugging Face (supports image/diffusers/safetensors models via mode=image)
+    # Default: Hugging Face (supports image/diffusers/safetensors models & animation/video pipeline tags)
     hf_filter = (qs.get("filter", ["safetensors"])[0] or "safetensors").strip()
     hf_sort = sort if sort in ("downloads", "likes", "lastModified", "trendingScore") else "downloads"
-    params = [("limit", str(limit)), ("sort", hf_sort), ("filter", hf_filter)]
-    if q:
-        params.append(("search", q))
-    for ex in ("downloads", "likes", "lastModified", "pipeline_tag", "gated"):
-        params.append(("expand[]", ex))
-    data, _hdrs = _ext_get_json(f"{HF}/api/models?" + urlencode(params))
+    hf_queries = [("image-to-video", limit), ("text-to-video", limit)] if animation else [(hf_filter, limit)]
+    raw_hf = []
+    seen_hf = set()
+    for flt, lim in hf_queries:
+        params = [("limit", str(lim)), ("sort", hf_sort), ("filter", flt)]
+        if q:
+            params.append(("search", q))
+        for ex in ("downloads", "likes", "lastModified", "pipeline_tag", "gated"):
+            params.append(("expand[]", ex))
+        try:
+            data, _hdrs = _ext_get_json(f"{HF}/api/models?" + urlencode(params))
+            for m in (data if isinstance(data, list) else []):
+                mid = m.get("id") or ""
+                if mid and mid not in seen_hf:
+                    seen_hf.add(mid)
+                    raw_hf.append(m)
+        except Exception:
+            if not animation:
+                raise
+            continue
+    if animation:
+        raw_hf.sort(key=lambda m: int(m.get("downloads") or 0), reverse=True)
+        raw_hf = raw_hf[:limit]
     items = []
-    for m in (data if isinstance(data, list) else []):
+    for m in raw_hf:
         mid = m.get("id") or ""
         parts = mid.split("/", 1)
         items.append({
@@ -4884,7 +5047,7 @@ def _sources_search(qs):
             "source": "hf",
             "title": parts[1] if len(parts) > 1 else mid,
             "author": parts[0] if len(parts) > 1 else "",
-            "type": m.get("pipeline_tag") or hf_filter,
+            "type": m.get("pipeline_tag") or ("video" if animation else hf_filter),
             "baseModel": "",
             "downloads": int(m.get("downloads") or 0),
             "likes": int(m.get("likes") or 0),
@@ -5967,7 +6130,7 @@ def _resolve_ext_target(subfolder, filename):
     return target_dir, clean_name, sf
 
 
-def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, source, sf):
+def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, source, sf, replace_real="", old_meta_key=""):
     part_path = os.path.join(target_dir, filename + ".part")
     final_path = os.path.join(target_dir, filename)
     aria = shutil.which("aria2c", path=A.base + os.pathsep + os.environ["PATH"])
@@ -6065,6 +6228,21 @@ def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, so
         os.replace(part_path, final_path)
         job["done"] = os.path.getsize(final_path)
         job["size"] = max(job["size"], job["done"])
+        # Remove the replaced older file only after the new file is safely downloaded, verified, and moved into place
+        if replace_real:
+            try:
+                if os.path.isfile(replace_real) and os.path.realpath(final_path) != replace_real:
+                    os.remove(replace_real)
+                job["replaced"] = True
+                job["replaceName"] = os.path.basename(replace_real)
+            except OSError as rm_err:
+                job["replaceWarning"] = f"Downloaded new version, could not remove old file: {rm_err}"
+        if old_meta_key:
+            with meta_cache_lock:
+                cache = _load_model_meta_cache()
+                if old_meta_key in cache:
+                    cache.pop(old_meta_key, None)
+                    _save_model_meta_cache(cache)
         if sf == "strata" and filename.lower().endswith(".gguf"):
             job["model"] = register(final_path)
         with comfy_lock:
@@ -6286,6 +6464,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, _sources_image_meta(qs))
             if route == "/sources/llm-info":
                 return self.reply(200, _sources_llm_info(qs))
+            if route == "/comfy/model-updates":
+                return self.reply(200, check_comfy_model_updates(qs))
             if route == "/code/workspace":
                 return self.reply(200, code_workspace_info())
             if route == "/code/tree":
@@ -6344,7 +6524,16 @@ class Handler(BaseHTTPRequestHandler):
                 if sha and not re.fullmatch(r"[0-9a-f]{64}", sha):
                     raise ValueError("Invalid SHA-256 checksum")
                 target_dir, filename, sf = _resolve_ext_target(body.get("subfolder"), body.get("filename"))
-                if os.path.exists(os.path.join(target_dir, filename)):
+                replace_raw = str(body.get("replacePath") or "").strip()
+                side_by_side = bool(body.get("sideBySide"))
+                old_meta_key = str(body.get("oldMetaKey") or "").strip()
+                replace_real = ""
+                if replace_raw:
+                    replace_real = _validate_comfy_replace_path(replace_raw)
+                elif side_by_side and os.path.exists(os.path.join(target_dir, filename)):
+                    filename = _unique_side_by_side_name(target_dir, filename, str(body.get("versionTag") or ""))
+                final_dest = os.path.realpath(os.path.join(target_dir, filename))
+                if os.path.exists(final_dest) and (not replace_real or final_dest != replace_real):
                     raise ValueError(f"{filename} is already installed in {sf}")
                 with jobs_lock:
                     if any(j["state"] == "downloading" and filename in j["names"] for j in jobs.values()):
@@ -6365,10 +6554,17 @@ class Handler(BaseHTTPRequestHandler):
                     "state": "downloading",
                     "error": "",
                     "model": "",
+                    "replaced": False,
+                    "replaceName": os.path.basename(replace_real) if replace_real else "",
+                    "sideBySide": side_by_side,
                 }
                 with jobs_lock:
                     jobs[job["id"]] = job
-                threading.Thread(target=_download_ext_worker, args=(job, url, target_dir, filename, fsize, sha, source, sf), daemon=True).start()
+                threading.Thread(
+                    target=_download_ext_worker,
+                    args=(job, url, target_dir, filename, fsize, sha, source, sf, replace_real, old_meta_key if replace_real else ""),
+                    daemon=True,
+                ).start()
                 return self.reply(200, public(job))
             if route == "/cancel":
                 with jobs_lock:

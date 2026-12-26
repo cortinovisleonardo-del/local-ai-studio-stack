@@ -1061,7 +1061,7 @@ app.post(["/comfy/start", "/comfy/stop", "/comfy/generate", "/comfy/upload", "/c
   });
 });
 
-app.get(["/comfy/history", "/comfy/progress", "/comfy/view", "/comfy/video-capabilities"], (_req, res) => {
+app.get(["/comfy/history", "/comfy/progress", "/comfy/view", "/comfy/video-capabilities", "/comfy/model-updates"], (_req, res) => {
   setNoStore(res);
   return res.status(501).json({
     ok: false,

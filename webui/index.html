@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-25.9" />
+  <meta name="sl-ui-version" content="2026-12-25.10" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -744,6 +744,30 @@
     .inv-card-match { font: 500 10.5px var(--mono); color: var(--muted); }
     .inv-card-match.is-hash { color: var(--mint); }
     .inv-card-match.is-search { color: #93c5fd; }
+    .inv-card-match.is-update { color: #fbbf24; font-weight: 600; }
+    .inv-upd-btn { border-color: color-mix(in srgb, #fbbf24 55%, var(--line)) !important; color: #fbbf24 !important; font-weight: 600; }
+    .inv-upd-btn:hover:not(:disabled) { background: color-mix(in srgb, #fbbf24 14%, transparent) !important; }
+    .src-tag-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+    .src-tag-chip { background: var(--bg); border: 1px solid var(--line); color: var(--muted); border-radius: 999px; padding: 4px 11px; font-size: 12px; font-weight: 500; cursor: pointer; transition: border-color 140ms ease, color 140ms ease, background 140ms ease; }
+    .src-tag-chip:hover { color: var(--text); border-color: var(--line-strong); }
+    .src-tag-chip[aria-pressed="true"] { color: var(--mint); border-color: color-mix(in srgb, var(--mint) 55%, transparent); background: color-mix(in srgb, var(--mint) 12%, transparent); font-weight: 600; }
+    .gal-media-tog { display: inline-flex; background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 2px; gap: 2px; }
+    .gal-media-tog button { border: 0; background: transparent; color: var(--muted); padding: 3px 9px; font-size: 12px; border-radius: 5px; font-variant-numeric: tabular-nums; }
+    .gal-media-tog button[aria-pressed="true"] { background: var(--raise); color: var(--mint); font-weight: 600; }
+    .gal-tile-vid { position: absolute; top: 6px; left: 6px; z-index: 2; font: 700 9.5px var(--mono); padding: 2px 5px; border-radius: 4px; background: rgba(7, 9, 12, 0.8); color: var(--mint); border: 1px solid rgba(46, 229, 157, 0.45); pointer-events: none; letter-spacing: .04em; }
+    .gal-tile video { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+    .gal-tile video.nsfw-blur { filter: blur(14px); }
+    .gal-tile-wrap:hover .gal-tile video.nsfw-blur { filter: none; }
+    #inv-update-box { width: min(560px, 94vw); padding: 0; background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); border-radius: 12px; overflow: hidden; }
+    .inv-upd-head { display: flex; align-items: center; gap: 10px; padding: 13px 16px; border-bottom: 1px solid var(--line); }
+    .inv-upd-head h3 { font: 650 16px/1.25 var(--display); margin: 0; }
+    .inv-upd-body { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+    .inv-upd-cur { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; font-size: 12px; color: var(--muted); line-height: 1.45; }
+    .inv-upd-cur b { color: var(--text); }
+    .inv-upd-body label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+    .inv-upd-body select { width: 100%; }
+    .inv-upd-desc { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; color: var(--muted); max-height: 120px; overflow-y: auto; white-space: pre-line; line-height: 1.45; }
+    .inv-upd-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px 16px; border-top: 1px solid var(--line); background: var(--bg); }
     .inv-rematch-row { display: flex; align-items: center; gap: 5px; margin-top: 2px; }
     .inv-rematch-row input { flex: 1; min-width: 0; padding: 4px 8px; font-size: 12px; }
     .inv-rematch-row button { padding: 4px 8px; font-size: 11.5px; }
@@ -1564,12 +1588,15 @@
           <input id="src-q" type="text" class="grow" placeholder="Search models…" aria-label="Search external models">
           <button>Search</button>
         </form>
+        <div id="src-search-tags" class="src-tag-bar" role="group" aria-label="Quick search tags">
+          <button type="button" id="src-tag-anim" class="src-tag-chip" aria-pressed="false" title="Filter for animation, motion, and video models">Animation / Video</button>
+        </div>
         <div id="src-civitai-opts" class="row" hidden style="margin-top:8px;flex-wrap:wrap;gap:8px">
           <select id="src-civ-type" aria-label="Model type">
-            <option>All</option><option>Checkpoint</option><option>LORA</option><option>VAE</option><option>Controlnet</option><option>Upscaler</option><option>TextualInversion</option>
+            <option>All</option><option>Checkpoint</option><option>LORA</option><option>MotionModule</option><option>VAE</option><option>Controlnet</option><option>Upscaler</option><option>TextualInversion</option>
           </select>
           <select id="src-civ-base" aria-label="Base model">
-            <option>All</option><option>SDXL 1.0</option><option>Flux.1 D</option><option>Pony</option><option>Illustrious</option><option>SD 1.5</option>
+            <option>All</option><option>SDXL 1.0</option><option>Flux.1 D</option><option>Pony</option><option>Illustrious</option><option>SD 1.5</option><option>Wan Video</option><option>LTXV</option><option>Hunyuan Video</option><option>CogVideoX</option><option>AnimateDiff</option><option>SVD</option>
           </select>
           <select id="src-civ-sort" aria-label="Sort by">
             <option>Most Downloaded</option><option>Highest Rated</option><option>Newest</option>
@@ -2420,6 +2447,30 @@
       <div class="row"><span class="grow"></span><button type="button" id="cfg-close" class="quiet">Close</button><button type="submit" class="main-btn">Save</button></div>
     </form>
   </dialog>
+  <dialog id="inv-update-box" aria-labelledby="inv-upd-title">
+    <div class="inv-upd-head">
+      <h3 id="inv-upd-title" class="grow">Update model</h3>
+      <button type="button" id="inv-upd-close" class="quiet" aria-label="Close update dialog" style="font-size:18px;line-height:1">×</button>
+    </div>
+    <div class="inv-upd-body">
+      <div id="inv-upd-cur" class="inv-upd-cur"></div>
+      <label>Newer version
+        <select id="inv-upd-ver" aria-label="Select newer model version"></select>
+      </label>
+      <label>File to download
+        <select id="inv-upd-file" aria-label="Select model file"></select>
+      </label>
+      <div id="inv-upd-meta" class="dim mono" style="font-size:11.5px;font-variant-numeric:tabular-nums"></div>
+      <div id="inv-upd-desc" class="inv-upd-desc" hidden></div>
+      <div id="inv-upd-trigs" class="src-triggers" hidden></div>
+      <div id="inv-upd-status" class="gal-meta-note" hidden></div>
+    </div>
+    <div class="inv-upd-acts">
+      <span class="grow dim" style="font-size:11.5px">Replace removes the old file only after download verifies.</span>
+      <button type="button" id="inv-upd-side">Install alongside</button>
+      <button type="button" id="inv-upd-replace" class="main-btn">Update &amp; replace</button>
+    </div>
+  </dialog>
   <dialog id="src-gallery-box" aria-labelledby="src-gal-title">
     <div class="gal-head">
       <div class="grow" style="min-width:0">
@@ -2445,6 +2496,11 @@
         <option value="Week">Week</option>
         <option value="Day">Day</option>
       </select>
+      <div id="src-gal-media" class="gal-media-tog" role="group" aria-label="Filter gallery media">
+        <button type="button" data-gal-media="all" aria-pressed="true">All</button>
+        <button type="button" data-gal-media="image" aria-pressed="false">Pictures</button>
+        <button type="button" data-gal-media="video" aria-pressed="false">Videos</button>
+      </div>
       <label class="cm-check" style="font-size:12px"><input id="src-gal-nsfw" type="checkbox" checked>Include 18+</label>
       <label class="cm-check" style="font-size:12px"><input id="src-gal-blur" type="checkbox" checked>Blur 18+</label>
       <span class="grow"></span>
@@ -2453,7 +2509,7 @@
     <div class="gal-split">
       <div id="src-gal-feed" class="gal-feed">
         <div id="src-gal-grid" class="gal-grid"></div>
-        <button type="button" id="src-gal-more" hidden style="align-self:center">Load more images</button>
+        <button type="button" id="src-gal-more" hidden style="align-self:center">Load more</button>
         <div id="src-gal-local-sec" hidden>
           <div class="dim" style="font-size:11.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px">Your Studio renders with this model</div>
           <div id="src-gal-local-grid" class="gal-grid"></div>

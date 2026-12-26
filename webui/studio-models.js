@@ -1030,7 +1030,13 @@
         ? (j.speed === "verifying"
             ? `Verifying ${pc}% of ${size(j.size)}${j.eta ? " · " + esc(j.eta) + " left" : ""}`
             : (!j.speed && pc === 0 ? `Starting download${j.size ? ` (${size(j.size)})` : ""}…` : `${j.size ? pc + "% of " + size(j.size) : size(j.done || 0)}${j.speed ? " · " + esc(j.speed) + "/s" : ""}${j.eta ? " · " + esc(j.eta) + " left" : ""}`))
-        : j.state === "done" ? (j.subfolder && j.subfolder !== "strata" ? `Saved to ${esc(j.subfolder)}` : "Downloaded") : "Failed: " + esc(j.error);
+        : j.state === "done"
+          ? (j.replaced
+              ? `Updated · replaced ${esc(j.replaceName || "old file")}`
+              : (j.sideBySide && j.subfolder && j.subfolder !== "strata"
+                  ? `Installed alongside in ${esc(j.subfolder)}`
+                  : (j.subfolder && j.subfolder !== "strata" ? `Saved to ${esc(j.subfolder)}` : "Downloaded")))
+          : "Failed: " + esc(j.error);
       return `<div class="job"><div class="row"><span class="grow">${badge} ${esc(j.names?.[0] || "")}${dest}</span><span class="dim">${label}</span>
         ${j.state === "downloading" ? `<button data-cancel="${esc(j.id)}">Cancel</button>` : ""}</div>${j.state === "downloading" ? `<progress max="100" value="${pc}"></progress>` : ""}</div>`;
     }).join("");

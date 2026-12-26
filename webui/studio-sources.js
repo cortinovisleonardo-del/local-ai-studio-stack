@@ -238,6 +238,64 @@
     });
   }
 
+  function filterUpdatesAgainstInstalled(item, upd, allItems) {
+    if (!upd || !Array.isArray(upd.newerVersions) || !upd.newerVersions.length) {
+      return upd ? { ...upd, hasUpdate: false, latestVersion: null, newerVersions: [] } : null;
+    }
+    const mid = String(item?.civitaiModelId || upd.modelId || "").trim();
+    const list = Array.isArray(allItems) ? allItems : [];
+    const sibIds = new Set();
+    const sibNames = new Set();
+    const sibShas = new Set();
+    const sibDates = [];
+    const curKey = item && (item.subfolder || item.relPath || item.name)
+      ? `${item.subfolder || ""}:${item.relPath || item.name || ""}`
+      : "";
+    const curPath = String(item?.path || "");
+    const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+
+    if (mid) {
+      for (const sib of list) {
+        if (!sib || sib === item) continue;
+        if (curPath && sib.path && String(sib.path) === curPath) continue;
+        const sibKey = sib.subfolder || sib.relPath || sib.name
+          ? `${sib.subfolder || ""}:${sib.relPath || sib.name || ""}`
+          : "";
+        if (curKey && sibKey && sibKey === curKey) continue;
+        if (String(sib.civitaiModelId || "").trim() !== mid) continue;
+        const sVid = String(sib.civitaiVersionId || "").trim();
+        const sName = String(sib.versionName || "").trim().toLowerCase();
+        const sSha = String(sib.sha256 || "").trim().toUpperCase();
+        const sPub = String(sib.publishedAt || "").trim().slice(0, 10);
+        if (sVid) sibIds.add(sVid);
+        if (sName) sibNames.add(sName);
+        if (sSha) sibShas.add(sSha);
+        if (dateRe.test(sPub)) sibDates.push(sPub);
+      }
+    }
+
+    const remaining = upd.newerVersions.filter(v => {
+      if (!v) return false;
+      const vId = String(v.id || "").trim();
+      const vName = String(v.name || "").trim().toLowerCase();
+      const vPub = String(v.publishedAt || "").trim().slice(0, 10);
+      if (vId && sibIds.has(vId)) return false;
+      if (vName && sibNames.has(vName)) return false;
+      const files = Array.isArray(v.files) ? v.files : [];
+      if (files.some(f => f?.sha && sibShas.has(String(f.sha).trim().toUpperCase()))) return false;
+      if (dateRe.test(vPub) && sibDates.some(sd => sd > vPub)) return false;
+      return true;
+    });
+
+    return {
+      ...upd,
+      hasUpdate: remaining.length > 0,
+      latestVersion: remaining[0] || null,
+      newerVersions: remaining,
+      alreadyInstalledLatest: remaining.length === 0 && upd.newerVersions.length > 0,
+    };
+  }
+
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
       COMFY_SUBFOLDERS,
@@ -250,6 +308,7 @@
       normalizeSourceResult,
       normalizeGalleryItem,
       filterSourceFiles,
+      filterUpdatesAgainstInstalled,
     };
   }
   if (typeof document === "undefined") return;
@@ -807,6 +866,23 @@
     return changed;
   }
 
+  function getEffectiveUpdate(itemOrKey) {
+    const item = typeof itemOrKey === "string" ? findInvItemByKey(itemOrKey) : itemOrKey;
+    const key = typeof itemOrKey === "string" ? itemOrKey : (item ? invModelKey(item) : "");
+    if (!key) return null;
+    const raw = invUpdates.get(key);
+    if (!raw) return null;
+    return filterUpdatesAgainstInstalled(item, raw, invData?.items || []);
+  }
+
+  function countEffectiveUpdates() {
+    let n = 0;
+    for (const x of (invData?.items || [])) {
+      if (getEffectiveUpdate(x)?.hasUpdate) n += 1;
+    }
+    return n;
+  }
+
   function updateInvEnrichStatus() {
     const st = $("inv-enrich-status");
     const btn = $("inv-fetch-all");
@@ -819,7 +895,7 @@
         st.hidden = false;
         st.textContent = `Checking updates ${invUpdDone}/${invUpdTotal}…`;
       } else {
-        const updCount = [...invUpdates.values()].filter(u => u?.hasUpdate).length;
+        const updCount = countEffectiveUpdates();
         if (updCount > 0) {
           st.hidden = false;
           st.textContent = `${updCount} ${updCount === 1 ? "update" : "updates"} available`;
@@ -895,7 +971,7 @@
     invUpdCheckStop = false;
     updateInvEnrichStatus();
     if (forceAll) {
-      const n = [...invUpdates.values()].filter(u => u?.hasUpdate).length;
+      const n = countEffectiveUpdates();
       toast(n ? `Found ${n} model ${n === 1 ? "update" : "updates"} available` : "All matched models are up to date.");
     }
   }
@@ -950,7 +1026,7 @@
 
   function openUpdateDialog(key) {
     const entry = findInvItemByKey(key);
-    const data = invUpdates.get(key);
+    const data = getEffectiveUpdate(entry || key);
     const dlg = $("inv-update-box");
     if (!entry || !data?.hasUpdate || !dlg) return;
     invUpdActive = { key, entry, data };
@@ -1001,6 +1077,8 @@
         size: chosenFile.size || 0,
         sha: chosenFile.sha || "",
         repo: String(ctx.entry.civitaiModelId || ""),
+        civitaiModelId: String(ctx.entry.civitaiModelId || ""),
+        civitaiVersionId: String(chosenVer.id || ""),
         versionTag: chosenVer.name || "",
       };
       if (mode === "replace") {
@@ -1073,7 +1151,7 @@
       if (!["checkpoints", "loras", "diffusion_models", "embeddings"].includes(x.subfolder)) return;
       const hasRich = Boolean(x.civitaiModelId && x.thumbnail && x.modelName);
       if (forceAll) {
-        if (!hasRich) targets.push(invModelKey(x));
+        if (!hasRich || !x.description || x.matchType === "search") targets.push(invModelKey(x));
       } else {
         const recentlyMissed = x.notFound && x.searchedAt && (nowSec - Number(x.searchedAt) < 86400);
         if (!hasRich && !recentlyMissed) targets.push(invModelKey(x));
@@ -1128,7 +1206,7 @@
 
   function invMatchBadge(x, isBusy) {
     if (isBusy) return `<span class="inv-card-match">Searching…</span>`;
-    const upd = invUpdates.get(invModelKey(x));
+    const upd = getEffectiveUpdate(x);
     const updBadge = upd?.hasUpdate && upd.latestVersion
       ? ` <span class="inv-card-match is-update" title="Newer version available on Civitai: ${esc(upd.latestVersion.name)}">Update: ${esc(upd.latestVersion.name)}</span>`
       : "";
@@ -1235,7 +1313,7 @@
               <div class="inv-row-meta">${metaParts}${fmt.pickle ? ` · <span class="inv-pickle">${glTerm("pickle", "pickle")}</span>` : ""}</div>
             </div>
             <div class="inv-row-acts">
-              ${invUpdates.get(key)?.hasUpdate ? `<button type="button" class="inv-upd-btn" data-local-update="${esc(key)}">Update</button>` : ""}
+              ${getEffectiveUpdate(x)?.hasUpdate ? `<button type="button" class="inv-upd-btn" data-local-update="${esc(key)}">Update</button>` : ""}
               ${x.subfolder === "checkpoints" ? `<button type="button" class="main-btn" data-use-ckpt="${esc(x.relPath)}">Use in Images</button>` : ""}
               ${x.subfolder === "loras" ? `<button type="button" class="main-btn" data-use-lora="${realIdx}">Add LoRA</button>` : ""}
               <button type="button" data-local-gal="${realIdx}">Gallery</button>
@@ -1279,7 +1357,7 @@
             ${trigHtml}
             ${rematchHtml}
             <div class="inv-card-acts">
-              ${invUpdates.get(key)?.hasUpdate ? `<button type="button" class="inv-upd-btn" data-local-update="${esc(key)}">Update</button>` : ""}
+              ${getEffectiveUpdate(x)?.hasUpdate ? `<button type="button" class="inv-upd-btn" data-local-update="${esc(key)}">Update</button>` : ""}
               ${x.subfolder === "checkpoints" ? `<button type="button" class="main-btn" data-use-ckpt="${esc(x.relPath)}">Use in Images</button>` : ""}
               ${x.subfolder === "loras" ? `<button type="button" class="main-btn" data-use-lora="${realIdx}">Add LoRA</button>` : ""}
               <button type="button" data-local-gal="${realIdx}">Gallery</button>
@@ -1383,6 +1461,10 @@
       await helper("/comfy/discover?force=1").catch(() => {});
       await loadInventory();
     });
+    const validKeys = new Set(list.map(invModelKey));
+    for (const k of [...invUpdates.keys()]) {
+      if (!validKeys.has(k)) invUpdates.delete(k);
+    }
     updateInvEnrichStatus();
     renderInventoryList();
     if (!invAutoStarted && list.length) {
@@ -2428,6 +2510,8 @@
             size: f.size || 0,
             sha: f.sha || "",
             repo: det.id || "",
+            civitaiModelId: det.source === "civitai" ? String(det.id || "") : "",
+            civitaiVersionId: det.source === "civitai" ? String(f.versionId || det.versionId || "") : "",
           });
           toast(`Downloading ${f.name} → ${subfolder}/`);
           window.SLMultitaskerModels?.pollDownloads?.();
@@ -2871,7 +2955,7 @@
       e.preventDefault();
       const key = card.dataset.invKey || invModelKey(x);
       const items = [];
-      if (invUpdates.get(key)?.hasUpdate) items.push({ label: "Update model…", run: () => openUpdateDialog(key) });
+      if (getEffectiveUpdate(x)?.hasUpdate) items.push({ label: "Update model…", run: () => openUpdateDialog(key) });
       if (x.subfolder === "checkpoints") items.push({ label: "Use in Images", run: () => card.querySelector("[data-use-ckpt]")?.click() });
       if (x.subfolder === "loras") items.push({ label: "Add LoRA in Images", run: () => card.querySelector("[data-use-lora]")?.click() });
       items.push({ label: "Open Gallery", run: () => card.querySelector("[data-local-gal]")?.click() });
@@ -2928,11 +3012,13 @@
   window.addEventListener("sl-view", e => {
     if (e.detail === "models") { loadInventory(); loadConfig(); loadAuthStatus(true); }
   });
-  window.addEventListener("sl-downloads-done", e => {
+  window.addEventListener("sl-downloads-done", async e => {
     const doneList = e.detail || [];
-    if (doneList.some(j => j.subfolder && j.subfolder !== "strata")) {
-      loadInventory();
-      if (doneList.some(j => j.replaced)) window.SLMultitaskerComfy?.refreshDiscovery?.(true);
+    const comfyDone = doneList.filter(j => j.subfolder && j.subfolder !== "strata");
+    if (comfyDone.length) {
+      await loadInventory();
+      if (comfyDone.some(j => j.replaced)) window.SLMultitaskerComfy?.refreshDiscovery?.(true);
+      if (comfyDone.some(j => !j.metaSaved)) runInventoryLookup(false);
     }
   });
 

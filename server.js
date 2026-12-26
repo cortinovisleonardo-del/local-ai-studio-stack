@@ -35,16 +35,19 @@ function readCpuTimes() {
   return { idle, total };
 }
 
-function getDiskFree() {
+function getDiskUsage() {
   try {
     if (typeof fs.statfsSync === "function") {
       const s = fs.statfsSync(ROOT);
-      return Number(s.bavail) * Number(s.bsize);
+      const bsize = Number(s.bsize) || 0;
+      const total = Number(s.blocks) * bsize;
+      const free = Number(s.bavail) * bsize;
+      return { total, used: Math.max(0, total - free), free };
     }
   } catch {
     // Fallback below if statfs is unavailable
   }
-  return 0;
+  return { total: 0, used: 0, free: 0 };
 }
 
 function getInstalledModels() {
@@ -89,6 +92,19 @@ function getStats() {
 
 function getInfo() {
   const cpus = os.cpus() || [];
+  const disk = getDiskUsage();
+  const installed = getInstalledModels();
+  const installedSizes = {};
+  let llmBytes = 0;
+  for (const name of installed) {
+    try {
+      const sz = fs.statSync(path.join(MODELS_DIR, name)).size;
+      installedSizes[name] = sz;
+      llmBytes += sz;
+    } catch {
+      installedSizes[name] = 0;
+    }
+  }
   return {
     cpu: cpus[0]?.model?.trim() || `${os.platform()} ${os.arch()} CPU`,
     threads: cpus.length || 1,
@@ -96,8 +112,12 @@ function getInfo() {
     gpu: null,
     vram: 0,
     gpuEngine: false,
-    diskFree: getDiskFree(),
-    installed: getInstalledModels(),
+    diskTotal: disk.total,
+    diskUsed: disk.used,
+    diskFree: disk.free,
+    llmBytes,
+    installedSizes,
+    installed,
   };
 }
 

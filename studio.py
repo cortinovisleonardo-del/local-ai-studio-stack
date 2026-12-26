@@ -184,6 +184,18 @@ def info():
             vram = best["vram"]
     arch = prof.get("arch") or ("arm64" if "arm" in os.environ.get("PROCESSOR_ARCHITECTURE", "").lower() else "x64")
     llm_meta = _collect_installed_gguf_meta(installed)
+    du = shutil.disk_usage(A.base)
+    llm_sizes = {}
+    llm_bytes = 0
+    for _fn in installed:
+        _sz = int((llm_meta.get(_fn) or {}).get("size") or 0)
+        if not _sz:
+            try:
+                _sz = int(os.path.getsize(os.path.join(MODELS, _fn)))
+            except OSError:
+                _sz = 0
+        llm_sizes[_fn] = _sz
+        llm_bytes += _sz
     return {
         "cpu": cpu_name(),
         "threads": os.cpu_count(),
@@ -196,7 +208,11 @@ def info():
         "recommendedBackend": prof.get("selectedBackend"),
         "recommendedReason": prof.get("reason"),
         "recommendedCtx": prof.get("recommendedCtx"),
-        "diskFree": shutil.disk_usage(A.base).free,
+        "diskTotal": int(du.total),
+        "diskUsed": int(du.used),
+        "diskFree": int(du.free),
+        "llmBytes": llm_bytes,
+        "installedSizes": llm_sizes,
         "installed": installed,
         "installedMeta": llm_meta,
     }
@@ -3125,9 +3141,13 @@ def _collect_installed_gguf_meta(installed_names):
             pass
         cached = cache.get(key) if isinstance(cache.get(key), dict) else {}
         if sig and cached.get("sig") == sig and "description" in cached:
-            out[name] = {k: v for k, v in cached.items() if k != "sig"}
+            entry_hit = {k: v for k, v in cached.items() if k != "sig"}
+            entry_hit["size"] = sig[0]
+            out[name] = entry_hit
             continue
         entry = {k: v for k, v in cached.items() if k != "sig"}
+        if sig:
+            entry["size"] = sig[0]
         gmeta = _inspect_gguf_meta(fp)
         for k, v in gmeta.items():
             if v and not entry.get(k):
@@ -3675,6 +3695,33 @@ def identify_model_via_civitai(category, rel_path, allow_search=True, custom_que
                 last_err = f"Civitai lookup failed (HTTP {e.code})."
         except Exception as e:
             last_err = f"Civitai lookup failed: {e}"
+
+    # 1b. If hash lookup missed (or file is modified/re-saved) and we already know a Civitai versionId, refresh it directly
+    if not ver_data and not cq:
+        prev_vid = str(prev.get("civitaiVersionId") or "").strip()
+        if re.fullmatch(r"\d{1,12}", prev_vid):
+            try:
+                vd, vdom = _civitai_fetch(f"/api/v1/model-versions/{prev_vid}", timeout=12)
+                if isinstance(vd, dict) and vd.get("id"):
+                    ver_data = vd
+                    domain = vdom
+                    v_shas = {
+                        str((f.get("hashes") or {}).get("SHA256") or "").upper()
+                        for f in (vd.get("files") or [])
+                        if isinstance(f, dict)
+                    }
+                    match_type = "hash" if (sha and sha in v_shas) else str(prev.get("matchType") or "search")
+                    mid = vd.get("modelId") or prev.get("civitaiModelId")
+                    if mid and re.fullmatch(r"\d{1,12}", str(mid)):
+                        try:
+                            md, _dm = _civitai_fetch(f"/api/v1/models/{mid}", timeout=10)
+                            if isinstance(md, dict) and md.get("id"):
+                                model_data = md
+                        except Exception:
+                            pass
+            except Exception as e:
+                if not last_err:
+                    last_err = f"Civitai version lookup failed: {e}"
 
     # 2. Fallback: filename/title search on Civitai (just like the Search tab)
     if not ver_data and (allow_search or cq):
@@ -5315,11 +5362,13 @@ def check_comfy_model_updates(qs):
     req_vid = (qs.get("versionId", [""])[0] or "").strip()
     refresh = (qs.get("refresh", ["0"])[0] or "0").lower() in ("1", "true", "yes")
 
+    cur_key = f"{cat}:{rel}" if cat and rel else ""
     meta = {}
-    if cat and rel:
-        with meta_cache_lock:
-            cache = _load_model_meta_cache()
-            meta = cache.get(f"{cat}:{rel}") if isinstance(cache.get(f"{cat}:{rel}"), dict) else {}
+    all_cache = {}
+    with meta_cache_lock:
+        all_cache = dict(_load_model_meta_cache())
+    if cur_key:
+        meta = all_cache.get(cur_key) if isinstance(all_cache.get(cur_key), dict) else {}
     mid = req_mid or str(meta.get("civitaiModelId") or "").strip()
     vid = req_vid or str(meta.get("civitaiVersionId") or "").strip()
     if not re.fullmatch(r"\d{1,12}", mid):
@@ -5355,7 +5404,67 @@ def check_comfy_model_updates(qs):
         installed_ver_id=vid,
         installed_pub=str(meta.get("publishedAt") or ""),
     )
-    latest = newer[0] if newer else None
+
+    # Suppress candidate updates that are already installed on disk as another file for the same model
+    disc = discover_comfyui(force=False)
+    models_dir = disc.get("modelsDir", "")
+    extra_dirs = disc.get("extraModelDirs", {})
+    sib_ids = set()
+    sib_names = set()
+    sib_shas = set()
+    sib_dates = set()
+    for sk, sv in all_cache.items():
+        if sk == cur_key or not isinstance(sv, dict):
+            continue
+        if str(sv.get("civitaiModelId") or "").strip() != mid:
+            continue
+        if ":" in sk:
+            s_cat, s_rel = sk.split(":", 1)
+            if not _find_model_file(models_dir, extra_dirs, s_cat, s_rel):
+                continue
+        sv_id = str(sv.get("civitaiVersionId") or "").strip()
+        sv_name = str(sv.get("versionName") or "").strip().lower()
+        sv_sha = str(sv.get("sha256") or "").strip().upper()
+        sv_pub = str(sv.get("publishedAt") or "").strip()[:10]
+        if sv_id:
+            sib_ids.add(sv_id)
+        if sv_name:
+            sib_names.add(sv_name)
+        if sv_sha:
+            sib_shas.add(sv_sha)
+        if sv_pub and re.fullmatch(r"\d{4}-\d{2}-\d{2}", sv_pub):
+            sib_dates.add(sv_pub)
+
+    newest_sib_idx = None
+    for i, v in enumerate(entry["versions"]):
+        v_id = str(v.get("id") or "").strip()
+        v_name = str(v.get("name") or "").strip().lower()
+        v_shas = {str(f.get("sha") or "").strip().upper() for f in (v.get("files") or []) if f.get("sha")}
+        if (v_id and v_id in sib_ids) or (v_name and v_name in sib_names) or (v_shas & sib_shas):
+            newest_sib_idx = i
+            break
+
+    filtered_newer = []
+    for v in newer:
+        v_id = str(v.get("id") or "").strip()
+        v_name = str(v.get("name") or "").strip().lower()
+        v_shas = {str(f.get("sha") or "").strip().upper() for f in (v.get("files") or []) if f.get("sha")}
+        v_pub = str(v.get("publishedAt") or "").strip()[:10]
+        if v_id and v_id in sib_ids:
+            continue
+        if v_name and v_name in sib_names:
+            continue
+        if v_shas & sib_shas:
+            continue
+        if newest_sib_idx is not None:
+            v_idx = next((idx for idx, ev in enumerate(entry["versions"]) if str(ev.get("id") or "") == v_id), -1)
+            if v_idx >= 0 and v_idx >= newest_sib_idx:
+                continue
+        if v_pub and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v_pub) and any(sd > v_pub for sd in sib_dates):
+            continue
+        filtered_newer.append(v)
+
+    latest = filtered_newer[0] if filtered_newer else None
     return {
         "ok": True,
         "matched": True,
@@ -5365,8 +5474,9 @@ def check_comfy_model_updates(qs):
         "installedVersionName": str((inst_ver or {}).get("name") or meta.get("versionName") or ""),
         "installedPublishedAt": str((inst_ver or {}).get("publishedAt") or meta.get("publishedAt") or ""),
         "hasUpdate": bool(latest),
+        "alreadyInstalledLatest": bool(newer and not filtered_newer),
         "latestVersion": latest,
-        "newerVersions": newer[:10],
+        "newerVersions": filtered_newer[:10],
         "checkedAt": int(time.time()),
     }
 
@@ -6610,7 +6720,7 @@ def _resolve_ext_target(subfolder, filename):
     return target_dir, clean_name, sf
 
 
-def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, source, sf, replace_real="", old_meta_key=""):
+def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, source, sf, replace_real="", old_meta_key="", civitai_model_id="", civitai_ver_id=""):
     part_path = os.path.join(target_dir, filename + ".part")
     final_path = os.path.join(target_dir, filename)
     aria = shutil.which("aria2c", path=A.base + os.pathsep + os.environ["PATH"])
@@ -6723,6 +6833,58 @@ def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, so
                 if old_meta_key in cache:
                     cache.pop(old_meta_key, None)
                     _save_model_meta_cache(cache)
+            with comfy_lock:
+                if comfy_state.get("last_scan") and isinstance(comfy_state["last_scan"].get("modelMeta"), dict):
+                    comfy_state["last_scan"]["modelMeta"].pop(old_meta_key, None)
+        # Immediately save exact Civitai metadata for newly installed / updated models
+        if source == "civitai" and sf in ("checkpoints", "loras", "diffusion_models", "embeddings"):
+            try:
+                vid_clean = str(civitai_ver_id or "").strip()
+                if not re.fullmatch(r"\d{1,12}", vid_clean):
+                    m_vid = re.search(r"/api/download/models/(\d{1,12})", url or "")
+                    vid_clean = m_vid.group(1) if m_vid else ""
+                mid_clean = str(civitai_model_id or "").strip()
+                if not re.fullmatch(r"\d{1,12}", mid_clean):
+                    mid_clean = ""
+                sha_up = (expected_sha or "").upper()
+                ver_data = None
+                domain = "civitai.red"
+                if vid_clean:
+                    vd, vdom = _civitai_fetch(f"/api/v1/model-versions/{vid_clean}", timeout=12)
+                    if isinstance(vd, dict) and vd.get("id"):
+                        ver_data = vd
+                        domain = vdom
+                if not ver_data and sha_up:
+                    vd, vdom = _civitai_fetch(f"/api/v1/model-versions/by-hash/{sha_up}", timeout=12)
+                    if isinstance(vd, dict) and vd.get("id"):
+                        ver_data = vd
+                        domain = vdom
+                if ver_data:
+                    model_data = None
+                    mid_lookup = str(ver_data.get("modelId") or mid_clean or "").strip()
+                    if re.fullmatch(r"\d{1,12}", mid_lookup):
+                        try:
+                            md, _dm = _civitai_fetch(f"/api/v1/models/{mid_lookup}", timeout=10)
+                            if isinstance(md, dict) and md.get("id"):
+                                model_data = md
+                        except Exception:
+                            pass
+                    meta_entry = _build_civitai_cache_entry(
+                        ver_data, domain, sha=sha_up, match_type="hash", model_data=model_data
+                    )
+                    st_new = os.stat(final_path)
+                    new_key = f"{sf}:{filename}"
+                    with meta_cache_lock:
+                        cache = _load_model_meta_cache()
+                        cache[new_key] = dict(meta_entry, sig=[int(st_new.st_size), int(st_new.st_mtime)])
+                        _save_model_meta_cache(cache)
+                    with comfy_lock:
+                        if comfy_state.get("last_scan") and isinstance(comfy_state["last_scan"].get("modelMeta"), dict):
+                            comfy_state["last_scan"]["modelMeta"][new_key] = meta_entry
+                    job["metaSaved"] = True
+                    job["metaKey"] = new_key
+            except Exception:
+                pass
         if sf == "strata" and filename.lower().endswith(".gguf"):
             job["model"] = register(final_path)
         with comfy_lock:
@@ -7024,6 +7186,12 @@ class Handler(BaseHTTPRequestHandler):
                 replace_raw = str(body.get("replacePath") or "").strip()
                 side_by_side = bool(body.get("sideBySide"))
                 old_meta_key = str(body.get("oldMetaKey") or "").strip()
+                civitai_model_id = str(body.get("civitaiModelId") or "").strip()
+                if civitai_model_id and not re.fullmatch(r"\d{1,12}", civitai_model_id):
+                    civitai_model_id = ""
+                civitai_ver_id = str(body.get("civitaiVersionId") or "").strip()
+                if civitai_ver_id and not re.fullmatch(r"\d{1,12}", civitai_ver_id):
+                    civitai_ver_id = ""
                 replace_real = ""
                 if replace_raw:
                     replace_real = _validate_comfy_replace_path(replace_raw)
@@ -7054,12 +7222,17 @@ class Handler(BaseHTTPRequestHandler):
                     "replaced": False,
                     "replaceName": os.path.basename(replace_real) if replace_real else "",
                     "sideBySide": side_by_side,
+                    "metaSaved": False,
                 }
                 with jobs_lock:
                     jobs[job["id"]] = job
                 threading.Thread(
                     target=_download_ext_worker,
-                    args=(job, url, target_dir, filename, fsize, sha, source, sf, replace_real, old_meta_key if replace_real else ""),
+                    args=(
+                        job, url, target_dir, filename, fsize, sha, source, sf,
+                        replace_real, old_meta_key if replace_real else "",
+                        civitai_model_id, civitai_ver_id,
+                    ),
                     daemon=True,
                 ).start()
                 return self.reply(200, public(job))

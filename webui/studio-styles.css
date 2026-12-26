@@ -1552,9 +1552,11 @@ html.sl-style-swap body {
 .dh-dot { width: 7px; height: 7px; border-radius: 2px; display: inline-block; }
 .dh-llm { background: var(--mint); }
 .dh-comfy { background: #38bdf8; }
+.dh-other { background: #475569; }
 .dh-free { background: var(--line-strong); }
-.dh-bar { display: flex; height: 5px; border-radius: 99px; background: var(--bg); overflow: hidden; gap: 1px; }
-.dh-bar i { display: block; height: 100%; }
+.dh-bar { display: flex; height: 6px; border-radius: 99px; background: var(--bg); overflow: hidden; gap: 1px; }
+.dh-bar i { display: block; height: 100%; min-width: 0; }
+.dh-bar i.dh-free { background: #1c212b; }
 .dh-dup-btn { font-size: 11.5px; padding: 2px 8px; color: #fbbf24; border-color: #d9770655; }
 .dh-dup-list { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
 .dh-dup-item { font-size: 12px; display: flex; align-items: center; gap: 8px; }

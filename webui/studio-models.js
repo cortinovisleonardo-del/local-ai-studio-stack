@@ -1168,9 +1168,22 @@
     const inv = window.SLMultitaskerSources?.getInventory?.() || null;
     const invItems = Array.isArray(inv?.items) ? inv.items : [];
     const comfyBytes = Number(inv?.totalBytes) || invItems.reduce((s, x) => s + (Number(x.size) || 0), 0);
-    const llmBytes = local.reduce((s, m) => s + (Number(m.size) || Number(findInstalledMeta(m.id)?.meta?.size) || 0), 0);
+    // Prefer exact on-disk byte sum from helper (counts ALL installed GGUFs even if unloaded)
+    let llmBytes = Number(hw?.llmBytes) || 0;
+    if (!llmBytes && hw?.installedSizes && typeof hw.installedSizes === "object") {
+      llmBytes = Object.values(hw.installedSizes).reduce((s, v) => s + (Number(v) || 0), 0);
+    }
+    if (!llmBytes && Array.isArray(hw?.installed) && hw?.installedMeta) {
+      llmBytes = hw.installed.reduce((s, fn) => s + (Number(hw.installedMeta[fn]?.size) || 0), 0);
+    }
+    if (!llmBytes) {
+      llmBytes = local.reduce((s, m) => s + (Number(m.size) || Number(findInstalledMeta(m.id)?.meta?.size) || 0), 0);
+    }
     const freeBytes = Number(hw?.diskFree) || 0;
-    const totalTracked = llmBytes + comfyBytes + freeBytes;
+    const diskTotal = Number(hw?.diskTotal) || 0;
+    const hasExactVolume = diskTotal > 0 && (freeBytes + llmBytes + comfyBytes) <= diskTotal * 1.02;
+    const otherBytes = hasExactVolume ? Math.max(0, diskTotal - freeBytes - llmBytes - comfyBytes) : 0;
+    const barTotal = hasExactVolume ? Math.max(diskTotal, llmBytes + comfyBytes + otherBytes + freeBytes) : (llmBytes + comfyBytes + freeBytes);
     if (!comfyBytes && !llmBytes && !freeBytes) { box.hidden = true; return; }
     box.hidden = false;
     // Detect duplicate files by identical SHA256 (when available) or identical lowercase basename + size
@@ -1186,19 +1199,29 @@
     const freeGB = freeBytes / GB;
     const warnCls = freeBytes > 0 && freeGB < 5 ? " is-crit" : (freeBytes > 0 && freeGB < 15 ? " is-warn" : "");
     const warnTxt = freeBytes > 0 && freeGB < 5 ? "Critical disk space" : (freeBytes > 0 && freeGB < 15 ? "Low disk space" : "");
-    const llmPct = totalTracked > 0 ? (llmBytes / totalTracked) * 100 : 0;
-    const comfyPct = totalTracked > 0 ? (comfyBytes / totalTracked) * 100 : 0;
+    const pctOf = b => barTotal > 0 ? ((b / barTotal) * 100) : 0;
+    const llmPct = pctOf(llmBytes);
+    const comfyPct = pctOf(comfyBytes);
+    const otherPct = pctOf(otherBytes);
+    const freePct = pctOf(freeBytes);
     const dupOpen = box.dataset.dupsOpen === "1";
+    const totalLabel = hasExactVolume ? ` <span class="dim" style="font-weight:400;font-size:11.5px">· ${size(diskTotal)} drive</span>` : "";
     box.innerHTML = `<div class="dh-row">
-      <div class="dh-title">Storage &amp; health${warnTxt ? `<span class="dh-warn${warnCls}">${warnTxt}</span>` : ""}</div>
+      <div class="dh-title">Storage &amp; health${totalLabel}${warnTxt ? `<span class="dh-warn${warnCls}">${warnTxt}</span>` : ""}</div>
       <div class="dh-stats mono">
         <span><i class="dh-dot dh-llm"></i>LLMs ${llmBytes ? size(llmBytes) : "–"}</span>
         <span><i class="dh-dot dh-comfy"></i>ComfyUI ${comfyBytes ? size(comfyBytes) : "–"}</span>
+        ${hasExactVolume ? `<span><i class="dh-dot dh-other"></i>Other ${size(otherBytes)}</span>` : ""}
         <span><i class="dh-dot dh-free"></i>Free ${freeBytes ? size(freeBytes) : "–"}</span>
         ${dupGroups.length ? `<button type="button" class="quiet dh-dup-btn" data-dh-dups="1">${dupGroups.length} duplicate${dupGroups.length === 1 ? "" : "s"} (${size(dupBytes)})</button>` : `<span class="dim">No duplicates</span>`}
       </div>
     </div>
-    ${totalTracked > 0 ? `<div class="dh-bar" aria-hidden="true"><i class="dh-llm" style="width:${llmPct.toFixed(1)}%"></i><i class="dh-comfy" style="width:${comfyPct.toFixed(1)}%"></i></div>` : ""}
+    ${barTotal > 0 ? `<div class="dh-bar" aria-label="Disk partition breakdown">` +
+      `<i class="dh-llm" style="width:${llmPct.toFixed(2)}%" title="LLMs: ${size(llmBytes)} (${llmPct.toFixed(1)}%)"></i>` +
+      `<i class="dh-comfy" style="width:${comfyPct.toFixed(2)}%" title="ComfyUI: ${size(comfyBytes)} (${comfyPct.toFixed(1)}%)"></i>` +
+      `${hasExactVolume ? `<i class="dh-other" style="width:${otherPct.toFixed(2)}%" title="Other files &amp; OS: ${size(otherBytes)} (${otherPct.toFixed(1)}%)"></i>` : ""}` +
+      `<i class="dh-free" style="width:${freePct.toFixed(2)}%" title="Free: ${size(freeBytes)} (${freePct.toFixed(1)}%)"></i>` +
+    `</div>` : ""}
     ${dupGroups.length && dupOpen ? `<div class="dh-dup-list">${dupGroups.map(grp => `<div class="dh-dup-item"><div class="grow"><b>${esc(grp[0]?.name || "Duplicate")}</b> <span class="dim mono">· ${size(grp[0]?.size || 0)} each</span><div class="dim mono" style="font-size:11px">${grp.map(f => esc(f.relPath || f.path || f.name)).join(" · ")}</div></div></div>`).join("")}</div>` : ""}`;
   }
   el("m-disk-health")?.addEventListener("click", e => {

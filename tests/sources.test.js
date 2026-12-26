@@ -10,6 +10,7 @@ const {
   normalizeSourceResult,
   normalizeGalleryItem,
   filterSourceFiles,
+  filterUpdatesAgainstInstalled,
 } = require("../webui/studio-sources.js");
 
 // classifyModelFormat
@@ -156,5 +157,105 @@ const files = filterSourceFiles([
 ]);
 assert.equal(files.length, 3);
 assert.equal(filterSourceFiles(files, ".safetensors").length, 1);
+
+// filterUpdatesAgainstInstalled suppresses already-installed sibling versions
+const oldCkpt = {
+  subfolder: "checkpoints",
+  relPath: "miaomiao_eps14.safetensors",
+  path: "C:/models/checkpoints/miaomiao_eps14.safetensors",
+  civitaiModelId: "1001",
+  civitaiVersionId: "2001",
+  versionName: "EPS-v1.4",
+  publishedAt: "2025-10-01",
+};
+const sibMossByName = {
+  subfolder: "checkpoints",
+  relPath: "miaomiao_moss.safetensors",
+  path: "C:/models/checkpoints/miaomiao_moss.safetensors",
+  civitaiModelId: "1001",
+  civitaiVersionId: "9999", // different ID from a name match
+  versionName: "MOSS 1.0",
+  publishedAt: "2026-02-01",
+};
+const sibById = {
+  subfolder: "checkpoints",
+  relPath: "other_v5.safetensors",
+  path: "C:/models/checkpoints/other_v5.safetensors",
+  civitaiModelId: "1001",
+  civitaiVersionId: "2005",
+  versionName: "Renamed Local Copy",
+  publishedAt: "2026-03-01",
+};
+const sibBySha = {
+  subfolder: "checkpoints",
+  relPath: "sha_match.safetensors",
+  path: "C:/models/checkpoints/sha_match.safetensors",
+  civitaiModelId: "1001",
+  civitaiVersionId: "",
+  versionName: "",
+  sha256: "abcdef0123456789",
+};
+const unrelatedModel = {
+  subfolder: "checkpoints",
+  relPath: "unrelated.safetensors",
+  path: "C:/models/checkpoints/unrelated.safetensors",
+  civitaiModelId: "7777",
+  civitaiVersionId: "2002",
+  versionName: "MOSS 1.0",
+  publishedAt: "2026-12-01",
+};
+const rawUpd = {
+  ok: true,
+  modelId: "1001",
+  hasUpdate: true,
+  latestVersion: { id: "2002", name: "MOSS 1.0", publishedAt: "2026-02-01", files: [{ sha: "1111" }] },
+  newerVersions: [
+    { id: "2002", name: "MOSS 1.0", publishedAt: "2026-02-01", files: [{ sha: "1111" }] },
+  ],
+};
+
+// 1. Sibling versionName match suppresses update even when versionId differs
+const resName = filterUpdatesAgainstInstalled(oldCkpt, rawUpd, [oldCkpt, sibMossByName]);
+assert.equal(resName.hasUpdate, false);
+assert.equal(resName.alreadyInstalledLatest, true);
+assert.equal(resName.latestVersion, null);
+
+// 2. Sibling versionId match suppresses update
+const resId = filterUpdatesAgainstInstalled(oldCkpt, {
+  ...rawUpd,
+  newerVersions: [{ id: "2005", name: "v5.0", publishedAt: "2026-03-01", files: [] }],
+}, [oldCkpt, sibById]);
+assert.equal(resId.hasUpdate, false);
+
+// 3. Sibling SHA match suppresses update
+const resSha = filterUpdatesAgainstInstalled(oldCkpt, {
+  ...rawUpd,
+  newerVersions: [{ id: "2006", name: "v6.0", publishedAt: "2026-04-01", files: [{ sha: "ABCDEF0123456789" }] }],
+}, [oldCkpt, sibBySha]);
+assert.equal(resSha.hasUpdate, false);
+
+// 4. Sibling with newer publishedAt suppresses older candidate
+const resDate = filterUpdatesAgainstInstalled(oldCkpt, {
+  ...rawUpd,
+  newerVersions: [{ id: "2003", name: "v1.5", publishedAt: "2026-01-15", files: [] }],
+}, [oldCkpt, sibMossByName]);
+assert.equal(resDate.hasUpdate, false);
+
+// 5. Truly newer uninstalled version still reports hasUpdate: true
+const resNewer = filterUpdatesAgainstInstalled(oldCkpt, {
+  ...rawUpd,
+  newerVersions: [
+    { id: "2010", name: "MOSS 2.0", publishedAt: "2026-06-01", files: [{ sha: "9999" }] },
+    { id: "2002", name: "MOSS 1.0", publishedAt: "2026-02-01", files: [{ sha: "1111" }] },
+  ],
+}, [oldCkpt, sibMossByName]);
+assert.equal(resNewer.hasUpdate, true);
+assert.equal(resNewer.latestVersion.id, "2010");
+assert.equal(resNewer.newerVersions.length, 1);
+
+// 6. Different civitaiModelId does NOT suppress update
+const resUnrelated = filterUpdatesAgainstInstalled(oldCkpt, rawUpd, [oldCkpt, unrelatedModel]);
+assert.equal(resUnrelated.hasUpdate, true);
+assert.equal(resUnrelated.latestVersion.id, "2002");
 
 console.log("sources tests ok");

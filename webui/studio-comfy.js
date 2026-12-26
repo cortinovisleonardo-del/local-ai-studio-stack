@@ -1077,9 +1077,35 @@
     }
   }
 
+  function syncToolBadges() {
+    const loraCnt = $("cm-lora-count");
+    if (loraCnt) {
+      const enabled = (settings.loras || []).filter(l => l.enabled !== false).length;
+      loraCnt.textContent = enabled ? `${enabled} active` : (settings.loras?.length ? `${settings.loras.length} paused` : "0 active");
+      loraCnt.classList.toggle("on", enabled > 0);
+    }
+    const i2iB = $("cm-i2i-badge");
+    if (i2iB) {
+      i2iB.textContent = settings.img2imgEnabled ? "Active" : "";
+      i2iB.classList.toggle("on", Boolean(settings.img2imgEnabled));
+    }
+    const cnB = $("cm-cn-badge");
+    if (cnB) {
+      cnB.textContent = settings.controlNetEnabled ? "Active" : "";
+      cnB.classList.toggle("on", Boolean(settings.controlNetEnabled));
+    }
+    const upB = $("cm-up-badge");
+    if (upB) {
+      upB.textContent = settings.upscaleEnabled ? "Active" : "";
+      upB.classList.toggle("on", Boolean(settings.upscaleEnabled));
+    }
+  }
+
   function renderLoraStack() {
     const box = $("cm-lora-list");
+    syncToolBadges();
     if (!box) return;
+    if (settings.loras.length && $("cm-lora-sec")) $("cm-lora-sec").open = true;
     if (!settings.loras.length) {
       box.innerHTML = `<div class="dim" style="font-size:12px">No LoRAs active. Pick one above to stack it.</div>`;
       return;
@@ -1198,6 +1224,7 @@
     $("cm-up-enable").checked = Boolean(settings.upscaleEnabled);
     $("cm-unload-llm").checked = Boolean(settings.unloadLlmFirst);
     $("cm-autostart").checked = Boolean(settings.autoStartComfy);
+    syncToolBadges();
     document.querySelectorAll("#cm-mode button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === settings.mode)));
     $("cm-simple-fields").hidden = settings.mode !== "simple";
     if ($("cm-animate-fields")) $("cm-animate-fields").hidden = settings.mode !== "animate";
@@ -1317,6 +1344,9 @@
     const list = window.SLMultitaskerQoL?.filterGallery
       ? window.SLMultitaskerQoL.filterGallery(gallery, { ...galFilter, albumMap: albumState.map })
       : gallery.map((item, idx) => ({ item, idx }));
+    const cntEl = $("cm-gal-count");
+    if (cntEl) cntEl.textContent = gallery.length ? (list.length === gallery.length ? `${gallery.length}` : `${list.length}/${gallery.length}`) : "";
+    if (!lastPreviewItem && gallery.length) renderPreviewMedia(gallery[0]);
     if (!gallery.length) {
       const ico = window.SLMultitaskerQoL?.emptyStateSvg?.("images") || "";
       grid.innerHTML = `<div class="sl-empty">${ico}<strong>No images generated yet</strong><p>Pick a checkpoint, describe your scene, and click Generate — or drag a PNG here to inspect its metadata.</p></div>`;
@@ -2491,6 +2521,7 @@
         if (id === "cm-clip-skip") $("cm-clip-skip-val").textContent = node.value;
         if (id === "cm-denoise") $("cm-denoise-val").textContent = Number(node.value).toFixed(2);
         saveSettings();
+        syncToolBadges();
         if (id === "cm-ckpt") {
           editingMetaOpen = false;
           const lists = mergedLists();

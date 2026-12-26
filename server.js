@@ -1,4 +1,5 @@
 const express = require("express");
+const crypto = require("node:crypto");
 const dns = require("node:dns").promises;
 const fs = require("node:fs");
 const net = require("node:net");
@@ -17,6 +18,8 @@ const DOCS_DIR = path.join(ROOT, "docs");
 const LLAMA_SERVER_URL = (process.env.LLAMA_SERVER_URL || "").trim().replace(/\/+$/, "");
 
 app.disable("x-powered-by");
+// Trust upstream Nginx reverse proxy so X-Forwarded-Proto: https works for Secure cookies
+app.set("trust proxy", 1);
 app.use(express.json({ limit: "50mb" }));
 
 // ---------- hardware stats (ported from studio.py using Node.js os/fs) ----------
@@ -1070,8 +1073,387 @@ app.get(["/comfy/history", "/comfy/progress", "/comfy/view", "/comfy/video-capab
   });
 });
 
-app.get("/sources/config", (_req, res) => {
+// ---------- OAuth 2.0 login (Civitai, Hugging Face, GitHub) ----------
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+const OAUTH_MAX_STATES = 1000;
+const OAUTH_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const OAUTH_MAX_SESSIONS = 5000;
+const STATE_COOKIE_NAME = "oauth_state_nonce";
+const SESSION_COOKIE_NAME = "oauth_session";
+
+const globalOAuth = globalThis;
+const oauthPendingStates = (globalOAuth.__slOAuthPendingStates ??= new Map());
+const oauthSessions = (globalOAuth.__slOAuthSessions ??= new Map());
+
+const OAUTH_PROVIDERS = {
+  civitai: {
+    id: "civitai",
+    label: "Civitai",
+    authorizeUrl: "https://auth.civitai.com/api/auth/oauth/authorize",
+    tokenUrl: "https://auth.civitai.com/api/auth/oauth/token",
+    userinfoUrl: "https://auth.civitai.com/api/auth/oauth/userinfo",
+    scope: "5",
+    pkce: true,
+    basicAuth: false,
+    clientIdEnv: "CIVITAI_CLIENT_ID",
+    clientSecretEnv: "CIVITAI_CLIENT_SECRET",
+    setupUrl: "https://civitai.com/user/account",
+  },
+  hf: {
+    id: "hf",
+    label: "Hugging Face",
+    authorizeUrl: "https://huggingface.co/oauth/authorize",
+    tokenUrl: "https://huggingface.co/oauth/token",
+    userinfoUrl: "https://huggingface.co/api/whoami-v2",
+    scope: "openid profile read-repos gated-repos",
+    pkce: true,
+    basicAuth: true,
+    clientIdEnv: "HF_CLIENT_ID",
+    clientSecretEnv: "HF_CLIENT_SECRET",
+    setupUrl: "https://huggingface.co/settings/connected-applications",
+  },
+  github: {
+    id: "github",
+    label: "GitHub",
+    authorizeUrl: "https://github.com/login/oauth/authorize",
+    tokenUrl: "https://github.com/login/oauth/access_token",
+    userinfoUrl: "https://api.github.com/user",
+    scope: "read:user",
+    pkce: false,
+    basicAuth: false,
+    clientIdEnv: "GITHUB_CLIENT_ID",
+    clientSecretEnv: "GITHUB_CLIENT_SECRET",
+    setupUrl: "https://github.com/settings/developers",
+  },
+};
+
+function normOAuthProvider(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "huggingface") return "hf";
+  return Object.prototype.hasOwnProperty.call(OAUTH_PROVIDERS, s) ? s : "";
+}
+
+function getAppUrl() {
+  const raw = String(process.env["APP_URL"] || `http://localhost:${PORT}`).trim();
+  return raw.replace(/\/+$/, "");
+}
+
+function getExpectedOrigin() {
+  return new URL(getAppUrl()).origin;
+}
+
+function isHttpsApp() {
+  return getExpectedOrigin().startsWith("https:");
+}
+
+function getRedirectUri() {
+  return `${getAppUrl()}/auth/callback`;
+}
+
+function isAllowedOAuthOrigin(originHeader) {
+  return Boolean(originHeader && originHeader === getExpectedOrigin());
+}
+
+function sha256Hex(v) {
+  return crypto.createHash("sha256").update(String(v), "utf8").digest("hex");
+}
+
+function parseCookies(req) {
+  const out = {};
+  const raw = String(req.headers.cookie || "");
+  if (!raw) return out;
+  for (const part of raw.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function cookieBaseOpts(cookiePath = "/") {
+  return {
+    httpOnly: true,
+    secure: isHttpsApp(),
+    sameSite: isHttpsApp() ? "none" : "lax",
+    path: cookiePath,
+  };
+}
+
+function createOAuthState(provider) {
+  const now = Date.now();
+  for (const [k, entry] of oauthPendingStates.entries()) {
+    if (entry.expiresAt <= now) oauthPendingStates.delete(k);
+  }
+  while (oauthPendingStates.size >= OAUTH_MAX_STATES) {
+    const oldest = oauthPendingStates.keys().next().value;
+    if (!oldest) break;
+    oauthPendingStates.delete(oldest);
+  }
+  const state = crypto.randomBytes(32).toString("hex");
+  const nonce = crypto.randomBytes(32).toString("hex");
+  const verifier = crypto.randomBytes(32).toString("base64url");
+  const challenge = crypto.createHash("sha256").update(verifier, "ascii").digest("base64url");
+  oauthPendingStates.set(state, {
+    provider,
+    nonceHash: sha256Hex(nonce),
+    verifier,
+    expiresAt: now + OAUTH_STATE_TTL_MS,
+  });
+  return { state, nonce, challenge };
+}
+
+function consumeOAuthState(incomingState, cookieNonce) {
+  if (!incomingState || !cookieNonce) return null;
+  const entry = oauthPendingStates.get(incomingState);
+  if (!entry) return null;
+  oauthPendingStates.delete(incomingState);
+  if (entry.expiresAt <= Date.now()) return null;
+  const expected = Buffer.from(entry.nonceHash, "utf8");
+  const actual = Buffer.from(sha256Hex(cookieNonce), "utf8");
+  if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) return null;
+  return entry;
+}
+
+function getOrCreateSession(sessionId) {
+  const now = Date.now();
+  for (const [k, entry] of oauthSessions.entries()) {
+    if (entry.expiresAt <= now) oauthSessions.delete(k);
+  }
+  if (sessionId && oauthSessions.has(sessionId)) {
+    const existing = oauthSessions.get(sessionId);
+    if (existing.expiresAt > now) return { sid: sessionId, data: existing };
+    oauthSessions.delete(sessionId);
+  }
+  while (oauthSessions.size >= OAUTH_MAX_SESSIONS) {
+    const oldest = oauthSessions.keys().next().value;
+    if (!oldest) break;
+    oauthSessions.delete(oldest);
+  }
+  const sid = crypto.randomBytes(32).toString("hex");
+  const data = { accounts: {}, expiresAt: now + OAUTH_SESSION_TTL_MS };
+  oauthSessions.set(sid, data);
+  return { sid, data };
+}
+
+function readSession(req) {
+  const cookies = parseCookies(req);
+  const sid = cookies[SESSION_COOKIE_NAME];
+  if (!sid) return null;
+  const entry = oauthSessions.get(sid);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    oauthSessions.delete(sid);
+    return null;
+  }
+  return { sid, data: entry };
+}
+
+function buildAuthStatus(req) {
+  const sess = readSession(req);
+  const accounts = sess?.data?.accounts || {};
+  const redirectUri = getRedirectUri();
+  const providers = {};
+  for (const [pid, spec] of Object.entries(OAUTH_PROVIDERS)) {
+    const acct = accounts[pid];
+    const hasOAuth = Boolean(acct && acct.accessToken);
+    providers[pid] = {
+      provider: pid,
+      label: spec.label,
+      flow: "pkce",
+      connected: hasOAuth,
+      mode: hasOAuth ? "oauth" : "none",
+      user: hasOAuth ? String(acct.user || "") : "",
+      hasApiKey: false,
+      clientConfigured: Boolean(process.env[spec.clientIdEnv]),
+      hasClientSecret: Boolean(process.env[spec.clientSecretEnv]),
+      callbackUrl: redirectUri,
+      setupUrl: spec.setupUrl,
+      envClientId: spec.clientIdEnv,
+      envClientSecret: spec.clientSecretEnv,
+      device: null,
+    };
+  }
+  return { runtime: "cloud", callbackUrl: redirectUri, providers };
+}
+
+function renderOAuthCallbackHtml(success, provider, errorMessage) {
+  const payload = success
+    ? { type: "OAUTH_AUTH_SUCCESS", provider }
+    : { type: "OAUTH_AUTH_ERROR", provider, error: errorMessage || "Authentication failed" };
+  const safeJson = JSON.stringify(payload).replace(/</g, "\\u003c");
+  const statusText = success
+    ? "Authentication successful. This window will close automatically."
+    : "Authentication failed. You can close this window and try again.";
+  return `<!doctype html>
+<html>
+  <head><meta charset="utf-8" /><title>Sign-in</title></head>
+  <body style="background:#0b0e14;color:#e6edf3;font:14px/1.5 system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0">
+    <script>
+      (function () {
+        var msg = ${safeJson};
+        if (window.opener) {
+          window.opener.postMessage(msg, window.location.origin);
+          window.close();
+        } else {
+          window.location.href = '/';
+        }
+      })();
+    </script>
+    <p>${statusText}</p>
+  </body>
+</html>`;
+}
+
+app.get("/api/auth/status", (req, res) => {
   setNoStore(res);
+  return res.json(buildAuthStatus(req));
+});
+
+app.get("/api/auth/url", (req, res) => {
+  setNoStore(res);
+  const pid = normOAuthProvider(req.query?.provider || "civitai");
+  if (!pid) {
+    return res.status(400).json({ error: "Unsupported provider" });
+  }
+  const spec = OAUTH_PROVIDERS[pid];
+  const clientId = String(process.env[spec.clientIdEnv] || "").trim();
+  if (!clientId) {
+    return res.status(400).json({
+      configured: false,
+      provider: pid,
+      envVar: spec.clientIdEnv,
+      callbackUrl: getRedirectUri(),
+      setupUrl: spec.setupUrl,
+      error: `${spec.clientIdEnv} is not configured in Settings > Secrets.`,
+    });
+  }
+  const { state, nonce, challenge } = createOAuthState(pid);
+  res.cookie(STATE_COOKIE_NAME, nonce, {
+    ...cookieBaseOpts("/auth/callback"),
+    maxAge: OAUTH_STATE_TTL_MS,
+  });
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: getRedirectUri(),
+    response_type: "code",
+    scope: spec.scope,
+    state,
+  });
+  if (spec.pkce) {
+    params.set("code_challenge", challenge);
+    params.set("code_challenge_method", "S256");
+  }
+  return res.json({ provider: pid, url: `${spec.authorizeUrl}?${params.toString()}`, callbackUrl: getRedirectUri() });
+});
+
+app.get(["/auth/callback", "/auth/callback/", "/auth/callback/:provider", "/auth/callback/:provider/"], async (req, res) => {
+  setNoStore(res);
+  const error = typeof req.query?.error === "string" ? req.query.error : "";
+  const code = typeof req.query?.code === "string" ? req.query.code : "";
+  const state = typeof req.query?.state === "string" ? req.query.state : "";
+  const cookies = parseCookies(req);
+  const stateNonce = cookies[STATE_COOKIE_NAME];
+
+  res.clearCookie(STATE_COOKIE_NAME, cookieBaseOpts("/auth/callback"));
+
+  const stateEntry = !error && code ? consumeOAuthState(state, stateNonce) : null;
+  const pid = stateEntry?.provider || normOAuthProvider(req.params?.provider || "");
+  if (error || !code || !stateEntry || !pid) {
+    return res.status(400).type("html").send(renderOAuthCallbackHtml(false, pid, error || "Invalid or expired OAuth state"));
+  }
+  const spec = OAUTH_PROVIDERS[pid];
+  const clientId = String(process.env[spec.clientIdEnv] || "").trim();
+  const clientSecret = String(process.env[spec.clientSecretEnv] || "").trim();
+
+  try {
+    const form = new URLSearchParams({
+      grant_type: "authorization_code",
+      client_id: clientId,
+      code,
+      redirect_uri: getRedirectUri(),
+    });
+    if (clientSecret) form.set("client_secret", clientSecret);
+    if (spec.pkce) form.set("code_verifier", stateEntry.verifier);
+    const headers = {
+      Accept: "application/json",
+      "Content-Type": "application/x-www-form-urlencoded",
+      "User-Agent": "SL-Multitasker/1.0",
+    };
+    if (spec.basicAuth && clientSecret) {
+      headers.Authorization = `Basic ${Buffer.from(`${clientId}:${clientSecret}`, "utf8").toString("base64")}`;
+    }
+    const tokenResp = await fetch(spec.tokenUrl, { method: "POST", headers, body: form, signal: AbortSignal.timeout(15000) });
+    const rawText = await tokenResp.text();
+    let tokenData = {};
+    try {
+      tokenData = JSON.parse(rawText || "{}");
+    } catch {
+      throw new Error("Provider returned a non-JSON token response");
+    }
+    if (!tokenResp.ok || !tokenData.access_token) {
+      throw new Error(tokenData.error_description || tokenData.error || `Token exchange failed (${tokenResp.status})`);
+    }
+    let user = "";
+    try {
+      const uiResp = await fetch(spec.userinfoUrl, {
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${tokenData.access_token}`,
+          "User-Agent": "SL-Multitasker/1.0",
+        },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (uiResp.ok) {
+        const ui = await uiResp.json();
+        user = String(ui?.username || ui?.preferred_username || ui?.login || ui?.name || ui?.email || "").trim().slice(0, 80);
+      }
+    } catch {
+      // Optional user profile fetch
+    }
+    const { sid, data } = getOrCreateSession(cookies[SESSION_COOKIE_NAME]);
+    data.accounts[pid] = { accessToken: tokenData.access_token, user, connectedAt: Date.now() };
+    res.cookie(SESSION_COOKIE_NAME, sid, {
+      ...cookieBaseOpts("/"),
+      maxAge: OAUTH_SESSION_TTL_MS,
+    });
+    return res.type("html").send(renderOAuthCallbackHtml(true, pid));
+  } catch (err) {
+    console.error("OAuth callback error:", err?.message || err);
+    return res.status(500).type("html").send(renderOAuthCallbackHtml(false, pid, "Token exchange failed"));
+  }
+});
+
+app.post("/api/auth/logout", (req, res) => {
+  setNoStore(res);
+  if (!isAllowedOAuthOrigin(req.headers.origin)) {
+    return res.status(403).json({ error: "Forbidden origin" });
+  }
+  const sess = readSession(req);
+  const pid = normOAuthProvider(req.body?.provider || "");
+  if (sess) {
+    if (pid) {
+      delete sess.data.accounts[pid];
+      if (!Object.keys(sess.data.accounts).length) {
+        oauthSessions.delete(sess.sid);
+        res.clearCookie(SESSION_COOKIE_NAME, cookieBaseOpts("/"));
+      }
+    } else {
+      oauthSessions.delete(sess.sid);
+      res.clearCookie(SESSION_COOKIE_NAME, cookieBaseOpts("/"));
+    }
+  }
+  return res.json(buildAuthStatus(req));
+});
+
+app.get("/sources/config", (req, res) => {
+  setNoStore(res);
+  const status = buildAuthStatus(req);
   return res.json({
     comfyInstallDir: "",
     comfyModelsDir: "",
@@ -1081,9 +1463,10 @@ app.get("/sources/config", (_req, res) => {
     launchers: [],
     autoStartComfy: false,
     subfolders: {},
-    hasCivitaiKey: false,
-    hasHfToken: false,
-    hasGithubToken: false,
+    hasCivitaiKey: Boolean(status.providers.civitai?.connected),
+    hasHfToken: Boolean(status.providers.hf?.connected),
+    hasGithubToken: Boolean(status.providers.github?.connected),
+    authStatus: status.providers,
     unsupported: true
   });
 });

@@ -705,17 +705,63 @@
     };
   }
 
+  const readNumPref = (key, def) => {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw === null) return def;
+      const n = Number(raw);
+      return Number.isFinite(n) && n >= 0 ? n : def;
+    } catch { return def; }
+  };
+  let localLimit = readNumPref("sl_multitasker_llm_limit", 12);
+  let repoLimit = readNumPref("sl_multitasker_m_limit", 0);
+
+  const loadCollapsePrefs = () => {
+    try { return JSON.parse(localStorage.getItem("sl_multitasker_m_collapse") || "{}") || {}; } catch { return {}; }
+  };
+  const applyCollapseState = () => {
+    const prefs = loadCollapsePrefs();
+    document.querySelectorAll("[data-m-collapse]").forEach(btn => {
+      const key = btn.getAttribute("data-m-collapse");
+      const target = el(btn.getAttribute("aria-controls") || "");
+      const collapsed = Boolean(prefs[key]);
+      btn.setAttribute("aria-expanded", String(!collapsed));
+      if (target) target.hidden = collapsed;
+    });
+  };
+  document.addEventListener("click", e => {
+    const btn = e.target instanceof Element ? e.target.closest("[data-m-collapse]") : null;
+    if (!btn) return;
+    const key = btn.getAttribute("data-m-collapse");
+    const target = el(btn.getAttribute("aria-controls") || "");
+    const prefs = loadCollapsePrefs();
+    const nextCollapsed = btn.getAttribute("aria-expanded") !== "false";
+    prefs[key] = nextCollapsed;
+    try { localStorage.setItem("sl_multitasker_m_collapse", JSON.stringify(prefs)); } catch {}
+    btn.setAttribute("aria-expanded", String(!nextCollapsed));
+    if (target) target.hidden = nextCollapsed;
+  });
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", applyCollapseState);
+  else applyCollapseState();
+
   function renderInstalled() {
     if (!started) return;
     const toHydrate = [];
     const box = el("m-local");
+    const cntBadge = el("m-cnt-llms");
+    if (cntBadge) {
+      cntBadge.hidden = !local.length;
+      cntBadge.textContent = local.length ? `${local.length} ${local.length === 1 ? "model" : "models"}` : "";
+    }
     if (!local.length) {
       box.innerHTML = `<div class="dim">No models installed yet. Pick one below.</div>`;
       return;
     }
     const loadedCount = local.filter(m => !router || m.status?.value === "loaded").length;
-    const summaryHtml = `<div class="m-local-summary"><span><b>${local.length}</b> ${local.length === 1 ? "model" : "models"} installed</span><span class="row" style="gap:10px"><span>${loadedCount ? `${loadedCount} active in memory` : "Ready to load"}</span><button type="button" class="quiet" data-llm-fetch="1" style="padding:2px 8px;font-size:11.5px">Fetch info</button></span></div>`;
-    const cardsHtml = local.map(m => {
+    const limitSel = `<label class="m-limit-ctl">Show <select id="m-local-limit" aria-label="How many installed LLMs to show">${[4, 6, 12, 24, 0].map(n => `<option value="${n}" ${localLimit === n ? "selected" : ""}>${n || "All"}</option>`).join("")}</select></label>`;
+    const summaryHtml = `<div class="m-local-summary"><span><b>${local.length}</b> ${local.length === 1 ? "model" : "models"} installed</span><span class="row" style="gap:8px;flex-wrap:wrap"><span>${loadedCount ? `${loadedCount} active in memory` : "Ready to load"}</span>${limitSel}<button type="button" class="quiet" data-llm-fetch="1" style="padding:2px 8px;font-size:11.5px">Fetch info</button></span></div>`;
+    const visibleLocal = localLimit > 0 ? local.slice(0, localLimit) : local;
+    const cardsHtml = visibleLocal.map(m => {
       const on = !router || m.status?.value === "loaded";
       const found = findInstalledMeta(m.id);
       const cachedInfo = mDescCache.get(`llmi:${m.id}`) || null;
@@ -753,7 +799,19 @@
         </div>
       </article>`;
     }).join("");
-    box.innerHTML = `${summaryHtml}<div class="m-local-grid">${cardsHtml}</div>`;
+    const hiddenLocal = Math.max(0, local.length - visibleLocal.length);
+    const footHtml = hiddenLocal > 0
+      ? `<div class="m-limit-bar"><span>Showing ${visibleLocal.length} of ${local.length} installed models</span><span class="row" style="gap:6px"><button type="button" class="quiet" data-local-more="1">Show ${Math.min(12, hiddenLocal)} more</button><button type="button" class="quiet" data-local-all="1">Show all</button></span></div>`
+      : "";
+    box.innerHTML = `${summaryHtml}<div class="m-local-grid">${cardsHtml}</div>${footHtml}`;
+    const sel = el("m-local-limit");
+    if (sel) {
+      sel.onchange = () => {
+        localLimit = Number(sel.value) || 0;
+        try { localStorage.setItem("sl_multitasker_llm_limit", String(localLimit)); } catch {}
+        renderInstalled();
+      };
+    }
     for (const item of toHydrate.slice(0, 4)) {
       const ck = `llmi:${item.id}`;
       mDescInflight.add(ck);
@@ -782,6 +840,18 @@
   }
   el("m-local").onclick = e => {
     const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.localMore) {
+      localLimit = Math.min(local.length, (localLimit || 12) + 12);
+      try { localStorage.setItem("sl_multitasker_llm_limit", String(localLimit)); } catch {}
+      renderInstalled();
+      return;
+    }
+    if (b.dataset.localAll) {
+      localLimit = 0;
+      try { localStorage.setItem("sl_multitasker_llm_limit", "0"); } catch {}
+      renderInstalled();
+      return;
+    }
     if (b.dataset.llmFetch) {
       for (const m of local) mDescCache.delete(`llmi:${m.id}`);
       renderInstalled();
@@ -901,12 +971,20 @@
       if (filter.size && (!g || !filter.has(repoTag(m, rf)))) return false;
       return true;
     });
+    const mLimEl = el("m-limit");
+    if (mLimEl && Number(mLimEl.value) !== repoLimit) mLimEl.value = String(repoLimit);
+    const visibleRepos = repoLimit > 0 ? shown.slice(0, repoLimit) : shown;
+    const onlineCnt = el("m-cnt-online");
+    if (onHfGguf && onlineCnt) {
+      onlineCnt.hidden = !repos.length;
+      onlineCnt.textContent = repos.length ? `${shown.length} shown` : "";
+    }
     const filterSuffix = anyRange || filter.size || anySafety ? " matching filters" : "";
     el("m-msg").textContent = ready.length < repos.length
-      ? `Checking sizes ${ready.length}/${repos.length}…${shown.length !== repos.length ? ` (${shown.length} shown)` : ""}`
-      : repos.length ? `${shown.length} of ${repos.length} models${filterSuffix}` : "No GGUF models found.";
+      ? `Checking sizes ${ready.length}/${repos.length}…${shown.length !== repos.length ? ` (${shown.length} matching)` : ""}`
+      : repos.length ? `${visibleRepos.length < shown.length ? `Showing ${visibleRepos.length} of ${shown.length}` : `${shown.length} of ${repos.length}`} models${filterSuffix}` : "No GGUF models found.";
     el("m-more").hidden = !onHfGguf || !next;
-    el("m-list").innerHTML = shown.map(m => {
+    el("m-list").innerHTML = visibleRepos.map(m => {
       const groups = trees.get(m.id);
       const matched = rf.hasSize && groups ? matchingVersions(groups, rf.sizeMinGB, rf.sizeMaxGB) : groups;
       const best = matched?.length ? bestFile(matched, hw) : (groups && bestFile(groups, hw));
@@ -941,7 +1019,9 @@
         </div>
         ${open.has(m.id) && ordered ? ordered.map(g => fileRow(m, g)).join("") : ""}
         </article>`;
-    }).join("");
+    }).join("") + (visibleRepos.length < shown.length
+      ? `<div class="m-limit-bar"><span>Showing ${visibleRepos.length} of ${shown.length} results</span><span class="row" style="gap:6px"><button type="button" class="quiet" data-m-show-more="1">Show ${Math.min(12, shown.length - visibleRepos.length)} more</button><button type="button" class="quiet" data-m-show-all="1">Show all</button></span></div>`
+      : "");
     scheduleMDescriptions();
   }
   function fileRow(m, g, label) {
@@ -954,6 +1034,18 @@
   el("m-list").onclick = async e => {
     const b = e.target.closest("button"); if (!b) return;
     const d = b.dataset;
+    if (d.mShowMore) {
+      repoLimit = (repoLimit || 12) + 12;
+      try { localStorage.setItem("sl_multitasker_m_limit", String(repoLimit)); } catch {}
+      renderRepos();
+      return;
+    }
+    if (d.mShowAll) {
+      repoLimit = 0;
+      try { localStorage.setItem("sl_multitasker_m_limit", "0"); } catch {}
+      renderRepos();
+      return;
+    }
     if (d.toggleDesc != null) {
       const k = d.toggleDesc;
       const txt = b.closest(".m-desc-wrap")?.querySelector(".m-desc");
@@ -986,6 +1078,14 @@
     try { await helper("/download", { repo: d.repo, files: g.files }); await pollDownloads(); }
     catch (err) { el("m-msg").textContent = "Download not started: " + err.message; b.disabled = false; }
   };
+  if (el("m-limit")) {
+    el("m-limit").value = String(repoLimit);
+    el("m-limit").onchange = () => {
+      repoLimit = Number(el("m-limit").value) || 0;
+      try { localStorage.setItem("sl_multitasker_m_limit", String(repoLimit)); } catch {}
+      renderRepos();
+    };
+  }
   el("m-filters").onclick = e => { const t = e.target.dataset.tag; if (t) { filter.has(t) ? filter.delete(t) : filter.add(t); renderRepos(); } };
   el("m-safety-filters")?.addEventListener("click", e => {
     const s = Safety(); if (!s) return;
@@ -1041,7 +1141,7 @@
           : "Failed: " + esc(j.error);
       const isAuthErr = j.state === "error" && (j.authRequired || /\((401|403)\)/.test(String(j.error || "")));
       const keySrc = j.authSource || j.source || "civitai";
-      const keyBtnLabel = keySrc === "hf" ? "Add HF token" : keySrc === "github" ? "Add GitHub token" : "Add Civitai key";
+      const keyBtnLabel = keySrc === "hf" ? "Sign in to HF" : keySrc === "github" ? "Sign in to GitHub" : "Sign in to Civitai";
       const authBtn = isAuthErr ? `<button type="button" class="quiet" data-open-cfg-key="${esc(keySrc)}" style="color:var(--mint);border-color:color-mix(in srgb,var(--mint) 45%,transparent)">${keyBtnLabel}</button>` : "";
       return `<div class="job"><div class="row"><span class="grow">${badge} ${esc(j.names?.[0] || "")}${dest}</span><span class="dim">${label}</span>
         ${authBtn}${j.state === "downloading" ? `<button data-cancel="${esc(j.id)}">Cancel</button>` : ""}</div>${j.state === "downloading" ? `<progress max="100" value="${pc}"></progress>` : ""}</div>`;
@@ -1086,7 +1186,8 @@
   el("m-jobs").onclick = async e => {
     const cfgBtn = e.target.closest?.("[data-open-cfg-key]");
     if (cfgBtn) {
-      window.SLMultitaskerSources?.openConfig?.(cfgBtn.dataset.openCfgKey);
+      if (window.SLMultitaskerSources?.openAuth) window.SLMultitaskerSources.openAuth(cfgBtn.dataset.openCfgKey);
+      else window.SLMultitaskerSources?.openConfig?.(cfgBtn.dataset.openCfgKey);
       return;
     }
     if (e.target.dataset.cancel) { await helper("/cancel", { id: e.target.dataset.cancel }).catch(() => {}); pollDownloads(); }

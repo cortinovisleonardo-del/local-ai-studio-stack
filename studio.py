@@ -2,7 +2,7 @@
 
 Listens on 127.0.0.1 and only answers the SL Multitasker page (Host + Origin checks), so other sites can't start downloads.
 """
-import argparse, base64, csv, ctypes, glob, hashlib, html as html_mod, io, ipaddress, json, os, re, shutil, socket, struct, subprocess, threading, time, uuid, winreg, zlib
+import argparse, base64, csv, ctypes, glob, hashlib, hmac, html as html_mod, io, ipaddress, json, os, re, secrets, shutil, socket, struct, subprocess, threading, time, uuid, webbrowser, winreg, zlib
 from ctypes import wintypes as W
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
@@ -771,12 +771,489 @@ def _save_config(cfg):
     os.replace(tmp, CONFIG_PATH)
 
 
+# ---------- OAuth 2.0 login (Civitai PKCE, Hugging Face PKCE, GitHub Device Flow) ----------
+oauth_lock = threading.Lock()
+oauth_refresh_lock = threading.Lock()
+_oauth_pending = {}  # state -> {provider, verifier, redirectUri, expiresAt}
+_oauth_device = {}   # provider -> {active, status, userCode, verificationUri, interval, expiresAt, error, cancel}
+_OAUTH_STATE_TTL = 600
+_OAUTH_MAX_STATES = 64
+
+OAUTH_PROVIDERS = {
+    "civitai": {
+        "label": "Civitai",
+        "tokenKey": "civitaiKey",
+        "flow": "pkce",
+        "authorizeUrl": "https://auth.civitai.com/api/auth/oauth/authorize",
+        "tokenUrl": "https://auth.civitai.com/api/auth/oauth/token",
+        "userinfoUrl": "https://auth.civitai.com/api/auth/oauth/userinfo",
+        "revokeUrl": "https://auth.civitai.com/api/auth/oauth/revoke",
+        "scope": "5",  # UserRead (1) | ModelsRead (4)
+        "setupUrl": "https://civitai.com/user/account",
+        "envClientId": "CIVITAI_CLIENT_ID",
+        "envClientSecret": "CIVITAI_CLIENT_SECRET",
+    },
+    "hf": {
+        "label": "Hugging Face",
+        "tokenKey": "hfToken",
+        "flow": "pkce",
+        "authorizeUrl": "https://huggingface.co/oauth/authorize",
+        "tokenUrl": "https://huggingface.co/oauth/token",
+        "userinfoUrl": "https://huggingface.co/api/whoami-v2",
+        "revokeUrl": "",
+        "scope": "openid profile read-repos gated-repos",
+        "setupUrl": "https://huggingface.co/settings/connected-applications",
+        "envClientId": "HF_CLIENT_ID",
+        "envClientSecret": "HF_CLIENT_SECRET",
+    },
+    "github": {
+        "label": "GitHub",
+        "tokenKey": "githubToken",
+        "flow": "device",
+        "deviceUrl": "https://github.com/login/device/code",
+        "tokenUrl": "https://github.com/login/oauth/access_token",
+        "userinfoUrl": "https://api.github.com/user",
+        "revokeUrl": "",
+        "scope": "read:user",
+        "setupUrl": "https://github.com/settings/developers",
+        "envClientId": "GITHUB_CLIENT_ID",
+        "envClientSecret": "GITHUB_CLIENT_SECRET",
+    },
+}
+
+
+def _oauth_callback_url(provider):
+    return f"http://127.0.0.1:{A.port}/auth/callback/{provider}"
+
+
+def _oauth_client_creds(provider, cfg=None):
+    spec = OAUTH_PROVIDERS.get(provider)
+    if not spec:
+        return "", ""
+    c = cfg if isinstance(cfg, dict) else _load_config()
+    oc = (c.get("oauthClients") or {}).get(provider) or {}
+    cid = str(oc.get("clientId") or os.environ.get(spec["envClientId"], "") or "").strip()
+    csec = str(oc.get("clientSecret") or os.environ.get(spec["envClientSecret"], "") or "").strip()
+    return cid, csec
+
+
+def _oauth_make_pkce():
+    verifier = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode("ascii")
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+def _oauth_prune_states():
+    now = time.time()
+    expired = [k for k, v in _oauth_pending.items() if v.get("expiresAt", 0) <= now]
+    for k in expired:
+        _oauth_pending.pop(k, None)
+    while len(_oauth_pending) >= _OAUTH_MAX_STATES:
+        oldest = next(iter(_oauth_pending))
+        _oauth_pending.pop(oldest, None)
+
+
+def _oauth_http_post_form(url, data, headers=None, timeout=15):
+    hdrs = {
+        "User-Agent": "SL-Multitasker/1.0",
+        "Accept": "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+    }
+    if headers:
+        hdrs.update(headers)
+    req = Request(url, data=urlencode(data).encode("utf-8"), headers=hdrs, method="POST")
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(262144).decode("utf-8", errors="replace")
+            return resp.status, json.loads(raw or "{}")
+    except HTTPError as he:
+        raw = he.read(262144).decode("utf-8", errors="replace") if getattr(he, "fp", None) else ""
+        try:
+            body = json.loads(raw or "{}")
+        except Exception:
+            body = {"error": f"HTTP {he.code}: {he.reason}"}
+        return he.code, body
+
+
+def _oauth_fetch_user(provider, access_token):
+    spec = OAUTH_PROVIDERS.get(provider)
+    if not spec or not access_token:
+        return ""
+    try:
+        hdrs = {
+            "User-Agent": "SL-Multitasker/1.0",
+            "Accept": "application/json",
+            "Authorization": f"Bearer {access_token}",
+        }
+        with urlopen(Request(spec["userinfoUrl"], headers=hdrs), timeout=10) as resp:
+            info = json.loads(resp.read(131072).decode("utf-8", errors="replace") or "{}")
+        if not isinstance(info, dict):
+            return ""
+        for k in ("username", "preferred_username", "login", "name", "email"):
+            v = str(info.get(k) or "").strip()
+            if v:
+                return v[:80]
+    except Exception:
+        pass
+    return ""
+
+
+def _oauth_save_session(provider, token_data):
+    access = str(token_data.get("access_token") or "").strip()
+    if not access:
+        raise ValueError("Provider did not return an access token")
+    refresh = str(token_data.get("refresh_token") or "").strip()
+    try:
+        expires_in = int(token_data.get("expires_in") or 0)
+    except Exception:
+        expires_in = 0
+    expires_at = (time.time() + max(60, expires_in)) if expires_in > 0 else 0
+    user = _oauth_fetch_user(provider, access)
+    with config_lock:
+        cfg = _load_config()
+        oa = cfg.get("oauth")
+        if not isinstance(oa, dict):
+            oa = {}
+        prev = oa.get(provider) if isinstance(oa.get(provider), dict) else {}
+        oa[provider] = {
+            "accessToken": access[:2048],
+            "refreshToken": (refresh or str(prev.get("refreshToken") or ""))[:2048],
+            "expiresAt": expires_at,
+            "user": user or str(prev.get("user") or ""),
+            "connectedAt": int(time.time()),
+        }
+        cfg["oauth"] = oa
+        # Clear any old manual key when user explicitly signs in via OAuth
+        _save_config(cfg)
+    return oa[provider]["user"]
+
+
+def _oauth_refresh_if_needed(provider):
+    spec = OAUTH_PROVIDERS.get(provider)
+    if not spec:
+        return ""
+    with oauth_refresh_lock:
+        cfg = _load_config()
+        entry = (cfg.get("oauth") or {}).get(provider)
+        if not isinstance(entry, dict):
+            return ""
+        access = str(entry.get("accessToken") or "").strip()
+        refresh = str(entry.get("refreshToken") or "").strip()
+        expires_at = float(entry.get("expiresAt") or 0)
+        if access and (not expires_at or expires_at > time.time() + 60):
+            return access
+        if not refresh:
+            return access if (access and (not expires_at or expires_at > time.time())) else ""
+        cid, csec = _oauth_client_creds(provider, cfg)
+        if not cid:
+            return access
+        form = {
+            "grant_type": "refresh_token",
+            "refresh_token": refresh,
+            "client_id": cid,
+        }
+        hdrs = {}
+        if csec:
+            form["client_secret"] = csec
+            if provider == "hf":
+                b64 = base64.b64encode(f"{cid}:{csec}".encode("utf-8")).decode("ascii")
+                hdrs["Authorization"] = f"Basic {b64}"
+        try:
+            code, data = _oauth_http_post_form(spec["tokenUrl"], form, headers=hdrs, timeout=12)
+            if 200 <= code < 300 and data.get("access_token"):
+                _oauth_save_session(provider, data)
+                return str(data["access_token"]).strip()
+        except Exception:
+            pass
+        return access if (access and (not expires_at or expires_at > time.time())) else ""
+
+
+def _oauth_status_payload():
+    cfg = _load_config()
+    oa = cfg.get("oauth") if isinstance(cfg.get("oauth"), dict) else {}
+    out = {}
+    with oauth_lock:
+        dev_snap = {k: dict(v) for k, v in _oauth_device.items()}
+    for pid, spec in OAUTH_PROVIDERS.items():
+        cid, csec = _oauth_client_creds(pid, cfg)
+        entry = oa.get(pid) if isinstance(oa.get(pid), dict) else {}
+        manual_key = str(cfg.get(spec["tokenKey"]) or "").strip()
+        env_key = str(os.environ.get({
+            "civitaiKey": "CIVITAI_API_KEY",
+            "hfToken": "HF_TOKEN",
+            "githubToken": "GITHUB_TOKEN",
+        }.get(spec["tokenKey"], ""), "") or "").strip()
+        has_oauth = bool(str(entry.get("accessToken") or "").strip())
+        mode = "oauth" if has_oauth else ("key" if (manual_key or env_key) else "none")
+        dev = dev_snap.get(pid) or {}
+        if dev.get("expiresAt") and dev["expiresAt"] <= time.time() and dev.get("status") == "pending":
+            dev["status"] = "expired"
+            dev["active"] = False
+            dev["error"] = "Device code expired. Try again."
+        out[pid] = {
+            "provider": pid,
+            "label": spec["label"],
+            "flow": spec["flow"],
+            "connected": mode != "none",
+            "mode": mode,
+            "user": str(entry.get("user") or "") if has_oauth else "",
+            "hasApiKey": bool(manual_key or env_key),
+            "clientConfigured": bool(cid),
+            "hasClientSecret": bool(csec),
+            "callbackUrl": _oauth_callback_url(pid),
+            "setupUrl": spec["setupUrl"],
+            "envClientId": spec["envClientId"],
+            "device": {
+                "active": bool(dev.get("active")),
+                "status": str(dev.get("status") or ""),
+                "userCode": str(dev.get("userCode") or ""),
+                "verificationUri": str(dev.get("verificationUri") or ""),
+                "error": str(dev.get("error") or ""),
+            } if dev else None,
+        }
+    return {"runtime": "local", "providers": out}
+
+
+def _oauth_start(provider, open_browser=False):
+    pid = str(provider or "").strip().lower()
+    if pid == "huggingface":
+        pid = "hf"
+    spec = OAUTH_PROVIDERS.get(pid)
+    if not spec:
+        raise ValueError("Unsupported provider")
+    cid, csec = _oauth_client_creds(pid)
+    if not cid:
+        return {
+            "ok": False,
+            "configured": False,
+            "provider": pid,
+            "callbackUrl": _oauth_callback_url(pid),
+            "setupUrl": spec["setupUrl"],
+            "error": f"Add your {spec['label']} OAuth Client ID first (one-time setup).",
+        }
+    if spec["flow"] == "device":
+        code, data = _oauth_http_post_form(spec["deviceUrl"], {"client_id": cid, "scope": spec["scope"]}, timeout=15)
+        if not (200 <= code < 300) or not data.get("device_code") or not data.get("user_code"):
+            err = str(data.get("error_description") or data.get("error") or f"Failed to start {spec['label']} device login")
+            raise RuntimeError(err)
+        device_code = str(data["device_code"])
+        user_code = str(data["user_code"])
+        verify_uri = str(data.get("verification_uri") or "https://github.com/login/device")
+        interval = max(5, min(30, int(data.get("interval") or 5)))
+        expires_in = max(60, min(900, int(data.get("expires_in") or 900)))
+        cancel_ev = threading.Event()
+        with oauth_lock:
+            prev = _oauth_device.get(pid)
+            if prev and prev.get("_cancel"):
+                prev["_cancel"].set()
+            _oauth_device[pid] = {
+                "active": True,
+                "status": "pending",
+                "userCode": user_code,
+                "verificationUri": verify_uri,
+                "interval": interval,
+                "expiresAt": time.time() + expires_in,
+                "error": "",
+                "_cancel": cancel_ev,
+            }
+
+        def _poll_device():
+            nonlocal interval
+            deadline = time.time() + expires_in
+            while not cancel_ev.is_set() and time.time() < deadline:
+                if cancel_ev.wait(interval):
+                    return
+                try:
+                    tcode, tdata = _oauth_http_post_form(spec["tokenUrl"], {
+                        "client_id": cid,
+                        "device_code": device_code,
+                        "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                    }, timeout=15)
+                    if 200 <= tcode < 300 and tdata.get("access_token"):
+                        _oauth_save_session(pid, tdata)
+                        with oauth_lock:
+                            _oauth_device[pid] = {"active": False, "status": "done", "userCode": "", "verificationUri": "", "error": ""}
+                        return
+                    err = str(tdata.get("error") or "")
+                    if err == "authorization_pending":
+                        continue
+                    if err == "slow_down":
+                        interval = min(30, interval + 5)
+                        continue
+                    msg = str(tdata.get("error_description") or err or "Sign-in cancelled or denied")
+                    with oauth_lock:
+                        _oauth_device[pid] = {"active": False, "status": "error", "userCode": "", "verificationUri": "", "error": msg}
+                    return
+                except Exception as ex:
+                    with oauth_lock:
+                        _oauth_device[pid] = {"active": False, "status": "error", "userCode": "", "verificationUri": "", "error": str(ex)}
+                    return
+            if not cancel_ev.is_set():
+                with oauth_lock:
+                    _oauth_device[pid] = {"active": False, "status": "expired", "userCode": "", "verificationUri": "", "error": "Device code expired. Try again."}
+
+        threading.Thread(target=_poll_device, daemon=True).start()
+        if open_browser and verify_uri.startswith("https://"):
+            try:
+                webbrowser.open(verify_uri, new=2)
+            except Exception:
+                pass
+        return {
+            "ok": True,
+            "mode": "device",
+            "provider": pid,
+            "userCode": user_code,
+            "verificationUri": verify_uri,
+            "interval": interval,
+            "expiresIn": expires_in,
+        }
+
+    # PKCE Authorization Code flow (Civitai, Hugging Face)
+    verifier, challenge = _oauth_make_pkce()
+    state = secrets.token_urlsafe(32)
+    redir = _oauth_callback_url(pid)
+    with oauth_lock:
+        _oauth_prune_states()
+        _oauth_pending[state] = {
+            "provider": pid,
+            "verifier": verifier,
+            "redirectUri": redir,
+            "expiresAt": time.time() + _OAUTH_STATE_TTL,
+        }
+    params = {
+        "client_id": cid,
+        "redirect_uri": redir,
+        "response_type": "code",
+        "scope": spec["scope"],
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    }
+    auth_url = spec["authorizeUrl"] + "?" + urlencode(params)
+    if open_browser:
+        try:
+            webbrowser.open(auth_url, new=2)
+        except Exception:
+            pass
+    return {"ok": True, "mode": "pkce", "provider": pid, "url": auth_url, "callbackUrl": redir}
+
+
+def _oauth_callback_html(ok, label, message):
+    title = f"{html_mod.escape(label)} Sign-In"
+    msg = html_mod.escape(str(message or ""))
+    color = "#2ee59d" if ok else "#fb7185"
+    heading = "Signed in!" if ok else "Sign-in failed"
+    return (
+        f"<!doctype html><html><head><meta charset='utf-8'><title>{title}</title>"
+        f"<style>body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0e14;color:#e6edf3;font:14px/1.5 system-ui,-apple-system,sans-serif}}"
+        f".card{{max-width:420px;padding:28px;border:1px solid #263042;border-radius:14px;background:#111622;text-align:center}}"
+        f"h1{{margin:0 0 8px;font-size:20px;color:{color}}}p{{margin:0 0 14px;color:#b8c2d0}}</style></head>"
+        f"<body><div class='card'><h1>{heading}</h1><p>{msg}</p><p style='font-size:12px;color:#7f8ea3'>You can close this window and return to SL Multitasker.</p></div>"
+        f"<script>setTimeout(function(){{try{{window.close()}}catch(e){{}}}},1800);</script></body></html>"
+    ).encode("utf-8")
+
+
+def _oauth_handle_callback(provider, qs):
+    pid = str(provider or "").strip().lower()
+    spec = OAUTH_PROVIDERS.get(pid)
+    if not spec:
+        return 400, _oauth_callback_html(False, "OAuth", "Unknown provider.")
+    err = str((qs.get("error", [""])[0] or "")).strip()
+    if err:
+        err_desc = str((qs.get("error_description", [""])[0] or err)).strip()
+        return 400, _oauth_callback_html(False, spec["label"], err_desc)
+    code = str((qs.get("code", [""])[0] or "")).strip()
+    incoming_state = str((qs.get("state", [""])[0] or "")).strip()
+    if not code or not incoming_state:
+        return 400, _oauth_callback_html(False, spec["label"], "Missing authorization code or state.")
+    entry = None
+    with oauth_lock:
+        _oauth_prune_states()
+        matched_key = None
+        for k in list(_oauth_pending.keys()):
+            if hmac.compare_digest(k, incoming_state):
+                matched_key = k
+                break
+        if matched_key is not None:
+            entry = _oauth_pending.pop(matched_key, None)
+    if not entry or entry.get("provider") != pid or entry.get("expiresAt", 0) <= time.time():
+        return 400, _oauth_callback_html(False, spec["label"], "Invalid or expired sign-in state. Please try again.")
+    cid, csec = _oauth_client_creds(pid)
+    if not cid:
+        return 400, _oauth_callback_html(False, spec["label"], "OAuth Client ID is not configured.")
+    form = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": entry["redirectUri"],
+        "client_id": cid,
+        "code_verifier": entry["verifier"],
+    }
+    hdrs = {}
+    if csec:
+        form["client_secret"] = csec
+        if pid == "hf":
+            b64 = base64.b64encode(f"{cid}:{csec}".encode("utf-8")).decode("ascii")
+            hdrs["Authorization"] = f"Basic {b64}"
+    try:
+        tcode, tdata = _oauth_http_post_form(spec["tokenUrl"], form, headers=hdrs, timeout=15)
+        if not (200 <= tcode < 300) or not tdata.get("access_token"):
+            msg = str(tdata.get("error_description") or tdata.get("error") or f"Token exchange failed (HTTP {tcode})")
+            return 400, _oauth_callback_html(False, spec["label"], msg)
+        user = _oauth_save_session(pid, tdata)
+        who = f" as {user}" if user else ""
+        return 200, _oauth_callback_html(True, spec["label"], f"Connected to {spec['label']}{who}.")
+    except Exception as ex:
+        return 500, _oauth_callback_html(False, spec["label"], f"Sign-in failed: {ex}")
+
+
+def _oauth_logout(provider):
+    pid = str(provider or "").strip().lower()
+    if pid == "huggingface":
+        pid = "hf"
+    spec = OAUTH_PROVIDERS.get(pid)
+    if not spec:
+        raise ValueError("Unsupported provider")
+    with oauth_lock:
+        dev = _oauth_device.pop(pid, None)
+        if dev and dev.get("_cancel"):
+            dev["_cancel"].set()
+    with config_lock:
+        cfg = _load_config()
+        oa = cfg.get("oauth") if isinstance(cfg.get("oauth"), dict) else {}
+        entry = oa.pop(pid, None)
+        cfg["oauth"] = oa
+        cfg.pop(spec["tokenKey"], None)
+        _save_config(cfg)
+    if spec.get("revokeUrl") and isinstance(entry, dict) and entry.get("accessToken"):
+        try:
+            cid, csec = _oauth_client_creds(pid)
+            data = {"token": entry["accessToken"]}
+            if cid:
+                data["client_id"] = cid
+            if csec:
+                data["client_secret"] = csec
+            _oauth_http_post_form(spec["revokeUrl"], data, timeout=6)
+        except Exception:
+            pass
+    return _oauth_status_payload()
+
+
 def _get_token(name):
     env_map = {
         "civitaiKey": "CIVITAI_API_KEY",
         "hfToken": "HF_TOKEN",
         "githubToken": "GITHUB_TOKEN",
     }
+    provider_map = {
+        "civitaiKey": "civitai",
+        "hfToken": "hf",
+        "githubToken": "github",
+    }
+    pid = provider_map.get(name, "")
+    if pid:
+        oa_tok = _oauth_refresh_if_needed(pid)
+        if oa_tok:
+            return oa_tok
     cfg = _load_config()
     val = str(cfg.get(name) or "").strip()
     if val:
@@ -6253,7 +6730,8 @@ def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, so
         job["state"] = "done"
     except HTTPError as he:
         if he.code in (401, 403):
-            msg = f"Access denied ({he.code}). Add an API key in Models → Sources & Folders if this model requires login."
+            label = {"hf": "Hugging Face", "github": "GitHub", "civitai": "Civitai"}.get(source, "the provider")
+            msg = f"Access denied ({he.code}). Sign in to {label} to download this model."
             job["authRequired"] = True
             job["authSource"] = source
         elif he.code == 404:
@@ -6397,6 +6875,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._reply_bytes(200, raw_bytes, ctype, {"Accept-Ranges": "bytes"} if ctype.startswith("video/") else None)
             except Exception as e:
                 return self.reply(404, {"error": str(e)})
+        m_cb = re.fullmatch(r"/auth/callback/(civitai|hf|github)/?", route)
+        if m_cb:
+            if self.headers.get("Host") not in HOSTS:
+                return self.reply(403, {"error": "forbidden"})
+            status_code, html_bytes = _oauth_handle_callback(m_cb.group(1), qs)
+            self.send_response(status_code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(html_bytes)))
+            self.end_headers()
+            return self.wfile.write(html_bytes)
         if not self.allowed():
             return self.reply(403, {"error": "forbidden"})
         try:
@@ -6456,7 +6945,10 @@ class Handler(BaseHTTPRequestHandler):
                     "hasCivitaiKey": bool(_get_token("civitaiKey")),
                     "hasHfToken": bool(_get_token("hfToken")),
                     "hasGithubToken": bool(_get_token("githubToken")),
+                    "authStatus": _oauth_status_payload()["providers"],
                 })
+            if route == "/api/auth/status":
+                return self.reply(200, _oauth_status_payload())
             if route == "/sources/search":
                 return self.reply(200, _sources_search(qs))
             if route == "/sources/detail":
@@ -6638,6 +7130,48 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, fetch_remote_tag_dataset(body if isinstance(body, dict) else {}))
             if route == "/comfy/tags/save":
                 return self.reply(200, save_tag_dataset(body if isinstance(body, dict) else {}))
+            if route == "/api/auth/client-config":
+                pid = str(body.get("provider") or "").strip().lower()
+                if pid == "huggingface":
+                    pid = "hf"
+                if pid not in OAUTH_PROVIDERS:
+                    raise ValueError("Unsupported provider")
+                with config_lock:
+                    cfg = _load_config()
+                    oc = cfg.get("oauthClients")
+                    if not isinstance(oc, dict):
+                        oc = {}
+                    cur = dict(oc.get(pid) or {})
+                    if "clientId" in body:
+                        cid = str(body.get("clientId") or "").strip()[:240]
+                        if cid:
+                            cur["clientId"] = cid
+                        else:
+                            cur.pop("clientId", None)
+                    if "clientSecret" in body:
+                        csec = str(body.get("clientSecret") or "").strip()[:400]
+                        if csec:
+                            cur["clientSecret"] = csec
+                        else:
+                            cur.pop("clientSecret", None)
+                    if cur:
+                        oc[pid] = cur
+                    else:
+                        oc.pop(pid, None)
+                    cfg["oauthClients"] = oc
+                    _save_config(cfg)
+                return self.reply(200, _oauth_status_payload())
+            if route == "/api/auth/start":
+                return self.reply(200, _oauth_start(body.get("provider"), open_browser=bool(body.get("openBrowser", False))))
+            if route == "/api/auth/device/cancel":
+                pid = str(body.get("provider") or "github").strip().lower()
+                with oauth_lock:
+                    dev = _oauth_device.pop(pid, None)
+                    if dev and dev.get("_cancel"):
+                        dev["_cancel"].set()
+                return self.reply(200, _oauth_status_payload())
+            if route == "/api/auth/logout":
+                return self.reply(200, _oauth_logout(body.get("provider")))
             if route == "/sources/config":
                 with config_lock:
                     cfg = _load_config()

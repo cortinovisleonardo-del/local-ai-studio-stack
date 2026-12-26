@@ -267,10 +267,14 @@
   let activeSource = "hf-gguf"; // "hf-gguf" | "hf-image" | "civitai" | "github"
   let items = [], nextCursor = "", details = new Map(), opened = new Set(), blurNsfw = true;
   let invFilter = "all", invQuery = "", invData = null;
-  let invSort = "name", invView = "grid";
+  let invSort = "name", invView = "grid", invLimit = 24, srcLimit = 0;
   try {
     invSort = localStorage.getItem("sl_multitasker_inv_sort") || "name";
     invView = localStorage.getItem("sl_multitasker_inv_view") === "list" ? "list" : "grid";
+    const il = localStorage.getItem("sl_multitasker_inv_limit");
+    if (il !== null && Number.isFinite(Number(il)) && Number(il) >= 0) invLimit = Number(il);
+    const sl = localStorage.getItem("sl_multitasker_src_limit");
+    if (sl !== null && Number.isFinite(Number(sl)) && Number(sl) >= 0) srcLimit = Number(sl);
   } catch {}
   const selectedVersions = new Map(); // modelKey -> active versionId
   const imageMetaCache = new Map(); // imageId -> payload from /sources/image-meta
@@ -432,6 +436,10 @@
       setKeyState("cfg-civitai-state", cfg.hasCivitaiKey);
       setKeyState("cfg-hf-state", cfg.hasHfToken);
       setKeyState("cfg-gh-state", cfg.hasGithubToken);
+      if (cfg.authStatus) {
+        authState.providers = cfg.authStatus;
+        updateAuthIndicators();
+      }
       const extraBox = $("cfg-extra-dirs");
       if (extraBox) {
         const entries = Object.entries(cfg.extraModelDirs || {});
@@ -442,6 +450,292 @@
       return cfg;
     } catch {
       return null;
+    }
+  }
+
+  // ---------- Accounts / OAuth Sign-In UI ----------
+  function safeHttpUrl(raw) {
+    try {
+      const u = new URL(String(raw || "").trim());
+      return u.protocol === "https:" ? u.toString() : "";
+    } catch {
+      return "";
+    }
+  }
+  const AUTH_META = {
+    civitai: { ico: "CV", color: "#38bdf8", desc: "Download login-gated checkpoints, LoRAs & higher limits." },
+    hf: { ico: "HF", color: "#fbbf24", desc: "Access gated Flux, Llama, and video models." },
+    github: { ico: "GH", color: "#a78bfa", desc: "Higher rate limits for GitHub release downloads." },
+  };
+  const authState = {
+    runtime: "local",
+    providers: {},
+    focusProvider: "",
+    setupOpen: new Set(),
+    busy: "",
+    errors: {},
+    popup: null,
+    pollTimer: null,
+    closeTimer: null,
+  };
+
+  function updateAuthIndicators() {
+    const entries = Object.values(authState.providers || {});
+    const connected = entries.filter(p => p?.connected);
+    const dot = $("auth-open-dot");
+    const lbl = $("auth-open-lbl");
+    if (dot) dot.classList.toggle("is-on", connected.length > 0);
+    if (lbl) lbl.textContent = connected.length ? `Accounts (${connected.length})` : "Sign in";
+    const sum = $("cfg-accts-summary");
+    if (sum) {
+      sum.textContent = connected.length
+        ? "Connected: " + connected.map(p => p.user ? `${p.label} (${p.user})` : p.label).join(" · ")
+        : "Sign in with Civitai, Hugging Face, or GitHub instead of pasting API keys.";
+    }
+  }
+
+  function stopAuthTimers() {
+    if (authState.pollTimer) { clearInterval(authState.pollTimer); authState.pollTimer = null; }
+    if (authState.closeTimer) { clearInterval(authState.closeTimer); authState.closeTimer = null; }
+  }
+
+  async function loadAuthStatus(silent = false) {
+    try {
+      const res = await helper("/api/auth/status");
+      if (res && res.providers) {
+        authState.runtime = res.runtime || "local";
+        authState.providers = res.providers;
+        updateAuthIndicators();
+        const adv = $("auth-adv-details");
+        if (adv) adv.hidden = authState.runtime === "cloud";
+        const note = $("auth-runtime-note");
+        if (note) {
+          note.textContent = authState.runtime === "cloud"
+            ? "Hosted preview mode: OAuth tokens stay in server memory for your session."
+            : "Local helper mode: tokens are saved privately in studio-config.json and refresh automatically.";
+        }
+        if ($("auth-box")?.open) renderAuthDialog();
+      }
+      return res;
+    } catch (err) {
+      if (!silent) toast(err.message || "Could not check account status");
+      return null;
+    }
+  }
+
+  function renderAuthDialog() {
+    const box = $("auth-list");
+    if (!box) return;
+    const order = ["civitai", "hf", "github"];
+    box.innerHTML = order.map(pid => {
+      const p = authState.providers[pid] || {
+        provider: pid,
+        label: pid === "hf" ? "Hugging Face" : pid === "github" ? "GitHub" : "Civitai",
+        connected: false,
+        mode: "none",
+        user: "",
+        clientConfigured: false,
+        callbackUrl: "",
+        setupUrl: "",
+        envClientId: "",
+      };
+      const meta = AUTH_META[pid] || { ico: pid.toUpperCase().slice(0, 2), color: "#2ee59d", desc: "" };
+      const dev = p.device && p.device.active ? p.device : null;
+      const isFocus = authState.focusProvider === pid;
+      const isBusy = authState.busy === pid;
+      const errMsg = authState.errors[pid] || (p.device && p.device.status === "error" ? p.device.error : "") || (p.device && p.device.status === "expired" ? p.device.error : "");
+      const showSetup = authState.setupOpen.has(pid) && !p.connected;
+
+      let badgeHtml = `<span class="auth-badge">Not signed in</span>`;
+      if (dev) badgeHtml = `<span class="auth-badge is-wait">Waiting for approval…</span>`;
+      else if (p.connected && p.mode === "oauth") badgeHtml = `<span class="auth-badge is-on">${esc(p.user ? `Signed in · ${p.user}` : "Signed in")}</span>`;
+      else if (p.connected) badgeHtml = `<span class="auth-badge is-on">Connected · API key</span>`;
+
+      const acts = [];
+      if (p.connected) {
+        acts.push(`<button type="button" class="quiet" data-auth-logout="${esc(pid)}" ${isBusy ? "disabled" : ""}>Sign out</button>`);
+      } else if (!dev) {
+        acts.push(`<button type="button" class="main-btn" data-auth-login="${esc(pid)}" ${isBusy ? "disabled" : ""}>${isBusy ? "Opening…" : `Sign in with ${esc(p.label)}`}</button>`);
+        if (authState.runtime === "local") {
+          acts.push(`<button type="button" class="quiet" data-auth-toggle-setup="${esc(pid)}">${showSetup ? "Hide setup" : (p.clientConfigured ? "OAuth app" : "Setup")}</button>`);
+        } else if (!p.clientConfigured) {
+          acts.push(`<button type="button" class="quiet" data-auth-toggle-setup="${esc(pid)}">${showSetup ? "Hide setup" : "Setup"}</button>`);
+        }
+      }
+
+      const devHtml = dev ? `<div class="auth-device">
+        <div>Open <a class="src-ext-link" href="${esc(safeHttpUrl(dev.verificationUri))}" target="_blank" rel="noopener noreferrer">${esc(dev.verificationUri)}</a> and enter this code:</div>
+        <div class="row" style="gap:8px;align-items:center">
+          <span class="auth-device-code">${esc(dev.userCode)}</span>
+          <button type="button" class="quiet" data-auth-copy="${esc(dev.userCode)}">Copy code</button>
+          <a class="quiet" href="${esc(safeHttpUrl(dev.verificationUri))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;padding:6px 10px;border-radius:8px;border:1px solid var(--line)">Open GitHub</a>
+          <span class="grow"></span>
+          <button type="button" class="quiet" data-auth-dev-cancel="${esc(pid)}">Cancel</button>
+        </div>
+      </div>` : "";
+
+      let setupHtml = "";
+      if (showSetup) {
+        const cbUrl = p.callbackUrl || `${location.origin}/auth/callback`;
+        const setupLink = safeHttpUrl(p.setupUrl);
+        if (authState.runtime === "cloud") {
+          setupHtml = `<div class="auth-setup">
+            <p class="auth-setup-note">Add <code>${esc(p.envClientId || `${pid.toUpperCase()}_CLIENT_ID`)}</code>${p.envClientSecret ? ` (and optional <code>${esc(p.envClientSecret)}</code>)` : ""} in <b>Settings → Secrets</b>, then click Sign in.</p>
+            <div class="auth-cb-row"><code>${esc(cbUrl)}</code><button type="button" class="quiet" data-auth-copy="${esc(cbUrl)}">Copy URL</button></div>
+            ${setupLink ? `<div><a class="src-ext-link" href="${esc(setupLink)}" target="_blank" rel="noopener noreferrer">Open ${esc(p.label)} developer settings ↗</a></div>` : ""}
+          </div>`;
+        } else {
+          const isDevFlow = p.flow === "device";
+          setupHtml = `<div class="auth-setup">
+            <p class="auth-setup-note">${isDevFlow
+              ? `Create an OAuth App in ${esc(p.label)} settings, enable <b>Device Flow</b>, then paste its Client ID below (no secret needed).`
+              : `One-time setup: create a free OAuth App in ${esc(p.label)} settings using the callback URL below, then paste the Client ID.`}</p>
+            ${isDevFlow ? "" : `<div class="auth-cb-row"><code>${esc(cbUrl)}</code><button type="button" class="quiet" data-auth-copy="${esc(cbUrl)}">Copy URL</button></div>`}
+            ${setupLink ? `<div><a class="src-ext-link" href="${esc(setupLink)}" target="_blank" rel="noopener noreferrer">Open ${esc(p.label)} OAuth app settings ↗</a></div>` : ""}
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <label class="grow">Client ID<input type="text" data-auth-cid="${esc(pid)}" placeholder="Paste ${esc(p.label)} OAuth Client ID…" autocomplete="off"></label>
+              ${isDevFlow ? "" : `<label class="grow">Client Secret <span class="dim">(optional)</span><input type="password" data-auth-csec="${esc(pid)}" placeholder="${p.hasClientSecret ? "Saved (leave blank to keep)" : "Optional for confidential apps"}" autocomplete="off"></label>`}
+            </div>
+            <div class="row" style="justify-content:flex-end;gap:6px">
+              <button type="button" class="main-btn" data-auth-save-client="${esc(pid)}">Save &amp; Sign in</button>
+            </div>
+          </div>`;
+        }
+      }
+
+      return `<div class="auth-card${isFocus ? " is-focus" : ""}${p.connected ? " is-on" : ""}" data-auth-card="${esc(pid)}">
+        <div class="auth-card-top">
+          <div class="auth-ico" style="--c:${meta.color}">${esc(meta.ico)}</div>
+          <div class="auth-meta">
+            <div class="auth-title-row"><span class="auth-name">${esc(p.label)}</span>${badgeHtml}</div>
+            <div class="auth-desc">${esc(meta.desc)}</div>
+          </div>
+          <div class="auth-acts">${acts.join("")}</div>
+        </div>
+        ${devHtml}
+        ${errMsg ? `<p class="auth-err" role="alert">${esc(errMsg)}</p>` : ""}
+        ${setupHtml}
+      </div>`;
+    }).join("");
+  }
+
+  function startLocalAuthPolling(pid) {
+    stopAuthTimers();
+    const started = Date.now();
+    authState.pollTimer = setInterval(async () => {
+      if (Date.now() - started > 10 * 60 * 1000) {
+        stopAuthTimers();
+        authState.busy = "";
+        renderAuthDialog();
+        return;
+      }
+      const res = await loadAuthStatus(true);
+      const p = res?.providers?.[pid];
+      if (!p) return;
+      if (p.connected) {
+        stopAuthTimers();
+        authState.busy = "";
+        authState.errors[pid] = "";
+        authState.setupOpen.delete(pid);
+        renderAuthDialog();
+        loadConfig();
+        toast(`Signed in to ${p.label}${p.user ? ` as ${p.user}` : ""}`);
+      } else if (p.device && (p.device.status === "error" || p.device.status === "expired")) {
+        stopAuthTimers();
+        authState.busy = "";
+        authState.errors[pid] = p.device.error || "Sign-in did not complete.";
+        renderAuthDialog();
+      }
+    }, 1200);
+  }
+
+  async function beginProviderSignIn(pid) {
+    authState.errors[pid] = "";
+    authState.busy = pid;
+    renderAuthDialog();
+    try {
+      if (authState.runtime === "cloud") {
+        const res = await fetch(`/api/auth/url?provider=${encodeURIComponent(pid)}`, { credentials: "include" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.url) {
+          authState.busy = "";
+          authState.errors[pid] = data.error || "Could not start sign-in.";
+          if (data.configured === false) authState.setupOpen.add(pid);
+          renderAuthDialog();
+          return;
+        }
+        const safeUrl = safeHttpUrl(data.url);
+        if (!safeUrl) throw new Error("Invalid provider URL");
+        const popup = window.open(safeUrl, "oauth_popup", "width=600,height=720");
+        if (!popup) {
+          authState.busy = "";
+          authState.errors[pid] = "Popups were blocked. Allow popups for this site and try again.";
+          renderAuthDialog();
+          return;
+        }
+        authState.popup = popup;
+        stopAuthTimers();
+        authState.closeTimer = setInterval(async () => {
+          if (!popup.closed) return;
+          stopAuthTimers();
+          authState.popup = null;
+          authState.busy = "";
+          await loadAuthStatus(true);
+          renderAuthDialog();
+        }, 500);
+        return;
+      }
+
+      const data = await helper("/api/auth/start", { provider: pid, openBrowser: false });
+      if (!data || data.ok === false) {
+        authState.busy = "";
+        authState.errors[pid] = data?.error || "OAuth app setup required.";
+        if (data?.configured === false) authState.setupOpen.add(pid);
+        renderAuthDialog();
+        return;
+      }
+      if (data.mode === "device") {
+        authState.busy = "";
+        await loadAuthStatus(true);
+        startLocalAuthPolling(pid);
+        return;
+      }
+      const safeUrl = safeHttpUrl(data.url);
+      if (!safeUrl) throw new Error("Invalid provider URL");
+      const popup = window.open(safeUrl, "slm_oauth", "width=600,height=720");
+      if (!popup) {
+        authState.busy = "";
+        authState.errors[pid] = "Popup was blocked by your browser. Click \"Allow popups\" and try again.";
+        renderAuthDialog();
+        return;
+      }
+      authState.busy = "";
+      startLocalAuthPolling(pid);
+    } catch (err) {
+      authState.busy = "";
+      authState.errors[pid] = err.message || "Could not start sign-in.";
+      renderAuthDialog();
+    }
+  }
+
+  async function openAuthDialog(focusProvider = "") {
+    const pid = focusProvider === "huggingface" ? "hf" : focusProvider;
+    authState.focusProvider = pid || "";
+    const cfgDlg = $("src-cfg-box");
+    if (cfgDlg?.open) cfgDlg.close();
+    const dlg = $("auth-box");
+    if (!dlg) return;
+    await loadAuthStatus(true);
+    if (pid && authState.providers[pid] && !authState.providers[pid].connected && !authState.providers[pid].clientConfigured) {
+      authState.setupOpen.add(pid);
+    }
+    renderAuthDialog();
+    if (!dlg.open) dlg.showModal();
+    if (pid) {
+      setTimeout(() => {
+        const card = dlg.querySelector(`[data-auth-card="${pid}"]`);
+        card?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }, 40);
     }
   }
 
@@ -906,8 +1200,20 @@
       }
     };
 
+    const invCnt = $("m-cnt-comfy");
+    if (invCnt) {
+      invCnt.hidden = !list.length;
+      invCnt.textContent = list.length ? `${list.length} ${list.length === 1 ? "file" : "files"}` : "";
+    }
+    const maxInv = invLimit > 0 ? invLimit : shown.length;
+    const shownSlice = shown.slice(0, maxInv);
+    const hiddenInv = Math.max(0, shown.length - shownSlice.length);
+    const invFootHtml = hiddenInv > 0
+      ? `<div class="m-limit-bar"><span>Showing ${shownSlice.length} of ${shown.length} models</span><span class="row" style="gap:6px"><button type="button" class="quiet" data-inv-more="1">Show ${Math.min(24, hiddenInv)} more</button><button type="button" class="quiet" data-inv-all="1">Show all</button></span></div>`
+      : "";
+
     if (invView === "list") {
-      body.innerHTML = `<div class="inv-list">${shown.slice(0, 200).map(x => {
+      body.innerHTML = `<div class="inv-list">${shownSlice.map(x => {
         const realIdx = list.indexOf(x);
         const key = invModelKey(x);
         const fmt = classifyModelFormat(x.name);
@@ -940,12 +1246,12 @@
           ${trigHtml}
           ${rematchHtml}
         </div>`;
-      }).join("")}</div>`;
+      }).join("")}</div>${invFootHtml}`;
       restoreRematchFocus();
       return;
     }
 
-    body.innerHTML = `<div class="inv-grid">${shown.slice(0, 160).map(x => {
+    body.innerHTML = `<div class="inv-grid">${shownSlice.map(x => {
       const realIdx = list.indexOf(x);
       const key = invModelKey(x);
       const fmt = classifyModelFormat(x.name);
@@ -983,7 +1289,7 @@
           </div>
         </div>
       </article>`;
-    }).join("")}</div>`;
+    }).join("")}</div>${invFootHtml}`;
     restoreRematchFocus();
   }
 
@@ -1033,6 +1339,7 @@
             <button type="button" data-inv-view="grid" aria-pressed="${invView === "grid"}">Grid</button>
             <button type="button" data-inv-view="list" aria-pressed="${invView === "list"}">List</button>
           </div>` : ""}
+          ${list.length ? `<label class="m-limit-ctl">Show <select id="inv-limit" aria-label="How many ComfyUI models to show">${[6, 12, 24, 50, 100, 0].map(n => `<option value="${n}" ${invLimit === n ? "selected" : ""}>${n || "All"}</option>`).join("")}</select></label>` : ""}
           ${list.length ? `<button type="button" id="inv-fetch-all" title="Search Civitai for thumbnails, descriptions, triggers, and author stats on installed models">Fetch info</button>` : ""}
           ${list.length ? `<button type="button" id="inv-check-updates" title="Check matched Civitai models for newer versions">Check updates</button>` : ""}
           <button type="button" class="quiet" id="inv-refresh">Rescan</button>
@@ -1049,6 +1356,24 @@
       invSort = e.target.value;
       try { localStorage.setItem("sl_multitasker_inv_sort", invSort); } catch {}
       renderInventoryList();
+    });
+    $("inv-limit")?.addEventListener("change", e => {
+      invLimit = Number(e.target.value) || 0;
+      try { localStorage.setItem("sl_multitasker_inv_limit", String(invLimit)); } catch {}
+      renderInventoryList();
+    });
+    $("inv-body")?.addEventListener("click", e => {
+      const btn = e.target instanceof Element ? e.target.closest("button") : null;
+      if (!btn) return;
+      if (btn.dataset.invMore) {
+        invLimit = (invLimit || 24) + 24;
+        try { localStorage.setItem("sl_multitasker_inv_limit", String(invLimit)); } catch {}
+        renderInventoryList();
+      } else if (btn.dataset.invAll) {
+        invLimit = 0;
+        try { localStorage.setItem("sl_multitasker_inv_limit", "0"); } catch {}
+        renderInventoryList();
+      }
     });
     $("inv-fetch-all")?.addEventListener("click", () => runInventoryLookup(true));
     $("inv-check-updates")?.addEventListener("click", () => runInventoryUpdateCheck(true));
@@ -1150,11 +1475,23 @@
       sfBox.innerHTML = items.length ? s.buildFilterBarHTML(clsList, srcSafetyFilter) : "";
     }
     const pairs = items.map((m, i) => ({ m, idx: i, cls: clsList[i] })).filter(({ cls }) => !s || s.matchesSafetyFilter(cls, srcSafetyFilter));
-    const msg = $("src-msg");
-    if (msg && items.length && s?.hasActiveSafetyFilter?.(srcSafetyFilter)) {
-      msg.textContent = `${pairs.length} of ${items.length} results matching filter`;
+    const srcLimEl = $("src-limit");
+    if (srcLimEl && Number(srcLimEl.value) !== srcLimit) srcLimEl.value = String(srcLimit);
+    const visiblePairs = srcLimit > 0 ? pairs.slice(0, srcLimit) : pairs;
+    const onlineCnt = $("m-cnt-online");
+    if (onlineCnt && activeSource !== "hf-gguf") {
+      onlineCnt.hidden = !items.length;
+      onlineCnt.textContent = items.length ? `${pairs.length} shown` : "";
     }
-    list.innerHTML = pairs.map(({ m, idx, cls }) => {
+    const msg = $("src-msg");
+    if (msg && items.length) {
+      if (s?.hasActiveSafetyFilter?.(srcSafetyFilter)) {
+        msg.textContent = `${visiblePairs.length < pairs.length ? `Showing ${visiblePairs.length} of ${pairs.length}` : `${pairs.length}`} of ${items.length} results matching filter`;
+      } else if (visiblePairs.length < pairs.length) {
+        msg.textContent = `Showing ${visiblePairs.length} of ${pairs.length} results`;
+      }
+    }
+    list.innerHTML = visiblePairs.map(({ m, idx, cls }) => {
       const key = `${m.source}:${m.id}`;
       const isOpen = opened.has(key);
       const det = details.get(key);
@@ -1252,7 +1589,9 @@
         </div>
         ${filesHtml}
       </article>`;
-    }).join("");
+    }).join("") + (visiblePairs.length < pairs.length
+      ? `<div class="m-limit-bar"><span>Showing ${visiblePairs.length} of ${pairs.length} results</span><span class="row" style="gap:6px"><button type="button" class="quiet" data-src-show-more="1">Show ${Math.min(12, pairs.length - visiblePairs.length)} more</button><button type="button" class="quiet" data-src-show-all="1">Show all</button></span></div>`
+      : "");
     scheduleLazyDescriptions();
   }
 
@@ -1972,7 +2311,20 @@
       selectedVersions.set(sel.dataset.verKey, sel.value);
       renderResults();
     });
+    $("src-limit")?.addEventListener("change", e => {
+      srcLimit = Number(e.target.value) || 0;
+      try { localStorage.setItem("sl_multitasker_src_limit", String(srcLimit)); } catch {}
+      renderResults();
+    });
     $("src-list")?.addEventListener("click", async e => {
+      const limBtn = e.target instanceof Element ? e.target.closest("[data-src-show-more], [data-src-show-all]") : null;
+      if (limBtn) {
+        if (limBtn.hasAttribute("data-src-show-more")) srcLimit = (srcLimit || 12) + 12;
+        else srcLimit = 0;
+        try { localStorage.setItem("sl_multitasker_src_limit", String(srcLimit)); } catch {}
+        renderResults();
+        return;
+      }
       const b = e.target.closest("button"); if (!b) return;
       const d = b.dataset;
       if (d.toggleDesc != null) {
@@ -2369,6 +2721,132 @@
       else if (e.key === "0") { e.preventDefault(); applyGalLbTransform(true); }
     });
 
+    // Accounts / Sign-in modal
+    $("auth-open-btn")?.addEventListener("click", () => openAuthDialog(""));
+    $("cfg-open-auth")?.addEventListener("click", () => openAuthDialog(""));
+    $("auth-close")?.addEventListener("click", () => { stopAuthTimers(); $("auth-box")?.close(); });
+    $("auth-close-x")?.addEventListener("click", () => { stopAuthTimers(); $("auth-box")?.close(); });
+    $("auth-box")?.addEventListener("close", () => { stopAuthTimers(); authState.focusProvider = ""; });
+    $("auth-list")?.addEventListener("click", async e => {
+      const t = e.target;
+      if (!(t instanceof Element)) return;
+      const copyBtn = t.closest("[data-auth-copy]");
+      if (copyBtn) {
+        const val = copyBtn.getAttribute("data-auth-copy") || "";
+        try { await navigator.clipboard.writeText(val); toast("Copied to clipboard"); } catch { toast("Copy failed — select and copy manually"); }
+        return;
+      }
+      const toggleBtn = t.closest("[data-auth-toggle-setup]");
+      if (toggleBtn) {
+        const pid = toggleBtn.getAttribute("data-auth-toggle-setup");
+        if (authState.setupOpen.has(pid)) authState.setupOpen.delete(pid);
+        else authState.setupOpen.add(pid);
+        renderAuthDialog();
+        return;
+      }
+      const loginBtn = t.closest("[data-auth-login]");
+      if (loginBtn) {
+        await beginProviderSignIn(loginBtn.getAttribute("data-auth-login"));
+        return;
+      }
+      const saveClientBtn = t.closest("[data-auth-save-client]");
+      if (saveClientBtn) {
+        const pid = saveClientBtn.getAttribute("data-auth-save-client");
+        const cid = $("auth-list")?.querySelector(`[data-auth-cid="${pid}"]`)?.value?.trim() || "";
+        const csecEl = $("auth-list")?.querySelector(`[data-auth-csec="${pid}"]`);
+        const csec = csecEl ? csecEl.value.trim() : "";
+        if (!cid) {
+          authState.errors[pid] = "Enter your OAuth Client ID first.";
+          renderAuthDialog();
+          return;
+        }
+        try {
+          const payload = { provider: pid, clientId: cid };
+          if (csec) payload.clientSecret = csec;
+          await helper("/api/auth/client-config", payload);
+          authState.errors[pid] = "";
+          authState.setupOpen.delete(pid);
+          await loadAuthStatus(true);
+          await beginProviderSignIn(pid);
+        } catch (err) {
+          authState.errors[pid] = err.message || "Could not save OAuth app settings.";
+          renderAuthDialog();
+        }
+        return;
+      }
+      const cancelDevBtn = t.closest("[data-auth-dev-cancel]");
+      if (cancelDevBtn) {
+        const pid = cancelDevBtn.getAttribute("data-auth-dev-cancel");
+        stopAuthTimers();
+        await helper("/api/auth/device/cancel", { provider: pid }).catch(() => {});
+        await loadAuthStatus(true);
+        return;
+      }
+      const logoutBtn = t.closest("[data-auth-logout]");
+      if (logoutBtn) {
+        const pid = logoutBtn.getAttribute("data-auth-logout");
+        try {
+          if (authState.runtime === "cloud") {
+            await fetch("/api/auth/logout", {
+              method: "POST",
+              credentials: "include",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ provider: pid }),
+            });
+          } else {
+            await helper("/api/auth/logout", { provider: pid });
+          }
+          authState.errors[pid] = "";
+          await loadAuthStatus(true);
+          await loadConfig();
+          toast("Signed out");
+        } catch (err) {
+          authState.errors[pid] = err.message || "Could not sign out.";
+          renderAuthDialog();
+        }
+      }
+    });
+    $("auth-box")?.addEventListener("click", async e => {
+      const btn = e.target instanceof Element ? e.target.closest("[data-auth-save-key]") : null;
+      if (!btn) return;
+      const pid = btn.getAttribute("data-auth-save-key");
+      const inputId = pid === "hf" ? "auth-key-hf" : pid === "github" ? "auth-key-github" : "auth-key-civitai";
+      const field = pid === "hf" ? "hfToken" : pid === "github" ? "githubToken" : "civitaiKey";
+      const val = $(inputId)?.value?.trim() || "";
+      if (!val) { toast("Paste a key first"); return; }
+      try {
+        await helper("/sources/config", { [field]: val });
+        if ($(inputId)) $(inputId).value = "";
+        await loadAuthStatus(true);
+        await loadConfig();
+        toast("API key saved locally");
+      } catch (err) {
+        toast(err.message || "Could not save API key");
+      }
+    });
+    window.addEventListener("message", async e => {
+      if (e.origin !== window.location.origin) return;
+      if (!authState.popup || e.source !== authState.popup) return;
+      if (e.data?.type === "OAUTH_AUTH_SUCCESS") {
+        stopAuthTimers();
+        authState.popup = null;
+        authState.busy = "";
+        const pid = e.data.provider || "";
+        if (pid) { authState.errors[pid] = ""; authState.setupOpen.delete(pid); }
+        await loadAuthStatus(true);
+        await loadConfig();
+        const label = authState.providers[pid]?.label || "account";
+        toast(`Signed in to ${label}`);
+      } else if (e.data?.type === "OAUTH_AUTH_ERROR") {
+        stopAuthTimers();
+        authState.popup = null;
+        authState.busy = "";
+        const pid = e.data.provider || authState.focusProvider || "civitai";
+        authState.errors[pid] = e.data.error || "Sign-in failed.";
+        renderAuthDialog();
+      }
+    });
+
     // Settings / API keys drawer
     $("cfg-open-btn")?.addEventListener("click", async () => {
       await loadConfig();
@@ -2418,10 +2896,11 @@
       });
     }
     syncSourcePanels();
+    loadAuthStatus(true);
   }
 
   window.addEventListener("sl-view", e => {
-    if (e.detail === "models") { loadInventory(); loadConfig(); }
+    if (e.detail === "models") { loadInventory(); loadConfig(); loadAuthStatus(true); }
   });
   window.addEventListener("sl-downloads-done", e => {
     const doneList = e.detail || [];
@@ -2434,12 +2913,18 @@
   window.SLMultitaskerSources = {
     loadInventory,
     loadConfig,
+    loadAuthStatus,
+    openAuth: openAuthDialog,
     openConfig: async (focusSource = "") => {
       await loadConfig();
       const dlg = $("src-cfg-box");
       if (dlg && !dlg.open) dlg.showModal();
       const targetId = focusSource === "hf" ? "cfg-hf-key" : focusSource === "github" ? "cfg-gh-key" : focusSource === "civitai" ? "cfg-civitai-key" : "";
-      if (targetId) setTimeout(() => $(targetId)?.focus(), 60);
+      if (targetId) {
+        const det = dlg?.querySelector("details.auth-adv");
+        if (det) det.open = true;
+        setTimeout(() => $(targetId)?.focus(), 60);
+      }
     },
     openGallery: openModelGallery,
     focusComfy: () => {

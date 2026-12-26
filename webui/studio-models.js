@@ -714,17 +714,25 @@
       return;
     }
     const loadedCount = local.filter(m => !router || m.status?.value === "loaded").length;
-    const summaryHtml = `<div class="m-local-summary"><span><b>${local.length}</b> ${local.length === 1 ? "model" : "models"} installed</span><span>${loadedCount ? `${loadedCount} active in memory` : "Ready to load"}</span></div>`;
+    const summaryHtml = `<div class="m-local-summary"><span><b>${local.length}</b> ${local.length === 1 ? "model" : "models"} installed</span><span class="row" style="gap:10px"><span>${loadedCount ? `${loadedCount} active in memory` : "Ready to load"}</span><button type="button" class="quiet" data-llm-fetch="1" style="padding:2px 8px;font-size:11.5px">Fetch info</button></span></div>`;
     const cardsHtml = local.map(m => {
       const on = !router || m.status?.value === "loaded";
       const found = findInstalledMeta(m.id);
-      const desc = found?.meta?.description || "";
+      const cachedInfo = mDescCache.get(`llmi:${m.id}`) || null;
+      const desc = found?.meta?.description || cachedInfo?.description || "";
       const info = parseLocalLlmDisplay(m.id, found?.meta);
-      if (found?.meta?.repo && !desc && !mDescInflight.has(`llm:${found.fn}`) && !mDescCache.has(`llm:${found.fn}`)) {
-        toHydrate.push(found.fn);
+      const effRepo = info.repo || cachedInfo?.repo || "";
+      const effStats = [
+        info.metaLine,
+        cachedInfo?.author ? `by ${cachedInfo.author}` : "",
+        cachedInfo?.downloads ? `↓ ${compact(cachedInfo.downloads)}` : "",
+        cachedInfo?.likes ? `♥ ${compact(cachedInfo.likes)}` : "",
+      ].filter(Boolean).join(" · ");
+      if (!cachedInfo && !mDescInflight.has(`llmi:${m.id}`) && !mDescCache.has(`llmi:${m.id}`)) {
+        toHydrate.push({ id: m.id, fn: found?.fn || m.id, repo: info.repo });
       }
       const stateText = on ? "● ACTIVE" : "READY";
-      const repoUrl = info.repo && /^[\w.-]+\/[\w.-]+$/.test(info.repo) ? `https://huggingface.co/${encodeURIComponent(info.repo).replace(/%2F/g, "/")}` : "";
+      const repoUrl = effRepo && /^[\w.-]+\/[\w.-]+$/.test(effRepo) ? `https://huggingface.co/${encodeURIComponent(effRepo).replace(/%2F/g, "/")}` : "";
       return `<article class="m-local-card${on ? " is-loaded" : ""}">
         <div class="m-local-head">
           <div class="m-local-tile" aria-hidden="true">${esc(info.mono)}</div>
@@ -733,8 +741,8 @@
               <b class="m-local-name grow" title="${esc(m.id)}">${esc(info.title)}</b>
               <span class="m-local-state${on ? "" : " idle"}">${stateText}</span>
             </div>
-            <div class="m-local-meta">${esc(info.metaLine)}</div>
-            <div class="m-local-id" title="${esc(m.id)}">${esc(info.repo || m.id)}</div>
+            <div class="m-local-meta">${esc(effStats)}</div>
+            <div class="m-local-id" title="${esc(m.id)}">${esc(effRepo || m.id)}</div>
           </div>
         </div>
         ${desc ? renderMDescBlock(desc, `llm:${m.id}`, "m-desc m-local-desc") : ""}
@@ -745,21 +753,39 @@
       </article>`;
     }).join("");
     box.innerHTML = `${summaryHtml}<div class="m-local-grid">${cardsHtml}</div>`;
-    for (const fn of toHydrate.slice(0, 4)) {
-      const ck = `llm:${fn}`;
+    for (const item of toHydrate.slice(0, 4)) {
+      const ck = `llmi:${item.id}`;
       mDescInflight.add(ck);
-      helper(`/sources/description?source=llm&name=${encodeURIComponent(fn)}`)
+      const qs = new URLSearchParams({ name: item.fn });
+      if (item.repo) qs.set("repo", item.repo);
+      helper(`/sources/llm-info?${qs.toString()}`)
         .then(res => {
-          const d = cleanMDesc(res?.description || "", 1000);
-          mDescCache.set(ck, d);
-          if (d && hw?.installedMeta?.[fn]) { hw.installedMeta[fn].description = d; renderInstalled(); }
+          if (res?.ok) {
+            const clean = {
+              repo: String(res.repo || ""),
+              author: String(res.author || ""),
+              downloads: Number(res.downloads) || 0,
+              likes: Number(res.likes) || 0,
+              description: cleanMDesc(res.description || "", 1000),
+            };
+            mDescCache.set(ck, clean);
+            if (hw?.installedMeta?.[item.fn] && clean.description) hw.installedMeta[item.fn].description = clean.description;
+            renderInstalled();
+          } else {
+            mDescCache.set(ck, { notFound: true });
+          }
         })
-        .catch(() => { mDescCache.set(ck, ""); })
+        .catch(() => { mDescCache.set(ck, { notFound: true }); })
         .finally(() => mDescInflight.delete(ck));
     }
   }
   el("m-local").onclick = e => {
     const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.llmFetch) {
+      for (const m of local) mDescCache.delete(`llmi:${m.id}`);
+      renderInstalled();
+      return;
+    }
     if (b.dataset.toggleDesc != null) {
       const k = b.dataset.toggleDesc;
       const txt = b.closest(".m-desc-wrap")?.querySelector(".m-desc");

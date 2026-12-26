@@ -2,7 +2,7 @@
 
 Listens on 127.0.0.1 and only answers the SL Multitasker page (Host + Origin checks), so other sites can't start downloads.
 """
-import argparse, base64, csv, ctypes, glob, hashlib, html as html_mod, io, ipaddress, json, os, re, shutil, socket, struct, subprocess, threading, time, uuid, winreg
+import argparse, base64, csv, ctypes, glob, hashlib, html as html_mod, io, ipaddress, json, os, re, shutil, socket, struct, subprocess, threading, time, uuid, winreg, zlib
 from ctypes import wintypes as W
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
@@ -2284,12 +2284,20 @@ def scan_comfy_models():
                             "civitaiBase": str(m_info.get("civitaiBase") or ""),
                             "modelName": str(m_info.get("modelName") or ""),
                             "versionName": str(m_info.get("versionName") or ""),
+                            "modelType": str(m_info.get("modelType") or ""),
+                            "author": str(m_info.get("author") or ""),
+                            "downloads": int(m_info.get("downloads") or 0),
+                            "likes": int(m_info.get("likes") or 0),
+                            "publishedAt": str(m_info.get("publishedAt") or ""),
                             "thumbnail": str(m_info.get("thumbnail") or ""),
                             "description": str(m_info.get("description") or ""),
-                            "triggerWords": list(m_info.get("triggerWords") or [])[:12],
+                            "triggerWords": list(m_info.get("triggerWords") or [])[:16],
                             "civitaiModelId": str(m_info.get("civitaiModelId") or ""),
                             "civitaiVersionId": str(m_info.get("civitaiVersionId") or ""),
                             "civitaiUrl": str(m_info.get("civitaiUrl") or ""),
+                            "matchType": str(m_info.get("matchType") or ""),
+                            "searchedAt": int(m_info.get("searchedAt") or 0),
+                            "notFound": bool(m_info.get("notFound")),
                         })
             except OSError:
                 pass
@@ -2881,10 +2889,14 @@ def _build_offline_model_meta(models_dir, extra_dirs, offline_by_cat):
                 "triggerWords": triggers,
                 "description": desc,
             }
-            for ck in ("civitaiModelId", "civitaiVersionId", "civitaiUrl", "label", "civitaiBase"):
-                if isinstance(cached, dict) and cached.get(ck):
+            for ck in (
+                "civitaiModelId", "civitaiVersionId", "civitaiUrl", "label", "civitaiBase",
+                "modelName", "versionName", "modelType", "thumbnail", "author",
+                "downloads", "likes", "publishedAt", "matchType", "sha256", "searchedAt", "notFound",
+            ):
+                if isinstance(cached, dict) and cached.get(ck) not in (None, "", False):
                     entry[ck] = cached[ck]
-                elif side_info.get(ck):
+                elif side_info.get(ck) not in (None, "", False):
                     entry[ck] = side_info[ck]
             out[key] = entry
             if sig:
@@ -2939,7 +2951,198 @@ def set_model_meta_override(category, rel_path, family, prediction="", variant="
     return {"ok": True, "key": key, "meta": entry}
 
 
-def identify_model_via_civitai(category, rel_path):
+_MODEL_NOISE_RE = re.compile(
+    r"\b(?:safetensors|ckpt|pt|pth|bin|gguf|onnx|sft|fp16|fp32|fp8|bf16|e4m3fn|e5m2|int8|q\d(?:_[a-z0-9]+)*|"
+    r"rank\d+|alpha\d+(?:\.\d+)?|dim\d+|\d+steps?|\d+epochs?|\d+e|pruned|emaonly|ema|vae|baked|no[-_]?vae|"
+    r"full|lite|sd\d+|sdxl|xl|pony|pdxl|illustrious|ilxl|il|noobai|noob|nai|flux|anima|chroma|vpred|eps|"
+    r"1024|768|512|x\d+|v\d+(?:\.\d+)*[a-z]?|000\d+|\d{5,})\b",
+    re.I,
+)
+
+
+def _strip_model_noise_stem(filename):
+    """Strip extension, separators, and common training/precision noise tokens from a filename."""
+    stem = os.path.splitext(os.path.basename(str(filename or "")))[0]
+    raw = re.sub(r"[_.\-]+", " ", stem)
+    raw = re.sub(r"\s+", " ", raw).strip()
+    spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", raw)
+    spaced = re.sub(r"\s+", " ", spaced).strip()
+    stripped = _MODEL_NOISE_RE.sub(" ", spaced)
+    return re.sub(r"\s+", " ", stripped).strip(" -_")
+
+
+def _clean_model_search_queries(filename, custom_query=""):
+    """Build progressively cleaner search queries from a local model filename."""
+    cq = str(custom_query or "").strip()
+    if cq:
+        return [cq[:120]]
+    stem = os.path.splitext(os.path.basename(str(filename or "")))[0]
+    raw = re.sub(r"[_.\-]+", " ", stem)
+    raw = re.sub(r"\s+", " ", raw).strip()
+    # Remove trailing training checkpoint numbers like -000017 or _1180steps
+    no_trail = re.sub(r"(?:\s+(?:000\d+|\d+steps?|rank\d+|alpha\d+(?:\.\d+)?|full|sd\d+))+$", "", raw, flags=re.I).strip()
+    # Remove architecture/precision/training noise tokens
+    stripped = _strip_model_noise_stem(filename)
+    # Also strip trailing bare small numbers (e.g. "Gachiakuta 2" -> try both)
+    stripped_no_num = re.sub(r"\s+\d{1,3}$", "", stripped).strip()
+    words = stripped.split()
+    out = []
+    for cand in (
+        no_trail if len(no_trail) >= 3 else "",
+        stripped if len(stripped) >= 3 else "",
+        stripped_no_num if len(stripped_no_num) >= 3 else "",
+        " ".join(words[:3]) if len(words) > 3 else "",
+        " ".join(words[:2]) if len(words) > 2 else "",
+        raw if len(raw) >= 3 else "",
+    ):
+        c = cand.strip()[:100]
+        if c and c.lower() not in [x.lower() for x in out]:
+            out.append(c)
+    return out[:5]
+
+
+def _tokenize_name(text):
+    s = re.sub(r"([a-z])([A-Z])", r"\1 \2", str(text or ""))
+    s = re.sub(r"[^a-z0-9]+", " ", s.lower())
+    return [t for t in s.split() if len(t) >= 2 and t not in ("the", "and", "for", "with", "lora", "ckpt", "model", "version")]
+
+
+def _civitai_type_for_cat(cat):
+    if cat == "loras":
+        return "LORA"
+    if cat == "checkpoints":
+        return "Checkpoint"
+    if cat == "embeddings":
+        return "TextualInversion"
+    return ""
+
+
+def _score_civitai_match(filename, model_item, target_cat):
+    title = str(model_item.get("name") or "")
+    mtype = str(model_item.get("type") or "").lower()
+    expected_types = {
+        "loras": ("lora", "locon", "dora", "lycoris"),
+        "checkpoints": ("checkpoint",),
+        "diffusion_models": ("checkpoint", "diffusion_model", "unet"),
+        "embeddings": ("textualinversion", "embedding"),
+    }.get(target_cat, ())
+    type_bonus = 0.25 if (expected_types and mtype in expected_types) else (-0.25 if expected_types and mtype else 0.0)
+
+    fn_stem = os.path.splitext(os.path.basename(str(filename or "")))[0].lower()
+    fn_compact = re.sub(r"[^a-z0-9]+", "", fn_stem)
+    t_compact = re.sub(r"[^a-z0-9]+", "", title.lower())
+    # Check exact filename match inside any version's files first!
+    for v in (model_item.get("modelVersions") or []):
+        for f in (v.get("files") or []):
+            vf = os.path.splitext(os.path.basename(str(f.get("name") or "")))[0].lower()
+            if vf and vf == fn_stem:
+                return 2.0 + type_bonus, v
+            if vf and len(vf) >= 6 and re.sub(r"[^a-z0-9]+", "", vf) == fn_compact:
+                return 1.85 + type_bonus, v
+
+    clean_stem = _strip_model_noise_stem(filename)
+    q_toks = _tokenize_name(clean_stem or fn_stem)
+    all_fn_toks = _tokenize_name(fn_stem)
+    t_toks = set(_tokenize_name(title))
+    if not q_toks:
+        q_toks = all_fn_toks
+    if not q_toks or not t_toks:
+        return 0.0, None
+    hits = sum(1 for t in set(q_toks) if t in t_toks or (len(t) >= 4 and any(t in tt or tt in t for tt in t_toks if len(tt) >= 4)))
+    all_hits = sum(1 for t in set(all_fn_toks) if t in t_toks)
+    recall = hits / max(1, len(set(q_toks)))
+    prec = hits / max(1, len(t_toks))
+    score = 0.65 * recall + 0.35 * prec + (0.08 * min(all_hits, 4)) + type_bonus
+    if len(t_compact) >= 4 and len(fn_compact) >= 4 and (t_compact in fn_compact or fn_compact in t_compact):
+        score += 0.30
+    # Pick best version strictly matching filename / base hint
+    best_ver = None
+    best_vscore = -1.0
+    fn_tok_set = set(all_fn_toks)
+    for idx, v in enumerate(model_item.get("modelVersions") or []):
+        vname = str(v.get("name") or "")
+        vbase = str(v.get("baseModel") or "")
+        vtoks = set(_tokenize_name(f"{vname} {vbase}"))
+        overlap = len(fn_tok_set & vtoks)
+        vs = overlap + (0.1 if idx == 0 else 0.0)
+        if any(k in fn_stem for k in ("illustrious", "ilxl")) and "illustrious" in vbase.lower():
+            vs += 1.5
+        elif "noob" in fn_stem and "noob" in vbase.lower():
+            vs += 1.5
+        elif "pony" in fn_stem and "pony" in vbase.lower():
+            vs += 1.5
+        elif "flux" in fn_stem and "flux" in vbase.lower():
+            vs += 1.5
+        elif "sdxl" in fn_stem and "sdxl" in vbase.lower():
+            vs += 0.8
+        if vs > best_vscore:
+            best_vscore = vs
+            best_ver = v
+    return score, best_ver
+
+
+def _build_civitai_cache_entry(ver_data, domain, sha="", match_type="hash", model_data=None, prev=None):
+    """Build a strictly per-version isolated metadata record plus non-version model stats/author."""
+    prev = prev if isinstance(prev, dict) else {}
+    m_obj = model_data if isinstance(model_data, dict) else (ver_data.get("model") if isinstance(ver_data.get("model"), dict) else {})
+    base_model = str(ver_data.get("baseModel") or "")
+    base_type = str(ver_data.get("baseModelType") or "")
+    mapped = _map_civitai_base_model(base_model, base_type)
+    model_id = ver_data.get("modelId") or m_obj.get("id")
+    ver_id = ver_data.get("id")
+    model_name = str(m_obj.get("name") or (ver_data.get("model") or {}).get("name") or "").strip()
+    ver_name = str(ver_data.get("name") or "").strip()
+    label = (model_name or ver_name)[:120]
+    trained_words = [str(w).strip() for w in (ver_data.get("trainedWords") or []) if str(w).strip()][:16]
+    # Strict per-version description and thumbnail ONLY (never pull model-level merged text)
+    desc = _clean_model_description(ver_data.get("description") or "", 1200)
+    thumb_url = _pick_civitai_version_thumb(ver_data)
+    stats_obj = m_obj.get("stats") if isinstance(m_obj.get("stats"), dict) else {}
+    creator_obj = m_obj.get("creator") if isinstance(m_obj.get("creator"), dict) else {}
+    same_model_prev = match_type == "hash" or (
+        bool(model_id) and str(model_id) == str(prev.get("civitaiModelId") or "")
+    )
+    safe_prev = prev if same_model_prev else {}
+    author = str(creator_obj.get("username") or safe_prev.get("author") or "").strip()
+    mtype = str(m_obj.get("type") or (ver_data.get("model") or {}).get("type") or safe_prev.get("modelType") or "").strip()
+    downloads = int(stats_obj.get("downloadCount") or safe_prev.get("downloads") or 0)
+    likes = int(stats_obj.get("thumbsUpCount") or stats_obj.get("favoriteCount") or safe_prev.get("likes") or 0)
+    pub = str(ver_data.get("publishedAt") or ver_data.get("createdAt") or safe_prev.get("publishedAt") or "")[:10]
+    if not trained_words and safe_prev.get("triggerWords"):
+        trained_words = list(safe_prev.get("triggerWords") or [])[:16]
+    if not desc and safe_prev.get("description"):
+        desc = str(safe_prev.get("description") or "")
+    if not thumb_url and safe_prev.get("thumbnail"):
+        thumb_url = str(safe_prev.get("thumbnail") or "")
+    return {
+        "family": mapped["family"],
+        "prediction": mapped["prediction"],
+        "variant": mapped["variant"],
+        "source": "civitai",
+        "confidence": "high" if match_type == "hash" else "medium",
+        "matchType": match_type,
+        "label": label,
+        "modelName": model_name or str(safe_prev.get("modelName") or ""),
+        "versionName": ver_name or str(safe_prev.get("versionName") or ""),
+        "modelType": mtype,
+        "author": author,
+        "downloads": downloads,
+        "likes": likes,
+        "publishedAt": pub,
+        "thumbnail": thumb_url,
+        "civitaiBase": base_model[:60],
+        "civitaiModelId": str(model_id or ""),
+        "civitaiVersionId": str(ver_id or ""),
+        "civitaiUrl": f"https://{domain}/models/{model_id}?modelVersionId={ver_id}" if model_id and ver_id else (f"https://{domain}/models/{model_id}" if model_id else ""),
+        "triggerWords": trained_words,
+        "description": desc,
+        "sha256": sha or str(prev.get("sha256") or ""),
+        "searchedAt": int(time.time()),
+        "notFound": False,
+    }
+
+
+def identify_model_via_civitai(category, rel_path, allow_search=True, custom_query="", force=False):
     cat = str(category or "").strip()
     rel = str(rel_path or "").replace("\\", "/").strip()
     if cat not in ("checkpoints", "loras", "diffusion_models", "embeddings") or not rel:
@@ -2948,69 +3151,112 @@ def identify_model_via_civitai(category, rel_path):
     fp = _find_model_file(disc.get("modelsDir", ""), disc.get("extraModelDirs", {}), cat, rel)
     if not fp:
         raise ValueError("Model file not found inside configured ComfyUI folders")
-    h = hashlib.sha256()
-    with open(fp, "rb") as f:
-        while True:
-            chunk = f.read(4 * 1024 * 1024)
-            if not chunk:
-                break
-            h.update(chunk)
-    sha = h.hexdigest().upper()
-    try:
-        data, domain = _civitai_fetch(f"/api/v1/model-versions/by-hash/{sha}", timeout=15)
-    except HTTPError as e:
-        if e.code == 404:
-            return {"ok": False, "notFound": True, "sha256": sha, "error": "No matching model found on Civitai for this file hash."}
-        return {"ok": False, "error": f"Civitai lookup failed (HTTP {e.code})."}
-    except Exception as e:
-        return {"ok": False, "error": f"Civitai lookup failed: {e}"}
-    base_model = str(data.get("baseModel") or "")
-    base_type = str(data.get("baseModelType") or "")
-    mapped = _map_civitai_base_model(base_model, base_type)
-    model_id = data.get("modelId")
-    ver_id = data.get("id")
-    label = str((data.get("model") or {}).get("name") or data.get("name") or "")[:120]
-    trained_words = [str(w).strip() for w in (data.get("trainedWords") or []) if str(w).strip()][:16]
-    desc = _clean_model_description(data.get("description") or "", 1200)
-    thumb_url = _pick_civitai_version_thumb(data)
-    ver_name = str(data.get("name") or "").strip()
-    model_name = str((data.get("model") or {}).get("name") or "").strip()
     key = f"{cat}:{rel}"
+    st = os.stat(fp)
+    sig = [int(st.st_size), int(st.st_mtime)]
     with meta_cache_lock:
         cache = _load_model_meta_cache()
         prev = cache.get(key) if isinstance(cache.get(key), dict) else {}
-    if not trained_words and prev.get("triggerWords"):
-        trained_words = list(prev.get("triggerWords") or [])[:16]
-    if not desc and prev.get("description"):
-        desc = str(prev.get("description") or "")
-    if not thumb_url and prev.get("thumbnail"):
-        thumb_url = str(prev.get("thumbnail") or "")
-    st = os.stat(fp)
-    entry = {
-        "family": mapped["family"],
-        "prediction": mapped["prediction"],
-        "variant": mapped["variant"],
-        "source": "civitai",
-        "confidence": "high",
-        "label": label,
-        "modelName": model_name or str(prev.get("modelName") or ""),
-        "versionName": ver_name or str(prev.get("versionName") or ""),
-        "thumbnail": thumb_url,
-        "civitaiBase": base_model[:60],
-        "civitaiModelId": str(model_id or ""),
-        "civitaiVersionId": str(ver_id or ""),
-        "civitaiUrl": f"https://{domain}/models/{model_id}?modelVersionId={ver_id}" if model_id and ver_id else "",
-        "triggerWords": trained_words,
-        "description": desc,
-    }
+
+    cq = str(custom_query or "").strip()
+    sha = str(prev.get("sha256") or "") if prev.get("sig") == sig else ""
+    ver_data = None
+    model_data = None
+    domain = "civitai.red"
+    match_type = ""
+    last_err = ""
+
+    # 1. Exact SHA-256 hash lookup (unless user explicitly passed a custom search query)
+    if not cq:
+        if not sha:
+            h = hashlib.sha256()
+            with open(fp, "rb") as f:
+                while True:
+                    chunk = f.read(4 * 1024 * 1024)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+            sha = h.hexdigest().upper()
+        try:
+            ver_data, domain = _civitai_fetch(f"/api/v1/model-versions/by-hash/{sha}", timeout=15)
+            if isinstance(ver_data, dict) and ver_data.get("id"):
+                match_type = "hash"
+                mid = ver_data.get("modelId")
+                if mid and re.fullmatch(r"\d{1,12}", str(mid)):
+                    try:
+                        md, _dm = _civitai_fetch(f"/api/v1/models/{mid}", timeout=10)
+                        if isinstance(md, dict) and md.get("id"):
+                            model_data = md
+                    except Exception:
+                        pass
+            else:
+                ver_data = None
+        except HTTPError as e:
+            if e.code != 404:
+                last_err = f"Civitai lookup failed (HTTP {e.code})."
+        except Exception as e:
+            last_err = f"Civitai lookup failed: {e}"
+
+    # 2. Fallback: filename/title search on Civitai (just like the Search tab)
+    if not ver_data and (allow_search or cq):
+        queries = _clean_model_search_queries(os.path.basename(rel), cq)
+        mtype_filter = _civitai_type_for_cat(cat)
+        best_score = 0.0
+        best_pair = None
+        min_score = 0.35 if cq else 0.62
+        for q_str in queries:
+            try:
+                params = {"query": q_str, "limit": "8", "nsfw": "true", "sort": "Most Downloaded"}
+                if mtype_filter and not cq:
+                    params["types"] = mtype_filter
+                sdata, sdom = _civitai_fetch("/api/v1/models?" + urlencode(params), timeout=12)
+                for m_item in (sdata.get("items") or []):
+                    sc, bv = _score_civitai_match(rel, m_item, cat)
+                    if cq:
+                        sc += 0.25  # Trust explicit user query slightly more
+                    if bv and sc > best_score:
+                        best_score = sc
+                        best_pair = (m_item, bv, sdom)
+                if best_score >= 1.25:
+                    break
+            except Exception as e:
+                if not last_err:
+                    last_err = f"Civitai search failed: {e}"
+                continue
+        if best_pair and best_score >= min_score:
+            model_data, ver_data, domain = best_pair
+            match_type = "search"
+
+    if not ver_data:
+        if not cq:
+            miss_entry = dict(prev) if prev.get("sig") == sig else {"family": str(prev.get("family") or "other")}
+            miss_entry["sig"] = sig
+            miss_entry["sha256"] = sha or str(miss_entry.get("sha256") or "")
+            miss_entry["searchedAt"] = int(time.time())
+            miss_entry["notFound"] = True
+            with meta_cache_lock:
+                cache = _load_model_meta_cache()
+                cache[key] = miss_entry
+                _save_model_meta_cache(cache)
+            with comfy_lock:
+                if comfy_state.get("last_scan") and isinstance(comfy_state["last_scan"].get("modelMeta"), dict):
+                    comfy_state["last_scan"]["modelMeta"][key] = {k: v for k, v in miss_entry.items() if k != "sig"}
+        return {
+            "ok": False,
+            "notFound": True,
+            "sha256": sha,
+            "error": last_err or "No matching model found on Civitai by hash or filename.",
+        }
+
+    entry = _build_civitai_cache_entry(ver_data, domain, sha=sha, match_type=match_type, model_data=model_data, prev=prev)
     with meta_cache_lock:
         cache = _load_model_meta_cache()
-        cache[key] = dict(entry, sig=[int(st.st_size), int(st.st_mtime)])
+        cache[key] = dict(entry, sig=sig)
         _save_model_meta_cache(cache)
     with comfy_lock:
         if comfy_state.get("last_scan") and isinstance(comfy_state["last_scan"].get("modelMeta"), dict):
             comfy_state["last_scan"]["modelMeta"][key] = entry
-    return {"ok": True, "key": key, "sha256": sha, "meta": entry}
+    return {"ok": True, "key": key, "sha256": sha, "matchType": match_type, "meta": entry}
 
 
 def _comfy_log_tail(max_lines=140):
@@ -4083,13 +4329,39 @@ def comfy_stitch_videos(body):
                     shutil.copyfileobj(resp, f)
             seg_paths.append(dst)
 
+        # Normalize every clip to matching even WxH before concat so mixed aspect ratios/odd sizes never fail
+        target_w, target_h = 0, 0
+        ffprobe_bin = shutil.which("ffprobe")
+        if ffprobe_bin:
+            try:
+                pr = subprocess.run(
+                    [
+                        ffprobe_bin, "-v", "error", "-select_streams", "v:0",
+                        "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", seg_paths[0],
+                    ],
+                    capture_output=True, text=True, timeout=10, creationflags=NOWIN,
+                )
+                pm = re.match(r"(\d+)x(\d+)", (pr.stdout or "").strip())
+                if pm:
+                    target_w = max(2, (int(pm.group(1)) // 2) * 2)
+                    target_h = max(2, (int(pm.group(2)) // 2) * 2)
+            except Exception:
+                target_w, target_h = 0, 0
+
         out_name = f"slm_clip_{uuid.uuid4().hex[:10]}.{fmt}"
         out_path = os.path.join(SLM_STITCH_DIR, out_name)
         cmd = [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error"]
         for p in seg_paths:
             cmd.extend(["-i", p])
         n = len(seg_paths)
-        inputs_filter = "".join(f"[{i}:v]setsar=1,fps={fps}[v{i}];" for i in range(n))
+        if target_w and target_h:
+            scale_flt = (
+                f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+                f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps}"
+            )
+        else:
+            scale_flt = f"scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,fps={fps}"
+        inputs_filter = "".join(f"[{i}:v]{scale_flt}[v{i}];" for i in range(n))
         concat_inputs = "".join(f"[v{i}]" for i in range(n))
         cmd.extend(["-filter_complex", f"{inputs_filter}{concat_inputs}concat=n={n}:v=1:a=0[vout]", "-map", "[vout]"])
         if fmt == "webm":
@@ -4823,11 +5095,25 @@ def _extract_comfy_prompt_texts(comfy_raw):
     return pos, neg
 
 
+def _as_meta_dict(val):
+    if isinstance(val, dict):
+        return val
+    if isinstance(val, str) and val.strip().startswith("{"):
+        try:
+            parsed = json.loads(val)
+            return parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
 def _extract_civitai_generation_meta(img):
-    """Extract author prompt and generation settings across Civitai v1, v2 nested, A1111, and ComfyUI meta shapes."""
-    raw_meta = img.get("meta") if isinstance(img.get("meta"), dict) else {}
-    nested = raw_meta.get("meta") if isinstance(raw_meta.get("meta"), dict) else {}
-    sources = (raw_meta, nested, img if isinstance(img, dict) else {})
+    """Extract author prompt and generation settings across Civitai v1, v2 nested, JSON-string, A1111, and ComfyUI meta shapes."""
+    img_d = img if isinstance(img, dict) else {}
+    raw_meta = _as_meta_dict(img_d.get("meta"))
+    nested = _as_meta_dict(raw_meta.get("meta"))
+    gen_sub = _as_meta_dict(img_d.get("generation")) or _as_meta_dict(raw_meta.get("generation"))
+    sources = (raw_meta, nested, gen_sub, img_d)
 
     def pick_str(*keys):
         for src in sources:
@@ -4846,6 +5132,14 @@ def _extract_civitai_generation_meta(img):
         return None
 
     prompt = pick_str("prompt", "Prompt", "positivePrompt", "positive_prompt", "Positive prompt", "positive")
+    if not prompt:
+        for src in sources:
+            plist = src.get("prompts")
+            if isinstance(plist, list):
+                joined = next((str(x).strip() for x in plist if isinstance(x, str) and x.strip()), "")
+                if joined:
+                    prompt = joined
+                    break
     neg = pick_str("negativePrompt", "Negative prompt", "negative_prompt", "negative")
     sampler = pick_str("sampler", "Sampler")
     scheduler = pick_str("scheduler", "Scheduler", "schedule type", "Schedule type")
@@ -4894,6 +5188,124 @@ def _extract_civitai_generation_meta(img):
         "size": str(size_str or ""),
         "clipSkip": clip_skip,
     }
+
+
+def _merge_gen_meta(base, extra):
+    """Merge extracted generation metadata field-by-field without clobbering existing values."""
+    out = dict(base or {})
+    for k, v in (extra or {}).items():
+        if v is None or v == "":
+            continue
+        if out.get(k) in (None, ""):
+            out[k] = v
+    return out
+
+
+def _extract_embedded_prompt_from_bytes(raw_bytes):
+    """Parse A1111/ComfyUI generation metadata from PNG tEXt/iTXt/zTXt, JPEG EXIF/COM, or WebP EXIF/XMP chunks."""
+    if not raw_bytes or len(raw_bytes) < 16:
+        return {}
+    texts = []
+    # PNG chunks
+    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        pos = 8
+        total = len(raw_bytes)
+        while pos + 8 <= total:
+            clen = struct.unpack(">I", raw_bytes[pos:pos + 4])[0]
+            ctype = raw_bytes[pos + 4:pos + 8]
+            cdata = raw_bytes[pos + 8:pos + 8 + clen]
+            pos += 12 + clen
+            if ctype == b"IEND":
+                break
+            if ctype == b"tEXt" and b"\x00" in cdata:
+                k, v = cdata.split(b"\x00", 1)
+                ks = k.decode("latin1", errors="ignore").lower()
+                if ks in ("parameters", "prompt", "workflow", "comment", "description"):
+                    texts.append((ks, v.decode("utf-8", errors="replace")))
+            elif ctype == b"zTXt" and b"\x00" in cdata:
+                k, rest = cdata.split(b"\x00", 1)
+                if len(rest) > 1:
+                    ks = k.decode("latin1", errors="ignore").lower()
+                    if ks in ("parameters", "prompt", "workflow"):
+                        try:
+                            dec = zlib.decompress(rest[1:])
+                            texts.append((ks, dec.decode("utf-8", errors="replace")))
+                        except Exception:
+                            pass
+            elif ctype == b"iTXt" and b"\x00" in cdata:
+                k, rest = cdata.split(b"\x00", 1)
+                ks = k.decode("latin1", errors="ignore").lower()
+                if ks in ("parameters", "prompt", "workflow", "comment", "description") and len(rest) >= 2:
+                    comp_flag = rest[0]
+                    parts = rest[2:].split(b"\x00", 2)
+                    if len(parts) == 3:
+                        val_b = parts[2]
+                        if comp_flag == 1:
+                            try:
+                                val_b = zlib.decompress(val_b)
+                            except Exception:
+                                continue
+                        texts.append((ks, val_b.decode("utf-8", errors="replace")))
+    else:
+        # JPEG / WebP best-effort scan for UNICODE\0 or ASCII\0 EXIF UserComment with A1111 parameters
+        for marker in (b"UNICODE\x00", b"ASCII\x00\x00\x00"):
+            idx = raw_bytes.find(marker)
+            if idx >= 0:
+                tail = raw_bytes[idx + len(marker):idx + len(marker) + 32768]
+                if marker.startswith(b"UNICODE"):
+                    try:
+                        decoded = tail.decode("utf-16be", errors="ignore").split("\x00", 1)[0]
+                        if "Negative prompt:" not in decoded and "Steps:" not in decoded:
+                            decoded = tail.decode("utf-16le", errors="ignore").split("\x00", 1)[0]
+                    except Exception:
+                        decoded = ""
+                else:
+                    decoded = tail.decode("utf-8", errors="ignore").split("\x00", 1)[0]
+                if decoded and ("Steps:" in decoded or "Negative prompt:" in decoded or decoded.strip().startswith("{")):
+                    texts.append(("parameters", decoded))
+                    break
+
+    merged = {}
+    for k, v in texts:
+        if k == "parameters":
+            parsed = _parse_a1111_parameters(v)
+            if parsed.get("prompt") or parsed.get("steps"):
+                merged = _merge_gen_meta(merged, parsed)
+            else:
+                cp, cn = _extract_comfy_prompt_texts(v)
+                if cp or cn:
+                    merged = _merge_gen_meta(merged, {"prompt": cp, "negativePrompt": cn})
+        elif k in ("prompt", "workflow"):
+            cp, cn = _extract_comfy_prompt_texts(v)
+            if cp or cn:
+                merged = _merge_gen_meta(merged, {"prompt": cp, "negativePrompt": cn})
+    return merged
+
+
+def _extract_embedded_prompt_from_url(img_url, timeout=8):
+    """Fetch embedded generation metadata directly from a safe Civitai CDN image URL."""
+    u = str(img_url or "").strip()
+    if not u or not _is_safe_media_url(u):
+        return {}
+    # Civitai resized URLs (/width=NNN/ or /anim=false,width=NNN/) strip EXIF/PNG info; prefer /original=true/
+    candidates = []
+    if re.search(r"/[^/]*width=\d+[^/]*/", u):
+        candidates.append(re.sub(r"/[^/]*width=\d+[^/]*/", "/original=true/", u))
+    candidates.append(u)
+    headers = {"User-Agent": "SL-Multitasker/1.0"}
+    for cand in candidates:
+        if not _is_safe_media_url(cand):
+            continue
+        try:
+            with _EXT_OPENER.open(Request(cand, headers=headers), timeout=timeout) as resp:
+                # Cap read at 3 MB — PNG metadata chunks sit near start; large files stop quickly
+                raw = resp.read(3 * 1024 * 1024)
+            meta = _extract_embedded_prompt_from_bytes(raw)
+            if meta.get("prompt") or meta.get("negativePrompt"):
+                return meta
+        except Exception:
+            continue
+    return {}
 
 
 def _normalize_civitai_gallery_item(img, domain):
@@ -5003,68 +5415,149 @@ def _extract_trpc_generation_payload(raw):
 
 def _sources_image_meta(qs):
     image_id = (qs.get("id", [""])[0] or "").strip()
+    img_url = (qs.get("url", [""])[0] or "").strip()
+    refresh = (qs.get("refresh", ["0"])[0] or "0").lower() in ("1", "true", "yes")
     if not re.fullmatch(r"\d{1,12}", image_id):
         raise ValueError("Valid Civitai image id required")
     now = time.monotonic()
-    with _image_meta_cache_lock:
-        cached = _image_meta_cache.get(image_id)
-        if cached and now - cached[0] < 900:
-            return cached[1]
+    if not refresh:
+        with _image_meta_cache_lock:
+            cached = _image_meta_cache.get(image_id)
+            if cached:
+                ttl = 900 if cached[1].get("found") else 45
+                if now - cached[0] < ttl:
+                    return cached[1]
 
-    meta = {}
+    meta = _extract_civitai_generation_meta({})
     base_w = 0
     base_h = 0
     resources = []
     source_used = ""
+    checked = []
+    errors = []
 
-    # 1. Try Civitai tRPC image.getGenerationData (works even when /api/v1/images omits meta)
+    def absorb(new_meta, bw=0, bh=0, res=None, src_label=""):
+        nonlocal meta, base_w, base_h, resources, source_used
+        before_prompt = bool(meta.get("prompt"))
+        meta = _merge_gen_meta(meta, new_meta)
+        if not base_w and bw:
+            base_w = int(bw)
+        if not base_h and bh:
+            base_h = int(bh)
+        if (not base_w or not base_h) and meta.get("size"):
+            sm = re.match(r"^(\d{2,4})\s*[x×]\s*(\d{2,4})$", str(meta["size"]).strip(), re.I)
+            if sm:
+                base_w = base_w or int(sm.group(1))
+                base_h = base_h or int(sm.group(2))
+        if not resources and res:
+            resources = res
+        if src_label and (meta.get("prompt") and not before_prompt or not source_used):
+            source_used = src_label
+
+    # 1. Official REST API with withMeta=true & browsingLevel=31
+    had_ok_payload = False
     try:
-        trpc_input = quote(json.dumps({"json": {"id": int(image_id)}}, separators=(",", ":")), safe="")
-        trpc_data, domain = _civitai_fetch(f"/api/trpc/image.getGenerationData?input={trpc_input}", timeout=10)
-        m, bw, bh, res = _extract_trpc_generation_payload(trpc_data)
-        if m.get("prompt") or m.get("negativePrompt") or res:
-            meta, base_w, base_h, resources = m, bw, bh, res
-            source_used = f"{domain}:trpc"
-    except Exception:
-        pass
+        rdata, domain = _civitai_fetch(f"/api/v1/images?imageId={image_id}&withMeta=true&nsfw=true&browsingLevel=31", timeout=10)
+        checked.append(f"{domain}:rest")
+        for im in (rdata.get("items") or []):
+            if str(im.get("id") or "") == image_id or len(rdata.get("items") or []) == 1:
+                had_ok_payload = True
+                m1 = _extract_civitai_generation_meta(im)
+                raw_meta = im.get("meta") if isinstance(im.get("meta"), dict) else {}
+                try:
+                    meta_bw = int(raw_meta.get("width") or 0)
+                except (TypeError, ValueError):
+                    meta_bw = 0
+                try:
+                    meta_bh = int(raw_meta.get("height") or 0)
+                except (TypeError, ValueError):
+                    meta_bh = 0
+                absorb(m1, meta_bw, meta_bh, _parse_civitai_resources(im), f"{domain}:rest")
+                if not img_url and im.get("url"):
+                    img_url = str(im.get("url") or "")
+                break
+    except Exception as e:
+        errors.append(str(e)[:120])
 
-    # 2. Fallback: REST /api/v1/images?imageId=<id>
+    # 2. Civitai tRPC image.getGenerationData across both .red and .com when first omits prompt
+    if not meta.get("prompt"):
+        for payload_obj in ({"json": {"id": int(image_id), "authed": True}}, {"json": {"id": int(image_id)}}):
+            trpc_input = quote(json.dumps(payload_obj, separators=(",", ":")), safe="")
+            for trpc_domain in ("civitai.red", "civitai.com"):
+                try:
+                    trpc_data, _hdrs = _ext_get_json(f"https://{trpc_domain}/api/trpc/image.getGenerationData?input={trpc_input}", timeout=10)
+                    checked.append(f"{trpc_domain}:trpc")
+                    if isinstance(trpc_data, dict) and trpc_data.get("error"):
+                        errors.append(f"{trpc_domain} tRPC returned error")
+                        continue
+                    had_ok_payload = True
+                    m2, bw, bh, res = _extract_trpc_generation_payload(trpc_data)
+                    if m2.get("prompt") or m2.get("negativePrompt") or res or m2.get("steps"):
+                        absorb(m2, bw, bh, res, f"{trpc_domain}:trpc")
+                    if meta.get("prompt"):
+                        break
+                except Exception as e:
+                    errors.append(str(e)[:120])
+            if meta.get("prompt"):
+                break
+
+    # 3. Civitai tRPC image.get fallback
     if not meta.get("prompt"):
         try:
-            rdata, domain = _civitai_fetch(f"/api/v1/images?imageId={image_id}&nsfw=true", timeout=10)
-            for im in (rdata.get("items") or []):
-                if str(im.get("id") or "") == image_id or len(rdata.get("items") or []) == 1:
-                    m2 = _extract_civitai_generation_meta(im)
-                    if m2.get("prompt") or not meta.get("prompt"):
-                        meta = m2
-                        source_used = source_used or f"{domain}:rest"
-                    if not base_w and not base_h and m2.get("size"):
-                        sm = re.match(r"^(\d{2,4})\s*[x×]\s*(\d{2,4})$", str(m2["size"]).strip(), re.I)
-                        if sm:
-                            base_w, base_h = int(sm.group(1)), int(sm.group(2))
-                    if not resources:
-                        resources = _parse_civitai_resources(im)
-                    break
-        except Exception:
-            pass
+            trpc_input = quote(json.dumps({"json": {"id": int(image_id)}}, separators=(",", ":")), safe="")
+            trpc_data, domain = _civitai_fetch(f"/api/trpc/image.get?input={trpc_input}", timeout=10)
+            checked.append(f"{domain}:trpc-get")
+            if isinstance(trpc_data, dict) and not trpc_data.get("error"):
+                had_ok_payload = True
+                m3, bw, bh, res = _extract_trpc_generation_payload(trpc_data)
+                if m3.get("prompt") or m3.get("negativePrompt") or res or m3.get("steps"):
+                    absorb(m3, bw, bh, res, f"{domain}:trpc-get")
+            elif isinstance(trpc_data, dict) and trpc_data.get("error"):
+                errors.append(f"{domain} tRPC image.get returned error")
+        except Exception as e:
+            errors.append(str(e)[:120])
 
-    if not meta:
-        meta = _extract_civitai_generation_meta({})
+    # 4. Direct embedded PNG/JPEG/WebP metadata extraction from original CDN image (skip videos)
+    clean_img_path = img_url.lower().split("?", 1)[0]
+    if not meta.get("prompt") and img_url and not clean_img_path.endswith((".mp4", ".webm", ".mov", ".mkv")):
+        try:
+            emb = _extract_embedded_prompt_from_url(img_url, timeout=8)
+            checked.append("cdn:embedded")
+            had_ok_payload = True
+            if emb.get("prompt") or emb.get("negativePrompt"):
+                absorb(emb, 0, 0, None, "cdn:embedded")
+        except Exception as e:
+            errors.append(str(e)[:120])
+
+    found = bool(meta.get("prompt"))
+    all_failed = bool(errors) and not had_ok_payload
+    note = ""
+    if not found:
+        if all_failed:
+            note = f"Could not reach Civitai ({errors[0]})."
+        elif errors and not source_used:
+            note = f"No prompt found (some endpoints failed: {errors[0]})."
+        else:
+            note = "Checked Civitai API and image file — no prompt metadata was shared for this image."
 
     payload = {
         "ok": True,
         "id": image_id,
-        "found": bool(meta.get("prompt")),
+        "found": found,
+        "lookupError": all_failed,
+        "note": note,
+        "checked": checked,
         "source": source_used,
         "baseWidth": int(base_w or 0),
         "baseHeight": int(base_h or 0),
         "resources": resources,
         "meta": meta,
     }
-    with _image_meta_cache_lock:
-        if len(_image_meta_cache) > 300:
-            _image_meta_cache.clear()
-        _image_meta_cache[image_id] = (now, payload)
+    if not all_failed:
+        with _image_meta_cache_lock:
+            if len(_image_meta_cache) > 300:
+                _image_meta_cache.clear()
+            _image_meta_cache[image_id] = (now, payload)
     return payload
 
 
@@ -5087,6 +5580,8 @@ def _fetch_civitai_gallery(model_id, version_id="", sort="Most Reactions", perio
         "limit": str(max(1, min(40, int(limit or 24)))),
         "sort": sort if sort in ("Most Reactions", "Most Comments", "Newest") else "Most Reactions",
         "period": period if period in ("AllTime", "Year", "Month", "Week", "Day") else "AllTime",
+        "withMeta": "true",
+        "browsingLevel": "31" if nsfw else "1",
     }
     if eff_vid and re.fullmatch(r"\d{1,12}", eff_vid):
         params["modelVersionId"] = eff_vid
@@ -5194,7 +5689,7 @@ def _sources_gallery(qs):
             "next": "",
             "modelMeta": meta,
             "triggerWords": list(meta.get("triggerWords") or [])[:16],
-            "note": note or "This custom file was not matched by hash on Civitai.",
+            "note": note or "This custom file was not matched by hash or filename on Civitai.",
         }
 
     if source == "hf":
@@ -5261,6 +5756,85 @@ def _sources_gallery(qs):
         return {"source": "github", "id": item_id, "matched": bool(items), "items": items, "next": "", "note": "" if items else "No preview images found in the root of this GitHub repository."}
 
     raise ValueError("Unsupported gallery source")
+
+
+def _sources_llm_info(qs):
+    """Look up an installed GGUF LLM on Hugging Face by repo id or cleaned filename stem."""
+    name = (qs.get("name", [""])[0] or "").strip()
+    repo = (qs.get("repo", [""])[0] or "").strip()
+    custom_q = (qs.get("q", [""])[0] or "").strip()
+    if not name and not repo and not custom_q:
+        raise ValueError("Missing model name or repo")
+    cache_key = f"llm_info:{repo or custom_q or name}"
+    now = time.monotonic()
+    with _desc_cache_lock:
+        cached = _desc_cache.get(cache_key)
+        if cached and now - cached[0] < 900:
+            return cached[1]
+
+    best = None
+    if repo and re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        try:
+            data, _ = _ext_get_json(f"{HF}/api/models/{quote(repo, safe='/')}", timeout=10)
+            if isinstance(data, dict) and data.get("id"):
+                best = data
+        except Exception:
+            best = None
+
+    if not best:
+        queries = _clean_model_search_queries(name, custom_q)
+        for q_str in queries[:3]:
+            try:
+                params = urlencode({"filter": "gguf", "sort": "downloads", "limit": "6", "search": q_str})
+                items, _ = _ext_get_json(f"{HF}/api/models?{params}", timeout=10)
+                if not isinstance(items, list) or not items:
+                    continue
+                q_toks = set(_tokenize_name(q_str))
+                top_sc = -1.0
+                for it in items:
+                    rid = str(it.get("id") or "")
+                    r_toks = set(_tokenize_name(rid.split("/")[-1]))
+                    overlap = len(q_toks & r_toks) / max(1, len(q_toks))
+                    sc = overlap + (0.05 if "gguf" in rid.lower() else 0.0)
+                    if sc > top_sc:
+                        top_sc = sc
+                        best = it
+                if best and top_sc >= (0.35 if custom_q else 0.55):
+                    break
+                best = None
+            except Exception:
+                continue
+
+    if not best:
+        payload = {"ok": False, "notFound": True, "error": "No matching Hugging Face GGUF repo found."}
+        with _desc_cache_lock:
+            _desc_cache[cache_key] = (now, payload)
+        return payload
+
+    rid = str(best.get("id") or "")
+    author = rid.split("/")[0] if "/" in rid else str(best.get("author") or "")
+    desc = ""
+    if rid and re.fullmatch(r"[\w.-]+/[\w.-]+", rid):
+        try:
+            raw = _ext_get_text(f"{HF}/{quote(rid, safe='/')}/raw/main/README.md", timeout=8)
+            desc = _clean_model_description(raw, 900)
+        except Exception:
+            desc = ""
+    payload = {
+        "ok": True,
+        "repo": rid,
+        "author": author,
+        "url": f"{HF}/{rid}" if rid else "",
+        "downloads": int(best.get("downloads") or 0),
+        "likes": int(best.get("likes") or 0),
+        "updated": str(best.get("lastModified") or "")[:10],
+        "description": desc,
+    }
+    with _desc_cache_lock:
+        if len(_desc_cache) > 200:
+            _desc_cache.clear()
+        _desc_cache[cache_key] = (now, payload)
+    return payload
 
 
 def _sources_description(qs):
@@ -5537,7 +6111,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _reply_bytes(self, code, data, content_type="application/octet-stream"):
+    def _reply_bytes(self, code, data, content_type="application/octet-stream", extra_headers=None):
         self.send_response(code)
         if self.headers.get("Origin") in ORIGINS:
             self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
@@ -5546,6 +6120,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Vary", "Origin")
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "private, max-age=300")
+        if extra_headers:
+            for hk, hv in extra_headers.items():
+                self.send_header(hk, str(hv))
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -5601,21 +6178,40 @@ class Handler(BaseHTTPRequestHandler):
                 rng = self.headers.get("Range")
                 if rng and ctype.startswith("video/"):
                     m_rng = re.match(r"bytes=(\d*)-(\d*)", rng.strip())
-                    if m_rng:
+                    if m_rng and (m_rng.group(1) or m_rng.group(2)):
                         total = len(raw_bytes)
-                        s_b = int(m_rng.group(1)) if m_rng.group(1) else 0
-                        e_b = int(m_rng.group(2)) if m_rng.group(2) else total - 1
-                        e_b = min(e_b, total - 1)
-                        if 0 <= s_b <= e_b < total:
-                            chunk = raw_bytes[s_b:e_b + 1]
-                            self.send_response(206)
-                            self.send_header("Content-Type", ctype)
+                        if not m_rng.group(1) and m_rng.group(2):
+                            suffix = int(m_rng.group(2))
+                            s_b = max(0, total - suffix)
+                            e_b = total - 1
+                        else:
+                            s_b = int(m_rng.group(1))
+                            e_b = int(m_rng.group(2)) if m_rng.group(2) else total - 1
+                            e_b = min(e_b, total - 1)
+                        if total <= 0 or s_b >= total or s_b > e_b or s_b < 0:
+                            self.send_response(416)
+                            if self.headers.get("Origin") in ORIGINS:
+                                self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+                                self.send_header("Access-Control-Allow-Private-Network", "true")
+                                self.send_header("Vary", "Origin")
                             self.send_header("Accept-Ranges", "bytes")
-                            self.send_header("Content-Range", f"bytes {s_b}-{e_b}/{total}")
-                            self.send_header("Content-Length", str(len(chunk)))
+                            self.send_header("Content-Range", f"bytes */{total}")
+                            self.send_header("Content-Length", "0")
                             self.end_headers()
-                            return self.wfile.write(chunk)
-                return self._reply_bytes(200, raw_bytes, ctype)
+                            return None
+                        chunk = raw_bytes[s_b:e_b + 1]
+                        self.send_response(206)
+                        if self.headers.get("Origin") in ORIGINS:
+                            self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+                            self.send_header("Access-Control-Allow-Private-Network", "true")
+                            self.send_header("Vary", "Origin")
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Accept-Ranges", "bytes")
+                        self.send_header("Content-Range", f"bytes {s_b}-{e_b}/{total}")
+                        self.send_header("Content-Length", str(len(chunk)))
+                        self.end_headers()
+                        return self.wfile.write(chunk)
+                return self._reply_bytes(200, raw_bytes, ctype, {"Accept-Ranges": "bytes"} if ctype.startswith("video/") else None)
             except Exception as e:
                 return self.reply(404, {"error": str(e)})
         if not self.allowed():
@@ -5688,6 +6284,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, _sources_gallery(qs))
             if route == "/sources/image-meta":
                 return self.reply(200, _sources_image_meta(qs))
+            if route == "/sources/llm-info":
+                return self.reply(200, _sources_llm_info(qs))
             if route == "/code/workspace":
                 return self.reply(200, code_workspace_info())
             if route == "/code/tree":
@@ -5829,6 +6427,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, identify_model_via_civitai(
                     body.get("category"),
                     body.get("name"),
+                    allow_search=bool(body.get("allowSearch", True)),
+                    custom_query=str(body.get("customQuery") or ""),
+                    force=bool(body.get("force", False)),
                 ))
             if route == "/comfy/tags/sync-danbooru":
                 return self.reply(200, sync_danbooru_tags_api(body if isinstance(body, dict) else {}))

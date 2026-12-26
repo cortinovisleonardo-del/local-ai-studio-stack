@@ -218,6 +218,8 @@
       model: String(raw.model ?? meta.model ?? ""),
       resources,
       metaStatus: prompt ? "loaded" : (isLocal ? "none" : "idle"),
+      metaNote: "",
+      metaError: "",
       triggers: normalizeTriggerList(raw.triggers ?? raw.triggerWords, 14),
       postUrl: safeUrl(raw.postUrl),
       isLocal,
@@ -279,6 +281,23 @@
   const srcDescInflight = new Set();
   let srcDescActive = 0;
   let srcDescObserver = null;
+  let invEnrichRunning = false;
+  let invEnrichStop = false;
+  let invEnrichDone = 0;
+  let invEnrichTotal = 0;
+  let invAutoStarted = false;
+  const invRematchOpen = new Set(); // stable modelKey strings showing inline custom search
+  const invRematchDraft = new Map(); // stable modelKey -> typed search query draft
+  const invEnrichBusy = new Set(); // stable modelKey strings currently fetching
+
+  function invModelKey(x) {
+    return `${x?.subfolder || ""}:${x?.relPath || x?.name || ""}`;
+  }
+
+  function findInvItemByKey(key) {
+    const list = invData?.items || [];
+    return list.find(it => invModelKey(it) === key) || null;
+  }
 
   try { blurNsfw = localStorage.getItem("sl_multitasker_blur_nsfw") !== "0"; } catch {}
 
@@ -455,6 +474,156 @@
     return out;
   }
 
+  function applyMetaToLocalEntry(entry, meta) {
+    if (!entry || !meta || typeof meta !== "object") return false;
+    let changed = false;
+    for (const k of [
+      "family", "civitaiBase", "modelName", "versionName", "modelType",
+      "author", "publishedAt", "thumbnail", "description",
+      "civitaiModelId", "civitaiVersionId", "civitaiUrl", "matchType",
+    ]) {
+      if (meta[k] && entry[k] !== String(meta[k])) {
+        entry[k] = String(meta[k]);
+        changed = true;
+      }
+    }
+    for (const nk of ["downloads", "likes", "searchedAt"]) {
+      if (meta[nk] && Number(entry[nk] || 0) !== Number(meta[nk])) {
+        entry[nk] = Number(meta[nk]) || 0;
+        changed = true;
+      }
+    }
+    if (Array.isArray(meta.triggerWords) && meta.triggerWords.length) {
+      entry.triggerWords = normalizeTriggerList(meta.triggerWords, 16);
+      changed = true;
+    }
+    if (typeof meta.notFound === "boolean" && entry.notFound !== meta.notFound) {
+      entry.notFound = meta.notFound;
+      changed = true;
+    }
+    return changed;
+  }
+
+  function updateInvEnrichStatus() {
+    const st = $("inv-enrich-status");
+    const btn = $("inv-fetch-all");
+    if (st) {
+      if (invEnrichRunning) {
+        st.hidden = false;
+        st.textContent = `Looking up ${invEnrichDone}/${invEnrichTotal}…`;
+      } else {
+        st.hidden = true;
+        st.textContent = "";
+      }
+    }
+    if (btn) btn.textContent = invEnrichRunning ? "Stop lookup" : "Fetch info";
+  }
+
+  async function identifyLocalItem(target, opts = {}) {
+    const key = typeof target === "string" ? target : invModelKey(invData?.items?.[target]);
+    const initial = findInvItemByKey(key);
+    if (!initial) return null;
+    if (!["checkpoints", "loras", "diffusion_models", "embeddings"].includes(initial.subfolder)) return null;
+    invEnrichBusy.add(key);
+    renderInventoryList();
+    try {
+      const res = await helper("/comfy/identify", {
+        category: initial.subfolder,
+        name: initial.relPath,
+        allowSearch: true,
+        customQuery: String(opts.customQuery || ""),
+        force: Boolean(opts.force),
+      });
+      const current = findInvItemByKey(key);
+      if (!current) return res;
+      if (res?.ok && res.meta) {
+        applyMetaToLocalEntry(current, res.meta);
+        current.notFound = false;
+        invRematchOpen.delete(key);
+        invRematchDraft.delete(key);
+        if (!opts.silent) toast(`Matched ${invCleanTitle(current)} (${res.matchType === "hash" ? "exact hash" : "name match"})`);
+        return res;
+      }
+      current.notFound = true;
+      current.searchedAt = Math.floor(Date.now() / 1000);
+      if (!opts.silent) toast(res?.error || "No Civitai match found");
+      return res;
+    } catch (err) {
+      if (!opts.silent) toast(err.message || "Lookup failed");
+      return null;
+    } finally {
+      invEnrichBusy.delete(key);
+      renderInventoryList();
+    }
+  }
+
+  async function runInventoryLookup(forceAll = false) {
+    if (invEnrichRunning) {
+      invEnrichStop = true;
+      updateInvEnrichStatus();
+      return;
+    }
+    const list = invData?.items || [];
+    const nowSec = Math.floor(Date.now() / 1000);
+    const targets = [];
+    list.forEach(x => {
+      if (!["checkpoints", "loras", "diffusion_models", "embeddings"].includes(x.subfolder)) return;
+      const hasRich = Boolean(x.civitaiModelId && x.thumbnail && x.modelName);
+      if (forceAll) {
+        if (!hasRich) targets.push(invModelKey(x));
+      } else {
+        const recentlyMissed = x.notFound && x.searchedAt && (nowSec - Number(x.searchedAt) < 86400);
+        if (!hasRich && !recentlyMissed) targets.push(invModelKey(x));
+      }
+    });
+    if (!targets.length) {
+      if (forceAll) toast("All supported models already have online info.");
+      return;
+    }
+    invEnrichRunning = true;
+    invEnrichStop = false;
+    invEnrichDone = 0;
+    invEnrichTotal = targets.length;
+    updateInvEnrichStatus();
+
+    let cursor = 0;
+    const worker = async () => {
+      while (!invEnrichStop && cursor < targets.length) {
+        const key = targets[cursor++];
+        await identifyLocalItem(key, { silent: true, force: forceAll });
+        invEnrichDone += 1;
+        updateInvEnrichStatus();
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    invEnrichRunning = false;
+    invEnrichStop = false;
+    updateInvEnrichStatus();
+    if (forceAll) window.SLMultitaskerComfy?.refreshDiscovery?.(false);
+  }
+
+  function invMetaParts(x) {
+    const fmt = classifyModelFormat(x.name);
+    const fam = x.civitaiBase || (x.family && x.family !== "other" ? x.family.toUpperCase() : "");
+    return [
+      x.subfolder + (x.isExtra ? " · extra" : ""),
+      fam,
+      size(x.size),
+      fmt.label,
+      x.author ? `by ${x.author}` : "",
+      x.downloads ? `↓ ${compact(x.downloads)}` : "",
+      x.likes ? `♥ ${compact(x.likes)}` : "",
+    ].filter(Boolean).join(" · ");
+  }
+
+  function invMatchBadge(x, isBusy) {
+    if (isBusy) return `<span class="inv-card-match">Searching…</span>`;
+    if (x.matchType === "hash") return `<span class="inv-card-match is-hash" title="Verified exact file hash match on Civitai">Hash match</span>`;
+    if (x.matchType === "search") return `<span class="inv-card-match is-search" title="Matched by model name on Civitai — click Re-match if this is the wrong model">Name match</span>`;
+    if (x.notFound) return `<span class="inv-card-match" title="No automatic match found — click Find info to search manually">Unmatched</span>`;
+    return "";
+  }
+
   function renderInventoryList() {
     const body = $("inv-body");
     const chipsBox = $("inv-chips");
@@ -471,7 +640,7 @@
     const filtered = list.filter(x => {
       if (invFilter !== "all" && x.subfolder !== invFilter) return false;
       if (!ql) return true;
-      const hay = `${x.name} ${x.modelName || ""} ${x.versionName || ""} ${x.relPath} ${x.subfolder} ${x.family || ""} ${x.civitaiBase || ""} ${x.description || ""} ${(x.triggerWords || []).join(" ")}`.toLowerCase();
+      const hay = `${x.name} ${x.modelName || ""} ${x.versionName || ""} ${x.author || ""} ${x.relPath} ${x.subfolder} ${x.family || ""} ${x.civitaiBase || ""} ${x.description || ""} ${(x.triggerWords || []).join(" ")}`.toLowerCase();
       return hay.includes(ql);
     });
     const shown = sortInvItems(filtered);
@@ -482,59 +651,111 @@
 
     document.querySelectorAll("[data-inv-view]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.invView === invView)));
 
+    // Save active rematch input focus/cursor/value so background enrichment re-renders never clobber typing
+    const activeEl = document.activeElement;
+    let savedFocusKey = "";
+    let savedSelStart = null;
+    let savedSelEnd = null;
+    if (activeEl && activeEl.dataset?.rematchKey && body.contains(activeEl)) {
+      savedFocusKey = activeEl.dataset.rematchKey;
+      invRematchDraft.set(savedFocusKey, activeEl.value);
+      try {
+        savedSelStart = activeEl.selectionStart;
+        savedSelEnd = activeEl.selectionEnd;
+      } catch {}
+    }
+
+    const renderRematchRow = (x, key, isBusy) => {
+      if (!invRematchOpen.has(key)) return "";
+      const fallbackQ = String(x.modelName || x.name.replace(/\.(safetensors|ckpt|pt|pth|bin|gguf|onnx|sft)$/i, "").replace(/[_-]+/g, " ")).trim();
+      const val = invRematchDraft.has(key) ? invRematchDraft.get(key) : fallbackQ;
+      return `<div class="inv-rematch-row">
+        <input type="text" data-rematch-key="${esc(key)}" value="${esc(val)}" placeholder="Search Civitai name…" aria-label="Search Civitai model name">
+        <button type="button" data-rematch-go="${esc(key)}" ${isBusy ? "disabled" : ""}>Search</button>
+        <button type="button" class="quiet" data-rematch-close="${esc(key)}">Cancel</button>
+      </div>`;
+    };
+
+    const restoreRematchFocus = () => {
+      if (!savedFocusKey) return;
+      const nextInp = body.querySelector(`[data-rematch-key="${CSS.escape(savedFocusKey)}"]`);
+      if (nextInp) {
+        nextInp.focus();
+        try {
+          if (savedSelStart !== null && savedSelEnd !== null) nextInp.setSelectionRange(savedSelStart, savedSelEnd);
+        } catch {}
+      }
+    };
+
     if (invView === "list") {
       body.innerHTML = `<div class="inv-list">${shown.slice(0, 200).map(x => {
         const realIdx = list.indexOf(x);
+        const key = invModelKey(x);
         const fmt = classifyModelFormat(x.name);
         const title = invCleanTitle(x);
-        const fam = x.civitaiBase || (x.family && x.family !== "other" ? x.family.toUpperCase() : "");
-        const metaParts = [x.subfolder + (x.isExtra ? " · extra" : ""), fam, size(x.size), fmt.label].filter(Boolean).join(" · ");
+        const isBusy = invEnrichBusy.has(key);
+        const metaParts = invMetaParts(x);
+        const canLookup = ["checkpoints", "loras", "diffusion_models", "embeddings"].includes(x.subfolder);
         const sendBtn = x.triggerWords?.length ? `<button type="button" class="quiet src-trig-act" data-local-send="${realIdx}">Send to Images</button>` : "";
         const trigHtml = renderTriggerBar(x.triggerWords, sendBtn);
-        const descHtml = x.description ? renderDescBlock(x.description, `local:${realIdx}`, "src-desc inv-row-desc") : "";
+        const descHtml = x.description ? renderDescBlock(x.description, `local:${key}`, "src-desc inv-row-desc") : "";
+        const badge = invMatchBadge(x, isBusy);
+        const rematchHtml = renderRematchRow(x, key, isBusy);
         return `<div class="inv-row">
           <div class="inv-row-main">
             ${renderInvThumb(x, true)}
             <div class="grow" style="min-width:0">
-              <div class="inv-row-name" title="${esc(x.name)}">${esc(title)}${x.versionName ? ` <span class="dim" style="font-weight:400">· ${esc(x.versionName)}</span>` : ""}</div>
+              <div class="inv-row-name" title="${esc(x.name)}">${esc(title)}${x.versionName ? ` <span class="dim" style="font-weight:400">· ${esc(x.versionName)}</span>` : ""}${badge ? ` ${badge}` : ""}</div>
               <div class="inv-row-meta">${esc(metaParts)}${fmt.pickle ? ` · <span class="inv-pickle">pickle</span>` : ""}</div>
             </div>
             <div class="inv-row-acts">
               ${x.subfolder === "checkpoints" ? `<button type="button" class="main-btn" data-use-ckpt="${esc(x.relPath)}">Use in Images</button>` : ""}
               ${x.subfolder === "loras" ? `<button type="button" class="main-btn" data-use-lora="${realIdx}">Add LoRA</button>` : ""}
               <button type="button" data-local-gal="${realIdx}">Gallery</button>
+              ${canLookup ? `<button type="button" class="quiet" data-local-find="${esc(key)}" ${isBusy ? "disabled" : ""}>${x.civitaiModelId ? "Re-match" : "Find info"}</button>` : ""}
               <button type="button" class="quiet danger" data-del-path="${esc(x.path)}" data-del-name="${esc(x.name)}">Delete</button>
             </div>
           </div>
           ${descHtml}
           ${trigHtml}
+          ${rematchHtml}
         </div>`;
       }).join("")}</div>`;
+      restoreRematchFocus();
       return;
     }
 
     body.innerHTML = `<div class="inv-grid">${shown.slice(0, 160).map(x => {
       const realIdx = list.indexOf(x);
+      const key = invModelKey(x);
       const fmt = classifyModelFormat(x.name);
       const title = invCleanTitle(x);
-      const fam = x.civitaiBase || (x.family && x.family !== "other" ? x.family.toUpperCase() : "");
-      const metaParts = [x.subfolder + (x.isExtra ? " · extra" : ""), fam, size(x.size), fmt.label].filter(Boolean).join(" · ");
+      const isBusy = invEnrichBusy.has(key);
+      const metaParts = invMetaParts(x);
+      const canLookup = ["checkpoints", "loras", "diffusion_models", "embeddings"].includes(x.subfolder);
       const sendBtn = x.triggerWords?.length ? `<button type="button" class="quiet src-trig-act" data-local-send="${realIdx}">Send to Images</button>` : "";
       const trigHtml = renderTriggerBar(x.triggerWords, sendBtn);
-      const descHtml = x.description ? renderDescBlock(x.description, `local:${realIdx}`, "src-desc inv-row-desc") : "";
+      const descHtml = x.description ? renderDescBlock(x.description, `local:${key}`, "src-desc inv-row-desc") : "";
+      const badge = invMatchBadge(x, isBusy);
+      const rematchHtml = renderRematchRow(x, key, isBusy);
       return `<article class="inv-card">
         <div class="inv-card-head">
           ${renderInvThumb(x, false)}
           <div class="inv-card-body">
-            <b class="inv-card-title" title="${esc(x.name)}">${esc(title)}</b>
+            <div class="row" style="gap:6px;align-items:baseline;flex-wrap:wrap">
+              <b class="inv-card-title grow" title="${esc(x.name)}">${esc(title)}</b>
+              ${badge}
+            </div>
             ${x.versionName ? `<div class="inv-card-sub" title="${esc(x.versionName)}">${esc(x.versionName)}</div>` : ""}
             <div class="inv-card-meta">${esc(metaParts)}${fmt.pickle ? ` · <span class="inv-pickle">Legacy pickle</span>` : ""}</div>
             ${descHtml}
             ${trigHtml}
+            ${rematchHtml}
             <div class="inv-card-acts">
               ${x.subfolder === "checkpoints" ? `<button type="button" class="main-btn" data-use-ckpt="${esc(x.relPath)}">Use in Images</button>` : ""}
               ${x.subfolder === "loras" ? `<button type="button" class="main-btn" data-use-lora="${realIdx}">Add LoRA</button>` : ""}
               <button type="button" data-local-gal="${realIdx}">Gallery</button>
+              ${canLookup ? `<button type="button" class="quiet" data-local-find="${esc(key)}" ${isBusy ? "disabled" : ""}>${x.civitaiModelId ? "Re-match" : "Find info"}</button>` : ""}
               ${x.civitaiUrl ? `<a class="src-ext-link" href="${esc(x.civitaiUrl)}" target="_blank" rel="noopener">Source</a>` : ""}
               <button type="button" class="quiet danger" data-del-path="${esc(x.path)}" data-del-name="${esc(x.name)}">Delete</button>
             </div>
@@ -542,6 +763,7 @@
         </div>
       </article>`;
     }).join("")}</div>`;
+    restoreRematchFocus();
   }
 
   async function loadInventory() {
@@ -575,7 +797,7 @@
     box.innerHTML = `
       <div class="inv-head">
         <div class="inv-summary">
-          <span class="inv-summary-main">${esc(breakdown)}</span>
+          <span class="inv-summary-main">${esc(breakdown)} <span id="inv-enrich-status" class="inv-enrich-status" hidden></span></span>
           <span class="inv-summary-path" title="${esc(invData.modelsDir)}">${esc(invData.modelsDir)}</span>
         </div>
         <div class="inv-controls">
@@ -590,6 +812,7 @@
             <button type="button" data-inv-view="grid" aria-pressed="${invView === "grid"}">Grid</button>
             <button type="button" data-inv-view="list" aria-pressed="${invView === "list"}">List</button>
           </div>` : ""}
+          ${list.length ? `<button type="button" id="inv-fetch-all" title="Search Civitai for thumbnails, descriptions, triggers, and author stats on installed models">Fetch info</button>` : ""}
           <button type="button" class="quiet" id="inv-refresh">Rescan</button>
         </div>
       </div>
@@ -605,11 +828,17 @@
       try { localStorage.setItem("sl_multitasker_inv_sort", invSort); } catch {}
       renderInventoryList();
     });
+    $("inv-fetch-all")?.addEventListener("click", () => runInventoryLookup(true));
     $("inv-refresh")?.addEventListener("click", async () => {
       await helper("/comfy/discover?force=1").catch(() => {});
       await loadInventory();
     });
+    updateInvEnrichStatus();
     renderInventoryList();
+    if (!invAutoStarted && list.length) {
+      invAutoStarted = true;
+      runInventoryLookup(false);
+    }
   }
 
   async function searchExt(more = false) {
@@ -898,8 +1127,9 @@
   }
 
   function emptyPromptLabel(item) {
-    if (item?.metaStatus === "loading") return "Loading author prompt…";
-    return item?.isLocal ? "No prompt recorded for this render." : "No prompt metadata shared by the author.";
+    if (item?.metaStatus === "loading") return "Fetching author prompt…";
+    if (item?.metaStatus === "error") return "Could not fetch prompt metadata right now. Click Retry to try again.";
+    return item?.isLocal ? "No prompt recorded for this render." : "No prompt metadata returned for this image.";
   }
 
   function formatItemStats(item) {
@@ -941,7 +1171,25 @@
         type: String(r.type || ""),
       }));
     }
-    item.metaStatus = item.prompt ? "loaded" : "none";
+    item.metaNote = String(payload.note || "");
+    if (payload.lookupError && !item.prompt) {
+      item.metaStatus = "error";
+      item.metaError = item.metaNote || "Upstream lookup failed";
+    } else {
+      item.metaStatus = item.prompt ? "loaded" : "none";
+      item.metaError = "";
+    }
+  }
+
+  function renderMetaNoteAndRetry(item, noteEl, retryBtn) {
+    const showRetry = Boolean(item && !item.isLocal && !item.prompt && item.metaStatus !== "loading" && /^\d{1,12}$/.test(String(item.id || "")));
+    if (retryBtn) retryBtn.hidden = !showRetry;
+    if (noteEl) {
+      const txt = !item?.prompt && item?.metaStatus !== "loading" ? (item?.metaNote || item?.metaError || "") : "";
+      noteEl.hidden = !txt;
+      noteEl.textContent = txt;
+      noteEl.classList.toggle("is-err", item?.metaStatus === "error");
+    }
   }
 
   function syncOpenMetaViews(item) {
@@ -961,34 +1209,47 @@
     }
   }
 
-  function ensureItemImageMeta(item) {
-    if (!item || item.isLocal || item.prompt || item.metaStatus !== "idle") return;
+  function ensureItemImageMeta(item, forceRefresh = false) {
+    if (!item || item.isLocal) return;
+    if (!forceRefresh && (item.prompt || item.metaStatus !== "idle")) return;
     if (!/^\d{1,12}$/.test(String(item.id || ""))) {
       item.metaStatus = "none";
       return;
     }
     const id = String(item.id);
-    if (imageMetaCache.has(id)) {
+    if (!forceRefresh && imageMetaCache.has(id)) {
       applyImageMetaPayload(item, imageMetaCache.get(id));
       syncOpenMetaViews(item);
       return;
     }
+    if (forceRefresh) imageMetaCache.delete(id);
+    const reqSeq = (item._metaReqSeq || 0) + 1;
+    item._metaReqSeq = reqSeq;
     item.metaStatus = "loading";
+    item.metaNote = "";
+    item.metaError = "";
     syncOpenMetaViews(item);
-    let p = imageMetaInflight.get(id);
+    let p = !forceRefresh ? imageMetaInflight.get(id) : null;
     if (!p) {
-      p = helper(`/sources/image-meta?id=${encodeURIComponent(id)}`)
+      const qs = new URLSearchParams({ id });
+      if (item.url && /^https:\/\//i.test(item.url)) qs.set("url", item.url);
+      if (forceRefresh) qs.set("refresh", "1");
+      p = helper(`/sources/image-meta?${qs.toString()}`)
         .then(res => {
-          imageMetaCache.set(id, res);
+          if (res && !res.lookupError) imageMetaCache.set(id, res);
           return res;
         })
-        .catch(() => null)
+        .catch(err => ({ ok: false, lookupError: true, note: err?.message || "Could not reach helper for prompt lookup." }))
         .finally(() => { imageMetaInflight.delete(id); });
       imageMetaInflight.set(id, p);
     }
     p.then(res => {
+      if (item._metaReqSeq !== reqSeq) return;
       if (res) applyImageMetaPayload(item, res);
-      else item.metaStatus = "none";
+      else {
+        item.metaStatus = "error";
+        item.metaError = "Prompt lookup failed.";
+      }
       syncOpenMetaViews(item);
     });
   }
@@ -1091,6 +1352,7 @@
       $("src-gal-lb-neg").value = item.negative || "";
     }
     if ($("src-gal-lb-copy")) $("src-gal-lb-copy").disabled = !item.prompt;
+    renderMetaNoteAndRetry(item, $("src-gal-lb-meta-note"), $("src-gal-lb-retry"));
     const extA = $("src-gal-lb-ext");
     if (extA) {
       const href = item.postUrl || galState.sourceUrl || "";
@@ -1184,6 +1446,7 @@
       $("src-gal-neg").value = item.negative || "";
     }
     if ($("src-gal-copy-pos")) $("src-gal-copy-pos").disabled = !item.prompt;
+    renderMetaNoteAndRetry(item, $("src-gal-meta-note"), $("src-gal-retry-meta"));
     ensureItemImageMeta(item);
   }
 
@@ -1285,10 +1548,10 @@
       const extUrl = res.sourceUrl || res.modelInfo?.url || res.modelMeta?.civitaiUrl;
       if (extUrl) galState.sourceUrl = extUrl;
 
-      // Enrich local inventory cache immediately when Civitai hash match finds metadata/triggers
+      // Enrich local inventory cache immediately when Civitai match finds metadata/triggers
       if (ctx.source === "local" && typeof ctx.localIdx === "number" && invData?.items?.[ctx.localIdx]) {
         const localEntry = invData.items[ctx.localIdx];
-        let changed = false;
+        let changed = applyMetaToLocalEntry(localEntry, res.modelMeta);
         if (galState.matchedVersionId && !localEntry.civitaiVersionId) {
           localEntry.civitaiVersionId = galState.matchedVersionId;
           changed = true;
@@ -1299,26 +1562,6 @@
         }
         if (galState.triggers.length && !localEntry.triggerWords?.length) {
           localEntry.triggerWords = galState.triggers;
-          changed = true;
-        }
-        if (res.modelMeta?.description && !localEntry.description) {
-          localEntry.description = String(res.modelMeta.description);
-          changed = true;
-        }
-        if (res.modelMeta?.thumbnail && !localEntry.thumbnail) {
-          localEntry.thumbnail = String(res.modelMeta.thumbnail);
-          changed = true;
-        }
-        if (res.modelMeta?.versionName && !localEntry.versionName) {
-          localEntry.versionName = String(res.modelMeta.versionName);
-          changed = true;
-        }
-        if (res.modelMeta?.modelName && !localEntry.modelName) {
-          localEntry.modelName = String(res.modelMeta.modelName);
-          changed = true;
-        }
-        if (res.modelMeta?.civitaiBase && !localEntry.civitaiBase) {
-          localEntry.civitaiBase = String(res.modelMeta.civitaiBase);
           changed = true;
         }
         if (changed) {
@@ -1607,7 +1850,8 @@
           source: "local",
           id: x.civitaiModelId || "",
           versionId: x.civitaiVersionId || "",
-          title: x.name,
+          versionName: x.versionName || "",
+          title: invCleanTitle(x),
           filename: x.name,
           relPath: x.relPath,
           category: x.subfolder,
@@ -1619,6 +1863,32 @@
         });
         return;
       }
+      if (d.localFind != null) {
+        const key = String(d.localFind);
+        const x = findInvItemByKey(key);
+        if (!x) return;
+        if (invRematchOpen.has(key)) invRematchOpen.delete(key);
+        else invRematchOpen.add(key);
+        renderInventoryList();
+        if (invRematchOpen.has(key)) {
+          setTimeout(() => document.querySelector(`[data-rematch-key="${CSS.escape(key)}"]`)?.focus(), 0);
+        }
+        return;
+      }
+      if (d.rematchGo != null) {
+        const key = String(d.rematchGo);
+        const inp = document.querySelector(`[data-rematch-key="${CSS.escape(key)}"]`);
+        const qVal = (inp?.value ?? invRematchDraft.get(key) ?? "").trim();
+        await identifyLocalItem(key, { customQuery: qVal, force: true });
+        return;
+      }
+      if (d.rematchClose != null) {
+        const key = String(d.rematchClose);
+        invRematchOpen.delete(key);
+        invRematchDraft.delete(key);
+        renderInventoryList();
+        return;
+      }
       if (d.delPath) {
         if (!confirm(`Permanently delete "${d.delName}" from your ComfyUI folder?`)) return;
         try {
@@ -1627,6 +1897,25 @@
           await loadInventory();
           window.SLMultitaskerComfy?.refreshDiscovery?.(true);
         } catch (err) { toast(err.message); }
+      }
+    });
+    $("m-comfy-local")?.addEventListener("input", e => {
+      const inp = e.target.closest("[data-rematch-key]");
+      if (!inp) return;
+      invRematchDraft.set(inp.dataset.rematchKey, inp.value);
+    });
+    $("m-comfy-local")?.addEventListener("keydown", async e => {
+      const inp = e.target.closest("[data-rematch-key]");
+      if (!inp) return;
+      const key = inp.dataset.rematchKey;
+      if (e.key === "Enter") {
+        e.preventDefault();
+        await identifyLocalItem(key, { customQuery: inp.value.trim(), force: true });
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        invRematchOpen.delete(key);
+        invRematchDraft.delete(key);
+        renderInventoryList();
       }
     });
 
@@ -1705,6 +1994,10 @@
       const item = galState.items[galState.selectedIdx];
       if (item?.prompt) copyText(item.prompt, "Prompt copied");
     });
+    $("src-gal-retry-meta")?.addEventListener("click", () => {
+      const item = galState.items[galState.selectedIdx];
+      if (item) ensureItemImageMeta(item, true);
+    });
     $("src-gal-use-img")?.addEventListener("click", sendSelectedToImages);
 
     // Zoomed gallery lightbox wiring
@@ -1725,6 +2018,10 @@
     $("src-gal-lb-copy")?.addEventListener("click", () => {
       const item = galState.items[galState.selectedIdx];
       if (item?.prompt) copyText(item.prompt, "Prompt copied");
+    });
+    $("src-gal-lb-retry")?.addEventListener("click", () => {
+      const item = galState.items[galState.selectedIdx];
+      if (item) ensureItemImageMeta(item, true);
     });
     $("src-gal-lb-use")?.addEventListener("click", sendSelectedToImages);
     $("src-gal-lb-trigs")?.addEventListener("click", e => {

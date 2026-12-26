@@ -3781,7 +3781,7 @@ def _build_civitai_cache_entry(ver_data, domain, sha="", match_type="hash", mode
 def identify_model_via_civitai(category, rel_path, allow_search=True, custom_query="", force=False):
     cat = str(category or "").strip()
     rel = str(rel_path or "").replace("\\", "/").strip()
-    if cat not in ("checkpoints", "loras", "diffusion_models", "embeddings") or not rel:
+    if cat not in ("checkpoints", "loras", "diffusion_models", "unet", "embeddings") or not rel:
         raise ValueError("Valid category and model name are required")
     disc = discover_comfyui(force=False)
     fp = _find_model_file(disc.get("modelsDir", ""), disc.get("extraModelDirs", {}), cat, rel)
@@ -6728,6 +6728,500 @@ def _sources_gallery(qs):
     raise ValueError("Unsupported gallery source")
 
 
+_model_tips_cache = {}
+_model_tips_cache_lock = threading.Lock()
+
+
+def _normalize_sampler_scheduler(raw_sampler, raw_scheduler=""):
+    """Map Civitai/A1111 sampler & scheduler labels into ComfyUI names cleanly."""
+    s_raw = str(raw_sampler or "").strip()
+    sc_raw = str(raw_scheduler or "").strip()
+    low = re.sub(r"\s+", " ", s_raw.lower()).strip()
+    sc_low = re.sub(r"\s+", " ", sc_raw.lower()).strip()
+
+    sched = ""
+    if "karras" in sc_low:
+        sched = "karras"
+    elif "exponential" in sc_low:
+        sched = "exponential"
+    elif "sgm" in sc_low:
+        sched = "sgm_uniform"
+    elif "ddim" in sc_low:
+        sched = "ddim_uniform"
+    elif "simple" in sc_low:
+        sched = "simple"
+    elif "beta" in sc_low:
+        sched = "beta"
+    elif "normal" in sc_low or "automatic" in sc_low or "align" in sc_low:
+        sched = "normal"
+
+    if not sched:
+        if "karras" in low:
+            sched = "karras"
+        elif "exponential" in low:
+            sched = "exponential"
+        elif "sgm" in low:
+            sched = "sgm_uniform"
+        elif "simple" in low:
+            sched = "simple"
+        elif "beta" in low:
+            sched = "beta"
+
+    cleaned = re.sub(r"\b(karras|exponential|sgm[_ ]?uniform|simple|normal|beta)\b", "", low).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    sampler_map = {
+        "euler": "euler",
+        "euler a": "euler_ancestral",
+        "euler ancestral": "euler_ancestral",
+        "euler_ancestral": "euler_ancestral",
+        "euler_a": "euler_ancestral",
+        "heun": "heun",
+        "dpm2": "dpm_2",
+        "dpm2 a": "dpm_2_ancestral",
+        "dpm2 ancestral": "dpm_2_ancestral",
+        "dpm++ 2s a": "dpmpp_2s_ancestral",
+        "dpm++ 2s ancestral": "dpmpp_2s_ancestral",
+        "dpm++ 2m": "dpmpp_2m",
+        "dpmpp_2m": "dpmpp_2m",
+        "dpm++ 2m sde": "dpmpp_2m_sde",
+        "dpmpp_2m_sde": "dpmpp_2m_sde",
+        "dpm++ 2m sde gpu": "dpmpp_2m_sde_gpu",
+        "dpm++ sde": "dpmpp_sde",
+        "dpmpp_sde": "dpmpp_sde",
+        "dpm++ sde gpu": "dpmpp_sde_gpu",
+        "dpm++ 3m sde": "dpmpp_3m_sde",
+        "ddim": "ddim",
+        "unipc": "uni_pc",
+        "uni_pc": "uni_pc",
+        "lcm": "lcm",
+        "res_multistep": "res_multistep",
+        "ipndm": "ipndm",
+    }
+    sampler = sampler_map.get(cleaned) or sampler_map.get(low) or s_raw.lower().replace(" ", "_")
+    return sampler, sched
+
+
+def _median_num(vals):
+    if not vals:
+        return None
+    s = sorted(vals)
+    n = len(s)
+    mid = n // 2
+    return s[mid] if n % 2 else (s[mid - 1] + s[mid]) / 2.0
+
+
+def _split_prompt_tokens(txt):
+    return [p.strip() for p in re.split(r"[\r\n,]+", str(txt or "")) if p.strip()]
+
+
+def _clean_tag_for_count(tok):
+    t = re.sub(r"^\(+|\)+$", "", tok).strip()
+    t = re.sub(r":\s*-?\d+(?:\.\d+)?$", "", t).strip()
+    return re.sub(r"\s+", " ", t.lower())
+
+
+def _parse_example_dims(item, meta):
+    w = int(item.get("width") or 0)
+    h = int(item.get("height") or 0)
+    sz = str(meta.get("size") or "").strip()
+    m = re.match(r"^(\d{2,4})\s*[x×]\s*(\d{2,4})$", sz, re.I)
+    if m:
+        mw, mh = int(m.group(1)), int(m.group(2))
+        if mw >= 256 and mh >= 256:
+            return mw, mh
+    if w >= 256 and h >= 256:
+        return w, h
+    return 0, 0
+
+
+def _analyze_model_gallery(items, model_author="", trigger_words=None, version_desc=""):
+    from collections import Counter
+
+    author_low = str(model_author or "").strip().lower()
+    sampler_counts = Counter()
+    sched_counts = Counter()
+    clip_counts = Counter()
+    size_counts = Counter()
+    qual_counts = Counter()
+    neg_counts = Counter()
+    steps_vals = []
+    cfg_vals = []
+    tag_counts = []
+    natural_count = 0
+    tag_prompt_count = 0
+    neg_prompt_total = 0
+    analyzed_count = 0
+    examples = []
+
+    KNOWN_QUALITY_RE = re.compile(
+        r"^(?:masterpiece|best quality|amazing quality|very aesthetic|absurdres|highres|"
+        r"newest|recent|latest|ultra[- ]detailed|intricate details?|photorealistic|realistic|"
+        r"score_\d+(?:_up)?|year \d{4}|general|sensitive|safe|cinematic lighting|8k|4k|uhd)$",
+        re.I,
+    )
+
+    for it in items:
+        meta = it.get("meta") if isinstance(it.get("meta"), dict) else {}
+        prompt = str(meta.get("prompt") or "").strip()
+        neg = str(meta.get("negativePrompt") or "").strip()
+        raw_samp = str(meta.get("sampler") or "").strip()
+        raw_sched = str(meta.get("scheduler") or "").strip()
+        samp, sched = _normalize_sampler_scheduler(raw_samp, raw_sched)
+        steps_val = None
+        cfg_val = None
+        clip_val = None
+        seed_val = meta.get("seed")
+        try:
+            if meta.get("steps") is not None:
+                sv = int(float(meta["steps"]))
+                if 1 <= sv <= 150:
+                    steps_val = sv
+        except (TypeError, ValueError):
+            pass
+        try:
+            if meta.get("cfgScale") is not None:
+                cv = round(float(meta["cfgScale"]), 2)
+                if 0.1 <= cv <= 30.0:
+                    cfg_val = cv
+        except (TypeError, ValueError):
+            pass
+        try:
+            if meta.get("clipSkip") is not None:
+                cl = int(float(meta["clipSkip"]))
+                if 1 <= cl <= 12:
+                    clip_val = cl
+        except (TypeError, ValueError):
+            pass
+        w, h = _parse_example_dims(it, meta)
+
+        is_author = bool(it.get("isAuthor")) or (author_low and str(it.get("username") or "").strip().lower() == author_low)
+        has_useful_meta = bool(prompt or steps_val or cfg_val or samp)
+        if has_useful_meta:
+            analyzed_count += 1
+        if samp:
+            sampler_counts[samp] += 1
+        if sched:
+            sched_counts[sched] += 1
+        elif raw_samp:
+            sched_counts["normal"] += 1
+        if steps_val is not None:
+            steps_vals.append(steps_val)
+        if cfg_val is not None:
+            cfg_vals.append(cfg_val)
+        if clip_val is not None:
+            clip_counts[clip_val] += 1
+        if w and h:
+            size_counts[(w, h)] += 1
+
+        if prompt:
+            toks = _split_prompt_tokens(prompt)
+            if len(toks) >= 5:
+                tag_prompt_count += 1
+                tag_counts.append(len(toks))
+            else:
+                natural_count += 1
+            seen_q = set()
+            for tok in toks[:10]:
+                ct = _clean_tag_for_count(tok)
+                if not ct or len(ct) > 48 or ct in seen_q:
+                    continue
+                if KNOWN_QUALITY_RE.match(ct) or len(toks) >= 6:
+                    seen_q.add(ct)
+                    qual_counts[ct] += 1
+
+        if neg:
+            neg_prompt_total += 1
+            seen_n = set()
+            for tok in _split_prompt_tokens(neg)[:18]:
+                ct = _clean_tag_for_count(tok)
+                if not ct or len(ct) > 48 or ct in seen_n:
+                    continue
+                seen_n.add(ct)
+                neg_counts[ct] += 1
+
+        if prompt or (steps_val and cfg_val):
+            reactions = int((it.get("stats") or {}).get("reactions") or 0)
+            examples.append({
+                "id": str(it.get("id") or ""),
+                "url": str(it.get("url") or ""),
+                "postUrl": str(it.get("postUrl") or ""),
+                "username": str(it.get("username") or (model_author if is_author else "") or "Creator"),
+                "isAuthor": is_author,
+                "reactions": reactions,
+                "prompt": prompt,
+                "negativePrompt": neg,
+                "steps": steps_val,
+                "cfgScale": cfg_val,
+                "sampler": samp or raw_samp,
+                "scheduler": sched or raw_sched,
+                "rawSampler": raw_samp,
+                "clipSkip": clip_val,
+                "width": w,
+                "height": h,
+                "seed": seed_val,
+            })
+
+    # Prioritize author examples (especially ones with prompts), then highest-reaction community examples
+    examples.sort(key=lambda x: (0 if x["isAuthor"] else 1, 0 if x["prompt"] else 1, -x["reactions"]))
+
+    top_sampler = sampler_counts.most_common(1)[0] if sampler_counts else None
+    top_sched = sched_counts.most_common(1)[0] if sched_counts else None
+    top_clip = clip_counts.most_common(1)[0] if clip_counts else None
+    top_sizes = [{"width": wh[0], "height": wh[1], "count": cnt} for wh, cnt in size_counts.most_common(2)]
+
+    steps_med = round(_median_num(steps_vals)) if steps_vals else None
+    cfg_med = round(_median_num(cfg_vals), 1) if cfg_vals else None
+    if cfg_med is not None and abs(cfg_med - round(cfg_med)) < 0.05:
+        cfg_med = float(round(cfg_med))
+
+    prompt_total = tag_prompt_count + natural_count
+    prompt_style = "natural" if natural_count > tag_prompt_count else ("tags" if tag_prompt_count else "unknown")
+    avg_tags = round(sum(tag_counts) / len(tag_counts)) if tag_counts else 0
+
+    min_q_hits = 2 if prompt_total >= 4 else 1
+    common_quality = [
+        tag for tag, cnt in qual_counts.most_common(24)
+        if cnt >= min_q_hits and (KNOWN_QUALITY_RE.match(tag) or cnt >= max(2, prompt_total // 2))
+    ][:8]
+    min_n_hits = 2 if neg_prompt_total >= 4 else 1
+    common_negative = [
+        tag for tag, cnt in neg_counts.most_common(24)
+        if cnt >= min_n_hits
+    ][:8]
+
+    tips = []
+    if analyzed_count > 0:
+        parts = []
+        if top_sampler:
+            s_lbl = top_sampler[0] + (f" / {top_sched[0]}" if top_sched else "")
+            parts.append(s_lbl)
+        if steps_med is not None:
+            s_rng = f" ({min(steps_vals)}–{max(steps_vals)})" if min(steps_vals) != max(steps_vals) else ""
+            parts.append(f"{steps_med} steps{s_rng}")
+        if cfg_med is not None:
+            c_rng = f" ({min(cfg_vals):g}–{max(cfg_vals):g})" if min(cfg_vals) != max(cfg_vals) else ""
+            parts.append(f"CFG {cfg_med:g}{c_rng}")
+        if top_clip and len(clip_counts) >= 1:
+            parts.append(f"CLIP skip {top_clip[0]}")
+        if parts:
+            tips.append(f"Gallery sweet spot ({analyzed_count} imgs): " + " · ".join(parts) + ".")
+
+    if top_sizes:
+        sz = top_sizes[0]
+        tips.append(f"Most common output size in gallery: {sz['width']}×{sz['height']} ({sz['count']}/{len(items)} images).")
+
+    if prompt_total > 0:
+        if prompt_style == "tags":
+            lead = f", frequently opening with: {', '.join(common_quality[:4])}" if common_quality else ""
+            tips.append(f"Gallery prompts average ~{avg_tags} comma tags{lead}.")
+        else:
+            tips.append("Gallery creators mainly use natural-language scene descriptions rather than tag lists.")
+
+    if common_negative:
+        tips.append(f"Frequent negative prompt terms: {', '.join(common_negative[:5])}.")
+
+    author_with_prompt = [ex for ex in examples if ex["isAuthor"] and ex["prompt"]]
+    if author_with_prompt:
+        ax = author_with_prompt[0]
+        a_bits = []
+        if ax.get("cfgScale") is not None:
+            a_bits.append(f"CFG {ax['cfgScale']:g}")
+        if ax.get("steps"):
+            a_bits.append(f"{ax['steps']} steps")
+        if ax.get("sampler"):
+            a_bits.append(ax["sampler"] + (f" / {ax['scheduler']}" if ax.get("scheduler") else ""))
+        who = f"@{ax['username']}" if ax.get("username") else "the author"
+        if a_bits:
+            tips.append(f"Author {who}'s showcase uses " + " · ".join(a_bits) + ".")
+
+    if version_desc and len(tips) < 5:
+        for sent in re.split(r"(?<=[.!?])\s+", version_desc):
+            low_s = sent.lower()
+            if 20 <= len(sent) <= 180 and any(k in low_s for k in ("cfg", "step", "sampler", "clip", "vae", "hires", "adetailer", "recommend")):
+                tips.append(f"Author note: {sent.strip()}")
+                break
+
+    consensus = {
+        "sampler": {"value": top_sampler[0], "count": top_sampler[1], "total": sum(sampler_counts.values())} if top_sampler else None,
+        "scheduler": {"value": top_sched[0], "count": top_sched[1], "total": sum(sched_counts.values())} if top_sched else None,
+        "steps": {"median": steps_med, "min": min(steps_vals), "max": max(steps_vals), "count": len(steps_vals)} if steps_vals else None,
+        "cfg": {"median": cfg_med, "min": min(cfg_vals), "max": max(cfg_vals), "count": len(cfg_vals)} if cfg_vals else None,
+        "clipSkip": {"value": top_clip[0], "count": top_clip[1], "total": sum(clip_counts.values())} if top_clip else None,
+        "sizes": top_sizes,
+    }
+    return {
+        "totalImages": len(items),
+        "analyzedCount": analyzed_count,
+        "authorCount": sum(1 for ex in examples if ex["isAuthor"]),
+        "authorWithPromptCount": len(author_with_prompt),
+        "consensus": consensus,
+        "promptPatterns": {
+            "style": prompt_style,
+            "avgTagCount": avg_tags,
+            "commonQualityTags": common_quality,
+            "commonNegativeTags": common_negative,
+            "triggerWords": list(trigger_words or [])[:16],
+        },
+        "tips": tips,
+        "examples": examples[:12],
+    }
+
+
+def _comfy_model_tips(qs):
+    """Build generation tips and author showcase prompts from a local model's Civitai gallery."""
+    cat = (qs.get("category", ["checkpoints"])[0] or "checkpoints").strip()
+    rel_path = (qs.get("relPath", [""])[0] or "").replace("\\", "/").strip()
+    do_identify = (qs.get("identify", ["0"])[0] or "0").lower() in ("1", "true", "yes")
+    refresh = (qs.get("refresh", ["0"])[0] or "0").lower() in ("1", "true", "yes")
+    nsfw = (qs.get("nsfw", ["true"])[0] or "true").lower() in ("1", "true", "yes")
+    if not rel_path:
+        raise ValueError("Missing model relPath")
+
+    disc = discover_comfyui(force=False)
+    key = f"{cat}:{rel_path}"
+    meta = dict((disc.get("modelMeta") or {}).get(key) or {})
+    mid = str(meta.get("civitaiModelId") or "").strip()
+    vid = str(meta.get("civitaiVersionId") or "").strip()
+
+    if not mid and do_identify and cat in ("checkpoints", "loras", "diffusion_models", "unet", "embeddings"):
+        ident = identify_model_via_civitai(cat, rel_path)
+        if ident.get("ok"):
+            meta = dict(ident.get("meta") or meta)
+            mid = str(meta.get("civitaiModelId") or "").strip()
+            vid = str(meta.get("civitaiVersionId") or "").strip()
+
+    if not mid or not re.fullmatch(r"\d{1,12}", mid):
+        return {
+            "ok": True,
+            "matched": False,
+            "needsIdentify": True,
+            "category": cat,
+            "relPath": rel_path,
+            "hfRepo": str(meta.get("hfRepo") or ""),
+            "note": "No Civitai ID cached for this model yet. Click Analyze gallery to look it up by hash or name.",
+        }
+
+    cache_key = f"{mid}:{vid or 'latest'}:{'1' if nsfw else '0'}"
+    now = time.monotonic()
+    if not refresh:
+        with _model_tips_cache_lock:
+            cached = _model_tips_cache.get(cache_key)
+            if cached and now - cached[0] < 900:
+                return {**cached[1], "category": cat, "relPath": rel_path, "modelMeta": meta}
+
+    mdata, domain = _civitai_fetch(f"/api/v1/models/{mid}", timeout=12)
+    author = str((mdata.get("creator") or {}).get("username") or "").strip()
+    model_title = str(mdata.get("name") or "").strip()
+    model_url = str(meta.get("civitaiUrl") or f"https://{domain}/models/{mid}")
+    vers = mdata.get("modelVersions") or []
+    active_ver = None
+    if vid:
+        active_ver = next((v for v in vers if str(v.get("id") or "") == vid), None)
+    if active_ver is None and vers:
+        active_ver = vers[0]
+        vid = str(active_ver.get("id") or vid)
+
+    ver_name = str((active_ver or {}).get("name") or meta.get("versionName") or "").strip()
+    ver_desc = _clean_model_description((active_ver or {}).get("description") or "", 900)
+    trigger_words = [str(w).strip() for w in ((active_ver or {}).get("trainedWords") or meta.get("triggerWords") or []) if str(w).strip()][:16]
+
+    merged_items = []
+    by_id = {}
+    by_url = {}
+
+    # 1. Author showcase images directly from the model version page
+    for raw_im in ((active_ver or {}).get("images") or [])[:12]:
+        norm = _normalize_civitai_gallery_item(raw_im, domain)
+        if not norm or (not nsfw and norm.get("nsfw")):
+            continue
+        norm["isAuthor"] = True
+        if author and not norm.get("username"):
+            norm["username"] = author
+        idx = len(merged_items)
+        merged_items.append(norm)
+        if norm.get("id"):
+            by_id[norm["id"]] = idx
+        by_url[norm["url"]] = idx
+
+    # 2. Top-reacted community & author images from /api/v1/images for this version
+    try:
+        g_res = _fetch_civitai_gallery(mid, version_id=vid, sort="Most Reactions", period="AllTime", nsfw=nsfw, limit=24)
+        for it in (g_res.get("items") or []):
+            existing_idx = None
+            if it.get("id") and it["id"] in by_id:
+                existing_idx = by_id[it["id"]]
+            elif it.get("url") in by_url:
+                existing_idx = by_url[it["url"]]
+            if existing_idx is not None:
+                ex_it = merged_items[existing_idx]
+                if it.get("meta"):
+                    ex_it["meta"] = _merge_gen_meta(ex_it.get("meta") or {}, it["meta"])
+                if it.get("id") and not ex_it.get("id"):
+                    ex_it["id"] = it["id"]
+                    by_id[it["id"]] = existing_idx
+                if it.get("postUrl") and not ex_it.get("postUrl"):
+                    ex_it["postUrl"] = it["postUrl"]
+                if (it.get("stats") or {}).get("reactions", 0) > (ex_it.get("stats") or {}).get("reactions", 0):
+                    ex_it["stats"] = it["stats"]
+                continue
+            if author and str(it.get("username") or "").strip().lower() == author.lower():
+                it["isAuthor"] = True
+            idx = len(merged_items)
+            merged_items.append(it)
+            if it.get("id"):
+                by_id[it["id"]] = idx
+            by_url[it["url"]] = idx
+    except Exception:
+        pass
+
+    # 3. Enrich author showcase items still missing prompt text (tRPC or embedded PNG info)
+    enriched_author = 0
+    for norm in merged_items:
+        if not norm.get("isAuthor") or norm.get("mediaType") == "video":
+            continue
+        if (norm.get("meta") or {}).get("prompt"):
+            continue
+        if enriched_author >= 3:
+            break
+        enriched_author += 1
+        try:
+            if re.fullmatch(r"\d{1,12}", norm.get("id") or ""):
+                im_res = _sources_image_meta({"id": [norm["id"]], "url": [norm["url"]]})
+                if im_res.get("meta"):
+                    norm["meta"] = _merge_gen_meta(norm.get("meta") or {}, im_res["meta"])
+                    if im_res.get("baseWidth") and not norm.get("width"):
+                        norm["width"] = im_res["baseWidth"]
+                    if im_res.get("baseHeight") and not norm.get("height"):
+                        norm["height"] = im_res["baseHeight"]
+            elif norm.get("url"):
+                emb = _extract_embedded_prompt_from_url(norm["url"], timeout=6)
+                if emb:
+                    norm["meta"] = _merge_gen_meta(norm.get("meta") or {}, emb)
+        except Exception:
+            pass
+
+    analysis = _analyze_model_gallery(merged_items, model_author=author, trigger_words=trigger_words, version_desc=ver_desc)
+    payload = {
+        "ok": True,
+        "matched": True,
+        "category": cat,
+        "relPath": rel_path,
+        "civitaiModelId": mid,
+        "civitaiVersionId": vid,
+        "civitaiUrl": model_url,
+        "modelTitle": model_title,
+        "versionName": ver_name,
+        "author": author,
+        "modelMeta": meta,
+        **analysis,
+    }
+    with _model_tips_cache_lock:
+        if len(_model_tips_cache) > 120:
+            _model_tips_cache.clear()
+        _model_tips_cache[cache_key] = (now, payload)
+    return payload
+
+
 def _sources_llm_info(qs):
     """Look up an installed GGUF LLM on Hugging Face by repo id or cleaned filename stem."""
     name = (qs.get("name", [""])[0] or "").strip()
@@ -7600,6 +8094,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, _sources_llm_info(qs))
             if route == "/comfy/model-updates":
                 return self.reply(200, check_comfy_model_updates(qs))
+            if route == "/comfy/model-tips":
+                return self.reply(200, _comfy_model_tips(qs))
             if route == "/code/workspace":
                 return self.reply(200, code_workspace_info())
             if route == "/code/tree":

@@ -18,10 +18,21 @@ assert.equal(fam.classifyModelByName("mystery_merge_42.safetensors").family, "ot
 
 // 2. resolveModelMeta prioritizes stored backend/manual metadata
 const metaMap = {
-  "checkpoints:mystery_merge_42.safetensors": { family: "illustrious", prediction: "epsilon", source: "civitai", confidence: "high" },
+  "checkpoints:mystery_merge_42.safetensors": {
+    family: "illustrious",
+    prediction: "epsilon",
+    source: "civitai",
+    confidence: "high",
+    civitaiModelId: "998877",
+    civitaiVersionId: "112233",
+    civitaiUrl: "https://civitai.com/models/998877",
+  },
 };
-assert.equal(fam.resolveModelMeta("checkpoints", "mystery_merge_42.safetensors", metaMap).family, "illustrious");
-assert.equal(fam.resolveModelMeta("checkpoints", "mystery_merge_42.safetensors", metaMap).source, "civitai");
+const resolvedMeta = fam.resolveModelMeta("checkpoints", "mystery_merge_42.safetensors", metaMap);
+assert.equal(resolvedMeta.family, "illustrious");
+assert.equal(resolvedMeta.source, "civitai");
+assert.equal(resolvedMeta.civitaiModelId, "998877");
+assert.equal(resolvedMeta.civitaiVersionId, "112233");
 
 // 3. groupModelsByFamily builds counts and filtered buckets
 const ckpts = [
@@ -117,5 +128,49 @@ assert.equal(groupedVaes.groups[0].recommended, true);
 assert.deepEqual(groupedVaes.groups[0].items, ["qwen_image_vae.safetensors"]);
 assert.equal(fam.bestVaeSpecForFamily("moss").filename, "flux2-vae_small.safetensors");
 assert.equal(fam.bestVaeSpecForFamily("anima").filename, "qwen_image_vae.safetensors");
+
+// 10. Civitai sampler normalization, gallery consensus patch, and author prompt picker
+assert.deepEqual(fam.normalizeCivitaiSampler("DPM++ 2M Karras", ""), { sampler: "dpmpp_2m", scheduler: "karras" });
+assert.deepEqual(fam.normalizeCivitaiSampler("Euler a", "Karras"), { sampler: "euler_ancestral", scheduler: "karras" });
+assert.deepEqual(fam.normalizeCivitaiSampler("Euler", "Simple"), { sampler: "euler", scheduler: "simple" });
+
+const mockTips = {
+  consensus: {
+    sampler: { value: "Euler a", count: 8, total: 10 },
+    scheduler: { value: "Karras", count: 7, total: 10 },
+    steps: { median: 28, min: 20, max: 35, count: 10 },
+    cfg: { median: 5.5, min: 4, max: 7, count: 10 },
+    clipSkip: { value: 2, count: 9, total: 10 },
+    sizes: [{ width: 832, height: 1216, count: 6 }],
+  },
+  examples: [
+    { isAuthor: true, username: "wai_dev", prompt: "", steps: 28, reactions: 120 },
+    { isAuthor: false, username: "topfan", prompt: "masterpiece, 1girl, solo", reactions: 540 },
+    { isAuthor: true, username: "wai_dev", prompt: "masterpiece, best quality, 1girl, sunset", reactions: 90 },
+  ],
+};
+assert.deepEqual(fam.buildGallerySettingsPatch(mockTips), {
+  cfg: 5.5,
+  steps: 28,
+  sampler: "euler_ancestral",
+  scheduler: "karras",
+  clipSkip: 2,
+  width: 832,
+  height: 1216,
+});
+assert.equal(fam.formatGalleryConsensusLine(mockTips), "CFG 5.5 · 28 steps · Euler a / Karras · CLIP skip 2 · 832x1216");
+const pickedAuthor = fam.pickFeaturedAuthorExample(mockTips);
+assert.equal(pickedAuthor.isAuthorPrompt, true);
+assert.equal(pickedAuthor.label, "Author prompt · @wai_dev");
+assert.equal(pickedAuthor.example.prompt, "masterpiece, best quality, 1girl, sunset");
+
+const communityFallback = fam.pickFeaturedAuthorExample({
+  examples: [
+    { isAuthor: true, username: "wai_dev", prompt: "", reactions: 120 },
+    { isAuthor: false, username: "topfan", prompt: "masterpiece, 1girl", reactions: 540 },
+  ],
+});
+assert.equal(communityFallback.isAuthorPrompt, false);
+assert.equal(communityFallback.label, "Top gallery prompt · @topfan");
 
 console.log("comfy-families tests ok");

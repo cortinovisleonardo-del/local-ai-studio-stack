@@ -195,13 +195,22 @@
     const key = `${category}:${relPath}`;
     const stored = metaMap && (metaMap[key] || metaMap[`${category}:${String(relPath).replace(/\\/g, "/")}`]);
     if (stored && stored.family && MODEL_FAMILIES[stored.family]) {
+      const civitaiUrl = stored.civitaiUrl || "";
+      const civitaiModelId = String(stored.civitaiModelId || civitaiUrl.match(/\/models\/(\d+)/)?.[1] || "");
+      const civitaiVersionId = String(stored.civitaiVersionId || civitaiUrl.match(/modelVersionId=(\d+)/)?.[1] || "");
+      const hfRepo = String(stored.hfRepo || "");
+      const versionName = String(stored.versionName || "");
       if (stored.family === "other" && stored.source !== "manual") {
         const inferred = classifyModelByName(relPath);
         if (inferred.family !== "other") {
           return {
             ...inferred,
             label: stored.label || "",
-            civitaiUrl: stored.civitaiUrl || "",
+            civitaiUrl,
+            civitaiModelId,
+            civitaiVersionId,
+            hfRepo,
+            versionName,
           };
         }
       }
@@ -212,7 +221,11 @@
         source: stored.source || "filename",
         confidence: stored.confidence || "medium",
         label: stored.label || "",
-        civitaiUrl: stored.civitaiUrl || "",
+        civitaiUrl,
+        civitaiModelId,
+        civitaiVersionId,
+        hfRepo,
+        versionName,
       };
     }
     return classifyModelByName(relPath);
@@ -407,6 +420,132 @@
     return AUTO_VAE_SPECS[gid] || null;
   }
 
+  function normalizeCivitaiSampler(rawSampler = "", rawScheduler = "") {
+    const sRaw = String(rawSampler || "").trim();
+    const scRaw = String(rawScheduler || "").trim();
+    const low = sRaw.toLowerCase().replace(/\s+/g, " ").trim();
+    const scLow = scRaw.toLowerCase().replace(/\s+/g, " ").trim();
+
+    let scheduler = "";
+    if (scLow.includes("karras")) scheduler = "karras";
+    else if (scLow.includes("exponential")) scheduler = "exponential";
+    else if (scLow.includes("sgm")) scheduler = "sgm_uniform";
+    else if (scLow.includes("ddim")) scheduler = "ddim_uniform";
+    else if (scLow.includes("simple")) scheduler = "simple";
+    else if (scLow.includes("beta")) scheduler = "beta";
+    else if (scLow.includes("normal") || scLow.includes("automatic") || scLow.includes("align")) scheduler = "normal";
+
+    if (!scheduler) {
+      if (low.includes("karras")) scheduler = "karras";
+      else if (low.includes("exponential")) scheduler = "exponential";
+      else if (low.includes("sgm")) scheduler = "sgm_uniform";
+      else if (low.includes("simple")) scheduler = "simple";
+      else if (low.includes("beta")) scheduler = "beta";
+    }
+
+    const cleaned = low
+      .replace(/\b(karras|exponential|sgm[_ ]?uniform|simple|normal|beta)\b/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    const map = {
+      "euler": "euler",
+      "euler a": "euler_ancestral",
+      "euler ancestral": "euler_ancestral",
+      "euler_ancestral": "euler_ancestral",
+      "euler_a": "euler_ancestral",
+      "heun": "heun",
+      "dpm2": "dpm_2",
+      "dpm2 a": "dpm_2_ancestral",
+      "dpm2 ancestral": "dpm_2_ancestral",
+      "dpm++ 2s a": "dpmpp_2s_ancestral",
+      "dpm++ 2s ancestral": "dpmpp_2s_ancestral",
+      "dpm++ 2m": "dpmpp_2m",
+      "dpmpp_2m": "dpmpp_2m",
+      "dpm++ 2m sde": "dpmpp_2m_sde",
+      "dpmpp_2m_sde": "dpmpp_2m_sde",
+      "dpm++ 2m sde gpu": "dpmpp_2m_sde_gpu",
+      "dpm++ sde": "dpmpp_sde",
+      "dpmpp_sde": "dpmpp_sde",
+      "dpm++ sde gpu": "dpmpp_sde_gpu",
+      "dpm++ 3m sde": "dpmpp_3m_sde",
+      "ddim": "ddim",
+      "unipc": "uni_pc",
+      "uni_pc": "uni_pc",
+      "lcm": "lcm",
+      "res_multistep": "res_multistep",
+      "ipndm": "ipndm",
+    };
+    const sampler = map[cleaned] || map[low] || (sRaw ? sRaw.toLowerCase().replace(/\s+/g, "_") : "");
+    return { sampler, scheduler };
+  }
+
+  function buildGallerySettingsPatch(tipsPayload = {}, fallbackRec = null) {
+    const c = tipsPayload?.consensus || {};
+    const out = {};
+    if (c.cfg?.median != null && Number.isFinite(Number(c.cfg.median))) out.cfg = Number(c.cfg.median);
+    else if (fallbackRec?.cfg != null) out.cfg = fallbackRec.cfg;
+
+    if (c.steps?.median != null && Number.isFinite(Number(c.steps.median))) out.steps = Math.round(Number(c.steps.median));
+    else if (fallbackRec?.steps != null) out.steps = fallbackRec.steps;
+
+    const norm = normalizeCivitaiSampler(c.sampler?.value || "", c.scheduler?.value || "");
+    if (norm.sampler) out.sampler = norm.sampler;
+    else if (fallbackRec?.sampler) out.sampler = fallbackRec.sampler;
+
+    if (norm.scheduler) out.scheduler = norm.scheduler;
+    else if (fallbackRec?.scheduler) out.scheduler = fallbackRec.scheduler;
+
+    if (c.clipSkip?.value != null && Number.isFinite(Number(c.clipSkip.value))) out.clipSkip = Math.round(Number(c.clipSkip.value));
+    else if (fallbackRec?.clipSkip != null) out.clipSkip = fallbackRec.clipSkip;
+
+    const sz = Array.isArray(c.sizes) ? c.sizes[0] : null;
+    if (sz?.width && sz?.height) {
+      out.width = Number(sz.width);
+      out.height = Number(sz.height);
+    } else if (fallbackRec?.width && fallbackRec?.height) {
+      out.width = fallbackRec.width;
+      out.height = fallbackRec.height;
+    }
+    return out;
+  }
+
+  function pickFeaturedAuthorExample(tipsPayload = {}) {
+    const exs = Array.isArray(tipsPayload?.examples) ? tipsPayload.examples : [];
+    if (!exs.length) return { example: null, isAuthorPrompt: false, label: "" };
+    const authorPrompt = exs.find(x => x && x.isAuthor && x.prompt);
+    if (authorPrompt) {
+      const who = authorPrompt.username ? `@${authorPrompt.username}` : "author";
+      return { example: authorPrompt, isAuthorPrompt: true, label: `Author prompt · ${who}` };
+    }
+    const anyPrompt = exs.find(x => x && x.prompt);
+    if (anyPrompt) {
+      const who = anyPrompt.username ? `@${anyPrompt.username}` : "community";
+      return { example: anyPrompt, isAuthorPrompt: false, label: `Top gallery prompt · ${who}` };
+    }
+    const fallback = exs[0];
+    const who = fallback.username ? `@${fallback.username}` : "showcase";
+    return {
+      example: fallback,
+      isAuthorPrompt: Boolean(fallback.isAuthor),
+      label: fallback.isAuthor ? `Author settings · ${who}` : `Gallery settings · ${who}`,
+    };
+  }
+
+  function formatGalleryConsensusLine(tipsPayload = {}) {
+    const c = tipsPayload?.consensus || {};
+    const bits = [];
+    if (c.cfg?.median != null) bits.push(`CFG ${c.cfg.median}`);
+    if (c.steps?.median != null) bits.push(`${c.steps.median} steps`);
+    if (c.sampler?.value) {
+      bits.push(c.scheduler?.value ? `${c.sampler.value} / ${c.scheduler.value}` : c.sampler.value);
+    }
+    if (c.clipSkip?.value != null) bits.push(`CLIP skip ${c.clipSkip.value}`);
+    const sz = Array.isArray(c.sizes) ? c.sizes[0] : null;
+    if (sz?.width && sz?.height) bits.push(`${sz.width}x${sz.height}`);
+    return bits.join(" · ");
+  }
+
   const api = {
     FAMILY_ORDER,
     MODEL_FAMILIES,
@@ -425,6 +564,10 @@
     classifyVaeByName,
     groupVaesByFamily,
     bestVaeSpecForFamily,
+    normalizeCivitaiSampler,
+    buildGallerySettingsPatch,
+    pickFeaturedAuthorExample,
+    formatGalleryConsensusLine,
   };
 
   if (typeof module !== "undefined" && module.exports) module.exports = api;

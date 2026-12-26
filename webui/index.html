@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-26.15" />
+  <meta name="sl-ui-version" content="2026-12-26.17" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -596,6 +596,44 @@
     .cm-guide-acts button { font-size: 11px; padding: 2px 7px; }
     .cm-meta-edit { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--line); }
     .cm-meta-edit select, .cm-meta-edit button { font-size: 11.5px; padding: 4px 6px; }
+    .cm-gallery-sec { margin-top: 5px; padding-top: 6px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 5px; }
+    .cm-gal-head { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+    .cm-gal-head b { font-size: 11.5px; color: var(--text); font-weight: 600; }
+    .cm-gal-head-acts { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+    .cm-gal-head button, .cm-gal-consensus button { font-size: 11px; padding: 2px 7px; white-space: nowrap; }
+    .cm-gal-consensus { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .cm-gal-tips-list { margin: 0; padding-left: 15px; display: flex; flex-direction: column; gap: 2px; font-size: 11px; line-height: 1.38; color: var(--text); }
+    .cm-author-card { display: flex; flex-direction: column; gap: 5px; background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; }
+    .cm-author-top { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+    .cm-author-badge { font-weight: 600; color: var(--mint); }
+    .cm-author-badge.is-comm { color: #60a5fa; }
+    .cm-author-body { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }
+    .cm-author-thumb { width: 46px; height: 60px; flex: none; border-radius: 5px; object-fit: cover; background: var(--bg); border: 1px solid var(--line); }
+    .cm-author-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+    .cm-author-prompt { font: 11px/1.38 var(--mono); color: var(--text); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+    .cm-author-neg { font: 10.5px/1.3 var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cm-author-meta { font: 10.5px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+    .cm-author-acts { display: flex; flex-wrap: wrap; gap: 4px; }
+    .cm-author-acts button { font-size: 11px; padding: 2px 7px; }
+    #cm-tips-box { width: min(940px, 95vw); max-height: 88vh; padding: 0; background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); border-radius: 12px; overflow: hidden; }
+    #cm-tips-box[open] { display: flex; flex-direction: column; }
+    .cm-tips-head { display: flex; align-items: center; gap: 10px; padding: 13px 16px; border-bottom: 1px solid var(--line); background: var(--raise); flex: none; }
+    .cm-tips-head h3 { margin: 0; font: 650 17px/1.25 var(--display); }
+    .cm-tips-scroll { padding: 14px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; flex: 1; min-height: 0; }
+    .cm-tips-summary { background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 11px 13px; display: flex; flex-direction: column; gap: 8px; }
+    .cm-tips-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 8px; }
+    .cm-tips-stat { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 7px 9px; display: flex; flex-direction: column; gap: 2px; }
+    .cm-tips-stat span { font-size: 11px; color: var(--muted); }
+    .cm-tips-stat b { font: 600 12.5px var(--mono); color: var(--text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .cm-tips-tags-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 11.5px; }
+    .cm-tips-ex-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .cm-tips-ex-list { display: flex; flex-direction: column; gap: 10px; }
+    .cm-tips-ex { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 10px; }
+    .cm-tips-ex-media { width: 112px; height: 144px; border-radius: 7px; overflow: hidden; background: var(--raise); border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 11px; }
+    .cm-tips-ex-media img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .cm-tips-ex-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .cm-tips-ex-main textarea { width: 100%; font: 11.5px/1.4 var(--mono); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; color: var(--text); padding: 6px 8px; resize: vertical; }
+    @media (max-width: 640px) { .cm-tips-ex { grid-template-columns: 1fr; } .cm-tips-ex-media { width: 100%; height: 180px; } }
     #cm-prompt-lint { display: flex; flex-direction: column; gap: 4px; }
     .cm-lint-row { display: flex; align-items: center; gap: 6px; padding: 4px 7px; border-radius: 6px; font-size: 11px; background: #1e293b66; border: 1px solid #334155; color: #cbd5e1; }
     .cm-lint-row.is-warn { background: #451a0355; border-color: #f59e0b66; color: #fcd34d; }
@@ -3228,6 +3266,18 @@
       <button type="button" id="cm-meta-load-graph">Open in Node Graph</button>
       <button type="button" id="cm-meta-load-studio" class="main-btn">Load in Studio</button>
     </div>
+  </dialog>
+  <dialog id="cm-tips-box" aria-labelledby="cm-tips-title">
+    <div class="cm-tips-head">
+      <div class="grow" style="min-width:0">
+        <h3 id="cm-tips-title">Gallery Tips &amp; Author Prompts</h3>
+        <div id="cm-tips-sub" class="dim" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></div>
+      </div>
+      <a id="cm-tips-ext" class="dim" href="#" target="_blank" rel="noopener noreferrer" hidden style="font-size:12px">Open on Civitai</a>
+      <button type="button" id="cm-tips-refresh" class="quiet" style="font-size:12px;padding:4px 9px">Refresh</button>
+      <button type="button" id="cm-tips-close" class="quiet" aria-label="Close gallery tips" style="font-size:18px;line-height:1">×</button>
+    </div>
+    <div id="cm-tips-body" class="cm-tips-scroll"></div>
   </dialog>
   <dialog id="cm-tags-box" aria-labelledby="cm-tags-title">
     <div class="row" style="align-items:center">

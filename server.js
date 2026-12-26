@@ -1095,7 +1095,7 @@ app.post("/comfy/tags/save", (req, res) => {
   }
 });
 
-app.post(["/comfy/start", "/comfy/stop", "/comfy/generate", "/comfy/upload", "/comfy/interrupt", "/comfy/queue/delete", "/comfy/free", "/comfy/models/delete", "/comfy/model-meta", "/comfy/identify", "/comfy/stitch"], (_req, res) => {
+app.post(["/comfy/start", "/comfy/stop", "/comfy/generate", "/comfy/upload", "/comfy/interrupt", "/comfy/queue/delete", "/comfy/free", "/comfy/models/delete", "/comfy/model-meta", "/comfy/identify", "/comfy/stitch", "/comfy/ensure-vae"], (_req, res) => {
   setNoStore(res);
   return res.status(501).json({
     ok: false,
@@ -1104,7 +1104,7 @@ app.post(["/comfy/start", "/comfy/stop", "/comfy/generate", "/comfy/upload", "/c
   });
 });
 
-app.get(["/comfy/history", "/comfy/progress", "/comfy/view", "/comfy/video-capabilities", "/comfy/model-updates"], (_req, res) => {
+app.get(["/comfy/history", "/comfy/progress", "/comfy/view", "/comfy/video-capabilities", "/comfy/model-updates", "/comfy/model-tips"], (_req, res) => {
   setNoStore(res);
   return res.status(501).json({
     ok: false,

@@ -351,6 +351,10 @@
   let activeFamilyFilter = "all";
   let editingMetaOpen = false;
   let identifyingCkpt = false;
+  const tipsCache = new Map();
+  const tipsErrors = new Map();
+  const tipsInflight = new Set();
+  let tipsFilterAuthorOnly = false;
   let lastVideoCaps = null;
   let lastPreviewItem = null;
   let canvasAbort = null;
@@ -856,6 +860,356 @@
     selectEl.innerHTML = parts.join("");
   }
 
+  function tipsKeyFor(ckpt, meta) {
+    return `${ckpt || ""}::${meta?.civitaiModelId || ""}::${meta?.civitaiVersionId || ""}`;
+  }
+
+  function activeTipsData() {
+    const ck = settings.checkpoint || "";
+    if (!ck) return null;
+    const meta = activeCkptMeta();
+    return tipsCache.get(tipsKeyFor(ck, meta)) || tipsCache.get(`${ck}::latest`) || null;
+  }
+
+  async function loadGalleryTipsForActive({ identify = false, refresh = false } = {}) {
+    const ck = settings.checkpoint || "";
+    if (!ck) return null;
+    const meta = activeCkptMeta();
+    const key = tipsKeyFor(ck, meta);
+    if (!refresh && !identify && (tipsCache.has(key) || tipsInflight.has(key) || tipsErrors.has(key))) {
+      return tipsCache.get(key) || null;
+    }
+    if (tipsInflight.has(key)) return null;
+    tipsInflight.add(key);
+    tipsErrors.delete(key);
+    renderPromptGuide();
+    if ($("cm-tips-box")?.open) renderTipsModalBody();
+    try {
+      const qs = new URLSearchParams({
+        category: "checkpoints",
+        relPath: ck,
+        identify: identify ? "1" : "0",
+        refresh: refresh ? "1" : "0",
+      });
+      const res = await helper(`/comfy/model-tips?${qs.toString()}`);
+      if (res?.matched && res.modelMeta && lastDisc) {
+        lastDisc.modelMeta = lastDisc.modelMeta || {};
+        lastDisc.modelMeta[`checkpoints:${ck}`] = res.modelMeta;
+      }
+      const storeVal = identify && !res?.matched ? { ...res, identifiedAttempt: true } : res;
+      const newKey = tipsKeyFor(ck, res?.modelMeta || meta);
+      tipsCache.set(key, storeVal);
+      tipsCache.set(newKey, storeVal);
+      tipsCache.set(`${ck}::latest`, storeVal);
+      if (identify && res?.matched && !res.tips?.length && !res.examples?.length) {
+        toast("Matched on Civitai, but no gallery metadata found");
+      }
+      return storeVal;
+    } catch (err) {
+      tipsErrors.set(key, err?.message || "Could not load Civitai gallery");
+      return null;
+    } finally {
+      tipsInflight.delete(key);
+      if (settings.checkpoint === ck) {
+        if (identify) populateSelectors();
+        else renderPromptGuide();
+        if ($("cm-tips-box")?.open) renderTipsModalBody();
+      }
+    }
+  }
+
+  function applyGalleryConsensus(tipsData) {
+    const f = Fams();
+    if (!f || !tipsData) return;
+    const meta = activeCkptMeta();
+    const rec = f.getRecommendedSettings(meta);
+    const patch = f.buildGallerySettingsPatch(tipsData, rec);
+    if (patch.cfg != null) settings.cfg = patch.cfg;
+    if (patch.steps != null) settings.steps = patch.steps;
+    if (patch.sampler) settings.sampler = patch.sampler;
+    if (patch.scheduler) settings.scheduler = patch.scheduler;
+    if (patch.clipSkip != null) settings.clipSkip = patch.clipSkip;
+    if (patch.width && patch.height) {
+      settings.width = patch.width;
+      settings.height = patch.height;
+    }
+    saveSettings();
+    syncForm();
+    populateSelectors();
+    toast("Applied gallery consensus settings");
+  }
+
+  function applyTipsExample(ex, includeSettings = false) {
+    if (!ex) return;
+    const f = Fams();
+    if (ex.prompt) settings.prompt = String(ex.prompt);
+    if (ex.negativePrompt != null && String(ex.negativePrompt).trim()) {
+      settings.negative = String(ex.negativePrompt);
+    } else if (ex.prompt && ex.negativePrompt === "") {
+      settings.negative = "";
+    }
+    if (includeSettings) {
+      if (ex.steps != null && Number.isFinite(Number(ex.steps))) settings.steps = clampInt(ex.steps, 1, 150, settings.steps);
+      if (ex.cfgScale != null && Number.isFinite(Number(ex.cfgScale))) settings.cfg = clampNum(ex.cfgScale, 0.1, 30, settings.cfg);
+      if (ex.clipSkip != null && Number.isFinite(Number(ex.clipSkip))) settings.clipSkip = clampInt(ex.clipSkip, 1, 12, settings.clipSkip);
+      if (ex.width && ex.height && Number(ex.width) >= 256 && Number(ex.height) >= 256) {
+        settings.width = clampInt(ex.width, 64, 4096, settings.width);
+        settings.height = clampInt(ex.height, 64, 4096, settings.height);
+      }
+      if (ex.seed != null && Number.isFinite(Number(ex.seed)) && Number(ex.seed) >= 0) {
+        settings.seed = Math.floor(Number(ex.seed));
+      }
+      if (f?.normalizeCivitaiSampler && (ex.sampler || ex.scheduler)) {
+        const norm = f.normalizeCivitaiSampler(ex.sampler || "", ex.scheduler || "");
+        if (norm.sampler) settings.sampler = norm.sampler;
+        if (norm.scheduler) settings.scheduler = norm.scheduler;
+      }
+    }
+    saveSettings();
+    syncForm();
+    populateSelectors();
+    if (!ex.prompt && includeSettings) toast("Applied showcase settings (no prompt text on post)");
+    else toast(includeSettings ? (ex.isAuthor ? "Loaded author prompt & settings" : "Loaded gallery prompt & settings") : (ex.isAuthor ? "Loaded author prompt" : "Loaded gallery prompt"));
+  }
+
+  function formatExampleMetaLine(ex) {
+    if (!ex) return "";
+    const parts = [];
+    if (ex.cfgScale != null) parts.push(`CFG ${ex.cfgScale}`);
+    if (ex.steps) parts.push(`${ex.steps} steps`);
+    if (ex.sampler) parts.push(ex.scheduler ? `${ex.sampler} / ${ex.scheduler}` : ex.sampler);
+    if (ex.clipSkip) parts.push(`CLIP ${ex.clipSkip}`);
+    if (ex.width && ex.height) parts.push(`${ex.width}×${ex.height}`);
+    return parts.join(" · ");
+  }
+
+  function renderGallerySectionHtml(meta, f) {
+    const ck = settings.checkpoint || "";
+    const key = tipsKeyFor(ck, meta);
+    const loading = tipsInflight.has(key);
+    const errMsg = tipsErrors.get(key);
+    const data = activeTipsData();
+
+    if (loading) {
+      return `
+        <div class="cm-gallery-sec">
+          <div class="cm-gal-head"><b>Gallery insights</b><span class="dim" style="font-size:11px">Analyzing Civitai showcase &amp; top gallery…</span></div>
+        </div>`;
+    }
+    if (errMsg) {
+      return `
+        <div class="cm-gallery-sec">
+          <div class="cm-gal-head">
+            <b>Gallery insights</b>
+            <span class="dim grow" style="font-size:11px">${esc(errMsg)}</span>
+            <button type="button" id="cm-gal-retry">Retry</button>
+          </div>
+        </div>`;
+    }
+    if (!data) {
+      return `
+        <div class="cm-gallery-sec">
+          <div class="cm-gal-head">
+            <b>Gallery tips &amp; author prompt</b>
+            <div class="cm-gal-head-acts"><button type="button" id="cm-gal-analyze">Analyze gallery</button></div>
+          </div>
+          <div class="dim" style="font-size:11px">Fetch real settings tips and the author's showcase prompt from Civitai.</div>
+        </div>`;
+    }
+    if (!data.matched) {
+      const msg = data.hfRepo
+        ? "Hosted on Hugging Face — no Civitai gallery available."
+        : (data.identifiedAttempt ? "Could not match this checkpoint to a Civitai gallery." : (data.note || "No Civitai ID cached yet."));
+      return `
+        <div class="cm-gallery-sec">
+          <div class="cm-gal-head">
+            <b>Gallery insights</b>
+            <div class="cm-gal-head-acts"><button type="button" id="cm-gal-analyze">Analyze gallery</button></div>
+          </div>
+          <div class="dim" style="font-size:11px">${esc(msg)}</div>
+        </div>`;
+    }
+
+    const consensusLine = f?.formatGalleryConsensusLine ? f.formatGalleryConsensusLine(data) : "";
+    const tipsList = Array.isArray(data.tips) ? data.tips.slice(0, 3) : [];
+    const feat = f?.pickFeaturedAuthorExample ? f.pickFeaturedAuthorExample(data) : { example: null, isAuthorPrompt: false, label: "" };
+    const ex = feat.example;
+    const exCount = Array.isArray(data.examples) ? data.examples.length : 0;
+    const exMetaLine = formatExampleMetaLine(ex);
+    const hasFeaturedPrompt = Boolean(ex?.prompt);
+
+    const tipsHtml = tipsList.length
+      ? `<ul class="cm-gal-tips-list">${tipsList.map(t => `<li>${esc(t)}</li>`).join("")}</ul>`
+      : `<div class="dim" style="font-size:11px">Civitai didn't return readable generation metadata on showcase posts for this version.</div>`;
+
+    const authorHtml = ex ? `
+      <div class="cm-author-card">
+        <div class="cm-author-top">
+          <span class="cm-author-badge ${feat.isAuthorPrompt ? "" : "is-comm"}">${esc(feat.label)}</span>
+          ${ex.reactions ? `<span class="dim mono" style="margin-left:auto">♥ ${Number(ex.reactions).toLocaleString()}</span>` : ""}
+        </div>
+        <div class="cm-author-body">
+          ${ex.url ? `<img class="cm-author-thumb" src="${esc(ex.url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.hidden=true">` : ""}
+          <div class="cm-author-text">
+            ${ex.prompt ? `<div class="cm-author-prompt" title="${esc(ex.prompt)}">${esc(ex.prompt)}</div>` : `<div class="dim" style="font-size:11px">Showcase post did not share prompt text.</div>`}
+            ${ex.negativePrompt ? `<div class="cm-author-neg" title="${esc(ex.negativePrompt)}">Neg: ${esc(ex.negativePrompt)}</div>` : ""}
+            ${exMetaLine ? `<div class="cm-author-meta">${esc(exMetaLine)}</div>` : ""}
+          </div>
+        </div>
+        <div class="cm-author-acts">
+          ${hasFeaturedPrompt ? `<button type="button" id="cm-author-use-prompt">Use prompt</button>` : ""}
+          <button type="button" id="cm-author-use-all">${hasFeaturedPrompt ? "Use all" : "Use settings"}</button>
+          ${hasFeaturedPrompt ? `<button type="button" id="cm-author-copy" class="quiet">Copy</button>` : ""}
+        </div>
+      </div>` : "";
+
+    return `
+      <div class="cm-gallery-sec">
+        <div class="cm-gal-head">
+          <b>Gallery insights</b>
+          <span class="dim mono" style="font-size:10.5px">${data.analyzedCount || 0}/${data.totalImages || 0} imgs</span>
+          <div class="cm-gal-head-acts">
+            <button type="button" id="cm-gal-refresh" class="quiet" title="Re-fetch Civitai gallery stats">Refresh</button>
+            ${exCount ? `<button type="button" id="cm-gal-browse-top">Examples (${exCount})</button>` : ""}
+          </div>
+        </div>
+        ${consensusLine ? `
+          <div class="cm-gal-consensus">
+            <span class="grow">${esc(consensusLine)}</span>
+            <button type="button" id="cm-apply-gallery">Apply gallery</button>
+          </div>` : ""}
+        ${tipsHtml}
+        ${authorHtml}
+      </div>`;
+  }
+
+  function renderTipsModalBody() {
+    const dlg = $("cm-tips-box");
+    const body = $("cm-tips-body");
+    const sub = $("cm-tips-sub");
+    const ext = $("cm-tips-ext");
+    const refBtn = $("cm-tips-refresh");
+    if (!dlg || !body) return;
+    const f = Fams();
+    const ck = settings.checkpoint || "";
+    const meta = activeCkptMeta();
+    const key = tipsKeyFor(ck, meta);
+    const loading = tipsInflight.has(key);
+    const data = activeTipsData();
+
+    if (refBtn) refBtn.disabled = loading;
+    if (ext) {
+      const u = data?.civitaiUrl || meta?.civitaiUrl || "";
+      if (/^https?:\/\//i.test(u)) { ext.href = u; ext.hidden = false; }
+      else ext.hidden = true;
+    }
+    if (loading && !data?.matched) {
+      if (sub) sub.textContent = ck;
+      body.innerHTML = `<div class="dim" style="padding:24px;text-align:center">Analyzing Civitai showcase and top gallery images…</div>`;
+      return;
+    }
+    if (!data?.matched) {
+      if (sub) sub.textContent = ck;
+      body.innerHTML = `<div class="dim" style="padding:24px;text-align:center">No Civitai gallery data loaded for this checkpoint yet.</div>`;
+      return;
+    }
+
+    const titleBits = [data.modelTitle || ck];
+    if (data.versionName) titleBits.push(data.versionName);
+    if (data.author) titleBits.push(`by @${data.author}`);
+    titleBits.push(`${data.analyzedCount || 0}/${data.totalImages || 0} gallery imgs analyzed`);
+    if (sub) sub.textContent = titleBits.join(" · ");
+
+    const c = data.consensus || {};
+    const samplerText = c.sampler?.value
+      ? (c.scheduler?.value ? `${c.sampler.value} / ${c.scheduler.value}` : c.sampler.value)
+      : "—";
+    const stepsText = c.steps?.median != null
+      ? `${c.steps.median}${c.steps.min !== c.steps.max ? ` (${c.steps.min}–${c.steps.max})` : ""}`
+      : "—";
+    const cfgText = c.cfg?.median != null
+      ? `${c.cfg.median}${c.cfg.min !== c.cfg.max ? ` (${c.cfg.min}–${c.cfg.max})` : ""}`
+      : "—";
+    const clipText = c.clipSkip?.value != null ? `${c.clipSkip.value}` : "—";
+    const sizeText = c.sizes?.[0] ? `${c.sizes[0].width}×${c.sizes[0].height}` : "—";
+
+    const pp = data.promptPatterns || {};
+    const qTags = pp.commonQualityTags || [];
+    const nTags = pp.commonNegativeTags || [];
+    const trigs = pp.triggerWords || [];
+
+    const allEx = Array.isArray(data.examples) ? data.examples : [];
+    const authorExCount = allEx.filter(x => x.isAuthor).length;
+    if (tipsFilterAuthorOnly && authorExCount === 0) tipsFilterAuthorOnly = false;
+    const shownEx = tipsFilterAuthorOnly
+      ? allEx.map((ex, idx) => ({ ex, idx })).filter(pair => pair.ex.isAuthor)
+      : allEx.map((ex, idx) => ({ ex, idx }));
+
+    body.innerHTML = `
+      <div class="cm-tips-summary">
+        <div class="row" style="gap:8px;align-items:center">
+          <strong style="font-size:13px">Observed Gallery Consensus</strong>
+          <span class="dim" style="font-size:11.5px">${loading ? "Refreshing…" : (pp.style === "tags" ? `Tag prompts (~${pp.avgTagCount || 0} tags)` : pp.style === "natural" ? "Natural-language prompts" : "")}</span>
+          <span class="spacer"></span>
+          <button type="button" id="cm-tips-apply-consensus" class="main-btn" style="font-size:12px;padding:4px 11px">Apply gallery settings</button>
+        </div>
+        <div class="cm-tips-stats">
+          <div class="cm-tips-stat"><span>Sampler / Scheduler</span><b>${esc(samplerText)}</b></div>
+          <div class="cm-tips-stat"><span>Steps (median)</span><b>${esc(stepsText)}</b></div>
+          <div class="cm-tips-stat"><span>CFG Scale (median)</span><b>${esc(cfgText)}</b></div>
+          <div class="cm-tips-stat"><span>CLIP Skip</span><b>${esc(clipText)}</b></div>
+          <div class="cm-tips-stat"><span>Top Resolution</span><b>${esc(sizeText)}</b></div>
+        </div>
+        ${data.tips?.length ? `<ul class="cm-gal-tips-list">${data.tips.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
+        ${qTags.length ? `<div class="cm-tips-tags-row"><span class="dim">Common positive tags:</span><code class="grow" style="font-size:11px;white-space:normal">${esc(qTags.join(", "))}</code><button type="button" data-tips-add="quality">+ Add missing</button></div>` : ""}
+        ${nTags.length ? `<div class="cm-tips-tags-row"><span class="dim">Common negative terms:</span><code class="grow" style="font-size:11px;white-space:normal">${esc(nTags.join(", "))}</code><button type="button" data-tips-add="negative">+ Add missing</button></div>` : ""}
+        ${trigs.length ? `<div class="cm-tips-tags-row"><span class="dim">Trigger words:</span><code class="grow" style="font-size:11px;white-space:normal">${esc(trigs.join(", "))}</code><button type="button" data-tips-add="triggers">+ Add triggers</button></div>` : ""}
+      </div>
+      <div class="cm-tips-ex-head">
+        <strong style="font-size:13px" class="grow">Author Showcase &amp; Top Gallery Prompts (${shownEx.length})</strong>
+        ${authorExCount > 0 && authorExCount < allEx.length ? `
+          <div class="cm-seg" role="group" aria-label="Filter showcase prompts">
+            <button type="button" data-tips-filter="all" aria-pressed="${String(!tipsFilterAuthorOnly)}">All (${allEx.length})</button>
+            <button type="button" data-tips-filter="author" aria-pressed="${String(tipsFilterAuthorOnly)}">Author (${authorExCount})</button>
+          </div>` : ""}
+      </div>
+      <div class="cm-tips-ex-list">
+        ${shownEx.length ? shownEx.map(({ ex, idx }) => {
+          const who = ex.username ? `@${ex.username}` : (ex.isAuthor ? "Author" : "Community");
+          const metaLine = formatExampleMetaLine(ex);
+          return `
+            <article class="cm-tips-ex">
+              <div class="cm-tips-ex-media">
+                ${ex.url ? `<img src="${esc(ex.url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentElement.textContent='No preview'">` : "No preview"}
+              </div>
+              <div class="cm-tips-ex-main">
+                <div class="row" style="gap:8px;font-size:11.5px">
+                  <span class="cm-author-badge ${ex.isAuthor ? "" : "is-comm"}">${ex.isAuthor ? "Author showcase" : "Community"} · ${esc(who)}</span>
+                  ${ex.reactions ? `<span class="dim mono">♥ ${Number(ex.reactions).toLocaleString()}</span>` : ""}
+                  ${metaLine ? `<span class="dim mono grow" style="font-size:11px;text-align:right">${esc(metaLine)}</span>` : ""}
+                </div>
+                ${ex.prompt
+                  ? `<textarea readonly rows="3" aria-label="Positive prompt">${esc(ex.prompt)}</textarea>`
+                  : `<div class="dim" style="font-size:11.5px">No positive prompt metadata attached to this image.</div>`}
+                ${ex.negativePrompt ? `<textarea readonly rows="2" aria-label="Negative prompt">${esc(ex.negativePrompt)}</textarea>` : ""}
+                <div class="row" style="gap:6px">
+                  ${ex.prompt ? `<button type="button" data-tips-use-prompt="${idx}">Use prompt</button>` : ""}
+                  <button type="button" class="main-btn" data-tips-use-all="${idx}">${ex.prompt ? "Use prompt + settings" : "Use settings"}</button>
+                  ${ex.prompt ? `<button type="button" class="quiet" data-tips-copy="${idx}">Copy prompt</button>` : ""}
+                </div>
+              </div>
+            </article>`;
+        }).join("") : `<div class="dim" style="padding:16px;text-align:center">No examples match this filter.</div>`}
+      </div>`;
+  }
+
+  function openTipsModal() {
+    const dlg = $("cm-tips-box");
+    if (!dlg) return;
+    renderTipsModalBody();
+    if (!dlg.open) dlg.showModal();
+  }
+
   function renderPromptGuide() {
     const box = $("cm-prompt-guide");
     const f = Fams();
@@ -886,6 +1240,15 @@
         <button type="button" id="cm-meta-save" class="main-btn">Save</button>
         <button type="button" id="cm-meta-cancel" class="quiet">Cancel</button>
       </div>` : "";
+    if (meta.civitaiModelId) {
+      const tk = tipsKeyFor(ckpt, meta);
+      if (!tipsCache.has(tk) && !tipsInflight.has(tk) && !tipsErrors.has(tk)) {
+        queueMicrotask(() => {
+          if (settings.checkpoint === ckpt) loadGalleryTipsForActive();
+        });
+      }
+    }
+    const gallerySecHtml = renderGallerySectionHtml(meta, f);
     box.hidden = false;
     box.innerHTML = `
       <div class="cm-guide-head">
@@ -905,6 +1268,7 @@
         <button type="button" id="cm-ins-qual" ${fam.qualityPreset ? "" : "disabled title=\"No quality tag prefix needed for this model\""}>+ Quality tags</button>
         <button type="button" id="cm-ins-neg" ${fam.supportsNegative && fam.negativePreset ? "" : "disabled title=\"This model ignores negative prompts\""}>+ Negative</button>
       </div>
+      ${gallerySecHtml}
       ${editForm}
     `;
   }
@@ -2575,11 +2939,32 @@
       populateSelectors();
     });
     $("cm-prompt-guide")?.addEventListener("click", async e => {
-      const id = e.target.id;
+      const btn = e.target.closest("button");
+      const id = btn?.id || "";
+      if (!id) return;
       if (id === "cm-apply-rec") applyRecommendedForActive();
       else if (id === "cm-ins-qual") applyQualityPreset();
       else if (id === "cm-ins-neg") applyNegativePreset();
-      else if (id === "cm-meta-edit-btn") { editingMetaOpen = !editingMetaOpen; renderPromptGuide(); }
+      else if (id === "cm-apply-gallery") {
+        const d = activeTipsData(); if (d) applyGalleryConsensus(d);
+      } else if (id === "cm-gal-analyze") {
+        loadGalleryTipsForActive({ identify: true, refresh: true });
+      } else if (id === "cm-gal-refresh" || id === "cm-gal-retry") {
+        loadGalleryTipsForActive({ refresh: true });
+      } else if (id === "cm-gal-browse" || id === "cm-gal-browse-top") {
+        openTipsModal();
+      } else if (id === "cm-author-use-prompt") {
+        const feat = Fams()?.pickFeaturedAuthorExample?.(activeTipsData());
+        if (feat?.example) applyTipsExample(feat.example, false);
+      } else if (id === "cm-author-use-all") {
+        const feat = Fams()?.pickFeaturedAuthorExample?.(activeTipsData());
+        if (feat?.example) applyTipsExample(feat.example, true);
+      } else if (id === "cm-author-copy") {
+        const feat = Fams()?.pickFeaturedAuthorExample?.(activeTipsData());
+        if (feat?.example?.prompt) {
+          navigator.clipboard?.writeText(feat.example.prompt).then(() => toast("Copied prompt")).catch(() => {});
+        }
+      } else if (id === "cm-meta-edit-btn") { editingMetaOpen = !editingMetaOpen; renderPromptGuide(); }
       else if (id === "cm-meta-cancel") { editingMetaOpen = false; renderPromptGuide(); }
       else if (id === "cm-meta-save") {
         const fam = $("cm-meta-fam")?.value || "other";
@@ -2609,6 +2994,65 @@
           }
         } catch (err) { toast(err.message); }
         finally { identifyingCkpt = false; populateSelectors(); }
+      }
+    });
+    $("cm-tips-close")?.addEventListener("click", () => $("cm-tips-box")?.close());
+    $("cm-tips-refresh")?.addEventListener("click", () => loadGalleryTipsForActive({ refresh: true }));
+    $("cm-tips-body")?.addEventListener("click", e => {
+      const btn = e.target.closest("button");
+      if (!btn) return;
+      const data = activeTipsData();
+      const f = Fams();
+      if (btn.id === "cm-tips-apply-consensus") {
+        if (data) applyGalleryConsensus(data);
+        return;
+      }
+      if (btn.dataset.tipsFilter) {
+        tipsFilterAuthorOnly = btn.dataset.tipsFilter === "author";
+        renderTipsModalBody();
+        return;
+      }
+      if (btn.dataset.tipsAdd && data?.promptPatterns && f) {
+        const kind = btn.dataset.tipsAdd;
+        if (kind === "quality") {
+          const tags = (data.promptPatterns.commonQualityTags || []).join(", ");
+          if (tags) {
+            settings.prompt = f.insertPresetTags(settings.prompt, tags);
+            $("cm-prompt").value = settings.prompt;
+            saveSettings(); renderPromptLint();
+            toast("Added common gallery quality tags");
+          }
+        } else if (kind === "negative") {
+          const tags = (data.promptPatterns.commonNegativeTags || []).join(", ");
+          if (tags) {
+            settings.negative = f.insertPresetTags(settings.negative, tags);
+            $("cm-negative").value = settings.negative;
+            saveSettings(); renderPromptLint();
+            toast("Added common gallery negative terms");
+          }
+        } else if (kind === "triggers") {
+          const trigs = data.promptPatterns.triggerWords || [];
+          if (trigs.length) {
+            settings.prompt = mergeTriggersIntoPrompt(settings.prompt, trigs);
+            $("cm-prompt").value = settings.prompt;
+            saveSettings(); renderPromptLint(); renderTriggerChips();
+            toast("Added trigger words to prompt");
+          }
+        }
+        return;
+      }
+      const exs = Array.isArray(data?.examples) ? data.examples : [];
+      if (btn.dataset.tipsUsePrompt != null) {
+        const ex = exs[Number(btn.dataset.tipsUsePrompt)];
+        if (ex) { applyTipsExample(ex, false); $("cm-tips-box")?.close(); }
+      } else if (btn.dataset.tipsUseAll != null) {
+        const ex = exs[Number(btn.dataset.tipsUseAll)];
+        if (ex) { applyTipsExample(ex, true); $("cm-tips-box")?.close(); }
+      } else if (btn.dataset.tipsCopy != null) {
+        const ex = exs[Number(btn.dataset.tipsCopy)];
+        if (ex?.prompt) {
+          navigator.clipboard?.writeText(ex.prompt).then(() => toast("Copied prompt")).catch(() => {});
+        }
       }
     });
     $("cm-prompt-lint")?.addEventListener("click", e => {

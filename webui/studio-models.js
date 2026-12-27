@@ -308,7 +308,12 @@
     let problem = "";
     try {
       const find = () => local.find(m => m.id === id);
-      await api(apiUrl(load ? "/models/load" : "/models/unload"), { model: id }); // --models-max 1: loading one unloads the other
+      if (load && router && activeModel && activeModel !== id) {
+        state.textContent = "unloading previous…";
+        await api(apiUrl("/models/unload"), { model: activeModel }).catch(() => {});
+        state.textContent = "loading";
+      }
+      await api(apiUrl(load ? "/models/load" : "/models/unload"), { model: id });
       await until(() => {
         const cur = find();
         if (load && cur?.status?.failed) throw new Error("it could not be loaded. It may need more free memory");

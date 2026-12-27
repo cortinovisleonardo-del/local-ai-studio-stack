@@ -355,6 +355,44 @@
   }
 
   let lastDisc = null, lastStatus = null, bootState = null, generatingJob = false, activePromptId = "", timerTick = 0, jobStart = 0;
+  let unloadTimer = 0, unloadInFlight = false, pendingUnloadLabel = "";
+  const MODEL_UNLOAD_LABELS = {
+    checkpoint: "checkpoint",
+    vae: "VAE",
+    controlNetModel: "ControlNet model",
+    upscaleModel: "upscale model",
+    animModel: "video model",
+    animCkpt: "video checkpoint",
+    animVae: "video VAE",
+    animClip: "text encoder",
+    animClipVision: "CLIP Vision model",
+  };
+  const shouldUnloadModelChange = (prevVal, nextVal) => {
+    const prev = String(prevVal ?? "").trim();
+    const next = String(nextVal ?? "").trim();
+    if (!prev || prev.toLowerCase() === "none" || prev.toLowerCase() === "default") return false;
+    return prev !== next;
+  };
+  const scheduleComfyUnload = (label = "model") => {
+    if (!lastStatus?.reachable || generatingJob) return;
+    pendingUnloadLabel = pendingUnloadLabel && pendingUnloadLabel !== label ? "model" : label;
+    clearTimeout(unloadTimer);
+    unloadTimer = setTimeout(async () => {
+      unloadTimer = 0;
+      const what = pendingUnloadLabel || "model";
+      pendingUnloadLabel = "";
+      if (!lastStatus?.reachable || generatingJob || unloadInFlight) return;
+      unloadInFlight = true;
+      try {
+        await helper("/comfy/free", { unload_models: true, free_memory: true });
+        toast(`Unloaded previous ${what} from VRAM`);
+      } catch {
+        // Silently ignore if ComfyUI disconnected or helper stub returned 501
+      } finally {
+        unloadInFlight = false;
+      }
+    }, 250);
+  };
   let logTimer = 0, queueTimer = 0;
   let inpaintPad = null, graphEditor = null, cnImageDataUrl = "";
   let lastParsedMeta = null;
@@ -3624,12 +3662,14 @@
     });
     $("cm-ad-presets")?.addEventListener("click", e => {
       if (e.target.closest("#cm-ad-clear")) {
+        const hadModel = (settings.adetailerPasses || []).some(p => p && (shouldUnloadModelChange(p.model, "") || shouldUnloadModelChange(p.samModel, "")));
         settings.adetailerPasses = [];
         settings.adetailerEnabled = false;
         if ($("cm-ad-enable")) $("cm-ad-enable").checked = false;
         saveSettings();
         renderAdetailerInventory();
         renderAdetailerPasses();
+        if (hadModel) scheduleComfyUnload("ADetailer model");
         toast("Cleared ADetailer passes");
         return;
       }
@@ -3637,14 +3677,17 @@
       if (!btn) return;
       const tools = window.SLMultitaskerComfyTools;
       if (!tools?.buildAdetailerStackPreset) return;
+      const prevModels = (settings.adetailerPasses || []).flatMap(p => [p?.model || "", p?.samModel || ""]).filter(Boolean).join("|");
       const lists = mergedLists();
       const passes = tools.buildAdetailerStackPreset(btn.dataset.adPreset, lists.adetailerAll || [], lists.samModels || []);
+      const nextModels = passes.flatMap(p => [p?.model || "", p?.samModel || ""]).filter(Boolean).join("|");
       settings.adetailerPasses = passes;
       settings.adetailerEnabled = passes.length > 0;
       if ($("cm-ad-enable")) $("cm-ad-enable").checked = settings.adetailerEnabled;
       saveSettings();
       renderAdetailerInventory();
       renderAdetailerPasses();
+      if (shouldUnloadModelChange(prevModels, nextModels)) scheduleComfyUnload("ADetailer model");
       toast(`Loaded ${btn.textContent} stack (${passes.length} pass${passes.length === 1 ? "" : "es"})`);
     });
     $("cm-mode").onclick = e => {
@@ -3655,11 +3698,19 @@
     const bindInput = (id, key, isNum = false) => {
       const node = $(id); if (!node) return;
       node.addEventListener(node.type === "checkbox" || node.tagName === "SELECT" ? "change" : "input", () => {
+        const prevVal = settings[key];
         settings[key] = node.type === "checkbox" ? node.checked : isNum ? (node.value === "" ? "" : Number(node.value)) : node.value;
         if (id === "cm-clip-skip") $("cm-clip-skip-val").textContent = node.value;
         if (id === "cm-denoise") $("cm-denoise-val").textContent = Number(node.value).toFixed(2);
         saveSettings();
         syncToolBadges();
+        if (MODEL_UNLOAD_LABELS[key] && shouldUnloadModelChange(prevVal, settings[key])) {
+          scheduleComfyUnload(MODEL_UNLOAD_LABELS[key]);
+        } else if (prevVal === true && settings[key] === false) {
+          if (key === "adetailerEnabled") scheduleComfyUnload("ADetailer model");
+          else if (key === "controlNetEnabled") scheduleComfyUnload("ControlNet model");
+          else if (key === "upscaleEnabled") scheduleComfyUnload("upscale model");
+        }
         if (id === "cm-ckpt") {
           editingMetaOpen = false;
           const lists = mergedLists();
@@ -3922,7 +3973,9 @@
         if (!settings.adetailerPasses.length && tools?.createDefaultAdetailerPass) {
           settings.adetailerPasses.push(tools.createDefaultAdetailerPass("face", mergedLists().adetailerAll || [], mergedLists().samModels || []));
         }
+        const changedSam = settings.adetailerPasses.some(p => shouldUnloadModelChange(p.samModel, modelName));
         settings.adetailerPasses.forEach(p => { p.samModel = modelName; });
+        if (changedSam) scheduleComfyUnload("SAM model");
       } else if (tools?.createDefaultAdetailerPass) {
         const pass = tools.createDefaultAdetailerPass(target, [modelName], mergedLists().samModels || []);
         pass.model = modelName;
@@ -3942,7 +3995,12 @@
       const passes = settings.adetailerPasses || [];
       if (!passes[idx]) return;
       const act = btn.dataset.adAct;
-      if (act === "del") passes.splice(idx, 1);
+      if (act === "del") {
+        const removed = passes.splice(idx, 1)[0];
+        if (removed && (shouldUnloadModelChange(removed.model, "") || shouldUnloadModelChange(removed.samModel, ""))) {
+          scheduleComfyUnload("ADetailer model");
+        }
+      }
       else if (act === "dup") passes.splice(idx + 1, 0, { ...passes[idx], id: `ad_${Date.now().toString(36)}` });
       else if (act === "up" && idx > 0) [passes[idx - 1], passes[idx]] = [passes[idx], passes[idx - 1]];
       else if (act === "down" && idx < passes.length - 1) [passes[idx + 1], passes[idx]] = [passes[idx], passes[idx + 1]];
@@ -3958,6 +4016,7 @@
       const pass = (settings.adetailerPasses || [])[idx];
       if (!pass) return;
       const field = el.dataset.adField;
+      const prevVal = pass[field];
       if (el.type === "checkbox") pass[field] = el.checked;
       else if (el.type === "number" || el.type === "range") pass[field] = Number(el.value);
       else pass[field] = el.value;
@@ -3965,11 +4024,19 @@
         const valEl = card.querySelector(`[data-ad-val="${field}"]`);
         if (valEl) valEl.textContent = Number(pass[field] || 0).toFixed(2);
       }
-      if (field === "enabled") card.classList.toggle("is-off", !pass.enabled);
+      if (field === "enabled") {
+        card.classList.toggle("is-off", !pass.enabled);
+        if (prevVal && !pass.enabled && (shouldUnloadModelChange(pass.model, "") || shouldUnloadModelChange(pass.samModel, ""))) {
+          scheduleComfyUnload("ADetailer model");
+        }
+      }
       if (field === "model") {
         const kEl = card.querySelector(".cm-ad-kind");
         const tools = window.SLMultitaskerComfyTools;
         if (kEl) kEl.textContent = pass.model ? (tools?.classifyAdetailerModel?.(pass.model)?.kind || "bbox") : "no model";
+        if (shouldUnloadModelChange(prevVal, pass.model)) scheduleComfyUnload("ADetailer detector");
+      } else if (field === "samModel" && shouldUnloadModelChange(prevVal, pass.samModel)) {
+        scheduleComfyUnload("SAM model");
       }
       saveSettings();
       syncToolBadges();
@@ -4136,14 +4203,17 @@
     $("cm-lora-list")?.addEventListener("change", e => {
       if (e.target.dataset.loraEn != null) {
         const i = +e.target.dataset.loraEn; if (!settings.loras[i]) return;
+        const wasOn = settings.loras[i].enabled !== false;
         settings.loras[i].enabled = e.target.checked;
         saveSettings();
+        if (wasOn && !e.target.checked) scheduleComfyUnload("LoRA");
       }
     });
     $("cm-lora-list")?.addEventListener("click", e => {
       if (e.target.dataset.loraDel != null) {
-        settings.loras.splice(+e.target.dataset.loraDel, 1);
+        const removed = settings.loras.splice(+e.target.dataset.loraDel, 1)[0];
         saveSettings(); renderLoraStack();
+        if (removed && removed.enabled !== false) scheduleComfyUnload("LoRA");
       }
     });
 
@@ -5194,7 +5264,11 @@
     if (opts.negative != null) settings.negative = String(opts.negative);
     if (opts.checkpoint) {
       const ck = matchInstalledModel(lists.checkpoints, opts.checkpoint);
-      if (ck) { settings.checkpoint = ck; actions.push("checkpoint"); }
+      if (ck) {
+        if (shouldUnloadModelChange(settings.checkpoint, ck)) scheduleComfyUnload("checkpoint");
+        settings.checkpoint = ck;
+        actions.push("checkpoint");
+      }
     }
     if (opts.addLora) {
       const loraName = matchInstalledModel(lists.loras, opts.addLora) || opts.addLora;
@@ -5229,11 +5303,13 @@
     openLightbox,
     openChatModal,
     sendToImages,
+    shouldUnloadModelChange,
     openInImages: im => {
       if (im?.prompt) { settings.prompt = im.prompt; saveSettings(); syncForm(); }
       window.SLMultitaskerModels?.show("images");
     },
     useCheckpoint: name => {
+      if (shouldUnloadModelChange(settings.checkpoint, name)) scheduleComfyUnload("checkpoint");
       settings.checkpoint = name; saveSettings();
       window.SLMultitaskerModels?.show("images");
       setTimeout(() => populateSelectors(), 80);

@@ -639,14 +639,22 @@
     const slot = document.querySelector(`.m-desc-slot[data-m-desc-slot="${CSS.escape(id)}"]`);
     if (slot) slot.innerHTML = clean ? renderMDescBlock(clean, `hf:${id}`, "m-desc") : "";
   };
+  let hfDescHelperOk = true;
   const pumpMDescQueue = () => {
     while (mDescActive < 2 && mDescQueue.length) {
       const id = mDescQueue.shift();
       if (!id || mDescCache.has(id) || mDescInflight.has(id)) continue;
+      if (hw && (!hfDescHelperOk || window.__slSourcesUnsupported)) { mDescCache.set(id, ""); continue; }
       mDescInflight.add(id);
       mDescActive++;
       const fetcher = hw
-        ? helper(`/sources/description?source=hf&id=${encodeURIComponent(id)}`).then(r => r?.description || "")
+        ? helper(`/sources/description?source=hf&id=${encodeURIComponent(id)}`).then(r => {
+            if (r?.unsupported) { hfDescHelperOk = false; return ""; }
+            return r?.description || "";
+          }).catch(err => {
+            if (/501|404|405|not implemented|helper/i.test(String(err?.message || err))) hfDescHelperOk = false;
+            return "";
+          })
         : fetch(`https://huggingface.co/${id}/raw/main/README.md`).then(r => r.ok ? r.text() : "");
       fetcher
         .then(txt => applyMDesc(id, txt))
@@ -1342,12 +1350,13 @@
     { k: "disk", name: "Disk read", unit: " MB/s", get: s => (s.disk?.read || 0) / 2 ** 20 },
     { k: "tok", name: "Speed", unit: " tok/s", d: 1, get: s => s.tok }
   ];
-  let runs = (() => { try { const r = JSON.parse(localStorage.getItem("sl_multitasker_runs") || "[]"); return Array.isArray(r) ? r : []; } catch { return []; } })(), run = null, hover = null, tick = 0, helperOk = true;
+  let runs = (() => { try { const r = JSON.parse(localStorage.getItem("sl_multitasker_runs") || "[]"); return Array.isArray(r) ? r : []; } catch { return []; } })(), run = null, hover = null, tick = 0, helperOk = true, usagePaused = false, usageInterval = 1000;
   el("u-tiles").innerHTML = METRICS.map(m => `<div class="tile" data-k="${m.k}"><div class="row"><span class="grow dim">${m.name}</span><span class="dim of"></span></div><div class="val">–</div><svg viewBox="0 0 ${KEEP - 1} 40" preserveAspectRatio="none" aria-hidden="true"></svg></div>`).join("");
   const fmt = (m, v) => v == null ? "–" : v.toFixed(m.d || 0) + m.unit;
   async function sample() {
     clearTimeout(tick); tick = 0;
     const g = generating();
+    if (usagePaused && !g && !run) return;
     if (!visible("usage") && !g && !run) return;
     try {
       const s = await helper("/stats"); helperOk = true;
@@ -1359,9 +1368,9 @@
       else if (run) finishRun();
     } catch { helperOk = false; window.dispatchEvent(new CustomEvent("sl-helper-status", { detail: { ok: false } })); if (!generating()) run = null; }
     if (visible("usage")) drawUsage();
-    tick = setTimeout(sample, 1000);
+    tick = setTimeout(sample, usageInterval);
   }
-  const sampleSoon = () => { if (!tick) tick = setTimeout(sample, 0); };
+  const sampleSoon = () => { if (!usagePaused && !tick) tick = setTimeout(sample, 0); };
   function finishRun() {
     const col = i => run.s.map(r => r[i]).filter(v => v != null), avg = a => a.length ? a.reduce((x, y) => x + y) / a.length : null;
     runs = [{ at: run.at, model: run.model, secs: Math.round((Date.now() - run.at) / 1000), tok: parseFloat(tele().tokPerSec) || 0,
@@ -1370,14 +1379,18 @@
   }
   function drawUsage() {
     const last = hist.at(-1), off = KEEP - hist.length, at = hover != null ? hist[hover - off] : null;
-    el("u-msg").textContent = !helperOk ? "The local helper is not running. Start the studio with code-llm -chat." : at ? `${Math.round((last.t - at.t) / 1000)} seconds ago${at.gen ? ", while generating" : ""}` : generating() ? "Generating now" : "Live. Shaded areas mark when a reply was being generated.";
+    const pauseLbl = usagePaused ? "Paused · click Resume to continue sampling." : "Live. Shaded areas mark when a reply was being generated.";
+    el("u-msg").textContent = !helperOk ? "The local helper is not running. Start the studio with code-llm -chat." : at ? `${Math.round((last.t - at.t) / 1000)} seconds ago${at.gen ? ", while generating" : ""}` : generating() ? "Generating now" : pauseLbl;
+    const clearRunsBtn = el("u-clear-runs");
+    if (clearRunsBtn) clearRunsBtn.hidden = !runs.length;
     if (last) for (const m of METRICS) {
       const tile = el("u-tiles").querySelector(`[data-k=${m.k}]`), vals = hist.map(m.get), valid = vals.filter(v => v != null);
       const top = Math.max(0.001, Number(m.max ? m.max(last) : Math.max(1, ...valid) * 1.1) || 1);
       const curVal = m.get(at || last);
       const peakVal = valid.length ? Math.max(...valid) : null;
       tile.querySelector(".val").textContent = fmt(m, curVal);
-      tile.querySelector(".of").textContent = m.max && m.unit !== " °C" ? "of " + fmt({ ...m, d: 0 }, top) : (peakVal != null ? "peak " + fmt(m, peakVal) : "");
+      const noGpu = (m.k === "vram" || m.k === "gpu") && !(last.gpu && last.gpu.total);
+      tile.querySelector(".of").textContent = noGpu ? "no GPU" : (m.max && m.unit !== " °C" ? "of " + fmt({ ...m, d: 0 }, top) : (peakVal != null ? "peak " + fmt(m, peakVal) : (curVal == null ? "—" : "")));
       const yNum = v => Number((38 - 34 * Math.min(1, v / top)).toFixed(1));
       const ptsArr = vals.map((v, i) => v == null ? null : [i + off, yNum(v)]).filter(Boolean);
       const pts = ptsArr.map(([x, y]) => `${x},${y}`).join(" ");
@@ -1403,6 +1416,40 @@
     hover = hist[x - (KEEP - hist.length)] ? x : null; drawUsage();
   };
   el("u-tiles").onmouseleave = () => { hover = null; drawUsage(); };
+  el("u-pause-btn")?.addEventListener("click", () => {
+    usagePaused = !usagePaused;
+    const btn = el("u-pause-btn");
+    if (btn) { btn.textContent = usagePaused ? "Resume" : "Pause"; btn.setAttribute("aria-pressed", String(usagePaused)); }
+    if (usagePaused) { clearTimeout(tick); tick = 0; }
+    else sampleSoon();
+    drawUsage();
+  });
+  el("u-interval")?.addEventListener("change", e => {
+    usageInterval = Math.max(500, Math.min(10000, Number(e.target.value) || 1000));
+    if (!usagePaused && visible("usage")) { clearTimeout(tick); tick = 0; sampleSoon(); }
+  });
+  el("u-clear-btn")?.addEventListener("click", () => {
+    hist.length = 0; hover = null;
+    for (const m of METRICS) {
+      const tile = el("u-tiles").querySelector(`[data-k=${m.k}]`);
+      if (tile) { tile.querySelector(".val").textContent = "–"; tile.querySelector(".of").textContent = ""; tile.querySelector("svg").innerHTML = ""; }
+    }
+    drawUsage();
+    toast("Cleared PC usage chart history");
+  });
+  el("u-clear-runs")?.addEventListener("click", () => {
+    runs = []; localStorage.setItem("sl_multitasker_runs", "[]"); drawUsage(); toast("Cleared reply usage history");
+  });
+  el("u-copy-btn")?.addEventListener("click", () => {
+    const last = hist.at(-1);
+    if (!last) { toast("No samples yet"); return; }
+    const lines = ["SL Multitasker PC snapshot (" + new Date(last.t || Date.now()).toLocaleTimeString() + ")"];
+    for (const m of METRICS) {
+      const v = m.get(last);
+      if (v != null) lines.push(`${m.name}: ${fmt(m, v)}`);
+    }
+    navigator.clipboard?.writeText(lines.join("\n"))?.then(() => toast("Copied PC snapshot")).catch(() => {});
+  });
 
   let was = "";
   window.addEventListener("sl-tick", () => { const s = tele().status; if (s !== was) { was = s; lock(); renderInstalled(); if (s === "GENERATING") sampleSoon(); } });

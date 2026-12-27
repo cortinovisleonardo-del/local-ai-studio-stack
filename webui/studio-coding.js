@@ -936,11 +936,46 @@
       </div>`;
   }
 
+  let wordWrap = (() => { try { return localStorage.getItem("sl_multitasker_cd_wrap") === "1"; } catch { return false; } })();
+
+  function fmtBytes(n) {
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function updateStatusBar() {
+    const sb = $("cd-statusbar"), ta = $("cd-editor");
+    if (!sb) return;
+    const tab = activeTab();
+    if (!tab) { sb.textContent = "No file open"; return; }
+    const text = tab.content || "";
+    const pos = ta && document.activeElement === ta ? ta.selectionStart : (ta?.selectionStart || 0);
+    const before = text.slice(0, pos);
+    const ln = before.split("\n").length;
+    const lastNl = before.lastIndexOf("\n");
+    const col = pos - lastNl;
+    const lines = Math.max(1, text.split("\n").length);
+    const bytes = new Blob([text]).size;
+    const tok = estTok(text);
+    const lang = tab.lang || detectLanguage(tab.path);
+    const flag = tab.dirty ? `<span class="is-dirty">Modified</span>` : (tab.scratch ? `<span>Scratchpad</span>` : `<span>Saved</span>`);
+    sb.innerHTML = `<span>${esc(lang)}</span><span>Ln ${ln}, Col ${col}</span><span>${lines} ${lines === 1 ? "line" : "lines"}</span><span>~${tok} tok</span><span>${fmtBytes(bytes)}</span><span class="cd-sb-right">${wordWrap ? "<span>Wrap</span>" : ""}<span>UTF-8</span>${flag}</span>`;
+  }
+
+  function applyWrapUi() {
+    const ta = $("cd-editor"), btn = $("cd-wrap-btn");
+    ta?.classList.toggle("is-wrap", wordWrap);
+    btn?.setAttribute("aria-pressed", String(wordWrap));
+    updateStatusBar();
+  }
+
   function updateGutter() {
     const ta = $("cd-editor"), gut = $("cd-gutter");
     if (!ta || !gut) return;
     const count = Math.max(1, ta.value.split("\n").length);
     gut.textContent = Array.from({ length: count }, (_, i) => i + 1).join("\n");
+    updateStatusBar();
   }
 
   function renderEditor() {
@@ -966,6 +1001,7 @@
     const tab = activeTab();
     if ($("cd-save-btn")) $("cd-save-btn").disabled = !tab || tab.scratch || !tab.dirty;
     if ($("cd-del-btn")) $("cd-del-btn").disabled = !tab || tab.scratch || !state.helperOnline;
+    if ($("cd-copy-btn")) $("cd-copy-btn").disabled = !tab;
 
     if (state.centerTab === "code" || isSplit) {
       const ta = $("cd-editor");
@@ -973,8 +1009,11 @@
         const val = tab ? tab.content : "";
         if (ta.value !== val) ta.value = val;
         ta.disabled = !tab;
+        ta.classList.toggle("is-wrap", wordWrap);
         updateGutter();
       }
+    } else {
+      updateStatusBar();
     }
     if (state.centerTab === "diff") {
       const head = $("cd-diff-view-head"), body = $("cd-diff-view-body");
@@ -1309,6 +1348,9 @@
       if (state.centerTab === "split") renderPreview();
     });
     ta?.addEventListener("scroll", () => { if ($("cd-gutter")) $("cd-gutter").scrollTop = ta.scrollTop; });
+    ta?.addEventListener("click", updateStatusBar);
+    ta?.addEventListener("keyup", updateStatusBar);
+    ta?.addEventListener("select", updateStatusBar);
     ta?.addEventListener("keydown", e => {
       if (e.key === "Tab") {
         e.preventDefault();
@@ -1318,8 +1360,22 @@
       } else if (e.key === "s" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         $("cd-save-btn")?.click();
+      } else if ((e.key === "z" || e.key === "Z") && e.altKey) {
+        e.preventDefault();
+        $("cd-wrap-btn")?.click();
       }
     });
+    $("cd-wrap-btn")?.addEventListener("click", () => {
+      wordWrap = !wordWrap;
+      try { localStorage.setItem("sl_multitasker_cd_wrap", wordWrap ? "1" : "0"); } catch {}
+      applyWrapUi();
+    });
+    $("cd-copy-btn")?.addEventListener("click", () => {
+      const tab = activeTab();
+      if (!tab) return;
+      navigator.clipboard?.writeText(tab.content || "")?.then(() => toast(`Copied ${tab.path.split("/").pop()}`)).catch(() => {});
+    });
+    applyWrapUi();
     $("cd-save-btn")?.addEventListener("click", () => {
       const tab = activeTab();
       if (!tab || tab.scratch || !tab.dirty) return;

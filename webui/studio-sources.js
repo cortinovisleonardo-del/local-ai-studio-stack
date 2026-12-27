@@ -413,15 +413,23 @@
     if (slot) slot.innerHTML = clean ? renderDescBlock(clean, key, "src-desc") : "";
   }
 
+  let srcDescHelperOk = true;
   function pumpSrcDescQueue() {
     while (srcDescActive < 2 && srcDescQueue.length) {
       const task = srcDescQueue.shift();
       if (!task || srcDescCache.has(task.key) || srcDescInflight.has(task.key)) continue;
+      if (!srcDescHelperOk) { srcDescCache.set(task.key, ""); continue; }
       srcDescInflight.add(task.key);
       srcDescActive++;
       helper(`/sources/description?source=${encodeURIComponent(task.source)}&id=${encodeURIComponent(task.id)}`)
-        .then(res => applyFetchedDesc(task.key, res?.description || ""))
-        .catch(() => { srcDescCache.set(task.key, ""); })
+        .then(res => {
+          if (res?.unsupported) { srcDescHelperOk = false; return applyFetchedDesc(task.key, ""); }
+          return applyFetchedDesc(task.key, res?.description || "");
+        })
+        .catch(err => {
+          if (/501|404|405|not implemented|helper/i.test(String(err?.message || err))) srcDescHelperOk = false;
+          srcDescCache.set(task.key, "");
+        })
         .finally(() => {
           srcDescInflight.delete(task.key);
           srcDescActive--;
@@ -531,6 +539,8 @@
   async function loadConfig() {
     try {
       const cfg = await helper("/sources/config");
+      if (cfg?.unsupported) { window.__slSourcesUnsupported = true; srcDescHelperOk = false; }
+      else { window.__slSourcesUnsupported = false; }
       if ($("cfg-comfy-dir")) $("cfg-comfy-dir").value = cfg.comfyInstallDir || "";
       if ($("cfg-comfy-models")) $("cfg-comfy-models").value = cfg.comfyModelsDir || "";
       if ($("cfg-comfy-port")) $("cfg-comfy-port").value = cfg.comfyPort || 8188;
@@ -2398,16 +2408,19 @@
     if ($("src-gal-period")) $("src-gal-period").hidden = !barCivitaiOnly;
 
     if (!dlg.open) dlg.showModal();
-    if (!galState.description && (ctx.source === "hf" || ctx.source === "github") && ctx.id) {
+    if (srcDescHelperOk && !galState.description && (ctx.source === "hf" || ctx.source === "github") && ctx.id) {
       helper(`/sources/description?source=${encodeURIComponent(ctx.source)}&id=${encodeURIComponent(ctx.id)}`)
         .then(res => {
+          if (res?.unsupported) { srcDescHelperOk = false; return; }
           const d = cleanModelDescription(res?.description || "", 1200);
           if (d && galState.ctx === ctx && $("src-gal-desc")) {
             galState.description = d;
             $("src-gal-desc").hidden = false;
             $("src-gal-desc").textContent = d;
           }
-        }).catch(() => {});
+        }).catch(err => {
+          if (/501|404|405|not implemented|helper/i.test(String(err?.message || err))) srcDescHelperOk = false;
+        });
     }
     fetchGalleryFeed(false);
   }

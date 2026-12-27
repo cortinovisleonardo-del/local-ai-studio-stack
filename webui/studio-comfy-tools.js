@@ -1015,6 +1015,186 @@
       .slice(0, lim);
   }
 
+  function computeExpectedOutputSize(params = {}) {
+    const baseWidth = clampInt(params.width, 64, 4096, 1024);
+    const baseHeight = clampInt(params.height, 64, 4096, 1024);
+    const up = params.upscale;
+    if (!up?.enabled) {
+      return {
+        baseWidth,
+        baseHeight,
+        width: baseWidth,
+        height: baseHeight,
+        scale: 1,
+        upscaled: false,
+        mode: "",
+        megapixels: Number(((baseWidth * baseHeight) / 1e6).toFixed(2)),
+      };
+    }
+    const mode = ["model", "hires", "latent"].includes(up.mode) ? up.mode : "model";
+    const model = String(up.model || "").trim();
+    if (mode !== "latent" && !model) {
+      return {
+        baseWidth,
+        baseHeight,
+        width: baseWidth,
+        height: baseHeight,
+        scale: 1,
+        upscaled: false,
+        mode,
+        megapixels: Number(((baseWidth * baseHeight) / 1e6).toFixed(2)),
+      };
+    }
+    const reqScale = Number(up.scale);
+    const nativeScale = mode === "latent" ? 1.5 : detectUpscaleNativeScale(model);
+    const effScale = Number.isFinite(reqScale) && reqScale > 0
+      ? Math.max(1.05, Math.min(4, reqScale))
+      : nativeScale;
+    const exactMatch = mode !== "latent" && (!Number.isFinite(reqScale) || reqScale <= 0 || Math.abs(reqScale - nativeScale) <= 0.01);
+    const width = exactMatch
+      ? Math.round(baseWidth * nativeScale)
+      : Math.max(64, Math.round((baseWidth * effScale) / 8) * 8);
+    const height = exactMatch
+      ? Math.round(baseHeight * nativeScale)
+      : Math.max(64, Math.round((baseHeight * effScale) / 8) * 8);
+    return {
+      baseWidth,
+      baseHeight,
+      width,
+      height,
+      scale: Number(effScale.toFixed(2)),
+      upscaled: width !== baseWidth || height !== baseHeight,
+      mode,
+      nativeScale,
+      megapixels: Number(((width * height) / 1e6).toFixed(2)),
+    };
+  }
+
+  function estimateClipTokens(text = "") {
+    const raw = String(text || "").trim();
+    if (!raw) return { tokens: 0, chunks: 1, chunkLimit: 75, overChunk: false };
+    // Strip SD weight syntax while keeping content, split punctuation/words approximating BPE pieces
+    const stripped = raw
+      .replace(/\\([()])/g, "$1")
+      .replace(/:[-+]?\d+(?:\.\d+)?(?=\))/g, "")
+      .replace(/[()[\]{}]/g, " ")
+      .replace(/\bBREAK\b/g, " ");
+    const pieces = stripped.match(/[A-Za-z0-9]+|[,.;:!?/+\-*=<>@#%&~_]/g) || [];
+    let tokens = 0;
+    for (const p of pieces) {
+      if (p.length <= 4) tokens += 1;
+      else if (p.length <= 10) tokens += Math.ceil(p.length / 4.2);
+      else tokens += Math.ceil(p.length / 3.6);
+    }
+    const breakCount = (raw.match(/\bBREAK\b/g) || []).length;
+    const chunks = Math.max(1, Math.ceil(tokens / 75)) + breakCount;
+    return { tokens, chunks, chunkLimit: 75, overChunk: tokens > 75 };
+  }
+
+  function cleanPromptTags(text = "") {
+    const raw = String(text || "").replace(/\r\n/g, "\n").trim();
+    if (!raw) return "";
+    // Split on top-level commas (ignore commas inside parens or brackets)
+    const parts = [];
+    let buf = "";
+    let depth = 0;
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+      if (ch === "\\" && i + 1 < raw.length) {
+        buf += ch + raw[i + 1];
+        i++;
+        continue;
+      }
+      if (ch === "(" || ch === "[") depth++;
+      else if ((ch === ")" || ch === "]") && depth > 0) depth--;
+      if (ch === "," && depth === 0) {
+        const cleaned = buf.replace(/\s+/g, " ").trim();
+        if (cleaned) parts.push(cleaned);
+        buf = "";
+      } else {
+        buf += ch;
+      }
+    }
+    const tail = buf.replace(/\s+/g, " ").trim();
+    if (tail) parts.push(tail);
+
+    const out = [];
+    const seen = new Set();
+    for (const p of parts) {
+      // Compare canonical tag text ignoring outer weight syntax
+      const canon = p
+        .replace(/^\((.+):[-+]?\d+(?:\.\d+)?\)$/, "$1")
+        .replace(/^\[(.+)\]$/, "$1")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+      if (!canon) continue;
+      if (seen.has(canon)) continue;
+      seen.add(canon);
+      out.push(p);
+    }
+    return out.join(", ");
+  }
+
+  function adjustPromptTokenWeight(text = "", selStart = 0, selEnd = 0, delta = 0.1) {
+    const s = String(text ?? "");
+    let a = Math.max(0, Math.min(s.length, Number(selStart) || 0));
+    let b = Math.max(a, Math.min(s.length, Number(selEnd) || a));
+    if (a === b) {
+      // Expand to nearest comma-delimited tag around cursor
+      while (a > 0 && s[a - 1] !== "," && s[a - 1] !== "\n") a--;
+      while (b < s.length && s[b] !== "," && s[b] !== "\n") b++;
+      while (a < b && /\s/.test(s[a])) a++;
+      while (b > a && /\s/.test(s[b - 1])) b--;
+    }
+    if (a === b) return { text: s, selStart: a, selEnd: b };
+    const chunk = s.slice(a, b);
+    const m = chunk.match(/^\((.+):([0-9]+(?:\.[0-9]+)?)\)$/);
+    let inner = chunk;
+    let weight = 1.0;
+    if (m) {
+      inner = m[1];
+      weight = Number(m[2]);
+    } else if (/^\((.+)\)$/.test(chunk)) {
+      inner = chunk.slice(1, -1);
+      weight = 1.1;
+    }
+    const nextW = Math.max(0.1, Math.min(2.0, Math.round((weight + delta) * 10) / 10));
+    const replacement = Math.abs(nextW - 1.0) < 0.01 ? inner : `(${inner}:${nextW.toFixed(1)})`;
+    return {
+      text: s.slice(0, a) + replacement + s.slice(b),
+      selStart: a,
+      selEnd: a + replacement.length,
+    };
+  }
+
+  const ADETAILER_STACK_PRESETS = [
+    { id: "portrait", label: "Portrait", desc: "Face → Eyes", targets: ["face", "eyes"] },
+    { id: "fullbody", label: "Full Body", desc: "Person → Face → Hands", targets: ["person", "face", "hands"] },
+    { id: "anime", label: "Anime Trio", desc: "Face → Eyes → Hands", targets: ["face", "eyes", "hands"] },
+    { id: "detail_all", label: "All + Fashion", desc: "Person → Face → Eyes → Hands → Fashion", targets: ["person", "face", "eyes", "hands", "fashion"] },
+  ];
+
+  function buildAdetailerStackPreset(presetId, models = [], samModels = []) {
+    const preset = ADETAILER_STACK_PRESETS.find(p => p.id === presetId);
+    if (!preset) return [];
+    const list = Array.isArray(models) ? models : [];
+    const sam = Array.isArray(samModels) && samModels.length ? samModels[0] : "";
+    const passes = [];
+    for (const tid of preset.targets) {
+      const matched = matchBestAdetailerModel(tid, list);
+      if (!matched && list.length) continue; // skip targets with no matching local model when user has models
+      const pass = createDefaultAdetailerPass(tid, list, samModels);
+      if (sam && (tid === "person" || tid === "fashion")) pass.samModel = sam;
+      passes.push(pass);
+    }
+    // Fallback: if nothing matched from user's model list, create the first pass so user can pick manually
+    if (!passes.length && preset.targets.length) {
+      passes.push(createDefaultAdetailerPass(preset.targets[0], list, samModels));
+    }
+    return passes;
+  }
+
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
       compileStudioWorkflow,
@@ -1044,6 +1224,12 @@
       slugifyDatasetId,
       formatTagAutocompleteHint,
       mergeMultiDatasetTags,
+      computeExpectedOutputSize,
+      estimateClipTokens,
+      cleanPromptTags,
+      adjustPromptTokenWeight,
+      ADETAILER_STACK_PRESETS,
+      buildAdetailerStackPreset,
     };
   }
   if (typeof document === "undefined") return;
@@ -1055,10 +1241,16 @@
     ADETAILER_TARGETS,
     ADETAILER_SAM_HINTS,
     ADETAILER_SORT_ORDERS,
+    ADETAILER_STACK_PRESETS,
     classifyAdetailerModel,
     groupAdetailerModels,
     matchBestAdetailerModel,
     createDefaultAdetailerPass,
+    buildAdetailerStackPreset,
+    computeExpectedOutputSize,
+    estimateClipTokens,
+    cleanPromptTags,
+    adjustPromptTokenWeight,
     extractFromComfyPromptGraph,
     parsePngMetadata,
     parseA1111Parameters,

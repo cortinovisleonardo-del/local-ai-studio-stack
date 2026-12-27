@@ -1579,6 +1579,13 @@
         return `<button type="button" data-ad-add="${esc(t.id)}" class="${has ? "has-model" : "no-model"}" title="${esc(title)}">+ ${esc(t.short)}</button>`;
       }).join("");
     }
+    const presetEl = $("cm-ad-presets");
+    if (presetEl && tools?.ADETAILER_STACK_PRESETS) {
+      const hasAny = (settings.adetailerPasses || []).length > 0;
+      presetEl.innerHTML = tools.ADETAILER_STACK_PRESETS.map(p =>
+        `<button type="button" data-ad-preset="${esc(p.id)}" title="${esc(p.desc)}">${esc(p.label)}</button>`
+      ).join("") + (hasAny ? `<button type="button" id="cm-ad-clear" class="cm-ad-clear" title="Remove all ADetailer passes">Clear all</button>` : "");
+    }
     if (listEl) {
       if (!allDet.length && !samCnt) {
         listEl.innerHTML = `<div class="dim" style="font-size:11px">No detector models found in <code>ultralytics/bbox</code>, <code>ultralytics/segm</code>, <code>sams</code>, <code>adetailer</code>, or <code>extra_model_paths.yaml</code>.</div>`;
@@ -1838,6 +1845,17 @@
     }).join("");
   }
 
+  function updatePromptTokenCounter() {
+    const el = $("cm-prompt-tokens");
+    const ta = $("cm-prompt");
+    if (!el || !ta) return;
+    const est = window.SLMultitaskerComfyTools?.estimateClipTokens
+      ? window.SLMultitaskerComfyTools.estimateClipTokens(ta.value)
+      : { tokens: 0, chunks: 1, chunkLimit: 75, overChunk: false };
+    el.textContent = est.chunks > 1 ? `${est.tokens} tok · ${est.chunks} chunks` : `${est.tokens} / ${est.chunkLimit}`;
+    el.classList.toggle("is-warn", est.overChunk);
+  }
+
   function renderQueuePanel() {
     const box = $("cm-queue-body");
     if (!box) return;
@@ -1852,10 +1870,9 @@
       return;
     }
     box.innerHTML = [
-      ...qr.map(it => `<div class="row cm-q-item"><span class="mono grow">#${it.number} · Running</span><button type="button" class="quiet danger" id="cm-q-int">Stop</button></div>`),
+      ...qr.map(it => `<div class="row cm-q-item"><span class="mono grow">#${it.number} · Running</span><button type="button" class="quiet danger" data-q-int="1">Stop</button></div>`),
       ...qp.map(it => `<div class="row cm-q-item"><span class="mono grow">#${it.number} · Queued</span><button type="button" class="quiet" data-q-del="${esc(it.promptId)}">Cancel</button></div>`),
     ].join("");
-    $("cm-q-int")?.addEventListener("click", () => helper("/comfy/interrupt", {}).then(() => toast("Interrupt sent")).catch(() => {}));
   }
 
   function syncForm() {
@@ -1892,6 +1909,7 @@
     $("cm-autostart").checked = Boolean(settings.autoStartComfy);
     syncToolBadges();
     renderUpSizeInfo();
+    updatePromptTokenCounter();
     document.querySelectorAll("#cm-mode button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === settings.mode)));
     $("cm-simple-fields").hidden = settings.mode !== "simple";
     if ($("cm-animate-fields")) $("cm-animate-fields").hidden = settings.mode !== "animate";
@@ -2079,6 +2097,42 @@
     });
   }
 
+  async function reuseGalleryItemSettings(im, toastMsg = "Restored generation settings") {
+    if (!im) return;
+    if (im.prompt != null && im.prompt !== "") settings.prompt = im.prompt;
+    if (im.negative != null && im.negative !== "") settings.negative = im.negative;
+    if (im.model && mergedLists().checkpoints.includes(im.model)) settings.checkpoint = im.model;
+    if (im.baseWidth && im.baseHeight) { settings.width = im.baseWidth; settings.height = im.baseHeight; }
+    else if (im.width && im.height && !im.upscaleScale) { settings.width = im.width; settings.height = im.height; }
+    if (im.steps) settings.steps = im.steps;
+    if (im.cfg) settings.cfg = im.cfg;
+    if (im.sampler) settings.sampler = im.sampler;
+    if (im.scheduler) settings.scheduler = im.scheduler;
+    if (im.seed != null && im.seed !== "") settings.seed = im.seed;
+    settings.mode = "simple";
+    saveSettings();
+    syncForm();
+    if (toastMsg) toast(toastMsg);
+  }
+
+  async function sendGalleryItemToInpaint(im) {
+    if (!im || !inpaintPad) return;
+    try {
+      await inpaintPad.loadFromUrl(viewUrl(im), im.filename || "init.png");
+      settings.mode = "simple";
+      settings.img2imgEnabled = true;
+      saveSettings();
+      syncForm();
+      if ($("cm-i2i-details")) {
+        $("cm-i2i-details").open = true;
+        $("cm-i2i-details").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+      toast("Loaded into img2img / inpaint canvas");
+    } catch (err) {
+      toast(err.message || "Could not load image into Inpaint canvas");
+    }
+  }
+
   async function renderPreviewMedia(im) {
     const prev = $("cm-preview");
     if (!prev || !im) return;
@@ -2087,9 +2141,10 @@
     const url = await ensureClipUrl(im);
     const mediaTag = isVid
       ? `<video controls autoplay loop muted playsinline src="${esc(url)}"></video>`
-      : `<img src="${esc(url)}" alt="${esc(im.prompt || "Generated media")}">`;
-    const metaParts = [
-      `${im.width || "?"}×${im.height || "?"}`,
+      : `<img id="cm-prev-live-img" src="${esc(url)}" alt="${esc(im.prompt || "Generated media")}">`;
+    const formatMeta = (w, h) => [
+      `${w || "?"}×${h || "?"}${im.upscaleScale && im.upscaleScale > 1 ? ` (${im.upscaleScale}×)` : ""}`,
+      im.adetailerCount ? `${im.adetailerCount} AD` : "",
       im.frames ? `${im.frames} frames` : (im.durationSec ? `${im.durationSec}s` : ""),
       im.fps ? `${im.fps} fps` : "",
       im.seed != null && im.seed !== "" ? `seed ${im.seed}` : "",
@@ -2097,13 +2152,40 @@
     prev.innerHTML = `
       ${mediaTag}
       <div class="cm-prev-actions">
-        <span class="dim mono" style="font-variant-numeric:tabular-nums">${esc(metaParts)}</span>
-        <div class="row" style="gap:6px">
-          ${!isAnimatedItem(im) ? `<button type="button" id="cm-prev-anim-btn" class="quiet" style="font-size:12px;padding:3px 9px">Animate this</button>` : ""}
-          <button type="button" id="cm-prev-dl-btn" class="quiet" style="font-size:12px;padding:3px 9px">Download</button>
-          <button type="button" id="cm-prev-zoom-btn" class="quiet" style="font-size:12px;padding:3px 9px">Expand</button>
+        <span id="cm-prev-meta" class="cm-prev-meta">${esc(formatMeta(im.width, im.height))}</span>
+        <div class="cm-prev-btns">
+          ${!isVid ? `<button type="button" id="cm-prev-reuse-btn" title="Restore prompt, model, size, and seed">Reuse</button>` : ""}
+          ${!isVid ? `<button type="button" id="cm-prev-i2i-btn" title="Load into Img2Img / Inpaint canvas">Inpaint</button>` : ""}
+          ${!isVid ? `<button type="button" id="cm-prev-up-btn" title="Enable upscale and re-run with this exact seed">Upscale</button>` : ""}
+          ${!isAnimatedItem(im) ? `<button type="button" id="cm-prev-anim-btn">Animate</button>` : ""}
+          <button type="button" id="cm-prev-dl-btn">Download</button>
+          <button type="button" id="cm-prev-zoom-btn">Expand</button>
         </div>
       </div>`;
+    // Truthfully sync actual decoded pixel size when ComfyUI finishes writing an upscaled image
+    if (!isVid) {
+      const imgEl = $("cm-prev-live-img");
+      const metaEl = $("cm-prev-meta");
+      imgEl?.addEventListener("load", () => {
+        if (imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0 && (im.width !== imgEl.naturalWidth || im.height !== imgEl.naturalHeight)) {
+          if (!im.baseWidth && im.width) { im.baseWidth = im.width; im.baseHeight = im.height; }
+          im.width = imgEl.naturalWidth;
+          im.height = imgEl.naturalHeight;
+          saveGallery();
+          if (metaEl) metaEl.textContent = formatMeta(im.width, im.height);
+        }
+      }, { once: true });
+    }
+    $("cm-prev-reuse-btn")?.addEventListener("click", () => reuseGalleryItemSettings(im));
+    $("cm-prev-i2i-btn")?.addEventListener("click", () => sendGalleryItemToInpaint(im));
+    $("cm-prev-up-btn")?.addEventListener("click", () => {
+      reuseGalleryItemSettings(im, "");
+      settings.upscaleEnabled = true;
+      if (!settings.upscaleModel && mergedLists().upscaleModels.length) settings.upscaleModel = mergedLists().upscaleModels[0];
+      saveSettings(); syncForm();
+      $("cm-up-details") && ($("cm-up-details").open = true);
+      $("cm-gen")?.click();
+    });
     $("cm-prev-anim-btn")?.addEventListener("click", () => loadGalleryItemIntoAnimate(im));
     $("cm-prev-dl-btn")?.addEventListener("click", () => downloadImage(im).catch(err => toast(err.message)));
     $("cm-prev-zoom-btn")?.addEventListener("click", () => openLightbox(im));
@@ -2585,13 +2667,29 @@
         }
         if (h.done && h.images?.length) {
           const curMeta = activeCkptMeta?.() || {};
+          const tools = window.SLMultitaskerComfyTools;
+          const outInfo = tools?.computeExpectedOutputSize
+            ? tools.computeExpectedOutputSize(params)
+            : { baseWidth: params.width, baseHeight: params.height, width: params.width, height: params.height, scale: 1, upscaled: false, mode: "" };
+          const activeAdCount = params.adetailer?.enabled && Array.isArray(params.adetailer.passes)
+            ? params.adetailer.passes.filter(p => p && p.enabled !== false && p.model).length
+            : 0;
           const added = h.images.map(img => ({
             ...img,
             prompt: params.prompt,
             negative: params.negative,
             seed: params.seed,
-            width: params.width,
-            height: params.height,
+            baseWidth: outInfo.baseWidth,
+            baseHeight: outInfo.baseHeight,
+            width: outInfo.width,
+            height: outInfo.height,
+            upscaleScale: outInfo.upscaled ? outInfo.scale : 0,
+            upscaleMode: outInfo.upscaled ? (outInfo.mode || "model") : "",
+            adetailerCount: activeAdCount,
+            steps: params.steps || null,
+            cfg: params.cfg || null,
+            sampler: params.sampler || "",
+            scheduler: params.scheduler || "",
             frames: params.frames || null,
             fps: params.fps || null,
             model: params.checkpoint || params.modelName || settings.checkpoint || "",
@@ -2620,6 +2718,8 @@
       clearInterval(timerTick);
       setRunBtn();
       refreshQueueLive();
+      // ComfyUI sometimes keeps the finished prompt in /queue for ~300-700ms after /history completes
+      setTimeout(() => { if (!generatingJob) refreshQueueLive(); }, 900);
       if (finishedOk) {
         window.SLMultitaskerTasks?.set("images", { active: false, done: true, percent: 100, label: "Done", detail: "Ready" });
       } else if (finishedErr && finishedErr !== "Cancelled.") {
@@ -2704,8 +2804,13 @@
     }
     $("cm-lb-cap").textContent = im.filename || "Generated media";
     if ($("cm-lb-dims")) {
-      $("cm-lb-dims").textContent = `${im.width || "?"}×${im.height || "?"}${im.frames ? ` · ${im.frames}f` : ""}`;
+      const sizeStr = `${im.width || "?"}×${im.height || "?"}${im.upscaleScale > 1 ? ` (${im.upscaleScale}×)` : ""}${im.frames ? ` · ${im.frames}f` : ""}`;
+      $("cm-lb-dims").textContent = sizeStr;
     }
+    const gIdx = gallery.indexOf(im);
+    if ($("cm-lb-idx")) $("cm-lb-idx").textContent = gIdx >= 0 ? `${gIdx + 1} / ${gallery.length}` : "1 / 1";
+    if ($("cm-lb-prev")) $("cm-lb-prev").disabled = gIdx <= 0;
+    if ($("cm-lb-next")) $("cm-lb-next").disabled = gIdx < 0 || gIdx >= gallery.length - 1;
     const promptEl = $("cm-lb-prompt");
     if (promptEl) {
       const hasPrompt = Boolean(im.prompt);
@@ -2718,17 +2823,22 @@
     }
     if ($("cm-lb-params")) {
       const rows = [
-        ["Model", im.checkpoint || ""],
+        ["Model", im.model || im.checkpoint || ""],
         ["Sampler", im.sampler ? `${im.sampler}${im.scheduler ? " / " + im.scheduler : ""}` : ""],
-        ["Steps", im.steps ? String(im.steps) : ""],
-        ["CFG", im.cfg ? String(im.cfg) : ""],
+        ["Steps / CFG", im.steps ? `${im.steps}${im.cfg ? " · CFG " + im.cfg : ""}` : (im.cfg ? `CFG ${im.cfg}` : "")],
         ["Seed", im.seed !== undefined && im.seed !== null && im.seed !== "" ? String(im.seed) : ""],
+        ["Upscale", im.upscaleScale > 1 ? `${im.upscaleScale}× ${im.upscaleMode || "model"}` : ""],
+        ["ADetailer", im.adetailerCount ? `${im.adetailerCount} pass${im.adetailerCount === 1 ? "" : "es"}` : ""],
       ].filter(([, v]) => v);
       $("cm-lb-params").hidden = !rows.length;
       $("cm-lb-params").innerHTML = rows.map(([k, v]) => `<div><span>${esc(k)}</span><br><b>${esc(v)}</b></div>`).join("");
     }
     if ($("cm-lb-copy-prompt")) $("cm-lb-copy-prompt").disabled = !im.prompt;
-    dlg.showModal();
+    if ($("cm-lb-copy-seed")) $("cm-lb-copy-seed").disabled = im.seed == null || im.seed === "";
+    if ($("cm-lb-inpaint")) $("cm-lb-inpaint").disabled = isVideoItem(im);
+    if ($("cm-lb-upscale")) $("cm-lb-upscale").disabled = isVideoItem(im);
+    if ($("cm-lb-reuse")) $("cm-lb-reuse").disabled = isVideoItem(im);
+    if (!dlg.open) dlg.showModal();
   }
 
   function openPortraitPicker(im) {
@@ -3462,7 +3572,81 @@
       settings.width = +b.dataset.w; settings.height = +b.dataset.h;
       $("cm-width").value = settings.width; $("cm-height").value = settings.height;
       saveSettings();
+      renderUpSizeInfo();
     };
+    $("cm-swap-wh")?.addEventListener("click", () => {
+      const w = Number(settings.width) || 1024;
+      const h = Number(settings.height) || 1024;
+      settings.width = h;
+      settings.height = w;
+      if ($("cm-width")) $("cm-width").value = settings.width;
+      if ($("cm-height")) $("cm-height").value = settings.height;
+      saveSettings();
+      renderUpSizeInfo();
+    });
+    $("cm-prompt-clean")?.addEventListener("click", () => {
+      const ta = $("cm-prompt");
+      if (!ta || !window.SLMultitaskerComfyTools?.cleanPromptTags) return;
+      const cleaned = window.SLMultitaskerComfyTools.cleanPromptTags(ta.value);
+      if (cleaned !== ta.value) {
+        ta.value = cleaned;
+        settings.prompt = cleaned;
+        saveSettings();
+        renderTriggerChips();
+        updatePromptTokenCounter();
+        toast("Cleaned & deduplicated prompt tags");
+      } else {
+        toast("Prompt is already clean");
+      }
+    });
+    ["cm-prompt", "cm-negative"].forEach(id => {
+      const ta = $(id);
+      if (!ta) return;
+      ta.addEventListener("input", () => { if (id === "cm-prompt") updatePromptTokenCounter(); });
+      ta.addEventListener("keydown", e => {
+        if ((e.ctrlKey || e.metaKey) && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+          const fn = window.SLMultitaskerComfyTools?.adjustPromptTokenWeight;
+          if (!fn) return;
+          e.preventDefault();
+          const res = fn(ta.value, ta.selectionStart, ta.selectionEnd, e.key === "ArrowUp" ? 0.1 : -0.1);
+          ta.value = res.text;
+          ta.setSelectionRange(res.selStart, res.selEnd);
+          settings[id === "cm-prompt" ? "prompt" : "negative"] = ta.value;
+          saveSettings();
+          if (id === "cm-prompt") updatePromptTokenCounter();
+        }
+      });
+    });
+    $("cm-queue-body")?.addEventListener("click", e => {
+      if (e.target.closest("[data-q-int]")) {
+        helper("/comfy/interrupt", {}).then(() => toast("Interrupt sent")).catch(() => {});
+      }
+    });
+    $("cm-ad-presets")?.addEventListener("click", e => {
+      if (e.target.closest("#cm-ad-clear")) {
+        settings.adetailerPasses = [];
+        settings.adetailerEnabled = false;
+        if ($("cm-ad-enable")) $("cm-ad-enable").checked = false;
+        saveSettings();
+        renderAdetailerInventory();
+        renderAdetailerPasses();
+        toast("Cleared ADetailer passes");
+        return;
+      }
+      const btn = e.target.closest("button[data-ad-preset]");
+      if (!btn) return;
+      const tools = window.SLMultitaskerComfyTools;
+      if (!tools?.buildAdetailerStackPreset) return;
+      const lists = mergedLists();
+      const passes = tools.buildAdetailerStackPreset(btn.dataset.adPreset, lists.adetailerAll || [], lists.samModels || []);
+      settings.adetailerPasses = passes;
+      settings.adetailerEnabled = passes.length > 0;
+      if ($("cm-ad-enable")) $("cm-ad-enable").checked = settings.adetailerEnabled;
+      saveSettings();
+      renderAdetailerInventory();
+      renderAdetailerPasses();
+      toast(`Loaded ${btn.textContent} stack (${passes.length} pass${passes.length === 1 ? "" : "es"})`);
+    });
     $("cm-mode").onclick = e => {
       const b = e.target.closest("button"); if (!b) return;
       settings.mode = b.dataset.mode;
@@ -4403,7 +4587,9 @@
         }
         const im = await runImageJob({ onStatus: msg => { st.textContent = msg; } });
         await renderPreviewMedia(im);
-        st.textContent = `Done · ${im.width}×${im.height} · seed ${im.seed}`;
+        const upTag = im.upscaleScale > 1 ? ` (${im.upscaleScale}×)` : "";
+        const adTag = im.adetailerCount ? ` · ${im.adetailerCount} AD` : "";
+        st.textContent = `Done · ${im.width}×${im.height}${upTag}${adTag} · seed ${im.seed}`;
       } catch (err) { st.textContent = err.message; }
     };
     $("cm-gen")?.addEventListener("click", doGen);
@@ -4853,8 +5039,46 @@
     $("cm-lb-zoom-in")?.addEventListener("click", () => stepCmLbZoom(0.5));
     $("cm-lb-zoom-out")?.addEventListener("click", () => stepCmLbZoom(-0.5));
     $("cm-lb-zoom-fit")?.addEventListener("click", () => applyCmLbTransform(true));
+    const stepLb = (dir) => {
+      const idx = gallery.indexOf(cmLbCurrentItem);
+      if (idx < 0) return;
+      const next = gallery[idx + dir];
+      if (next) openLightbox(next);
+    };
+    $("cm-lb-prev")?.addEventListener("click", () => stepLb(-1));
+    $("cm-lb-next")?.addEventListener("click", () => stepLb(1));
     $("cm-lb-copy-prompt")?.addEventListener("click", () => {
       if (cmLbCurrentItem?.prompt) navigator.clipboard?.writeText(cmLbCurrentItem.prompt).then(() => toast("Prompt copied")).catch(() => {});
+    });
+    $("cm-lb-copy-seed")?.addEventListener("click", () => {
+      if (cmLbCurrentItem?.seed != null && cmLbCurrentItem.seed !== "") {
+        navigator.clipboard?.writeText(String(cmLbCurrentItem.seed)).then(() => toast("Seed copied")).catch(() => {});
+      }
+    });
+    $("cm-lb-reuse")?.addEventListener("click", () => {
+      if (!cmLbCurrentItem) return;
+      reuseGalleryItemSettings(cmLbCurrentItem);
+      cmLb?.close();
+    });
+    $("cm-lb-dl")?.addEventListener("click", () => {
+      if (cmLbCurrentItem) downloadImage(cmLbCurrentItem).catch(err => toast(err.message));
+    });
+    $("cm-lb-inpaint")?.addEventListener("click", () => {
+      if (!cmLbCurrentItem) return;
+      const im = cmLbCurrentItem;
+      cmLb?.close();
+      sendGalleryItemToInpaint(im);
+    });
+    $("cm-lb-upscale")?.addEventListener("click", () => {
+      if (!cmLbCurrentItem) return;
+      const im = cmLbCurrentItem;
+      cmLb?.close();
+      reuseGalleryItemSettings(im, "");
+      settings.upscaleEnabled = true;
+      if (!settings.upscaleModel && mergedLists().upscaleModels.length) settings.upscaleModel = mergedLists().upscaleModels[0];
+      saveSettings(); syncForm();
+      if ($("cm-up-details")) $("cm-up-details").open = true;
+      $("cm-gen")?.click();
     });
     cmStage?.addEventListener("wheel", e => {
       if ($("cm-lb-vid") && !$("cm-lb-vid").hidden) return;
@@ -4893,7 +5117,9 @@
     cmImg?.addEventListener("pointerup", endCmDrag);
     cmImg?.addEventListener("pointercancel", endCmDrag);
     cmLb?.addEventListener("keydown", e => {
-      if (e.key === "+" || e.key === "=") { e.preventDefault(); stepCmLbZoom(0.5); }
+      if (e.key === "ArrowLeft") { e.preventDefault(); stepLb(-1); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); stepLb(1); }
+      else if (e.key === "+" || e.key === "=") { e.preventDefault(); stepCmLbZoom(0.5); }
       else if (e.key === "-") { e.preventDefault(); stepCmLbZoom(-0.5); }
       else if (e.key === "0") { e.preventDefault(); applyCmLbTransform(true); }
     });

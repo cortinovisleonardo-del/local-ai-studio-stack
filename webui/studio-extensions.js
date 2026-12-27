@@ -1313,16 +1313,19 @@
     const shown = people
       .filter(p => (category === "All" || (category === "Pinned" ? pinnedChars.includes(p.id) : p.category === category)) && (!q || `${p.name} ${p.tagline}`.toLowerCase().includes(q)))
       .sort((a, b) => Number(pinnedChars.includes(b.id)) - Number(pinnedChars.includes(a.id)));
+    const cntEl = $("c-count");
+    if (cntEl) cntEl.textContent = (q || category !== "All") ? `${shown.length} / ${people.length}` : `${people.length}`;
     $("c-grid").innerHTML = (q ? "" : `<button class="person make" id="c-make"><span class="plus">+</span><b>Create a character</b><span>Write one, or let your model draft it</span></button>`) + shown.map(p => {
       const pinned = pinnedChars.includes(p.id);
       return `<article class="person" style="--hue:${p.hue}">${face(p)}<div class="who"><b>${esc(p.name)}</b><span>${esc(fill(p.tagline, p.name, me.name))}</span></div><button class="open" data-chat="${esc(p.id)}" aria-label="Chat with ${esc(p.name)}"></button><button class="pin" data-pin="${esc(p.id)}" aria-pressed="${pinned}" aria-label="${pinned ? "Unpin" : "Pin"} ${esc(p.name)}">${pinned ? "Pinned" : "Pin"}</button><button class="edit" data-edit="${esc(p.id)}" aria-label="Edit ${esc(p.name)}">Edit</button></article>`;
     }).join("") +
-      (shown.length ? "" : `<p class="dim">${category === "Pinned" ? "No pinned characters yet." : `No character matches “${esc(q)}”.`}</p>`);
+      (shown.length ? "" : `<div class="dim" style="grid-column:1/-1;display:flex;align-items:center;gap:10px;padding:12px 0"><span>${category === "Pinned" ? "No pinned characters yet." : `No character matches “${esc(q)}”.`}</span><button type="button" class="quiet" data-clear-chars="1">Show all</button></div>`);
   }
   $("c-q").oninput = renderPeople;
   $("c-cats").onclick = e => { if (e.target.dataset.cat) { category = e.target.dataset.cat; renderPeople(); } };
   $("c-grid").onclick = e => {
     const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.clearChars) { $("c-q").value = ""; category = "All"; renderPeople(); return; }
     if (b.id === "c-make") edit(null);
     else if (b.dataset.pin) { const id = b.dataset.pin; pinnedChars = pinnedChars.includes(id) ? pinnedChars.filter(x => x !== id) : [...pinnedChars, id]; savePinnedChars(); renderPeople(); }
     else if (b.dataset.edit) edit(get(b.dataset.edit));
@@ -1937,6 +1940,11 @@
   function renderLibs() {
     const l = libraries.find(x => x.id === openLib), ctx = modelCtx();
     $("l-head").hidden = !!l;
+    const lCntEl = $("l-count");
+    if (lCntEl) {
+      const allTok = libraries.reduce((n, x) => n + estTokens(libChars(x)), 0);
+      lCntEl.textContent = libraries.length ? `${libraries.length} · ~${compactTok(allTok)} tok` : "";
+    }
     $("l-bar").hidden = !!l || !libraries.length;
     if (!l && libraries.length) {
       const hasPin = pinnedLibs.some(id => libraries.some(x => x.id === id));

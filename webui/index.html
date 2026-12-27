@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-27.1" />
+  <meta name="sl-ui-version" content="2026-12-27.3" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -212,6 +212,15 @@
     .pop > div { position: absolute; bottom: calc(100% + 10px); left: 0; width: 290px; max-height: 320px; overflow-y: auto; background: var(--raise); border: 1px solid #2c3340; border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 12px 32px #0008; z-index: 4; }
     .pop .quiet { align-self: flex-start; margin-left: -9px; }
     .check { display: flex; align-items: center; gap: 9px; cursor: pointer; }
+    label.cm-check { display: inline-flex; flex-direction: row; align-items: center; gap: 7px; cursor: pointer; }
+    .chat-tok-count { font: 500 11px var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; padding: 0 4px; }
+    .chat-tok-count.is-warn { color: #fcd34d; }
+    #chat-clear-prompt { font-size: 11px; padding: 3px 8px; }
+    .home-starters { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; margin-top: 18px; max-width: 600px; }
+    .home-starters button { font-size: 12.5px; padding: 6px 12px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); }
+    .home-starters button:hover { color: var(--text); border-color: color-mix(in srgb, var(--mint) 55%, var(--line)); background: var(--raise); }
+    .page-cnt { display: inline-block; margin-left: 8px; font: 500 12px var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); vertical-align: middle; }
+    #view-libraries.over .drop, #view-characters.over { outline: 2px dashed var(--mint); outline-offset: -6px; }
     #send { margin-left: auto; background: var(--accent); border-color: transparent; color: #0b0d10; font-weight: 600; border-radius: 13px; padding: 6px 17px; }
     #send:hover:not(:disabled) { background: hsl(var(--hue) 80% 78%); }
     #profile { width: 276px; flex: none; border-left: 1px solid var(--line); overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 13px; }
@@ -500,6 +509,11 @@
     .page .link, .page a { align-self: flex-start; }
     progress { width: 100%; height: 6px; accent-color: #38bdf8; }
     .tile .row { flex-wrap: nowrap; } .tile .grow { min-width: 0; }
+    .u-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .u-head-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .u-head-main h1 { font: 650 24px/1.2 var(--display); margin: 0; }
+    .u-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .u-controls button, .u-controls select { font-size: 12px; padding: 4px 9px; }
     #u-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 10px; }
     .tile .val { font: 600 22px var(--display); }
     .tile svg { width: 100%; height: 48px; display: block; }
@@ -603,6 +617,20 @@
     .cm-ad-adv > summary:hover { color: var(--mint); }
     .cm-ad-adv-body { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; }
     .cm-ad-prompt-row { display: grid; grid-template-columns: minmax(0, 1fr) 92px; gap: 5px; align-items: end; }
+    .cm-tok-count { margin-left: auto; font: 500 10.5px var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+    .cm-tok-count.is-warn { color: #fcd34d; }
+    .cm-size-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: -2px; }
+    .cm-ad-presets { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+    .cm-ad-presets button { font-size: 10.5px; padding: 3px 7px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); cursor: pointer; white-space: nowrap; }
+    .cm-ad-presets button:hover { border-color: #2ee59d66; color: var(--mint); background: #2ee59d12; }
+    .cm-ad-presets button.cm-ad-clear { margin-left: auto; color: var(--muted); border-color: transparent; background: transparent; }
+    .cm-ad-presets button.cm-ad-clear:hover { color: #fca5a5; border-color: #ef444455; background: #ef444412; }
+    .cm-lb-nav { display: inline-flex; align-items: center; gap: 4px; }
+    .cm-lb-nav button { padding: 2px 8px; font-size: 12px; }
+    .cm-lb-idx { font: 500 11px var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); min-width: 42px; text-align: center; }
+    .cm-lb-acts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .cm-lb-acts button { font-size: 12px; padding: 6px 8px; }
+    .cm-lb-acts button.span2 { grid-column: 1 / -1; }
     #cm-i2i-canvas { width: 100%; max-height: 240px; object-fit: contain; background: #07090c repeating-conic-gradient(#12161d 0% 25%, #0c0f14 0% 50%) 0 0 / 16px 16px; border: 1px solid var(--line); border-radius: 8px; cursor: crosshair; touch-action: none; display: block; }
     .cm-seg { display: inline-flex; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 2px; gap: 2px; }
     .cm-seg button { background: transparent; border: 0; color: var(--muted); padding: 4px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; transition: background .15s, color .15s; white-space: nowrap; }
@@ -715,8 +743,12 @@
     .cm-output { min-width: 0; min-height: 0; height: 100%; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(320px, 0.95fr); gap: 12px; align-items: stretch; }
     .cm-stage-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; height: 100%; }
     #cm-preview { flex: 1; min-height: 240px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; overflow: hidden; padding: 10px; gap: 8px; }
-    #cm-preview img, #cm-preview video { max-width: 100%; max-height: calc(100% - 34px); min-height: 0; object-fit: contain; border-radius: 8px; display: block; background: #07090c; }
-    .cm-prev-actions { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; width: 100%; font-size: 12px; }
+    #cm-preview img, #cm-preview video { max-width: 100%; max-height: calc(100% - 62px); min-height: 0; margin: auto 0; object-fit: contain; border-radius: 8px; display: block; background: #07090c; }
+    .cm-prev-actions { flex: none; margin-top: auto; display: flex; flex-direction: column; align-items: stretch; gap: 6px; width: 100%; padding-top: 8px; border-top: 1px solid var(--line); font-size: 11.5px; }
+    .cm-prev-meta { font: 500 11px var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
+    .cm-prev-btns { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; width: 100%; overflow-x: auto; }
+    .cm-prev-btns button { flex: 1 0 auto; font-size: 11px; padding: 4px 6px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); color: var(--text); white-space: nowrap; text-align: center; }
+    .cm-prev-btns button:hover:not(:disabled) { border-color: #2ee59d66; color: var(--mint); background: #2ee59d12; }
     #cm-queue-panel { flex: none; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; display: flex; flex-direction: column; gap: 5px; }
     #cm-queue-body { display: flex; flex-direction: column; gap: 4px; max-height: 110px; overflow-y: auto; }
     .cm-q-item { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -1086,6 +1118,11 @@
     #cd-code-wrap { flex: 1; min-height: 0; display: flex; background: #08090c; overflow: hidden; }
     #cd-gutter { width: 48px; flex: none; overflow: hidden; text-align: right; padding: 12px 8px 12px 4px; background: #0b0d11; border-right: 1px solid var(--line); color: #526075; font: 13px/1.55 var(--mono); white-space: pre; user-select: none; }
     #cd-editor { flex: 1; min-width: 0; border: 0; border-radius: 0; resize: none; background: transparent; color: var(--text); padding: 12px 14px; font: 13px/1.55 var(--mono); tab-size: 2; white-space: pre; overflow: auto; outline: none; }
+    #cd-editor.is-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+    #cd-statusbar { flex: none; display: flex; align-items: center; gap: 12px; padding: 3px 12px; background: var(--panel); border-top: 1px solid var(--line); font: 11px/1.4 var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; overflow-x: auto; }
+    #cd-statusbar .cd-sb-right { margin-left: auto; display: inline-flex; align-items: center; gap: 12px; }
+    #cd-statusbar .is-dirty { color: #fbbf24; }
+    #cd-wrap-btn[aria-pressed="true"] { color: var(--mint); background: color-mix(in srgb, var(--mint) 14%, transparent); border-color: color-mix(in srgb, var(--mint) 40%, transparent); }
     #cd-diff-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #08090c; overflow: hidden; }
     #cd-diff-view-head { padding: 7px 12px; border-bottom: 1px solid var(--line); background: var(--panel); font: 12px var(--mono); color: var(--muted); flex: none; }
     #cd-diff-view-body { flex: 1; min-height: 0; overflow: auto; font: 12.5px/1.5 var(--mono); white-space: pre; }
@@ -1249,7 +1286,7 @@
     #qol-drop-overlay span { color: var(--muted); font-size: 13.5px; }
 
     /* Model search safety/alignment filter bars & badges */
-    .safety-bar { display: flex; flex-direction: column; gap: 6px; margin: 0 auto; }
+    .safety-bar { display: flex; flex-direction: column; gap: 6px; margin: 0; width: 100%; }
     #src-safety-filters { margin: 8px 0 4px; }
     .safety-main-row, .safety-sub-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
     .safety-sub-row { padding-left: 10px; border-left: 1px solid var(--line); }
@@ -1327,6 +1364,9 @@
               <button type="button" id="qol-arena-open-chat" class="chipbtn" title="Compare two setups side by side (Ctrl+Shift+A)">Arena</button>
               <button type="button" id="rp-look-btn" class="chipbtn" title="Customize how you look for this roleplay character" hidden>Your look</button>
               <button type="button" id="comfy-chat-btn" class="chipbtn" title="Generate an inline image with ComfyUI (or type /imagine ...)">Image</button>
+              <span class="spacer" style="flex:1"></span>
+              <span id="chat-tok-count" class="chat-tok-count" title="Estimated tokens in your draft message">0 tok</span>
+              <button type="button" id="chat-clear-prompt" class="quiet" hidden title="Clear draft message">Clear</button>
               <button id="send">Send</button>
             </div>
           </div>
@@ -1335,12 +1375,12 @@
       <aside id="profile" hidden></aside>
     </div>
     <div id="view-characters" class="view page" hidden>
-      <div class="row"><h1 class="grow">Characters</h1><button id="c-me">About you</button><label class="filebtn" style="padding:6px 13px"><input id="c-file" class="sr" type="file" multiple accept=".json,.png">Import</label><button id="c-export-pack" title="Export custom characters as a shareable pack">Export pack</button><button id="c-backup" title="Save all characters and libraries to a file">Back up</button></div>
+      <div class="row"><h1 class="grow">Characters<span id="c-count" class="page-cnt"></span></h1><button id="c-me">About you</button><label class="filebtn" style="padding:6px 13px"><input id="c-file" class="sr" type="file" multiple accept=".json,.png">Import</label><button id="c-export-pack" title="Export custom characters as a shareable pack">Export pack</button><button id="c-backup" title="Save all characters and libraries to a file">Back up</button></div>
       <div class="row"><input id="c-q" type="text" class="grow" placeholder="Search characters" aria-label="Search characters" style="max-width:320px"><div id="c-cats" class="row"></div></div>
       <div id="c-grid"></div>
     </div>
     <div id="view-libraries" class="view page" hidden>
-      <div id="l-head" class="row"><div class="grow"><h1>Libraries</h1><span class="dim">Files your characters can look things up in. Attach one to a character, or use it in every chat.</span></div><button id="l-new" class="main-btn">New library</button></div>
+      <div id="l-head" class="row"><div class="grow"><h1>Libraries<span id="l-count" class="page-cnt"></span></h1><span class="dim">Files your characters can look things up in. Attach one to a character, or use it in every chat.</span></div><button id="l-new" class="main-btn">New library</button></div>
       <div id="l-bar" class="row" hidden><input id="l-q" type="text" class="grow" placeholder="Search libraries or file text" aria-label="Search libraries" style="max-width:320px"><div id="l-cats" class="row"></div></div>
       <div id="l-body"></div>
     </div>
@@ -1396,7 +1436,9 @@
             <div id="cm-prompt-tools">
               <button type="button" id="cm-enhance-btn" title="Use the loaded local LLM to refine this prompt for the selected base model">Enhance prompt</button>
               <button type="button" id="cm-enhance-undo" class="quiet" hidden title="Restore your previous prompt text">Undo</button>
+              <button type="button" id="cm-prompt-clean" class="quiet" title="Clean extra commas/spaces and deduplicate tags (keeps weights)">Clean</button>
               <button type="button" id="qol-tpl-open-img" class="quiet" title="Insert or save prompt templates">Templates</button>
+              <span id="cm-prompt-tokens" class="cm-tok-count" title="Approximate CLIP tokens (75 per chunk). Tip: Ctrl+↑/↓ adjusts tag weight.">0 / 75</span>
             </div>
             <div id="cm-trig-bar" class="cm-trig-bar" hidden role="group" aria-label="Active model trigger words"></div>
             <div id="cm-prompt-lint" hidden></div>
@@ -1410,6 +1452,10 @@
                 <label>Batch<input id="cm-batch" type="number" min="1" max="16" value="1"></label>
               </div>
               <div id="cm-vae-hint" class="dim" style="font-size:11px;margin-top:-2px" hidden></div>
+              <div class="cm-size-head">
+                <span class="dim" style="font-size:11px">Dimensions</span>
+                <button type="button" id="cm-swap-wh" class="cm-inline-btn" title="Swap width and height (Portrait ↔ Landscape)">⇄ Swap W/H</button>
+              </div>
               <div id="cm-aspects" class="cm-chips"></div>
               <div class="cm-grid3">
                 <label>Width<input id="cm-width" type="number" min="64" max="4096" step="64" value="1024"></label>
@@ -1544,6 +1590,10 @@
                     <div class="dim" style="font-size:11px">No detector models scanned yet.</div>
                   </div>
                 </details>
+                <div style="display:flex;flex-direction:column;gap:4px">
+                  <span class="dim" style="font-size:11px">One-click stacks</span>
+                  <div id="cm-ad-presets" class="cm-ad-presets"></div>
+                </div>
                 <div style="display:flex;flex-direction:column;gap:4px">
                   <span class="dim" style="font-size:11px">Quick-add pass (auto-picks best local model)</span>
                   <div id="cm-ad-quickadd" class="cm-ad-quickadd"></div>
@@ -1776,6 +1826,8 @@
               <button type="button" data-center="diff" aria-pressed="false">Diff</button>
               <button type="button" data-center="preview" aria-pressed="false">Preview</button>
             </div>
+            <button type="button" id="cd-wrap-btn" class="quiet cd-act-btn" aria-pressed="false" title="Toggle word wrap (Alt+Z)">Wrap</button>
+            <button type="button" id="cd-copy-btn" class="quiet cd-act-btn" title="Copy active file to clipboard">Copy</button>
             <button type="button" id="cd-save-btn" class="main-btn cd-act-btn" disabled>Save</button>
             <button type="button" id="cd-del-btn" class="quiet danger cd-act-btn" title="Delete active file" disabled>Delete</button>
           </div>
@@ -1800,6 +1852,7 @@
               </div>
             </div>
           </div>
+          <div id="cd-statusbar" aria-label="Editor status">No file open</div>
         </section>
         <aside id="cd-ai" aria-label="AI coding chat">
           <div id="cd-ai-head">
@@ -2108,9 +2161,24 @@
       </div>
     </div>
     <div id="view-usage" class="view page" hidden>
-      <div id="u-msg" class="dim"></div>
+      <div class="u-head">
+        <div class="u-head-main">
+          <h1>PC usage</h1>
+          <div id="u-msg" class="dim"></div>
+        </div>
+        <div class="u-controls">
+          <button type="button" id="u-pause-btn" aria-pressed="false" title="Pause or resume live sampling">Pause</button>
+          <select id="u-interval" aria-label="Sampling interval" title="Polling interval">
+            <option value="1000" selected>1s</option>
+            <option value="2000">2s</option>
+            <option value="5000">5s</option>
+          </select>
+          <button type="button" id="u-copy-btn" class="quiet" title="Copy current hardware snapshot to clipboard">Copy snapshot</button>
+          <button type="button" id="u-clear-btn" class="quiet" title="Clear chart history">Clear chart</button>
+        </div>
+      </div>
       <div id="u-tiles"></div>
-      <h2>Last replies (average / peak)</h2>
+      <div class="row"><h2 class="grow">Last replies (average / peak)</h2><button type="button" id="u-clear-runs" class="quiet" hidden>Clear history</button></div>
       <div id="u-runs"></div>
     </div>
   </main>
@@ -2404,7 +2472,7 @@
       const isRp = Boolean(SLMultitasker.isRoleplayCategory?.(p.category));
       $("view-chat").style.setProperty("--hue", p.hue); SLMultitasker.sliders(p);
       $("messages").innerHTML = (plain && fresh
-        ? `<div class="intro home"><h1>${name ? `What's on your mind, ${esc(name)}?` : "What's on your mind?"}</h1><div class="cast">${SLMultitasker.list().filter(x => x.id !== "default").slice(-6).map(x => `<button data-chat="${esc(x.id)}">${SLMultitasker.face(x)}${esc(x.name)}</button>`).join("")}</div></div>`
+        ? `<div class="intro home"><h1>${name ? `What's on your mind, ${esc(name)}?` : "What's on your mind?"}</h1><div class="cast">${SLMultitasker.list().filter(x => x.id !== "default").slice(-6).map(x => `<button data-chat="${esc(x.id)}">${SLMultitasker.face(x)}${esc(x.name)}</button>`).join("")}</div><div class="home-starters" aria-label="Quick prompts"><button type="button" data-home-say="Explain a tricky concept simply with an analogy: ">Explain a concept</button><button type="button" data-home-say="Write clean, commented code to ">Write code</button><button type="button" data-home-say="Brainstorm 5 creative ideas for ">Brainstorm ideas</button><button type="button" data-home-say="Summarize the key points and action items from: ">Summarize notes</button></div></div>`
         : plain ? "" : `<div class="intro">${SLMultitasker.face(p)}<h1>${esc(p.name)}</h1><p>${esc(SLMultitasker.fill(p.tagline, p.name, name))}</p></div>`) +
         (c?.messages || []).map((m, i) => bubble(c, m, i)).join("") +
         (fresh && !plain && p.starters.length ? `<div id="starters">${p.starters.map(s => `<button data-say="${esc(s)}">${esc(s)}</button>`).join("")}</div>` : "");
@@ -2653,7 +2721,7 @@
       chats = [chat, ...chats.filter(c => c !== chat)]; // latest chat first
       chat.messages.push({ role: "user", content: text }, m); saveChats(); generate(chat, m); return true;
     }
-    function send() { if (writing) return aborter.abort(); if (say($("prompt").value.trim())) $("prompt").value = ""; }
+    function send() { if (writing) return aborter.abort(); if (say($("prompt").value.trim())) { $("prompt").value = ""; if (typeof updateChatDraftUi === "function") updateChatDraftUi(); } }
     function pick(m, i) { m.alt = i; delete m.reasoning; delete m.note; Object.assign(m, m.alts[i]); saveChats(); renderMessages(); }
 
     $("messages").onclick = e => {
@@ -2666,8 +2734,10 @@
       const b = e.target.closest("button"); if (!b) return; const d = b.dataset, chat = currentChat();
       if (d.chat) return openChatWith(d.chat);
       if (d.say) return say(d.say);
+      if (d.homeSay) return;
       if (d.do === "code") return navigator.clipboard?.writeText(b.nextElementSibling.textContent).then(() => SLMultitasker.toast("Copied")).catch(() => {});
-      const box = b.closest(".msg"), i = +box.dataset.i, m = chat.messages[i];
+      const box = b.closest(".msg"); if (!box) return;
+      const i = +box.dataset.i, m = chat.messages[i];
       if (d.do === "copy") navigator.clipboard?.writeText(m.content).then(() => SLMultitasker.toast("Copied")).catch(() => {});
       else if (d.do === "img-dl" && m.comfyImage) window.SLMultitaskerComfy?.downloadImage?.(m.comfyImage).catch(err => SLMultitasker.toast(err.message));
       else if (d.do === "img-regen" && m.comfyImage) runInlineImage(m.comfyImage.prompt, m.comfyImage.width ? { width: m.comfyImage.width, height: m.comfyImage.height } : null, m);
@@ -3043,10 +3113,32 @@
     $("temp").oninput = e => $("temp-val").textContent = e.target.value;
     $("max").oninput = e => { $("max-val").textContent = e.target.value; scheduleMeasure(); };
     let measureTimer = 0;
-    const scheduleMeasure = () => { clearTimeout(measureTimer); measureTimer = setTimeout(() => window.SLMultitasker?.measureContext?.(currentChat(), parseInt($("max").value), $("prompt").value), 120); };
+    const updateChatDraftUi = () => {
+      const val = $("prompt")?.value || "";
+      const tok = window.SLMultitasker?.estimateTokens ? window.SLMultitasker.estimateTokens(val) : (val.trim() ? Math.ceil(val.length / 4) : 0);
+      const tc = $("chat-tok-count");
+      if (tc) {
+        tc.textContent = `${tok} tok`;
+        tc.classList.toggle("is-warn", tok >= 1500);
+      }
+      const clr = $("chat-clear-prompt");
+      if (clr) clr.hidden = !val.length;
+    };
+    const scheduleMeasure = () => { updateChatDraftUi(); clearTimeout(measureTimer); measureTimer = setTimeout(() => window.SLMultitasker?.measureContext?.(currentChat(), parseInt($("max").value), $("prompt").value), 120); };
     $("prompt").addEventListener("input", scheduleMeasure);
+    $("chat-clear-prompt")?.addEventListener("click", () => { $("prompt").value = ""; updateChatDraftUi(); $("prompt").focus(); scheduleMeasure(); });
+    $("messages")?.addEventListener("click", e => {
+      const hs = e.target.closest?.("button[data-home-say]");
+      if (!hs) return;
+      $("prompt").value = hs.dataset.homeSay;
+      updateChatDraftUi();
+      $("prompt").focus();
+      $("prompt").setSelectionRange($("prompt").value.length, $("prompt").value.length);
+      scheduleMeasure();
+    });
     window.addEventListener("sl-model", scheduleMeasure);
     $("prompt").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!writing) send(); } };
+    updateChatDraftUi();
     $("chat-q").oninput = renderSidebar;
     $("hud-reload").onclick = async () => {
       const btn = $("hud-reload");
@@ -3078,7 +3170,12 @@
   <dialog id="cm-lightbox" aria-label="Media preview">
     <div class="lb-shell">
       <div class="lb-bar">
-        <span class="grow dim" id="cm-lb-cap"></span>
+        <div class="cm-lb-nav">
+          <button type="button" id="cm-lb-prev" class="quiet" title="Previous item (←)" aria-label="Previous item">←</button>
+          <span class="cm-lb-idx" id="cm-lb-idx">1 / 1</span>
+          <button type="button" id="cm-lb-next" class="quiet" title="Next item (→)" aria-label="Next item">→</button>
+        </div>
+        <span class="grow dim" id="cm-lb-cap" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
         <div class="lb-zoom-bar" id="cm-lb-zoom-bar">
           <button type="button" id="cm-lb-zoom-out" title="Zoom out (-)" aria-label="Zoom out">−</button>
           <span class="lb-zoom-pct" id="cm-lb-zoom-pct">100%</span>
@@ -3094,16 +3191,21 @@
             <video id="cm-lb-vid" controls autoplay loop muted playsinline hidden></video>
           </div>
           <div class="lb-foot-hint">
-            <span>Click image or scroll to zoom · Drag when zoomed</span>
+            <span>← / → navigate · Click or scroll to zoom · Drag when zoomed</span>
             <span class="mono" id="cm-lb-dims"></span>
           </div>
         </div>
         <aside class="lb-side">
-          <label class="gal-prompt-box">Prompt<textarea id="cm-lb-prompt" readonly rows="8"></textarea></label>
-          <label class="gal-prompt-box" id="cm-lb-neg-wrap" hidden>Negative prompt<textarea id="cm-lb-neg" readonly rows="4"></textarea></label>
+          <label class="gal-prompt-box">Prompt<textarea id="cm-lb-prompt" readonly rows="7"></textarea></label>
+          <label class="gal-prompt-box" id="cm-lb-neg-wrap" hidden>Negative prompt<textarea id="cm-lb-neg" readonly rows="3"></textarea></label>
           <div id="cm-lb-params" class="gal-params" hidden></div>
-          <div class="row">
-            <button type="button" id="cm-lb-copy-prompt" class="grow">Copy prompt</button>
+          <div class="cm-lb-acts">
+            <button type="button" id="cm-lb-copy-prompt">Copy prompt</button>
+            <button type="button" id="cm-lb-copy-seed">Copy seed</button>
+            <button type="button" id="cm-lb-reuse">Reuse settings</button>
+            <button type="button" id="cm-lb-dl">Download</button>
+            <button type="button" id="cm-lb-inpaint">Send to Inpaint</button>
+            <button type="button" id="cm-lb-upscale">Upscale same seed</button>
           </div>
         </aside>
       </div>

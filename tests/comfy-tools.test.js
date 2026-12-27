@@ -450,4 +450,64 @@ assert.throws(() => tools.compileStudioWorkflow({}), /checkpoint/i);
   assert.strictEqual(Object.values(backWorkflow).filter(n => n.class_type === "FaceDetailer").length, 2);
 }
 
+// 15. computeExpectedOutputSize, estimateClipTokens, cleanPromptTags, adjustPromptTokenWeight, buildAdetailerStackPreset
+{
+  const s1 = tools.computeExpectedOutputSize({ width: 832, height: 1216, upscale: { enabled: true, mode: "model", model: "2x-AnimeSharpV4_RCAN.safetensors", scale: 0 } });
+  assert.strictEqual(s1.width, 1664);
+  assert.strictEqual(s1.height, 2432);
+  assert.strictEqual(s1.upscaled, true);
+  assert.strictEqual(s1.scale, 2);
+
+  const s2 = tools.computeExpectedOutputSize({ width: 832, height: 1216, upscale: { enabled: true, mode: "model", model: "4x-UltraSharp.pth", scale: 1.5 } });
+  assert.strictEqual(s2.width, 1248);
+  assert.strictEqual(s2.height, 1824);
+  assert.strictEqual(s2.scale, 1.5);
+
+  const s3 = tools.computeExpectedOutputSize({ width: 832, height: 1216, upscale: { enabled: true, mode: "latent", model: "", scale: 1.5 } });
+  assert.strictEqual(s3.width, 1248);
+  assert.strictEqual(s3.height, 1824);
+
+  const sOff = tools.computeExpectedOutputSize({ width: 832, height: 1216, upscale: null });
+  assert.strictEqual(sOff.upscaled, false);
+  assert.strictEqual(sOff.width, 832);
+
+  const t0 = tools.estimateClipTokens("");
+  assert.strictEqual(t0.tokens, 0);
+  assert.strictEqual(t0.chunks, 1);
+  const tLong = tools.estimateClipTokens(Array(60).fill("cinematic lighting masterpiece").join(", "));
+  assert.ok(tLong.overChunk);
+  assert.ok(tLong.chunks >= 2);
+
+  assert.strictEqual(
+    tools.cleanPromptTags("  1girl, , (masterpiece:1.2),  1girl ,  solo,  (blue eyes:1.1), masterpiece , "),
+    "1girl, (masterpiece:1.2), solo, (blue eyes:1.1)"
+  );
+
+  const w1 = tools.adjustPromptTokenWeight("1girl, blue eyes, solo", 9, 9, 0.1);
+  assert.strictEqual(w1.text, "1girl, (blue eyes:1.1), solo");
+  const w2 = tools.adjustPromptTokenWeight(w1.text, w1.selStart, w1.selEnd, 0.1);
+  assert.strictEqual(w2.text, "1girl, (blue eyes:1.2), solo");
+  const w3 = tools.adjustPromptTokenWeight("1girl, (blue eyes:1.1), solo", 10, 10, -0.1);
+  assert.strictEqual(w3.text, "1girl, blue eyes, solo");
+
+  const models = [
+    "bbox/face_yolov9c.pt",
+    "bbox/Eyeful_v2-Paired.pt",
+    "bbox/hand_yolov8s.pt",
+    "segm/person_yolov8m-seg.pt",
+    "segm/deepfashion2_yolov8s-seg.pt",
+  ];
+  const sams = ["sam_vit_b_01ec64.pth"];
+  const portrait = tools.buildAdetailerStackPreset("portrait", models, sams);
+  assert.strictEqual(portrait.length, 2);
+  assert.strictEqual(portrait[0].model, "bbox/face_yolov9c.pt");
+  assert.strictEqual(portrait[1].model, "bbox/Eyeful_v2-Paired.pt");
+
+  const fullbody = tools.buildAdetailerStackPreset("fullbody", models, sams);
+  assert.strictEqual(fullbody.length, 3);
+  assert.strictEqual(fullbody[0].target, "person");
+  assert.strictEqual(fullbody[0].samModel, "sam_vit_b_01ec64.pth");
+  assert.strictEqual(fullbody[2].target, "hands");
+}
+
 console.log("comfy-tools.test.js: all checks passed");

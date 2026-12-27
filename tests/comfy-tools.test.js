@@ -277,4 +277,177 @@ assert.throws(() => tools.compileStudioWorkflow({}), /checkpoint/i);
   assert.strictEqual(txtOut, "1girl\nsolo\n");
 }
 
+// 12. Multi-dataset helpers — slugification, hint formatting, merged index attribution
+{
+  assert.strictEqual(tools.slugifyDatasetId("Flux Photography & Lighting!"), "flux_photography_lighting");
+  assert.strictEqual(tools.slugifyDatasetId("My Pack", ["my_pack", "my_pack_2"]), "my_pack_3");
+  assert.strictEqual(tools.slugifyDatasetId("___", []), "dataset");
+
+  assert.strictEqual(
+    tools.formatTagAutocompleteHint([
+      { id: "a", name: "Danbooru", enabled: true, count: 140 },
+      { id: "b", name: "Photography", enabled: true, count: 60 },
+      { id: "c", name: "e621", enabled: false, count: 100 },
+    ]),
+    "Tag autocomplete · 2 datasets (200 tags)"
+  );
+  assert.strictEqual(
+    tools.formatTagAutocompleteHint([{ id: "a", name: "Danbooru Essentials", enabled: true, count: 140 }]),
+    "Tag autocomplete · Danbooru Essentials (140)"
+  );
+  assert.strictEqual(
+    tools.formatTagAutocompleteHint([{ id: "a", name: "Danbooru", enabled: false, count: 140 }]),
+    "Tag autocomplete paused (1 dataset disabled)"
+  );
+
+  const combined = tools.mergeMultiDatasetTags([
+    {
+      id: "danbooru",
+      name: "Danbooru",
+      enabled: true,
+      tags: [
+        { tag: "1girl", cat: 0, count: 6000000 },
+        { tag: "rim_lighting", cat: 0, count: 100000 },
+      ],
+    },
+    {
+      id: "photo",
+      name: "Photography",
+      enabled: true,
+      tags: [
+        { tag: "rim_lighting", cat: 5, count: 450000 },
+        { tag: "35mm_film", cat: 0, count: 220000 },
+      ],
+    },
+    {
+      id: "disabled_ds",
+      name: "Hidden",
+      enabled: false,
+      tags: [{ tag: "should_not_appear", cat: 0, count: 9999999 }],
+    },
+  ]);
+  assert.strictEqual(combined.length, 3);
+  assert.strictEqual(combined.some(x => x.tag === "should_not_appear"), false);
+  const rim = combined.find(x => x.tag === "rim_lighting");
+  assert.strictEqual(rim.count, 450000);
+  assert.strictEqual(rim.cat, 5);
+  assert.strictEqual(rim.dataset, "Photography");
+}
+
+// 13. detectUpscaleNativeScale + smart upscale modes (model resize, hires, latent, saveBase)
+{
+  assert.strictEqual(tools.detectUpscaleNativeScale("2x-AnimeSharpV4_RCAN.safetensors"), 2);
+  assert.strictEqual(tools.detectUpscaleNativeScale("4x-UltraSharp.pth"), 4);
+  assert.strictEqual(tools.detectUpscaleNativeScale("RealESRGAN_x4plus.pth"), 4);
+  assert.strictEqual(tools.detectUpscaleNativeScale("1x_NMKD-Superscale.pth"), 1);
+  assert.strictEqual(tools.detectUpscaleNativeScale("x2plus.pth"), 2);
+  assert.strictEqual(tools.detectUpscaleNativeScale("unknown_model.pth"), 4);
+
+  // 2x model at 2x target skips redundant ImageScale
+  const gNative = tools.compileStudioWorkflow({
+    checkpoint: "m.safetensors", width: 832, height: 1216,
+    upscale: { enabled: true, mode: "model", model: "2x-AnimeSharpV4_RCAN.safetensors", scale: 2 },
+  }).graph;
+  assert.strictEqual(Object.values(gNative).filter(n => n.class_type === "ImageScale").length, 0);
+
+  // 4x model at 2x target inserts ImageScale to 1664x2432
+  const gResize = tools.compileStudioWorkflow({
+    checkpoint: "m.safetensors", width: 832, height: 1216,
+    upscale: { enabled: true, mode: "model", model: "4x-UltraSharp.pth", scale: 2, method: "lanczos", saveBase: true },
+  }).graph;
+  const rs = Object.values(gResize).find(n => n.class_type === "ImageScale");
+  assert.ok(rs);
+  assert.strictEqual(rs.inputs.width, 1664);
+  assert.strictEqual(rs.inputs.height, 2432);
+  assert.strictEqual(Object.values(gResize).filter(n => n.class_type === "SaveImage").length, 2, "saveBase emits extra SaveImage");
+
+  // Hires mode adds VAEEncode + second KSampler + VAEDecode
+  const gHires = tools.compileStudioWorkflow({
+    checkpoint: "m.safetensors", width: 832, height: 1216, steps: 20,
+    upscale: { enabled: true, mode: "hires", model: "2x-AnimeSharpV4_RCAN.safetensors", scale: 0, denoise: 0.35, steps: 12 },
+  }).graph;
+  assert.strictEqual(Object.values(gHires).filter(n => n.class_type === "KSampler").length, 2);
+  assert.strictEqual(Object.values(gHires).filter(n => n.class_type === "VAEDecode").length, 2);
+  assert.strictEqual(Object.values(gHires).filter(n => n.class_type === "KSampler")[1].inputs.denoise, 0.35);
+  assert.strictEqual(Object.values(gHires).filter(n => n.class_type === "KSampler")[1].inputs.steps, 12);
+
+  // Latent Hires works without an upscale model
+  const gLat = tools.compileStudioWorkflow({
+    checkpoint: "m.safetensors", width: 832, height: 1216, steps: 20,
+    upscale: { enabled: true, mode: "latent", model: "", scale: 1.5, denoise: 0.45 },
+  }).graph;
+  assert.strictEqual(Object.values(gLat).filter(n => n.class_type === "LatentUpscaleBy").length, 1);
+  assert.strictEqual(Object.values(gLat).filter(n => n.class_type === "UpscaleModelLoader").length, 0);
+}
+
+// 14. ADetailer model classification, grouping, matching, and multi-pass FaceDetailer compilation
+{
+  const models = [
+    "bbox/face_yolov8n.pt",
+    "bbox/face_yolov8m.pt",
+    "bbox/face_yolov9c.pt",
+    "bbox/hand_yolov8s.pt",
+    "bbox/Eyeful_v2-Paired.pt",
+    "segm/person_yolov8m-seg.pt",
+    "segm/deepfashion2_yolov8s-seg.pt",
+    "bbox/nsfw_yolov8s.pt",
+    "sam_vit_b_01ec64.pth",
+  ];
+  assert.strictEqual(tools.classifyAdetailerModel("segm/person_yolov8m-seg.pt").kind, "segm");
+  assert.strictEqual(tools.classifyAdetailerModel("segm/person_yolov8m-seg.pt").target, "person");
+  assert.strictEqual(tools.classifyAdetailerModel("bbox/Eyeful_v2-Paired.pt").target, "eyes");
+  assert.strictEqual(tools.classifyAdetailerModel("segm/deepfashion2_yolov8s-seg.pt").target, "fashion");
+  assert.strictEqual(tools.classifyAdetailerModel("sam_vit_b_01ec64.pth").kind, "sam");
+  assert.strictEqual(tools.matchBestAdetailerModel("face", models), "bbox/face_yolov9c.pt", "prefers v9c over v8m/v8n");
+  assert.strictEqual(tools.matchBestAdetailerModel("hands", models), "bbox/hand_yolov8s.pt");
+  assert.strictEqual(tools.matchBestAdetailerModel("sam", models), "sam_vit_b_01ec64.pth");
+
+  const passes = [
+    { ...tools.createDefaultAdetailerPass("person", models), prompt: "sharp outfit", promptMode: "append" },
+    { ...tools.createDefaultAdetailerPass("face", models), samModel: "sam_vit_b_01ec64.pth", prompt: "detailed face", promptMode: "replace" },
+    { ...tools.createDefaultAdetailerPass("hands", models), enabled: false },
+  ];
+  const { graph: g } = tools.compileStudioWorkflow({
+    checkpoint: "m.safetensors",
+    prompt: "1girl",
+    negative: "blurry",
+    seed: 100,
+    upscale: { enabled: true, mode: "model", model: "2x-AnimeSharpV4_RCAN.safetensors" },
+    adetailer: { enabled: true, order: "after_upscale", passes },
+  });
+  const fds = Object.entries(g).filter(([, n]) => n.class_type === "FaceDetailer");
+  assert.strictEqual(fds.length, 2, "disabled pass should be skipped");
+  // Segm model connects segm_detector_opt
+  assert.ok(Array.isArray(fds[0][1].inputs.segm_detector_opt), "segm pass wires segm_detector_opt");
+  // SAM model connects sam_model_opt
+  assert.ok(Array.isArray(fds[1][1].inputs.sam_model_opt), "SAM pass wires sam_model_opt");
+  // Pass #2 chains from Pass #1 output
+  assert.deepStrictEqual(fds[1][1].inputs.image, [fds[0][0], 0]);
+  // SaveImage receives final FaceDetailer output
+  const save = Object.values(g).find(n => n.class_type === "SaveImage");
+  assert.deepStrictEqual(save.inputs.images, [fds[1][0], 0]);
+  // Prompt append vs replace
+  const pos1 = g[String(fds[0][1].inputs.positive[0])];
+  const pos2 = g[String(fds[1][1].inputs.positive[0])];
+  assert.strictEqual(pos1.inputs.text, "1girl, sharp outfit");
+  assert.strictEqual(pos2.inputs.text, "detailed face");
+  // Extract round-trip from graph
+  const extracted = tools.extractFromComfyPromptGraph(g);
+  assert.strictEqual(extracted.upscale.model, "2x-AnimeSharpV4_RCAN.safetensors");
+  assert.strictEqual(extracted.adetailerPasses.length, 2);
+  // before_upscale order wires FaceDetailer before ImageUpscaleWithModel
+  const gBefore = tools.compileStudioWorkflow({
+    checkpoint: "m.safetensors",
+    upscale: { enabled: true, mode: "model", model: "2x-AnimeSharpV4_RCAN.safetensors" },
+    adetailer: { enabled: true, order: "before_upscale", passes: [tools.createDefaultAdetailerPass("face", models)] },
+  }).graph;
+  const upNode = Object.values(gBefore).find(n => n.class_type === "ImageUpscaleWithModel");
+  const fdBeforeId = Object.entries(gBefore).find(([, n]) => n.class_type === "FaceDetailer")[0];
+  assert.deepStrictEqual(upNode.inputs.image, [fdBeforeId, 0]);
+  // Graph editor round-trip keeps FaceDetailer intact
+  const uiGraph = graph.workflowToGraph(g);
+  const backWorkflow = graph.graphToWorkflow(uiGraph);
+  assert.strictEqual(Object.values(backWorkflow).filter(n => n.class_type === "FaceDetailer").length, 2);
+}
+
 console.log("comfy-tools.test.js: all checks passed");

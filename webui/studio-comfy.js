@@ -280,6 +280,15 @@
     controlNetEnd: 1,
     upscaleEnabled: false,
     upscaleModel: "",
+    upscaleMode: "model", // model | hires | latent
+    upscaleScale: 0, // 0 = native
+    upscaleMethod: "lanczos",
+    upscaleDenoise: 0.40,
+    upscaleSteps: 0,
+    upscaleSaveBase: false,
+    adetailerEnabled: false,
+    adetailerOrder: "after_upscale", // after_upscale | before_upscale
+    adetailerPasses: [],
     unloadLlmFirst: false,
     autoStartComfy: false,
     activePresetId: "",
@@ -311,6 +320,7 @@
   try {
     Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
     if (!Array.isArray(settings.loras)) settings.loras = [];
+    if (!Array.isArray(settings.adetailerPasses)) settings.adetailerPasses = [];
   } catch {}
   let presets = [];
   try { presets = JSON.parse(localStorage.getItem(PRESETS_KEY) || "[]"); if (!Array.isArray(presets)) presets = []; } catch { presets = []; }
@@ -382,6 +392,12 @@
       }
       return out;
     };
+    const adScan = lastDisc?.adetailerModels || {};
+    const adAll = merge(lastStatus?.ultralyticsDetectors, adScan.all);
+    const adBbox = merge(lastStatus?.ultralyticsBbox, adScan.bbox);
+    const adSegm = merge(lastStatus?.ultralyticsSegm, adScan.segm);
+    const samModels = merge(lastStatus?.samModels, adScan.sams);
+    const adOther = merge(lastStatus?.adetailerOther, adScan.other);
     return {
       checkpoints: merge(lastStatus?.checkpoints, off.checkpoints),
       loras: merge(lastStatus?.loras, off.loras),
@@ -389,6 +405,11 @@
       controlnets: merge(lastStatus?.controlnets, off.controlnet),
       upscaleModels: merge(lastStatus?.upscaleModels, off.upscale_models),
       embeddings: merge(lastStatus?.embeddings, off.embeddings),
+      adetailerAll: adAll,
+      adetailerBbox: adBbox,
+      adetailerSegm: adSegm,
+      samModels,
+      adetailerOther: adOther,
       samplers: lastStatus?.samplers?.length ? lastStatus.samplers : ["euler", "euler_ancestral", "dpmpp_2m", "dpmpp_2m_sde", "dpmpp_sde", "ddim", "uni_pc"],
       schedulers: lastStatus?.schedulers?.length ? lastStatus.schedulers : ["normal", "karras", "exponential", "sgm_uniform", "simple", "ddim_uniform"],
     };
@@ -407,20 +428,17 @@
     renderStatusBar();
     populateSelectors();
     renderLoraStack();
+    renderAdetailerInventory();
+    renderAdetailerPasses();
+    renderUpSizeInfo();
     renderQueuePanel();
     graphEditor?.refreshDropdowns?.();
     if (settings.mode === "animate") refreshVideoCapabilities();
-    if ($("cm-tag-hint")) {
-      $("cm-tag-hint").textContent = lastDisc?.tagFile
-        ? `Tag autocomplete active · ${lastDisc.tagFile.split(/[\\/]/).pop()}`
-        : "No local tag dataset active";
-    }
-    if ($("cm-tags-manage-btn")) {
-      $("cm-tags-manage-btn").textContent = lastDisc?.tagFile ? "Manage tags" : "Setup tags";
-    }
-    if (tagCacheFile !== (lastDisc?.tagFile || "")) {
+    updateComfyTagUI();
+    const nextCacheKey = computeTagCacheKey(lastDisc);
+    if (tagCacheFile !== nextCacheKey) {
       tagQueryCache.clear();
-      tagCacheFile = lastDisc?.tagFile || "";
+      tagCacheFile = nextCacheKey;
     }
     window.dispatchEvent(new CustomEvent("sl-comfy-state", { detail: { disc: lastDisc, status: lastStatus } }));
     return { disc: lastDisc, status: lastStatus };
@@ -1305,12 +1323,22 @@
     const lists = mergedLists();
     const f = Fams();
     const meta = modelMetaMap();
-    const fill = (id, opts, current, emptyLabel) => {
+    let dirtySettings = false;
+    const fill = (id, opts, current, emptyLabel, settingKey = "") => {
       const node = $(id); if (!node) return;
       const merged = current && !opts.includes(current) && current !== "default" ? [current, ...opts] : opts;
+      let effective = current;
+      if (merged.length && (!effective || !merged.includes(effective))) {
+        effective = merged[0];
+        if (settingKey && settings[settingKey] !== effective) {
+          settings[settingKey] = effective;
+          dirtySettings = true;
+        }
+      }
       node.innerHTML = merged.length
-        ? merged.map(x => `<option value="${esc(x)}" ${current === x ? "selected" : ""}>${esc(x)}</option>`).join("")
+        ? merged.map(x => `<option value="${esc(x)}" ${effective === x ? "selected" : ""}>${esc(x)}</option>`).join("")
         : `<option value="">${esc(emptyLabel)}</option>`;
+      if (merged.length) node.value = effective;
     };
     const offTag = lastStatus?.reachable ? "" : " (offline scan)";
     if (f) {
@@ -1333,13 +1361,14 @@
     if (lists.checkpoints.length && (!settings.checkpoint || !lists.checkpoints.includes(settings.checkpoint))) {
       settings.checkpoint = lists.checkpoints[0];
       const ck = $("cm-ckpt"); if (ck) ck.value = lists.checkpoints[0];
-      saveSettings();
+      dirtySettings = true;
     }
     renderVaeOptions(lists, meta, f);
-    fill("cm-sampler", lists.samplers, settings.sampler, "euler");
-    fill("cm-scheduler", lists.schedulers, settings.scheduler, "normal");
-    fill("cm-cn-model", lists.controlnets, settings.controlNetModel, "No ControlNet models found");
-    fill("cm-up-model", lists.upscaleModels, settings.upscaleModel, "No upscale models found");
+    fill("cm-sampler", lists.samplers, settings.sampler, "euler", "sampler");
+    fill("cm-scheduler", lists.schedulers, settings.scheduler, "normal", "scheduler");
+    fill("cm-cn-model", lists.controlnets, settings.controlNetModel, "No ControlNet models found", "controlNetModel");
+    fill("cm-up-model", lists.upscaleModels, settings.upscaleModel, "No upscale models found", "upscaleModel");
+    if (dirtySettings) saveSettings();
     const loraAdd = $("cm-lora-add-select");
     if (loraAdd) {
       if (lists.loras.length && f) {
@@ -1365,6 +1394,9 @@
     renderPromptGuide();
     renderPromptLint();
     renderLoraStack();
+    renderUpSizeInfo();
+    renderAdetailerInventory();
+    renderAdetailerPasses();
     autoEnsureVaeForCheckpoint(lists, meta, f);
   }
 
@@ -1460,8 +1492,269 @@
     }
     const upB = $("cm-up-badge");
     if (upB) {
-      upB.textContent = settings.upscaleEnabled ? "Active" : "";
+      const upMode = settings.upscaleMode || "model";
+      const upLabel = settings.upscaleEnabled
+        ? (upMode === "latent" ? "Latent" : upMode === "hires" ? "Hires" : "Active")
+        : "";
+      upB.textContent = upLabel;
       upB.classList.toggle("on", Boolean(settings.upscaleEnabled));
+    }
+    const adB = $("cm-ad-badge");
+    if (adB) {
+      const activePasses = (settings.adetailerPasses || []).filter(p => p && p.enabled !== false && p.model).length;
+      const totalPasses = (settings.adetailerPasses || []).length;
+      adB.textContent = settings.adetailerEnabled
+        ? `${activePasses} active`
+        : (totalPasses ? `${totalPasses} paused` : "");
+      adB.classList.toggle("on", Boolean(settings.adetailerEnabled && activePasses > 0));
+    }
+  }
+
+  function renderUpSizeInfo() {
+    const info = $("cm-up-size-info");
+    const hiresRow = $("cm-up-hires-row");
+    const modelWrap = $("cm-up-model-wrap");
+    const mode = settings.upscaleMode || "model";
+    if (hiresRow) hiresRow.hidden = mode === "model";
+    if (modelWrap) modelWrap.hidden = mode === "latent";
+    if (!info) return;
+    const baseW = Number(settings.width) || 1024;
+    const baseH = Number(settings.height) || 1024;
+    const tools = window.SLMultitaskerComfyTools;
+    const upModel = settings.upscaleModel || $("cm-up-model")?.value || "";
+    const nativeScale = mode === "latent" ? 1.5 : (tools?.detectUpscaleNativeScale ? tools.detectUpscaleNativeScale(upModel) : 4);
+    const reqScale = Number(settings.upscaleScale) || 0;
+    const effScale = reqScale > 0 ? reqScale : nativeScale;
+    const outW = Math.max(64, Math.round((baseW * effScale) / 8) * 8);
+    const outH = Math.max(64, Math.round((baseH * effScale) / 8) * 8);
+    const mp = (outW * outH) / 1e6;
+    const vramGb = lastStatus?.vramTotal ? lastStatus.vramTotal / (1024 ** 3) : 0;
+    const lowVramWarn = settings.upscaleEnabled && mp > 6.5 && (vramGb === 0 || vramGb <= 10.5);
+    const scaleTag = reqScale > 0 ? `${reqScale}×` : `${nativeScale}× native`;
+    if (mode !== "latent" && settings.upscaleEnabled && !upModel) {
+      info.classList.add("is-warn");
+      info.innerHTML = `No upscale model selected — pick a model or switch to Latent Hires.`;
+      return;
+    }
+    info.classList.toggle("is-warn", lowVramWarn);
+    info.innerHTML = `<strong>${baseW}×${baseH}</strong> → <strong>${outW}×${outH}</strong> · ${esc(scaleTag)} · ${mp.toFixed(1)} MP${lowVramWarn ? " · High VRAM load (consider 1.5× or 2×)" : ""}`;
+  }
+
+  function renderAdetailerInventory() {
+    const tools = window.SLMultitaskerComfyTools;
+    const lists = mergedLists();
+    const countsEl = $("cm-ad-inv-counts");
+    const listEl = $("cm-ad-inv-list");
+    const warnEl = $("cm-ad-node-warn");
+    const quickEl = $("cm-ad-quickadd");
+    const allDet = lists.adetailerAll || [];
+    const bboxCnt = (lists.adetailerBbox || []).length;
+    const segmCnt = (lists.adetailerSegm || []).length;
+    const samCnt = (lists.samModels || []).length;
+
+    if (countsEl) {
+      const total = allDet.length + samCnt;
+      countsEl.textContent = total ? `${bboxCnt} bbox · ${segmCnt} segm · ${samCnt} SAM` : "0 found";
+    }
+    if (warnEl) {
+      const dn = lastStatus?.detailerNodes || lastDisc?.detailerNodes || {};
+      const packs = Array.isArray(dn.installedPacks) ? dn.installedPacks : [];
+      if (lastStatus?.reachable && (dn.FaceDetailer === false || dn.UltralyticsDetectorProvider === false)) {
+        warnEl.hidden = false;
+        warnEl.innerHTML = `Missing ComfyUI custom nodes for ADetailer (<code>FaceDetailer</code> / <code>UltralyticsDetectorProvider</code>). Install <strong>ComfyUI-Impact-Pack</strong> + <strong>ComfyUI-Impact-Subpack</strong> via ComfyUI Manager, then restart ComfyUI.`;
+      } else if (!lastStatus?.reachable && lastDisc?.installed && packs.length === 0) {
+        warnEl.hidden = false;
+        warnEl.innerHTML = `<code>ComfyUI-Impact-Pack</code> was not detected in <code>custom_nodes/</code> yet. Install it + <code>ComfyUI-Impact-Subpack</code> to run ADetailer passes.`;
+      } else {
+        warnEl.hidden = true;
+        warnEl.innerHTML = "";
+      }
+    }
+    if (quickEl && tools?.ADETAILER_TARGETS) {
+      const grouped = tools.groupAdetailerModels ? tools.groupAdetailerModels(allDet) : {};
+      quickEl.innerHTML = tools.ADETAILER_TARGETS.map(t => {
+        const has = t.id === "custom" ? allDet.length > 0 : Boolean(grouped[t.id]?.length);
+        const cnt = t.id === "custom" ? allDet.length : (grouped[t.id]?.length || 0);
+        const title = has ? `Add ${t.label} pass (${cnt} model${cnt === 1 ? "" : "s"} found)` : `Add ${t.label} pass (pick model manually)`;
+        return `<button type="button" data-ad-add="${esc(t.id)}" class="${has ? "has-model" : "no-model"}" title="${esc(title)}">+ ${esc(t.short)}</button>`;
+      }).join("");
+    }
+    if (listEl) {
+      if (!allDet.length && !samCnt) {
+        listEl.innerHTML = `<div class="dim" style="font-size:11px">No detector models found in <code>ultralytics/bbox</code>, <code>ultralytics/segm</code>, <code>sams</code>, <code>adetailer</code>, or <code>extra_model_paths.yaml</code>.</div>`;
+      } else if (tools?.groupAdetailerModels) {
+        const grouped = tools.groupAdetailerModels([...allDet, ...lists.samModels]);
+        const order = ["face", "eyes", "hands", "person", "mouth", "hair", "feet", "fashion", "anatomy", "custom", "sam"];
+        const labels = {
+          face: "Face", eyes: "Eyes", hands: "Hands", person: "Person / Body",
+          mouth: "Mouth / Lips", hair: "Hair", feet: "Feet / Legs",
+          fashion: "Clothing / Fashion", anatomy: "NSFW / Anatomy",
+          custom: "Other Detectors", sam: "SAM Segmenters",
+        };
+        listEl.innerHTML = order.filter(k => grouped[k]?.length).map(k => `
+          <div class="cm-ad-inv-grp">
+            <div class="cm-ad-inv-grp-h">${esc(labels[k])} (${grouped[k].length})</div>
+            ${grouped[k].map(item => `
+              <button type="button" class="cm-ad-inv-item" data-ad-pick="${esc(item.name)}" data-ad-kind="${esc(item.kind)}" data-ad-target="${esc(k)}" title="${esc(item.kind === "sam" ? "Apply this SAM model to active passes" : `Add pass using ${item.name}`)}">
+                <span class="t">${esc(item.name)}</span>
+                <span class="k">${esc(item.kind)}</span>
+              </button>`).join("")}
+          </div>`).join("");
+      }
+    }
+  }
+
+  function renderAdetailerPasses() {
+    const box = $("cm-ad-list");
+    syncToolBadges();
+    if (!box) return;
+    const tools = window.SLMultitaskerComfyTools;
+    const lists = mergedLists();
+    const allDet = lists.adetailerAll || [];
+    const samModels = lists.samModels || [];
+    const passes = Array.isArray(settings.adetailerPasses) ? settings.adetailerPasses : [];
+    if (!passes.length) {
+      box.innerHTML = `<div class="dim" style="font-size:11.5px">No ADetailer passes yet. Click any target above or a detected model to add a pass.</div>`;
+      return;
+    }
+    const buildModelOpts = (current) => {
+      const merged = current && !allDet.includes(current) ? [current, ...allDet] : allDet;
+      if (!merged.length) return `<option value="">No detector models found</option>`;
+      if (tools?.groupAdetailerModels) {
+        const grouped = tools.groupAdetailerModels(merged);
+        const order = ["face", "eyes", "hands", "person", "mouth", "hair", "feet", "fashion", "anatomy", "custom"];
+        const labels = {
+          face: "Face", eyes: "Eyes", hands: "Hands", person: "Person",
+          mouth: "Mouth", hair: "Hair", feet: "Feet", fashion: "Fashion",
+          anatomy: "Anatomy", custom: "Other",
+        };
+        return order.filter(k => grouped[k]?.length).map(k => `
+          <optgroup label="${esc(labels[k])}">
+            ${grouped[k].map(it => `<option value="${esc(it.name)}" ${current === it.name ? "selected" : ""}>${esc(it.name)}</option>`).join("")}
+          </optgroup>`).join("");
+      }
+      return merged.map(m => `<option value="${esc(m)}" ${current === m ? "selected" : ""}>${esc(m)}</option>`).join("");
+    };
+    const buildSamOpts = (current) => {
+      const list = current && !samModels.includes(current) ? [current, ...samModels] : samModels;
+      return `<option value="">None (bbox/segm only)</option>` + list.map(s => `<option value="${esc(s)}" ${current === s ? "selected" : ""}>${esc(s)}</option>`).join("");
+    };
+    const samHints = tools?.ADETAILER_SAM_HINTS || ["center-1", "horizontal-2", "vertical-2", "rect-4", "diamond-4", "mask-area", "mask-points", "mask-point-bbox", "none"];
+    const sortOrders = tools?.ADETAILER_SORT_ORDERS || ["area", "left-to-right", "right-to-left", "top-to-bottom", "bottom-to-top", "confidence"];
+    box.innerHTML = passes.map((p, idx) => {
+      const info = tools?.classifyAdetailerModel ? tools.classifyAdetailerModel(p.model) : { kind: "bbox" };
+      const label = p.label || (tools?.ADETAILER_TARGETS?.find(t => t.id === p.target)?.label) || "Pass";
+      return `
+        <div class="cm-ad-card ${p.enabled === false ? "is-off" : ""}" data-ad-idx="${idx}">
+          <div class="cm-ad-card-head">
+            <input type="checkbox" data-ad-field="enabled" ${p.enabled !== false ? "checked" : ""} aria-label="Enable pass">
+            <strong>#${idx + 1} ${esc(label)}</strong>
+            <span class="cm-ad-kind">${esc(p.model ? info.kind : "no model")}</span>
+            <div class="cm-ad-card-acts">
+              <button type="button" data-ad-act="up" ${idx === 0 ? "disabled" : ""} title="Move up">↑</button>
+              <button type="button" data-ad-act="down" ${idx === passes.length - 1 ? "disabled" : ""} title="Move down">↓</button>
+              <button type="button" data-ad-act="dup" title="Duplicate">⧉</button>
+              <button type="button" data-ad-act="del" class="del" title="Remove">×</button>
+            </div>
+          </div>
+          <label>Detector model<select data-ad-field="model">${buildModelOpts(p.model || "")}</select></label>
+          <div class="cm-grid2">
+            <label><span class="cm-row-val">Denoise <span data-ad-val="denoise">${Number(p.denoise ?? 0.4).toFixed(2)}</span></span><input type="range" data-ad-field="denoise" min="0.05" max="1" step="0.05" value="${Number(p.denoise ?? 0.4)}"></label>
+            <label><span class="cm-row-val">Confidence <span data-ad-val="bboxThreshold">${Number(p.bboxThreshold ?? 0.5).toFixed(2)}</span></span><input type="range" data-ad-field="bboxThreshold" min="0.05" max="0.95" step="0.05" value="${Number(p.bboxThreshold ?? 0.5)}"></label>
+          </div>
+          <div class="cm-grid2">
+            <label>Guide size<input type="number" data-ad-field="guideSize" min="64" max="4096" step="32" value="${Number(p.guideSize ?? 512)}"></label>
+            <label>Max size<input type="number" data-ad-field="maxSize" min="256" max="4096" step="32" value="${Number(p.maxSize ?? 1024)}"></label>
+          </div>
+          <div class="cm-ad-prompt-row">
+            <label><span>Pass prompt <span class="dim" style="font-size:10px">(optional)</span></span><input type="text" data-ad-field="prompt" value="${esc(p.prompt || "")}" placeholder="detailed eyes, natural skin texture…"></label>
+            <select data-ad-field="promptMode" aria-label="Pass prompt mode">
+              <option value="append" ${(p.promptMode || "append") === "append" ? "selected" : ""}>Append</option>
+              <option value="replace" ${p.promptMode === "replace" ? "selected" : ""}>Replace</option>
+            </select>
+          </div>
+          <details class="cm-ad-adv">
+            <summary>Advanced · SAM, mask, inpaint &amp; sampler</summary>
+            <div class="cm-ad-adv-body">
+              <div class="cm-ad-prompt-row">
+                <label>Pass negative<input type="text" data-ad-field="negative" value="${esc(p.negative || "")}" placeholder="optional negative override"></label>
+                <select data-ad-field="negativeMode" aria-label="Pass negative mode">
+                  <option value="append" ${(p.negativeMode || "append") === "append" ? "selected" : ""}>Append</option>
+                  <option value="replace" ${p.negativeMode === "replace" ? "selected" : ""}>Replace</option>
+                </select>
+              </div>
+              <div class="cm-grid2">
+                <label>SAM model<select data-ad-field="samModel">${buildSamOpts(p.samModel || "")}</select></label>
+                <label>SAM hint<select data-ad-field="samHint">${samHints.map(h => `<option value="${esc(h)}" ${(p.samHint || "center-1") === h ? "selected" : ""}>${esc(h)}</option>`).join("")}</select></label>
+              </div>
+              <div class="cm-grid3">
+                <label>SAM thresh<input type="number" data-ad-field="samThreshold" min="0" max="1" step="0.01" value="${Number(p.samThreshold ?? 0.93)}"></label>
+                <label>SAM dilate<input type="number" data-ad-field="samDilation" min="-128" max="128" step="1" value="${Number(p.samDilation ?? 0)}"></label>
+                <label>SAM expand<input type="number" data-ad-field="samBboxExpansion" min="0" max="256" step="2" value="${Number(p.samBboxExpansion ?? 0)}"></label>
+              </div>
+              <div class="cm-grid3">
+                <label>Mask dilate<input type="number" data-ad-field="bboxDilation" min="-128" max="128" step="1" value="${Number(p.bboxDilation ?? 10)}"></label>
+                <label>Feather<input type="number" data-ad-field="feather" min="0" max="100" step="1" value="${Number(p.feather ?? 5)}"></label>
+                <label>Crop factor<input type="number" data-ad-field="bboxCropFactor" min="1" max="10" step="0.1" value="${Number(p.bboxCropFactor ?? 3.0)}"></label>
+              </div>
+              <div class="cm-grid3">
+                <label>Steps (0=main)<input type="number" data-ad-field="steps" min="0" max="150" step="1" value="${Number(p.steps ?? 0)}"></label>
+                <label>CFG (0=main)<input type="number" data-ad-field="cfg" min="0" max="30" step="0.5" value="${Number(p.cfg ?? 0)}"></label>
+                <label>Cycle<input type="number" data-ad-field="cycle" min="1" max="10" step="1" value="${Number(p.cycle ?? 1)}"></label>
+              </div>
+              <div class="cm-grid2">
+                <label>Sampler override<select data-ad-field="sampler"><option value="">Same as main</option>${lists.samplers.map(s => `<option value="${esc(s)}" ${p.sampler === s ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
+                <label>Scheduler override<select data-ad-field="scheduler"><option value="">Same as main</option>${lists.schedulers.map(s => `<option value="${esc(s)}" ${p.scheduler === s ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
+              </div>
+              <div class="cm-grid3">
+                <label>Drop size<input type="number" data-ad-field="dropSize" min="1" max="1024" step="1" value="${Number(p.dropSize ?? 10)}"></label>
+                <label>Sort order<select data-ad-field="sortOrder">${sortOrders.map(s => `<option value="${esc(s)}" ${(p.sortOrder || "area") === s ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
+                <label>Max detect<input type="number" data-ad-field="maxDetections" min="0" max="50" step="1" value="${Number(p.maxDetections ?? 0)}"></label>
+              </div>
+              <div class="cm-dock-checks">
+                <label class="cm-check" style="font-size:11px"><input type="checkbox" data-ad-field="guideSizeFor" ${p.guideSizeFor !== false ? "checked" : ""}>Guide size for bbox</label>
+                <label class="cm-check" style="font-size:11px"><input type="checkbox" data-ad-field="noiseMask" ${p.noiseMask !== false ? "checked" : ""}>Noise mask</label>
+                <label class="cm-check" style="font-size:11px"><input type="checkbox" data-ad-field="forceInpaint" ${p.forceInpaint !== false ? "checked" : ""}>Force inpaint</label>
+              </div>
+            </div>
+          </details>
+        </div>`;
+    }).join("");
+  }
+
+  async function rescanAdetailerModels() {
+    const btn = $("cm-ad-rescan");
+    const countsEl = $("cm-ad-inv-counts");
+    if (btn) { btn.disabled = true; btn.textContent = "Scanning…"; }
+    if (countsEl) countsEl.textContent = "Scanning…";
+    try {
+      const res = await helper("/comfy/adetailer/scan");
+      if (lastDisc) {
+        lastDisc.adetailerModels = {
+          bbox: res.bbox || [],
+          segm: res.segm || [],
+          sams: res.sams || [],
+          other: res.other || [],
+          all: res.all || [],
+          installedPacks: res.installedPacks || [],
+        };
+      }
+      if (lastStatus) {
+        lastStatus.ultralyticsDetectors = res.all || [];
+        lastStatus.ultralyticsBbox = res.bbox || [];
+        lastStatus.ultralyticsSegm = res.segm || [];
+        lastStatus.samModels = res.sams || [];
+        lastStatus.adetailerOther = res.other || [];
+        if (res.detailerNodes) lastStatus.detailerNodes = res.detailerNodes;
+      }
+      renderAdetailerInventory();
+      renderAdetailerPasses();
+      const inv = $("cm-ad-inv");
+      if (inv) inv.open = true;
+    } catch (e) {
+      if (countsEl) countsEl.textContent = "Scan failed";
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Rescan"; }
     }
   }
 
@@ -1586,9 +1879,19 @@
     $("cm-cn-start").value = settings.controlNetStart ?? 0;
     $("cm-cn-end").value = settings.controlNetEnd ?? 1;
     $("cm-up-enable").checked = Boolean(settings.upscaleEnabled);
+    if ($("cm-up-mode")) $("cm-up-mode").value = settings.upscaleMode || "model";
+    if ($("cm-up-scale")) $("cm-up-scale").value = String(settings.upscaleScale ?? 0);
+    if ($("cm-up-method")) $("cm-up-method").value = settings.upscaleMethod || "lanczos";
+    if ($("cm-up-denoise")) $("cm-up-denoise").value = settings.upscaleDenoise ?? 0.40;
+    if ($("cm-up-denoise-val")) $("cm-up-denoise-val").textContent = Number(settings.upscaleDenoise ?? 0.40).toFixed(2);
+    if ($("cm-up-steps")) $("cm-up-steps").value = settings.upscaleSteps ?? 0;
+    if ($("cm-up-save-base")) $("cm-up-save-base").checked = Boolean(settings.upscaleSaveBase);
+    if ($("cm-ad-enable")) $("cm-ad-enable").checked = Boolean(settings.adetailerEnabled);
+    if ($("cm-ad-order")) $("cm-ad-order").value = settings.adetailerOrder || "after_upscale";
     $("cm-unload-llm").checked = Boolean(settings.unloadLlmFirst);
     $("cm-autostart").checked = Boolean(settings.autoStartComfy);
     syncToolBadges();
+    renderUpSizeInfo();
     document.querySelectorAll("#cm-mode button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === settings.mode)));
     $("cm-simple-fields").hidden = settings.mode !== "simple";
     if ($("cm-animate-fields")) $("cm-animate-fields").hidden = settings.mode !== "animate";
@@ -2088,10 +2391,32 @@
       denoise: ov.denoise != null && Number.isFinite(Number(ov.denoise)) ? Math.max(0.05, Math.min(1, Number(ov.denoise))) : (Number(settings.denoise) || 0.72),
       seed,
       img2img: uploaded.img2img ? { enabled: true, imageName: uploaded.img2img, hasMask: Boolean(uploaded.hasMask), maskGrow: Number(settings.maskGrow) || 6 } : null,
-      controlNet: (settings.controlNetEnabled && settings.controlNetModel && uploaded.controlNet)
-        ? { enabled: true, model: settings.controlNetModel, imageName: uploaded.controlNet, strength: Number(settings.controlNetStrength) || 0.8, startPercent: Number(settings.controlNetStart) || 0, endPercent: Number(settings.controlNetEnd) || 1 }
+      controlNet: (settings.controlNetEnabled && (settings.controlNetModel || $("cm-cn-model")?.value) && uploaded.controlNet)
+        ? { enabled: true, model: settings.controlNetModel || $("cm-cn-model")?.value, imageName: uploaded.controlNet, strength: Number(settings.controlNetStrength) || 0.8, startPercent: Number(settings.controlNetStart) || 0, endPercent: Number(settings.controlNetEnd) || 1 }
         : null,
-      upscale: (settings.upscaleEnabled && settings.upscaleModel) ? { enabled: true, model: settings.upscaleModel } : null,
+      upscale: (() => {
+        const upMode = settings.upscaleMode || $("cm-up-mode")?.value || "model";
+        const upModel = settings.upscaleModel || $("cm-up-model")?.value || "";
+        if (!settings.upscaleEnabled) return null;
+        if (upMode !== "latent" && !upModel) return null;
+        return {
+          enabled: true,
+          mode: upMode,
+          model: upModel,
+          scale: Number(settings.upscaleScale) || 0,
+          method: settings.upscaleMethod || $("cm-up-method")?.value || "lanczos",
+          denoise: Number(settings.upscaleDenoise) || 0.40,
+          steps: Number(settings.upscaleSteps) || 0,
+          saveBase: Boolean(settings.upscaleSaveBase),
+        };
+      })(),
+      adetailer: (settings.adetailerEnabled && Array.isArray(settings.adetailerPasses) && settings.adetailerPasses.some(p => p && p.enabled !== false && p.model))
+        ? {
+            enabled: true,
+            order: settings.adetailerOrder || "after_upscale",
+            passes: settings.adetailerPasses.map(p => ({ ...p })),
+          }
+        : null,
     };
     if (settings.mode === "graph" && graphEditor) {
       return { workflow: graphEditor.getWorkflow(), params };
@@ -2424,6 +2749,34 @@
   let tagCacheFile = "";
   let activeTagAc = null;
 
+  function computeTagCacheKey(disc) {
+    const datasets = Array.isArray(disc?.tagDatasets) ? disc.tagDatasets : [];
+    const enabledSig = datasets
+      .filter(d => d && d.enabled !== false)
+      .map(d => `${d.id || ""}:${Number(d.count || 0)}`)
+      .join(",");
+    return `${disc?.tagFile || ""}|${enabledSig}`;
+  }
+
+  function hasActiveTagDatasets(disc) {
+    const datasets = Array.isArray(disc?.tagDatasets) ? disc.tagDatasets : [];
+    return Boolean(disc?.tagFile || datasets.some(d => d && d.enabled !== false && (Number(d.count || 0) > 0 || d.file)));
+  }
+
+  function updateComfyTagUI() {
+    const datasets = Array.isArray(lastDisc?.tagDatasets) ? lastDisc.tagDatasets : [];
+    const tools = window.SLMultitaskerComfyTools;
+    if ($("cm-tag-hint")) {
+      $("cm-tag-hint").textContent = tools?.formatTagAutocompleteHint
+        ? tools.formatTagAutocompleteHint(datasets, lastDisc?.tagFile || "", lastDisc?.tagCount || 0)
+        : (lastDisc?.tagFile ? `Tag autocomplete active · ${lastDisc.tagFile.split(/[\\/]/).pop()}` : "No local tag dataset active");
+    }
+    if ($("cm-tags-manage-btn")) {
+      const hasAny = Boolean(lastDisc?.tagFile || datasets.length > 0);
+      $("cm-tags-manage-btn").textContent = hasAny ? "Manage tags" : "Setup tags";
+    }
+  }
+
   function ensureTagPopupWired(popup) {
     if (!popup || popup.dataset.wired) return;
     popup.dataset.wired = "1";
@@ -2440,7 +2793,7 @@
     const popup = $("cm-tag-pop");
     if (!popup) return;
     ensureTagPopupWired(popup);
-    let deb = 0, activeIdx = 0, items = [], tokRange = null, reqSeq = 0;
+    let deb = 0, activeIdx = 0, items = [], tokRange = null, reqSeq = 0, lastActiveDatasets = 1;
 
     const close = () => {
       if (activeTagAc?.textarea === textarea) activeTagAc = null;
@@ -2465,12 +2818,14 @@
         : Math.min(window.innerHeight - 200, rect.bottom + 4);
       popup.style.left = `${Math.max(8, Math.min(window.innerWidth - 280, rect.left))}px`;
       popup.style.top = `${top}px`;
-      popup.style.width = `${Math.min(380, rect.width)}px`;
+      popup.style.width = `${Math.min(420, rect.width)}px`;
       const catLabel = window.SLMultitaskerComfyTools.tagCategoryLabel;
+      const dsEnabledCount = (lastDisc?.tagDatasets || []).filter(d => d && d.enabled !== false).length;
+      const showDs = Math.max(lastActiveDatasets, dsEnabledCount) > 1;
       popup.innerHTML = items.map((it, i) => `
         <button type="button" class="cm-tag-opt ${i === activeIdx ? "active" : ""}" data-tidx="${i}">
-          <span>${esc(it.tag.replace(/_/g, " "))}</span>
-          <span>${catLabel && it.cat ? `<span class="cm-tag-cat">${esc(catLabel(it.cat, true))}</span>` : ""}${it.count ? `<small class="mono dim">${it.count.toLocaleString()}</small>` : ""}</span>
+          <span class="cm-tag-name">${esc(it.tag.replace(/_/g, " "))}</span>
+          <span class="cm-tag-meta">${showDs && it.dataset ? `<span class="cm-tag-ds" title="${esc(it.dataset)}">${esc(it.dataset)}</span>` : ""}${catLabel && it.cat ? `<span class="cm-tag-cat">${esc(catLabel(it.cat, true))}</span>` : ""}${it.count ? `<small class="mono dim">${it.count.toLocaleString()}</small>` : ""}</span>
         </button>`).join("");
       popup.hidden = false;
       popup.querySelector(".active")?.scrollIntoView({ block: "nearest" });
@@ -2486,10 +2841,10 @@
     };
 
     const tryCachedTags = key => {
-      const tf = lastDisc?.tagFile || "";
-      if (tagCacheFile !== tf) {
+      const cacheKey = computeTagCacheKey(lastDisc);
+      if (tagCacheFile !== cacheKey) {
         tagQueryCache.clear();
-        tagCacheFile = tf;
+        tagCacheFile = cacheKey;
       }
       if (tagQueryCache.has(key)) return tagQueryCache.get(key);
       // If a shorter prefix already returned fewer than 12 results, all matches are already in memory
@@ -2518,7 +2873,7 @@
     };
 
     textarea.addEventListener("input", () => {
-      if (!lastDisc?.tagFile) return;
+      if (!hasActiveTagDatasets(lastDisc)) return;
       clearTimeout(deb);
       const tok = window.SLMultitaskerComfyTools.getPromptTokenAtCursor(textarea.value, textarea.selectionStart);
       if (tok.token.length < 2) { close(); return; }
@@ -2533,6 +2888,7 @@
         try {
           const r = await helper(`/comfy/tags?q=${encodeURIComponent(tok.token)}&limit=12`);
           if (seq !== reqSeq) return;
+          if (typeof r.activeDatasets === "number") lastActiveDatasets = r.activeDatasets;
           const list = r.items || [];
           if (tagQueryCache.size > 400) tagQueryCache.clear();
           tagQueryCache.set(qKey, list);
@@ -2567,6 +2923,10 @@
 
     let stagingTags = [];
     let packsCache = null;
+    let datasetsList = [];
+    let editingDatasetId = null;
+    let creatingNew = false;
+    let lastStageSource = "";
 
     const getCheckedCats = containerId => [...document.querySelectorAll(`#${containerId} input[type="checkbox"]:checked`)].map(cb => Number(cb.value));
 
@@ -2588,6 +2948,75 @@
       if (!el) return;
       el.textContent = msg;
       el.className = warn ? "warn grow" : "dim grow";
+    };
+
+    const syncComfyTagState = (datasets, tagFile = "", total = 0) => {
+      const list = Array.isArray(datasets) ? datasets : datasetsList;
+      if (!lastDisc) lastDisc = { tagDatasets: list, tagFile: tagFile || "", tagCount: total };
+      else {
+        lastDisc.tagDatasets = list;
+        lastDisc.tagFile = tagFile || "";
+        lastDisc.tagCount = total;
+      }
+      tagQueryCache.clear();
+      tagCacheFile = computeTagCacheKey(lastDisc);
+      updateComfyTagUI();
+    };
+
+    const updateEditingControls = (combinedTotal = null) => {
+      const isNew = creatingNew || !editingDatasetId;
+      const enabled = datasetsList.filter(d => d && d.enabled !== false);
+      const sumEnabled = combinedTotal !== null
+        ? Number(combinedTotal || 0)
+        : enabled.reduce((acc, d) => acc + (Number(d.count || 0) || 0), 0);
+      if ($("cm-tags-editing-label")) {
+        $("cm-tags-editing-label").textContent = isNew ? "New dataset name" : "Editing dataset name";
+      }
+      if ($("cm-tags-save-btn")) {
+        $("cm-tags-save-btn").textContent = isNew ? "Create dataset" : "Save & Apply";
+      }
+      if ($("cm-tags-save-new-btn")) {
+        $("cm-tags-save-new-btn").hidden = isNew;
+      }
+      if ($("cm-tags-ds-meta")) {
+        $("cm-tags-ds-meta").textContent = datasetsList.length
+          ? `${enabled.length} / ${datasetsList.length} enabled · Toggle checkboxes to stack in autocomplete`
+          : "No datasets installed yet — click Add dataset on a starter pack or create one below.";
+      }
+      if ($("cm-tags-active-info")) {
+        if (!datasetsList.length) {
+          $("cm-tags-active-info").textContent = "No datasets installed — add one or more packs below";
+        } else if (enabled.length === 0) {
+          $("cm-tags-active-info").textContent = `${datasetsList.length} installed · Autocomplete paused (enable a dataset below)`;
+        } else {
+          $("cm-tags-active-info").textContent = `${enabled.length} active dataset${enabled.length > 1 ? "s" : ""} · ${sumEnabled.toLocaleString()} merged tags`;
+        }
+      }
+    };
+
+    const renderDatasetsList = () => {
+      const host = $("cm-tags-ds-list");
+      if (!host) return;
+      if (!datasetsList.length) {
+        host.innerHTML = `<div class="dim" style="font-size:12px;padding:6px 2px">No tag datasets added yet. Use Starter packs, Danbooru live API, URL import, or File / Paste to add your first dataset.</div>`;
+        return;
+      }
+      host.innerHTML = datasetsList.map(d => {
+        const isEdit = !creatingNew && editingDatasetId === d.id;
+        const checked = d.enabled !== false;
+        const subParts = [`${Number(d.count || 0).toLocaleString()} tags`];
+        if (d.source) subParts.push(d.source);
+        return `
+          <div class="cm-tags-ds-row ${isEdit ? "is-editing" : ""} ${checked ? "" : "is-disabled"}" data-ds-id="${esc(d.id)}">
+            <input type="checkbox" data-ds-toggle="${esc(d.id)}" ${checked ? "checked" : ""} aria-label="Enable ${esc(d.name)}">
+            <div class="cm-tags-ds-info">
+              <span class="cm-tags-ds-name" title="${esc(d.file || d.name)}">${esc(d.name)}</span>
+              <span class="cm-tags-ds-sub">${esc(subParts.join(" · "))}</span>
+            </div>
+            <button type="button" class="quiet" data-ds-edit="${esc(d.id)}" style="padding:3px 8px;font-size:11.5px">${isEdit ? "Editing" : "Edit"}</button>
+            ${d.removable !== false ? `<button type="button" class="quiet" data-ds-del="${esc(d.id)}" aria-label="Delete ${esc(d.name)}" style="padding:3px 7px;font-size:12px">×</button>` : ""}
+          </div>`;
+      }).join("");
     };
 
     const renderPreview = () => {
@@ -2612,22 +3041,28 @@
             <td class="num">${Number(it.count || 0).toLocaleString()}</td>
             <td class="act"><button type="button" class="quiet" data-tag-del="${esc(it.tag)}" aria-label="Remove ${esc(it.tag)}" style="padding:1px 6px;font-size:12px">×</button></td>
           </tr>`).join("")
-        : `<tr><td colspan="4" class="dim" style="padding:14px;text-align:center">No tags match the current filters. Choose a starter pack, sync from Danbooru, or import a file above.</td></tr>`;
+        : `<tr><td colspan="4" class="dim" style="padding:14px;text-align:center">No tags staged yet. Pick a starter pack, sync from Danbooru, fetch a URL, or import a file below.</td></tr>`;
       $("cm-tags-table-note").textContent = res.items.length > preview.length
         ? `Showing top ${preview.length.toLocaleString()} of ${res.items.length.toLocaleString()} matching tags.`
         : "";
     };
 
-    const stageIncoming = (incoming, sourceLabel = "") => {
+    const stageIncoming = (incoming, sourceLabel = "", suggestedName = "", sourceKind = "") => {
       const mode = $("cm-tags-mode")?.value || "replace";
       if (mode === "merge") {
         stagingTags = tools.mergeTagEntries(stagingTags, incoming);
       } else {
         stagingTags = tools.mergeTagEntries([], incoming);
       }
+      if (sourceKind) lastStageSource = sourceKind;
+      const nameInput = $("cm-tags-ds-name");
+      if ((creatingNew || !editingDatasetId) && suggestedName && nameInput && !nameInput.value.trim()) {
+        nameInput.value = suggestedName;
+      }
       renderPreview();
       if (sourceLabel) {
-        setStatus(`${mode === "merge" ? "Merged" : "Staged"} ${incoming.length.toLocaleString()} tags from ${sourceLabel}. Click Save & Apply to write changes.`);
+        const actionHint = (creatingNew || !editingDatasetId) ? "Create dataset" : "Save & Apply";
+        setStatus(`${mode === "merge" ? "Merged" : "Staged"} ${incoming.length.toLocaleString()} tags from ${sourceLabel}. Click ${actionHint} to write changes.`);
       }
     };
 
@@ -2638,12 +3073,15 @@
         const packs = packsCache?.packs || [];
         $("cm-tags-packs-list").innerHTML = packs.map(p => `
           <div class="cm-tags-pack">
-            <div class="row" style="justify-content:space-between;align-items:baseline">
-              <strong>${esc(p.name)}</strong>
-              <span class="dim mono" style="font-size:11px;font-variant-numeric:tabular-nums">${(p.tags?.length || 0).toLocaleString()} tags</span>
+            <div class="row" style="justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:nowrap">
+              <strong style="min-width:0">${esc(p.name)}</strong>
+              <span class="dim mono" style="flex:none;white-space:nowrap;font-size:11px;font-variant-numeric:tabular-nums">${(p.tags?.length || 0).toLocaleString()} tags</span>
             </div>
             <p>${esc(p.description || "")}</p>
-            <button type="button" class="main-btn" data-pack-id="${esc(p.id)}" style="align-self:flex-start;padding:4px 10px;font-size:12px">Load pack</button>
+            <div class="row" style="gap:6px;margin-top:auto">
+              <button type="button" class="main-btn" data-pack-add="${esc(p.id)}" style="padding:4px 10px;font-size:12px">Add dataset</button>
+              <button type="button" class="quiet" data-pack-id="${esc(p.id)}" style="padding:4px 9px;font-size:12px">Stage into editor</button>
+            </div>
           </div>`).join("");
         const presets = packsCache?.remotePresets || [];
         $("cm-tags-url-presets").innerHTML = presets.map((pr, idx) => `
@@ -2653,32 +3091,162 @@
       }
     };
 
-    const loadActiveTagsToStaging = async () => {
-      setStatus("Loading active dataset…");
+    const loadDatasetToStaging = async (datasetId = "") => {
+      setStatus("Loading datasets…");
       try {
-        const first = await helper("/comfy/tags/summary?limit=1000&offset=0");
-        const fileName = first.tagFile ? first.tagFile.split(/[\\/]/).pop() : "None active";
-        $("cm-tags-active-info").textContent = first.tagFile
-          ? `Active: ${fileName} · ${(first.total || 0).toLocaleString()} tags`
-          : "No active tag dataset yet — pick a Starter pack below or fetch/import tags";
+        const qs = datasetId ? `dataset=${encodeURIComponent(datasetId)}&` : "";
+        const first = await helper(`/comfy/tags/summary?${qs}limit=1000&offset=0`);
+        datasetsList = Array.isArray(first.datasets) ? first.datasets : [];
+        const resolvedId = first.datasetId && first.datasetId !== "all"
+          ? first.datasetId
+          : (datasetsList.find(d => d.enabled !== false)?.id || datasetsList[0]?.id || null);
+        editingDatasetId = resolvedId;
+        creatingNew = !resolvedId;
+        const targetEntry = datasetsList.find(d => d.id === resolvedId) || null;
+        if ($("cm-tags-ds-name")) {
+          $("cm-tags-ds-name").value = targetEntry?.name || first.datasetName || "";
+        }
+        lastStageSource = targetEntry?.source || "";
+
         const collected = [...(first.items || [])];
         let offset = collected.length;
         const total = Math.min(120000, Number(first.total || 0));
+        const dsParam = resolvedId ? `dataset=${encodeURIComponent(resolvedId)}&` : "";
         while (offset < total) {
-          setStatus(`Loading active dataset (${offset.toLocaleString()} / ${total.toLocaleString()})…`);
-          const page = await helper(`/comfy/tags/summary?limit=1000&offset=${offset}`);
+          setStatus(`Loading dataset (${offset.toLocaleString()} / ${total.toLocaleString()})…`);
+          const page = await helper(`/comfy/tags/summary?${dsParam}limit=1000&offset=${offset}`);
           const chunk = page.items || [];
           if (!chunk.length) break;
           collected.push(...chunk);
           offset += chunk.length;
         }
         stagingTags = tools.mergeTagEntries([], collected);
+        syncComfyTagState(datasetsList, first.tagFile || "", first.combinedTotal ?? total);
+        renderDatasetsList();
+        updateEditingControls(first.combinedTotal ?? null);
         renderPreview();
-        setStatus(first.tagFile ? `Loaded ${stagingTags.length.toLocaleString()} active tags.` : "Ready — pick a starter pack or import tags.");
+        setStatus(targetEntry
+          ? `Editing "${targetEntry.name}" (${stagingTags.length.toLocaleString()} tags).`
+          : "No datasets installed yet — add a starter pack or import tags below.");
       } catch (err) {
-        setStatus(err.message || "Failed to load active dataset", true);
+        setStatus(err.message || "Failed to load tag datasets", true);
       }
     };
+
+    const persistStaging = async ({ forceNew = false } = {}) => {
+      const asNew = Boolean(forceNew || creatingNew || !editingDatasetId);
+      const filtered = tools.filterTagEntries(stagingTags, getSaveOptions()).items;
+      const dsName = $("cm-tags-ds-name")?.value?.trim() || "";
+      const btn = forceNew ? $("cm-tags-save-new-btn") : $("cm-tags-save-btn");
+      if (btn) btn.disabled = true;
+      setStatus(`Saving ${filtered.length.toLocaleString()} tags…`);
+      try {
+        const res = await helper("/comfy/tags/save", {
+          mode: "replace",
+          createNew: asNew,
+          datasetId: asNew ? "" : (editingDatasetId || ""),
+          datasetName: dsName,
+          source: lastStageSource || "local",
+          tags: filtered,
+        });
+        datasetsList = Array.isArray(res.datasets) ? res.datasets : datasetsList;
+        editingDatasetId = res.dataset?.id || editingDatasetId;
+        creatingNew = false;
+        if ($("cm-tags-ds-name") && res.dataset?.name) {
+          $("cm-tags-ds-name").value = res.dataset.name;
+        }
+        syncComfyTagState(datasetsList, res.tagFile || "", res.combinedTotal ?? res.total ?? filtered.length);
+        renderDatasetsList();
+        updateEditingControls(res.combinedTotal ?? null);
+        const savedLabel = res.dataset?.name || dsName || "dataset";
+        if (forceNew) {
+          setStatus(`Created dataset "${savedLabel}" (${(res.total ?? filtered.length).toLocaleString()} tags).`);
+          toast(`Added "${savedLabel}" (${(res.total ?? filtered.length).toLocaleString()} tags)`);
+        } else {
+          dlg.close();
+          toast(`Saved "${savedLabel}" (${(res.total ?? filtered.length).toLocaleString()} tags)`);
+        }
+      } catch (err) {
+        setStatus(err.message || "Failed to save dataset", true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    };
+
+    $("cm-tags-new-ds-btn")?.addEventListener("click", () => {
+      creatingNew = true;
+      editingDatasetId = null;
+      lastStageSource = "custom";
+      stagingTags = [];
+      if ($("cm-tags-mode")) $("cm-tags-mode").value = "replace";
+      if ($("cm-tags-ds-name")) {
+        $("cm-tags-ds-name").value = "";
+        $("cm-tags-ds-name").focus();
+      }
+      renderDatasetsList();
+      updateEditingControls();
+      renderPreview();
+      setStatus("Ready to create a new dataset. Name it above, pick a source below, and click Create dataset.");
+    });
+
+    $("cm-tags-ds-list")?.addEventListener("change", async e => {
+      const cb = e.target.closest("[data-ds-toggle]");
+      if (!cb) return;
+      const id = cb.dataset.dsToggle;
+      cb.disabled = true;
+      try {
+        const res = await helper("/comfy/tags/datasets/toggle", { id, enabled: cb.checked });
+        datasetsList = Array.isArray(res.datasets) ? res.datasets : datasetsList;
+        syncComfyTagState(datasetsList, res.tagFile || "", res.total ?? 0);
+        renderDatasetsList();
+        updateEditingControls(res.total ?? null);
+        setStatus(`${cb.checked ? "Enabled" : "Paused"} dataset (${Number(res.total || 0).toLocaleString()} active tags).`);
+      } catch (err) {
+        cb.checked = !cb.checked;
+        setStatus(err.message || "Failed to toggle dataset", true);
+      } finally {
+        cb.disabled = false;
+      }
+    });
+
+    $("cm-tags-ds-list")?.addEventListener("click", async e => {
+      const editBtn = e.target.closest("[data-ds-edit]");
+      if (editBtn) {
+        await loadDatasetToStaging(editBtn.dataset.dsEdit);
+        return;
+      }
+      const delBtn = e.target.closest("[data-ds-del]");
+      if (!delBtn) return;
+      const id = delBtn.dataset.dsDel;
+      delBtn.disabled = true;
+      try {
+        const res = await helper("/comfy/tags/datasets/delete", { id });
+        datasetsList = Array.isArray(res.datasets) ? res.datasets : [];
+        syncComfyTagState(datasetsList, res.tagFile || "", res.total ?? 0);
+        if (editingDatasetId === id) {
+          if (datasetsList.length) {
+            await loadDatasetToStaging(datasetsList[0].id);
+          } else {
+            creatingNew = true;
+            editingDatasetId = null;
+            stagingTags = [];
+            if ($("cm-tags-ds-name")) $("cm-tags-ds-name").value = "";
+            renderDatasetsList();
+            updateEditingControls(0);
+            renderPreview();
+          }
+        } else {
+          renderDatasetsList();
+          updateEditingControls(res.total ?? null);
+        }
+        setStatus("Dataset deleted.");
+        toast("Removed tag dataset");
+      } catch (err) {
+        setStatus(err.message || "Failed to delete dataset", true);
+      } finally {
+        if (delBtn.isConnected) delBtn.disabled = false;
+      }
+    });
 
     $("cm-tags-src-tabs")?.addEventListener("click", e => {
       const b = e.target.closest("[data-tsrc]");
@@ -2688,11 +3256,47 @@
       dlg.querySelectorAll("[data-tsrc-panel]").forEach(p => { p.hidden = p.dataset.tsrcPanel !== src; });
     });
 
-    $("cm-tags-packs-list")?.addEventListener("click", e => {
+    $("cm-tags-packs-list")?.addEventListener("click", async e => {
+      const addBtn = e.target.closest("[data-pack-add]");
+      if (addBtn) {
+        const pack = (packsCache?.packs || []).find(p => p.id === addBtn.dataset.packAdd);
+        if (!pack) return;
+        addBtn.disabled = true;
+        setStatus(`Adding "${pack.name}"…`);
+        try {
+          const res = await helper("/comfy/tags/save", {
+            mode: "replace",
+            createNew: true,
+            datasetName: pack.name,
+            source: "pack",
+            tags: pack.tags || [],
+          });
+          datasetsList = Array.isArray(res.datasets) ? res.datasets : datasetsList;
+          editingDatasetId = res.dataset?.id || editingDatasetId;
+          creatingNew = false;
+          lastStageSource = "pack";
+          if ($("cm-tags-ds-name") && res.dataset?.name) {
+            $("cm-tags-ds-name").value = res.dataset.name;
+          }
+          stagingTags = tools.mergeTagEntries([], pack.tags || []);
+          syncComfyTagState(datasetsList, res.tagFile || "", res.combinedTotal ?? res.total ?? 0);
+          renderDatasetsList();
+          updateEditingControls(res.combinedTotal ?? null);
+          renderPreview();
+          const label = res.dataset?.name || pack.name;
+          setStatus(`Added "${label}" (${(res.total ?? (pack.tags || []).length).toLocaleString()} tags) and enabled it for autocomplete.`);
+          toast(`Added dataset "${label}"`);
+        } catch (err) {
+          setStatus(err.message || "Failed to add starter pack", true);
+        } finally {
+          addBtn.disabled = false;
+        }
+        return;
+      }
       const b = e.target.closest("[data-pack-id]");
       if (!b) return;
       const pack = (packsCache?.packs || []).find(p => p.id === b.dataset.packId);
-      if (pack) stageIncoming(pack.tags || [], pack.name);
+      if (pack) stageIncoming(pack.tags || [], pack.name, pack.name, "pack");
     });
 
     $("cm-tags-url-presets")?.addEventListener("click", e => {
@@ -2701,6 +3305,9 @@
       const pr = (packsCache?.remotePresets || [])[Number(b.dataset.urlPreset)];
       if (pr && $("cm-tags-url-input")) {
         $("cm-tags-url-input").value = pr.url;
+        if ((creatingNew || !editingDatasetId) && $("cm-tags-ds-name") && !$("cm-tags-ds-name").value.trim()) {
+          $("cm-tags-ds-name").value = pr.name;
+        }
         setStatus(`Selected preset: ${pr.name}. Click Fetch URL to download.`);
       }
     });
@@ -2718,7 +3325,8 @@
           limit: Number($("cm-tags-api-limit")?.value || 500) || 500,
           search: $("cm-tags-api-q")?.value || "",
         });
-        stageIncoming(res.items || [], "Danbooru API");
+        const qHint = $("cm-tags-api-q")?.value?.trim();
+        stageIncoming(res.items || [], "Danbooru API", qHint ? `Danbooru (${qHint})` : "Danbooru Live Tags", "danbooru");
       } catch (err) {
         setStatus(err.message || "Danbooru sync failed", true);
       } finally { btn.disabled = false; }
@@ -2736,7 +3344,8 @@
           minCount: Number($("cm-tags-min-count")?.value || 0) || 0,
           maxTags: Number($("cm-tags-max-tags")?.value || 50000) || 50000,
         });
-        stageIncoming(res.items || [], "remote URL");
+        const tail = url.split("/").pop()?.replace(/\.[a-z0-9]+$/i, "").replace(/[_-]+/g, " ") || "Remote Tags";
+        stageIncoming(res.items || [], "remote URL", tail, "url");
       } catch (err) {
         setStatus(err.message || "URL fetch failed", true);
       } finally { btn.disabled = false; }
@@ -2748,7 +3357,8 @@
       if (!f) return;
       try {
         const items = tools.parseTagDatasetText(await f.text());
-        stageIncoming(items, f.name);
+        const baseName = f.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ");
+        stageIncoming(items, f.name, baseName, "file");
       } catch (err) {
         setStatus(err.message || "Failed to parse file", true);
       }
@@ -2758,7 +3368,7 @@
       const raw = $("cm-tags-paste")?.value || "";
       const items = tools.parseTagDatasetText(raw);
       if (!items.length) { setStatus("No valid tags found in pasted text.", true); return; }
-      stageIncoming(items, "pasted text");
+      stageIncoming(items, "pasted text", "Custom Tag List", "custom");
     });
 
     ["cm-tags-min-count", "cm-tags-max-tags", "cm-tags-blocklist", "cm-tags-search"].forEach(id => {
@@ -2774,7 +3384,8 @@
       stagingTags = tools.mergeTagEntries(stagingTags, [{ tag, cat, count }]);
       $("cm-tags-new-name").value = "";
       renderPreview();
-      setStatus(`Added custom tag "${tag}". Click Save & Apply to persist.`);
+      const actionHint = (creatingNew || !editingDatasetId) ? "Create dataset" : "Save & Apply";
+      setStatus(`Added custom tag "${tag}". Click ${actionHint} to persist.`);
     });
 
     $("cm-tags-tbody")?.addEventListener("click", e => {
@@ -2792,46 +3403,25 @@
       const blob = new Blob([text], { type: format === "txt" ? "text/plain" : "text/csv" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = format === "txt" ? "danbooru_tags.txt" : "danbooru_tags.csv";
+      const slug = tools.slugifyDatasetId($("cm-tags-ds-name")?.value || "danbooru_tags");
+      a.download = format === "txt" ? `${slug}.txt` : `${slug}.csv`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1500);
     };
     $("cm-tags-export-csv")?.addEventListener("click", () => downloadExport("csv"));
     $("cm-tags-export-txt")?.addEventListener("click", () => downloadExport("txt"));
 
-    $("cm-tags-reload-active")?.addEventListener("click", loadActiveTagsToStaging);
+    $("cm-tags-reload-active")?.addEventListener("click", () => loadDatasetToStaging(editingDatasetId || ""));
     $("cm-tags-close")?.addEventListener("click", () => dlg.close());
     $("cm-tags-cancel")?.addEventListener("click", () => dlg.close());
 
-    $("cm-tags-save-btn")?.addEventListener("click", async () => {
-      const btn = $("cm-tags-save-btn");
-      const filtered = tools.filterTagEntries(stagingTags, getSaveOptions()).items;
-      btn.disabled = true;
-      setStatus(`Saving ${filtered.length.toLocaleString()} tags…`);
-      try {
-        const res = await helper("/comfy/tags/save", { mode: "replace", tags: filtered });
-        tagQueryCache.clear();
-        tagCacheFile = res.tagFile || "";
-        if (lastDisc) lastDisc.tagFile = res.tagFile || "";
-        if ($("cm-tag-hint")) {
-          $("cm-tag-hint").textContent = res.tagFile
-            ? `Tag autocomplete active · ${String(res.tagFile).split(/[\\/]/).pop()}`
-            : "No local tag dataset active";
-        }
-        if ($("cm-tags-manage-btn")) {
-          $("cm-tags-manage-btn").textContent = res.tagFile ? "Manage tags" : "Setup tags";
-        }
-        dlg.close();
-        toast(`Saved ${(res.total ?? filtered.length).toLocaleString()} autocompletion tags`);
-      } catch (err) {
-        setStatus(err.message || "Failed to save dataset", true);
-      } finally { btn.disabled = false; }
-    });
+    $("cm-tags-save-btn")?.addEventListener("click", () => persistStaging({ forceNew: false }));
+    $("cm-tags-save-new-btn")?.addEventListener("click", () => persistStaging({ forceNew: true }));
 
     openTagManagerFn = async () => {
       dlg.showModal();
       await loadPacks();
-      await loadActiveTagsToStaging();
+      await loadDatasetToStaging("");
     };
     $("cm-tags-manage-btn")?.addEventListener("click", () => openTagManagerFn?.());
   }
@@ -3095,6 +3685,113 @@
     bindInput("cm-cn-end", "controlNetEnd", true);
     bindInput("cm-up-enable", "upscaleEnabled");
     bindInput("cm-up-model", "upscaleModel");
+    bindInput("cm-up-mode", "upscaleMode");
+    bindInput("cm-up-scale", "upscaleScale", true);
+    bindInput("cm-up-method", "upscaleMethod");
+    bindInput("cm-up-denoise", "upscaleDenoise", true);
+    bindInput("cm-up-steps", "upscaleSteps", true);
+    bindInput("cm-up-save-base", "upscaleSaveBase");
+    bindInput("cm-ad-enable", "adetailerEnabled");
+    bindInput("cm-ad-order", "adetailerOrder");
+    ["cm-width", "cm-height", "cm-up-enable", "cm-up-model", "cm-up-mode", "cm-up-scale", "cm-up-denoise"].forEach(id => {
+      const el = $(id);
+      if (el) el.addEventListener("input", () => {
+        if (id === "cm-up-denoise" && $("cm-up-denoise-val")) {
+          $("cm-up-denoise-val").textContent = Number(el.value || 0.4).toFixed(2);
+        }
+        renderUpSizeInfo();
+        syncToolBadges();
+      });
+      if (el) el.addEventListener("change", () => {
+        renderUpSizeInfo();
+        syncToolBadges();
+      });
+    });
+    $("cm-ad-rescan")?.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      rescanAdetailerModels();
+    });
+    $("cm-ad-quickadd")?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("button[data-ad-add]");
+      if (!btn) return;
+      const tools = window.SLMultitaskerComfyTools;
+      if (!tools?.createDefaultAdetailerPass) return;
+      const lists = mergedLists();
+      const pass = tools.createDefaultAdetailerPass(btn.dataset.adAdd, lists.adetailerAll || [], lists.samModels || []);
+      if (!Array.isArray(settings.adetailerPasses)) settings.adetailerPasses = [];
+      settings.adetailerPasses.push(pass);
+      settings.adetailerEnabled = true;
+      if ($("cm-ad-enable")) $("cm-ad-enable").checked = true;
+      saveSettings();
+      renderAdetailerPasses();
+    });
+    $("cm-ad-inv-list")?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("button[data-ad-pick]");
+      if (!btn) return;
+      const modelName = btn.dataset.adPick || "";
+      const kind = btn.dataset.adKind || "bbox";
+      const target = btn.dataset.adTarget || "custom";
+      const tools = window.SLMultitaskerComfyTools;
+      if (!Array.isArray(settings.adetailerPasses)) settings.adetailerPasses = [];
+      if (kind === "sam") {
+        if (!settings.adetailerPasses.length && tools?.createDefaultAdetailerPass) {
+          settings.adetailerPasses.push(tools.createDefaultAdetailerPass("face", mergedLists().adetailerAll || [], mergedLists().samModels || []));
+        }
+        settings.adetailerPasses.forEach(p => { p.samModel = modelName; });
+      } else if (tools?.createDefaultAdetailerPass) {
+        const pass = tools.createDefaultAdetailerPass(target, [modelName], mergedLists().samModels || []);
+        pass.model = modelName;
+        settings.adetailerPasses.push(pass);
+      }
+      settings.adetailerEnabled = true;
+      if ($("cm-ad-enable")) $("cm-ad-enable").checked = true;
+      saveSettings();
+      renderAdetailerPasses();
+    });
+    $("cm-ad-list")?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("button[data-ad-act]");
+      if (!btn) return;
+      const card = btn.closest("[data-ad-idx]");
+      if (!card) return;
+      const idx = Number(card.dataset.adIdx);
+      const passes = settings.adetailerPasses || [];
+      if (!passes[idx]) return;
+      const act = btn.dataset.adAct;
+      if (act === "del") passes.splice(idx, 1);
+      else if (act === "dup") passes.splice(idx + 1, 0, { ...passes[idx], id: `ad_${Date.now().toString(36)}` });
+      else if (act === "up" && idx > 0) [passes[idx - 1], passes[idx]] = [passes[idx], passes[idx - 1]];
+      else if (act === "down" && idx < passes.length - 1) [passes[idx + 1], passes[idx]] = [passes[idx], passes[idx + 1]];
+      saveSettings();
+      renderAdetailerPasses();
+    });
+    const onAdFieldChange = (ev) => {
+      const el = ev.target.closest("[data-ad-field]");
+      if (!el) return;
+      const card = el.closest("[data-ad-idx]");
+      if (!card) return;
+      const idx = Number(card.dataset.adIdx);
+      const pass = (settings.adetailerPasses || [])[idx];
+      if (!pass) return;
+      const field = el.dataset.adField;
+      if (el.type === "checkbox") pass[field] = el.checked;
+      else if (el.type === "number" || el.type === "range") pass[field] = Number(el.value);
+      else pass[field] = el.value;
+      if (field === "denoise" || field === "bboxThreshold") {
+        const valEl = card.querySelector(`[data-ad-val="${field}"]`);
+        if (valEl) valEl.textContent = Number(pass[field] || 0).toFixed(2);
+      }
+      if (field === "enabled") card.classList.toggle("is-off", !pass.enabled);
+      if (field === "model") {
+        const kEl = card.querySelector(".cm-ad-kind");
+        const tools = window.SLMultitaskerComfyTools;
+        if (kEl) kEl.textContent = pass.model ? (tools?.classifyAdetailerModel?.(pass.model)?.kind || "bbox") : "no model";
+      }
+      saveSettings();
+      syncToolBadges();
+    };
+    $("cm-ad-list")?.addEventListener("input", onAdFieldChange);
+    $("cm-ad-list")?.addEventListener("change", onAdFieldChange);
     bindInput("cm-unload-llm", "unloadLlmFirst");
     bindInput("cm-anim-cam-preset", "animCamPreset");
     bindInput("cm-anim-cam-fps", "animCamFps", true);

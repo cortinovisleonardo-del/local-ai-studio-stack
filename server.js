@@ -371,9 +371,12 @@ app.post("/shutdown", (_req, res) => {
 });
 
 // ---------- Tag dataset engine (full parity for Express preview & offline mode) ----------
-const TAG_FALLBACK_FILE = path.join(ROOT, "presets", "tags", "danbooru_tags.csv");
+const TAGS_DIR = path.join(ROOT, "presets", "tags");
+const TAG_FALLBACK_FILE = path.join(TAGS_DIR, "danbooru_tags.csv");
+const TAG_MANIFEST_FILE = path.join(TAGS_DIR, "datasets.json");
 const TAG_MAX_BYTES = 16 * 1024 * 1024;
 const TAG_MAX_ENTRIES = 120000;
+const TAG_MAX_DATASETS = 32;
 const VALID_TAG_CATS = [0, 1, 3, 4, 5];
 const TAG_CAT_MAP = {
   "0": 0, general: 0, tag: 0,
@@ -502,14 +505,59 @@ const TAG_STARTER_PACKS = [
       ["nick_wilde", 4, 98000], ["judy_hopps", 4, 94000], ["krystal", 4, 86000], ["lucario", 4, 142000],
     ]),
   },
+  {
+    id: "flux_photography",
+    name: "Photography, Realism & Flux Lighting",
+    description: "Camera optics, film stocks, studio lighting, materials, skin/fabric detail, and realism terms for Flux, SDXL, and Qwen (~80 tags).",
+    tags: mkPackTags([
+      ["photorealistic", 5, 2200000], ["raw_photo", 5, 1950000], ["editorial_photography", 5, 1450000], ["film_photography", 5, 1320000],
+      ["35mm_film", 0, 1480000], ["medium_format", 0, 920000], ["kodak_portra_400", 0, 840000], ["fujifilm_pro_400h", 0, 620000],
+      ["cinestill_800t", 0, 710000], ["ilford_hp5", 0, 410000], ["85mm_f/1.4", 0, 1180000], ["50mm_f/1.2", 0, 1120000],
+      ["24mm_wide_angle", 0, 780000], ["anamorphic_lens", 0, 690000], ["shallow_depth_of_field", 0, 1650000], ["creamy_bokeh", 0, 940000],
+      ["film_grain", 0, 1380000], ["natural_skin_texture", 0, 1250000], ["skin_pores", 0, 890000], ["subsurface_scattering", 0, 760000],
+      ["chiaroscuro", 0, 820000], ["rembrandt_lighting", 0, 790000], ["split_lighting", 0, 560000], ["butterfly_lighting", 0, 480000],
+      ["softbox_lighting", 0, 720000], ["ring_light", 0, 440000], ["golden_hour", 0, 1520000], ["blue_hour", 0, 980000],
+      ["overcast_daylight", 0, 830000], ["window_light", 0, 910000], ["practical_lighting", 0, 640000], ["volumetric_haze", 0, 860000],
+      ["neon_reflections", 0, 770000], ["wet_asphalt", 0, 690000], ["rainy_street", 0, 740000], ["candid_portrait", 0, 1190000],
+      ["environmental_portrait", 0, 850000], ["fashion_editorial", 0, 1080000], ["architectural_photography", 0, 760000], ["street_photography", 0, 1140000],
+      ["macro_photography", 0, 880000], ["long_exposure", 0, 670000], ["motion_blur", 0, 790000], ["tilt_shift", 0, 420000],
+      ["color_grading", 0, 950000], ["teal_and_orange", 0, 530000], ["muted_tones", 0, 680000], ["high_contrast", 0, 970000],
+      ["matte_finish", 0, 490000], ["brushed_metal", 0, 580000], ["linen_texture", 0, 430000], ["weathered_concrete", 0, 470000],
+      ["condensation_droplets", 0, 460000], ["caustics", 0, 510000], ["dust_motes", 0, 620000], ["lens_flare", 0, 730000],
+      ["catchlight", 0, 810000], ["flyaway_hairs", 0, 640000], ["faint_freckles", 0, 590000], ["specular_highlights", 0, 660000],
+    ]),
+  },
+  {
+    id: "anime_styles_effects",
+    name: "Anime Styles, Effects & Framing",
+    description: "Traditional & digital art mediums, expressive camera angles, atmospheric effects, and stylized rendering tags (~70 tags).",
+    tags: mkPackTags([
+      ["watercolor_(medium)", 0, 890000], ["oil_painting_(medium)", 0, 760000], ["ink_(medium)", 0, 640000], ["gouache_(medium)", 0, 410000],
+      ["colored_pencil_(medium)", 0, 380000], ["pastel_(medium)", 0, 340000], ["cel_shading", 0, 920000], ["painterly", 0, 980000],
+      ["thick_outline", 0, 520000], ["lineless", 0, 460000], ["sketch", 0, 1120000], ["pixel_art", 0, 740000],
+      ["ukiyo-e", 0, 360000], ["stained_glass", 0, 440000], ["retro_artstyle", 0, 680000], ["1990s_(style)", 0, 610000],
+      ["1980s_(style)", 0, 430000], ["anime_screencap", 0, 870000], ["key_visual", 0, 590000], ["official_art", 5, 1480000],
+      ["fisheye", 0, 620000], ["vanishing_point", 0, 540000], ["extreme_perspective", 0, 490000], ["dutch_angle", 0, 690000],
+      ["low-angle_view", 0, 810000], ["high-angle_view", 0, 770000], ["bird's-eye_view", 0, 530000], ["worm's-eye_view", 0, 450000],
+      ["over-the-shoulder_shot", 0, 510000], ["wide_shot", 0, 720000], ["panoramic", 0, 390000], ["split_screen", 0, 420000],
+      ["motion_lines", 0, 680000], ["speed_lines", 0, 590000], ["impact_frame", 0, 350000], ["chromatic_aberration", 0, 740000],
+      ["bloom", 0, 660000], ["light_particles", 0, 840000], ["floating_petals", 0, 790000], ["sakura_petals", 0, 710000],
+      ["falling_leaves", 0, 560000], ["snowflakes", 0, 670000], ["embers", 0, 640000], ["bioluminescence", 0, 580000],
+      ["magic_circle", 0, 610000], ["aurora", 0, 470000], ["crescent_moon", 0, 630000], ["torii", 0, 520000],
+      ["floating_island", 0, 410000], ["ruins", 0, 550000], ["library", 0, 480000], ["cathedral", 0, 440000],
+      ["train_interior", 0, 460000], ["classroom_window", 0, 530000], ["starry_night", 0, 650000], ["sunbeam", 0, 720000],
+    ]),
+  },
 ];
 
 const tagState = {
+  signature: "",
   path: "",
-  mtimeMs: 0,
   tags: [],
   prefix2: new Map(),
   queryCache: new Map(),
+  fileCache: new Map(),
+  memoryDatasets: new Map(),
 };
 
 function normTagCat(raw) {
@@ -629,22 +677,222 @@ function buildPrefix2(tags) {
   return idx;
 }
 
-function ensureTagIndexLoaded() {
+function slugifyDatasetId(rawName, usedIds = []) {
+  const used = new Set([...usedIds].map((x) => String(x || "").toLowerCase()));
+  let base = String(rawName || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 36);
+  if (!base || !/^[a-z0-9]/.test(base)) base = "dataset";
+  if (!used.has(base)) return base;
+  for (let n = 2; n < 1000; n++) {
+    const cand = `${base.slice(0, 30)}_${n}`;
+    if (!used.has(cand)) return cand;
+  }
+  return `dataset_${Date.now()}`;
+}
+
+function titleFromFilename(filePath) {
+  const stem = path.basename(filePath, path.extname(filePath));
+  if (stem.toLowerCase() === "danbooru_tags") return "Danbooru Tags";
+  return stem.replace(/[_-]+/g, " ").replace(/\b\w/g, (m) => m.toUpperCase()).trim() || stem;
+}
+
+function safeDatasetPathInDir(id) {
+  const cleanId = String(id || "").trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9_-]{0,48}$/.test(cleanId)) {
+    throw new Error("Invalid dataset identifier");
+  }
+  const dirResolved = path.resolve(TAGS_DIR);
+  const fileName = cleanId === "danbooru_tags" ? "danbooru_tags.csv" : `${cleanId}.csv`;
+  const target = path.resolve(dirResolved, fileName);
+  if (!target.startsWith(dirResolved + path.sep)) {
+    throw new Error("Dataset path outside presets/tags directory");
+  }
+  return target;
+}
+
+function readDatasetFileCached(filePath, dsId = "") {
+  if (dsId && tagState.memoryDatasets.has(dsId) && (!filePath || filePath === "(in-memory)")) {
+    return { mtimeMs: tagState.memoryDatasets.get(dsId).mtimeMs, tags: tagState.memoryDatasets.get(dsId).tags };
+  }
+  if (!filePath || filePath === "(in-memory)" || !fs.existsSync(filePath)) {
+    return { mtimeMs: 0, tags: [] };
+  }
+  const st = fs.statSync(filePath);
+  const prev = tagState.fileCache.get(filePath);
+  if (prev && prev.mtimeMs === st.mtimeMs) return prev;
+  const raw = fs.readFileSync(filePath, "utf8").slice(0, TAG_MAX_BYTES);
+  const parsed = parseTagText(raw);
+  const rec = { mtimeMs: st.mtimeMs, tags: parsed };
+  tagState.fileCache.set(filePath, rec);
+  return rec;
+}
+
+function saveDatasetRegistry(list) {
   try {
-    if (fs.existsSync(TAG_FALLBACK_FILE)) {
-      const st = fs.statSync(TAG_FALLBACK_FILE);
-      if (tagState.path !== TAG_FALLBACK_FILE || tagState.mtimeMs !== st.mtimeMs || !tagState.tags.length) {
-        const raw = fs.readFileSync(TAG_FALLBACK_FILE, "utf8").slice(0, TAG_MAX_BYTES);
-        tagState.tags = parseTagText(raw);
-        tagState.prefix2 = buildPrefix2(tagState.tags);
-        tagState.path = TAG_FALLBACK_FILE;
-        tagState.mtimeMs = st.mtimeMs;
-        tagState.queryCache.clear();
+    fs.mkdirSync(TAGS_DIR, { recursive: true });
+    const clean = list.slice(0, TAG_MAX_DATASETS).map((d) => ({
+      id: d.id,
+      name: d.name,
+      file: d.file,
+      enabled: d.enabled !== false,
+      source: d.source || "local",
+      count: Number(d.count || 0),
+    }));
+    const tmp = TAG_MANIFEST_FILE + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify({ datasets: clean }, null, 2), "utf8");
+    fs.renameSync(tmp, TAG_MANIFEST_FILE);
+  } catch {
+    // Ignore read-only disk errors; memoryDatasets keeps runtime state
+  }
+}
+
+function loadDatasetRegistry() {
+  const dirResolved = path.resolve(TAGS_DIR);
+  const entries = [];
+  const seenFiles = new Set();
+  const seenIds = new Set();
+  let manifestLoaded = false;
+
+  try {
+    if (fs.existsSync(TAG_MANIFEST_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(TAG_MANIFEST_FILE, "utf8") || "{}");
+      if (Array.isArray(raw?.datasets)) {
+        manifestLoaded = true;
+        for (const row of raw.datasets) {
+          if (!row || typeof row !== "object") continue;
+          const f = String(row.file || "").trim();
+          const id = String(row.id || "").trim().toLowerCase();
+          if (!/^[a-z0-9][a-z0-9_-]{0,48}$/.test(id) || seenIds.has(id)) continue;
+          const inMem = f === "(in-memory)" && tagState.memoryDatasets.has(id);
+          if (!inMem && (!f || !fs.existsSync(f))) continue;
+          const rec = readDatasetFileCached(f, id);
+          seenIds.add(id);
+          if (f && f !== "(in-memory)") seenFiles.add(path.resolve(f));
+          entries.push({
+            id,
+            name: String(row.name || titleFromFilename(f || id)).trim().slice(0, 60),
+            file: f,
+            enabled: row.enabled !== false,
+            source: String(row.source || "local"),
+            count: rec.tags.length || Number(row.count || 0),
+            removable: true,
+          });
+        }
       }
     }
   } catch {
-    // Keep any in-memory tags if disk read fails
+    // Recover from disk scan below
   }
+
+  // Auto-discover CSV/TXT/TSV files dropped into presets/tags/
+  try {
+    if (fs.existsSync(TAGS_DIR)) {
+      const dirFiles = fs.readdirSync(TAGS_DIR)
+        .filter((fn) => /\.(csv|txt|tsv)$/i.test(fn))
+        .sort((a, b) => (a === "danbooru_tags.csv" ? -1 : b === "danbooru_tags.csv" ? 1 : a.localeCompare(b)));
+      for (const fn of dirFiles) {
+        if (entries.length >= TAG_MAX_DATASETS) break;
+        const full = path.resolve(dirResolved, fn);
+        if (!full.startsWith(dirResolved + path.sep) || seenFiles.has(full)) continue;
+        if (!fs.statSync(full).isFile()) continue;
+        const id = fn.toLowerCase() === "danbooru_tags.csv" && !seenIds.has("danbooru_tags")
+          ? "danbooru_tags"
+          : slugifyDatasetId(path.basename(fn, path.extname(fn)), seenIds);
+        const rec = readDatasetFileCached(full, id);
+        seenIds.add(id);
+        seenFiles.add(full);
+        entries.push({
+          id,
+          name: titleFromFilename(fn),
+          file: full,
+          enabled: true,
+          source: "local",
+          count: rec.tags.length,
+          removable: true,
+        });
+      }
+    }
+  } catch {
+    // Ignore scan failure
+  }
+
+  // Include any memory-only fallback datasets
+  for (const [id, mem] of tagState.memoryDatasets.entries()) {
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    entries.push({
+      id,
+      name: mem.name,
+      file: "(in-memory)",
+      enabled: mem.enabled !== false,
+      source: mem.source || "local",
+      count: mem.tags.length,
+      removable: true,
+    });
+  }
+
+  if (entries.length && !manifestLoaded) {
+    saveDatasetRegistry(entries);
+  }
+  return entries;
+}
+
+function ensureTagIndexLoaded(forceRebuild = false) {
+  const datasets = loadDatasetRegistry();
+  const active = datasets.filter((d) => d.enabled);
+  const sigParts = [];
+  const loadedParts = [];
+
+  for (const ds of active) {
+    try {
+      const rec = readDatasetFileCached(ds.file, ds.id);
+      ds.count = rec.tags.length;
+      sigParts.push(`${ds.id}:${ds.file}:${rec.mtimeMs}:${rec.tags.length}`);
+      loadedParts.push({ ds, tags: rec.tags });
+    } catch {
+      sigParts.push(`${ds.id}:err`);
+    }
+  }
+
+  const nextSig = sigParts.join("|");
+  if (!forceRebuild && nextSig === tagState.signature && (tagState.tags.length > 0 || active.length === 0)) {
+    return tagState.tags;
+  }
+
+  const merged = new Map();
+  for (const { ds, tags } of loadedParts) {
+    for (const e of tags) {
+      const prev = merged.get(e.tag);
+      if (!prev) {
+        merged.set(e.tag, { tag: e.tag, sp: e.sp, count: e.count, cat: e.cat, datasetId: ds.id, dataset: ds.name });
+      } else {
+        const takeNew = e.count > prev.count;
+        const bestCat = (e.cat !== 0 && (prev.cat === 0 || takeNew)) ? e.cat : prev.cat;
+        merged.set(e.tag, {
+          tag: e.tag,
+          sp: e.sp,
+          count: Math.max(prev.count, e.count),
+          cat: bestCat,
+          datasetId: takeNew ? ds.id : prev.datasetId,
+          dataset: takeNew ? ds.name : prev.dataset,
+        });
+      }
+    }
+  }
+
+  const combined = [...merged.values()]
+    .sort((a, b) => (b.count - a.count) || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0))
+    .slice(0, TAG_MAX_ENTRIES);
+
+  tagState.signature = nextSig;
+  tagState.path = active.length ? active[0].file : "";
+  tagState.tags = combined;
+  tagState.prefix2 = buildPrefix2(combined);
+  tagState.queryCache.clear();
   return tagState.tags;
 }
 
@@ -769,6 +1017,8 @@ function requireSameOrigin(req, res) {
 app.get("/comfy/discover", (_req, res) => {
   setNoStore(res);
   const tags = ensureTagIndexLoaded();
+  const datasets = loadDatasetRegistry();
+  const active = datasets.filter((d) => d.enabled);
   return res.json({
     installed: false,
     running: false,
@@ -777,11 +1027,15 @@ app.get("/comfy/discover", (_req, res) => {
     launchers: [],
     launcherId: "",
     extraArgs: "",
-    tagFile: tags.length ? (tagState.path || TAG_FALLBACK_FILE) : "",
+    tagFile: active.length ? (active[0].file || tagState.path || TAG_FALLBACK_FILE) : "",
+    tagCount: tags.length,
+    tagDatasets: datasets,
     modelsDir: "",
     extraModelDirs: {},
     subfolders: {},
     offlineModels: {},
+    adetailerModels: { bbox: [], segm: [], sams: [], other: [], all: [], installedPacks: [] },
+    detailerNodes: { installedPacks: [] },
     modelMeta: {},
     port: 8188,
     startedBySL: false,
@@ -809,10 +1063,50 @@ app.get("/comfy/status", (_req, res) => {
     embeddings: [],
     clipModels: [],
     unetModels: [],
+    ultralyticsDetectors: [],
+    ultralyticsBbox: [],
+    ultralyticsSegm: [],
+    samModels: [],
+    adetailerOther: [],
+    detailerNodes: {
+      FaceDetailer: false,
+      UltralyticsDetectorProvider: false,
+      SAMLoader: false,
+      DetailerForEach: false,
+      ImageScale: false,
+      ImageScaleBy: false,
+      LatentUpscaleBy: false,
+      installedPacks: [],
+    },
     samplers: [],
     schedulers: [],
     startedBySL: false,
     unsupported: true
+  });
+});
+
+app.get("/comfy/adetailer/scan", (_req, res) => {
+  setNoStore(res);
+  return res.json({
+    ok: false,
+    bbox: [],
+    segm: [],
+    sams: [],
+    other: [],
+    all: [],
+    installedPacks: [],
+    detailerNodes: {
+      FaceDetailer: false,
+      UltralyticsDetectorProvider: false,
+      SAMLoader: false,
+      DetailerForEach: false,
+      ImageScale: false,
+      ImageScaleBy: false,
+      LatentUpscaleBy: false,
+      installedPacks: [],
+    },
+    reachable: false,
+    unsupported: true,
   });
 });
 
@@ -829,28 +1123,31 @@ app.get("/comfy/log", (_req, res) => {
 app.get("/comfy/tags", (req, res) => {
   setNoStore(res);
   const tags = ensureTagIndexLoaded();
+  const datasets = loadDatasetRegistry();
+  const activeCount = datasets.filter((d) => d.enabled).length;
   const q = String(req.query?.q || "").trim().toLowerCase().replace(/\s+/g, "_");
   const lim = Math.max(1, Math.min(40, Number.parseInt(String(req.query?.limit || "20"), 10) || 20));
   const rawCat = String(req.query?.cat ?? "").trim();
   const catFilter = rawCat !== "" ? normTagCat(rawCat) : null;
   const tagFile = tags.length ? (tagState.path || TAG_FALLBACK_FILE) : "";
-  if (!tags.length) return res.json({ tagFile: "", total: 0, items: [] });
+  if (!tags.length) return res.json({ tagFile: "", activeDatasets: activeCount, total: 0, items: [] });
 
+  const toItem = (e) => ({ tag: e.tag, count: e.count, cat: e.cat, dataset: e.dataset || "" });
   const okCat = (k) => catFilter === null || k === catFilter;
   if (!q) {
     const out = [];
     for (const e of tags) {
       if (okCat(e.cat)) {
-        out.push({ tag: e.tag, count: e.count, cat: e.cat });
+        out.push(toItem(e));
         if (out.length >= lim) break;
       }
     }
-    return res.json({ tagFile, total: tags.length, items: out });
+    return res.json({ tagFile, activeDatasets: activeCount, total: tags.length, items: out });
   }
 
   const cKey = `${q}|${lim}|${catFilter ?? ""}`;
   if (tagState.queryCache.has(cKey)) {
-    return res.json({ tagFile, total: tags.length, items: tagState.queryCache.get(cKey) });
+    return res.json({ tagFile, activeDatasets: activeCount, total: tags.length, items: tagState.queryCache.get(cKey) });
   }
 
   const qSpace = q.replace(/_/g, " ");
@@ -863,7 +1160,7 @@ app.get("/comfy/tags", (req, res) => {
       for (const e of bucket) {
         if (seen.has(e.tag) || !okCat(e.cat)) continue;
         if (e.tag.startsWith(q) || e.sp.startsWith(qSpace)) {
-          prefix.push({ tag: e.tag, count: e.count, cat: e.cat });
+          prefix.push(toItem(e));
           seen.add(e.tag);
           if (prefix.length >= lim) break;
         }
@@ -874,7 +1171,7 @@ app.get("/comfy/tags", (req, res) => {
     for (const e of tags) {
       if (!okCat(e.cat)) continue;
       if (e.tag.startsWith(q) || e.sp.startsWith(qSpace)) {
-        prefix.push({ tag: e.tag, count: e.count, cat: e.cat });
+        prefix.push(toItem(e));
         seen.add(e.tag);
         if (prefix.length >= lim) break;
       }
@@ -887,7 +1184,7 @@ app.get("/comfy/tags", (req, res) => {
     for (const e of tags) {
       if (!okCat(e.cat) || seen.has(e.tag)) continue;
       if (e.tag.includes(q) || e.sp.includes(qSpace)) {
-        substr.push({ tag: e.tag, count: e.count, cat: e.cat });
+        substr.push(toItem(e));
         if (substr.length >= need) break;
       }
     }
@@ -895,12 +1192,55 @@ app.get("/comfy/tags", (req, res) => {
   }
   if (tagState.queryCache.size >= 512) tagState.queryCache.clear();
   tagState.queryCache.set(cKey, items);
-  return res.json({ tagFile, total: tags.length, items });
+  return res.json({ tagFile, activeDatasets: activeCount, total: tags.length, items });
+});
+
+app.get("/comfy/tags/datasets", (_req, res) => {
+  setNoStore(res);
+  const tags = ensureTagIndexLoaded();
+  const datasets = loadDatasetRegistry();
+  const active = datasets.filter((d) => d.enabled);
+  return res.json({
+    datasets,
+    total: tags.length,
+    tagFile: active.length ? (active[0].file || tagState.path || TAG_FALLBACK_FILE) : "",
+  });
 });
 
 app.get("/comfy/tags/summary", (req, res) => {
   setNoStore(res);
-  const tags = ensureTagIndexLoaded();
+  const combined = ensureTagIndexLoaded();
+  const datasets = loadDatasetRegistry();
+  const reqDs = String(req.query?.dataset || "").trim().toLowerCase();
+  let targetDs = null;
+  let sourceTags = combined;
+  if (reqDs && reqDs !== "all") {
+    targetDs = datasets.find((d) => d.id === reqDs) || null;
+    if (targetDs) {
+      sourceTags = readDatasetFileCached(targetDs.file, targetDs.id).tags.map((e) => ({
+        ...e,
+        datasetId: targetDs.id,
+        dataset: targetDs.name,
+      }));
+    } else {
+      sourceTags = [];
+    }
+  } else if (!reqDs && datasets.length === 1) {
+    targetDs = datasets[0];
+    sourceTags = readDatasetFileCached(targetDs.file, targetDs.id).tags.map((e) => ({
+      ...e,
+      datasetId: targetDs.id,
+      dataset: targetDs.name,
+    }));
+  } else if (!reqDs && datasets.length > 0) {
+    targetDs = datasets.find((d) => d.enabled) || datasets[0];
+    sourceTags = readDatasetFileCached(targetDs.file, targetDs.id).tags.map((e) => ({
+      ...e,
+      datasetId: targetDs.id,
+      dataset: targetDs.name,
+    }));
+  }
+
   const q = String(req.query?.q || "").trim().toLowerCase().replace(/\s+/g, "_");
   const qSp = q.replace(/_/g, " ");
   const minCount = Math.max(0, Number.parseInt(String(req.query?.minCount || "0"), 10) || 0);
@@ -909,24 +1249,30 @@ app.get("/comfy/tags/summary", (req, res) => {
   const rawCat = String(req.query?.cat ?? "").trim();
   const catSet = rawCat ? new Set(rawCat.split(",").map((x) => normTagCat(x))) : null;
   const matched = [];
-  for (const e of tags) {
+  for (const e of sourceTags) {
     if (e.count < minCount) continue;
     if (catSet && !catSet.has(e.cat)) continue;
     if (q && !e.tag.includes(q) && !e.sp.includes(qSp)) continue;
     matched.push({ tag: e.tag, count: e.count, cat: e.cat });
   }
+  const active = datasets.filter((d) => d.enabled);
   return res.json({
-    tagFile: tags.length ? (tagState.path || TAG_FALLBACK_FILE) : "",
-    total: tags.length,
+    datasetId: reqDs === "all" ? "all" : (targetDs?.id || ""),
+    datasetName: reqDs === "all" ? "All enabled datasets" : (targetDs?.name || ""),
+    tagFile: targetDs ? targetDs.file : (active.length ? active[0].file : ""),
+    datasets,
+    combinedTotal: combined.length,
+    total: sourceTags.length,
     filteredTotal: matched.length,
-    categoryCounts: getCategoryCounts(tags),
+    categoryCounts: getCategoryCounts(sourceTags),
     items: matched.slice(offset, offset + limit),
   });
 });
 
 app.get("/comfy/tags/packs", (_req, res) => {
   setNoStore(res);
-  return res.json({ packs: TAG_STARTER_PACKS, remotePresets: TAG_REMOTE_PRESETS });
+  ensureTagIndexLoaded();
+  return res.json({ packs: TAG_STARTER_PACKS, remotePresets: TAG_REMOTE_PRESETS, datasets: loadDatasetRegistry() });
 });
 
 app.post("/comfy/tags/sync-danbooru", async (req, res) => {
@@ -1037,12 +1383,35 @@ app.post("/comfy/tags/save", (req, res) => {
   try {
     const body = req.body || {};
     const mode = String(body.mode || "replace").toLowerCase() === "merge" ? "merge" : "replace";
+    const createNew = Boolean(body.createNew);
     if (!Array.isArray(body.tags)) {
       return res.status(400).json({ ok: false, error: "tags list is required" });
     }
+    const existingList = loadDatasetRegistry();
+    const existingIds = existingList.map((d) => d.id);
+    const reqId = String(body.datasetId || "").trim().toLowerCase();
+    let target = !createNew && reqId ? existingList.find((d) => d.id === reqId) : null;
+    if (!createNew && !reqId && existingList.length && !String(body.datasetName || "").trim()) {
+      target = existingList.find((d) => d.id === "danbooru_tags") || existingList[0];
+    }
+
+    let dsId = target ? target.id : "";
+    let dsName = String(body.datasetName || "").trim().slice(0, 60);
+    if (!dsId) {
+      if (existingList.length >= TAG_MAX_DATASETS) {
+        return res.status(400).json({ ok: false, error: `Maximum of ${TAG_MAX_DATASETS} tag datasets reached` });
+      }
+      if (!dsName) dsName = existingList.length ? `Custom Dataset ${existingList.length + 1}` : "Danbooru Tags";
+      dsId = existingList.length === 0 && dsName === "Danbooru Tags"
+        ? "danbooru_tags"
+        : slugifyDatasetId(dsName, existingIds);
+    } else if (!dsName) {
+      dsName = target.name;
+    }
+
     const merged = new Map();
-    if (mode === "merge") {
-      for (const e of ensureTagIndexLoaded()) {
+    if (mode === "merge" && target) {
+      for (const e of readDatasetFileCached(target.file, target.id).tags) {
         merged.set(e.tag, { tag: e.tag, sp: e.sp, count: e.count, cat: e.cat });
       }
     }
@@ -1067,31 +1436,122 @@ app.post("/comfy/tags/save", (req, res) => {
 
     const csvEscape = (v) => (/[",\r\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
     const csvText = nextTags.map((e) => `${csvEscape(e.tag)},${e.cat},${e.count}`).join("\n") + (nextTags.length ? "\n" : "");
-    let writtenPath = TAG_FALLBACK_FILE;
+    let writtenPath = target?.file && target.file !== "(in-memory)" ? target.file : safeDatasetPathInDir(dsId);
     let mtimeMs = Date.now();
     try {
-      fs.mkdirSync(path.dirname(TAG_FALLBACK_FILE), { recursive: true });
-      const tmp = TAG_FALLBACK_FILE + ".tmp";
+      fs.mkdirSync(path.dirname(writtenPath), { recursive: true });
+      const tmp = writtenPath + ".tmp";
       fs.writeFileSync(tmp, csvText, "utf8");
-      fs.renameSync(tmp, TAG_FALLBACK_FILE);
-      mtimeMs = fs.statSync(TAG_FALLBACK_FILE).mtimeMs;
+      fs.renameSync(tmp, writtenPath);
+      mtimeMs = fs.statSync(writtenPath).mtimeMs;
+      tagState.fileCache.set(writtenPath, { mtimeMs, tags: nextTags });
     } catch {
       writtenPath = "(in-memory)";
+      tagState.memoryDatasets.set(dsId, {
+        id: dsId,
+        name: dsName,
+        enabled: body.enabled !== false,
+        source: String(body.source || target?.source || "local"),
+        mtimeMs,
+        tags: nextTags,
+      });
     }
 
-    tagState.path = writtenPath;
-    tagState.mtimeMs = mtimeMs;
-    tagState.tags = nextTags;
-    tagState.prefix2 = buildPrefix2(nextTags);
-    tagState.queryCache.clear();
+    const enabledVal = body.enabled !== undefined ? Boolean(body.enabled) : (target ? target.enabled !== false : true);
+    const savedEntry = {
+      id: dsId,
+      name: dsName,
+      file: writtenPath,
+      enabled: enabledVal,
+      source: String(body.source || target?.source || "local"),
+      count: nextTags.length,
+      removable: true,
+    };
+    const nextRegistry = target
+      ? existingList.map((d) => (d.id === dsId ? savedEntry : d))
+      : [...existingList, savedEntry];
+    saveDatasetRegistry(nextRegistry);
+    const combined = ensureTagIndexLoaded(true);
+    const datasets = loadDatasetRegistry();
+    const active = datasets.filter((d) => d.enabled);
+
     return res.json({
       ok: true,
-      tagFile: writtenPath,
+      dataset: savedEntry,
+      datasets,
+      tagFile: active.length ? (active[0].file || writtenPath) : "",
+      combinedTotal: combined.length,
       total: nextTags.length,
       categoryCounts: getCategoryCounts(nextTags),
     });
   } catch (err) {
     return res.status(400).json({ ok: false, error: err?.message || "Failed to save tag dataset" });
+  }
+});
+
+app.post("/comfy/tags/datasets/toggle", (req, res) => {
+  setNoStore(res);
+  if (!requireSameOrigin(req, res)) return;
+  try {
+    const body = req.body || {};
+    const id = String(body.id || "").trim().toLowerCase();
+    if (!id) return res.status(400).json({ ok: false, error: "Dataset id is required" });
+    const list = loadDatasetRegistry();
+    const idx = list.findIndex((d) => d.id === id);
+    if (idx === -1) return res.status(404).json({ ok: false, error: "Dataset not found" });
+    const nextEnabled = body.enabled !== undefined ? Boolean(body.enabled) : !list[idx].enabled;
+    list[idx] = { ...list[idx], enabled: nextEnabled };
+    if (tagState.memoryDatasets.has(id)) {
+      tagState.memoryDatasets.get(id).enabled = nextEnabled;
+    }
+    saveDatasetRegistry(list);
+    const combined = ensureTagIndexLoaded(true);
+    const datasets = loadDatasetRegistry();
+    const active = datasets.filter((d) => d.enabled);
+    return res.json({
+      ok: true,
+      datasets,
+      total: combined.length,
+      tagFile: active.length ? (active[0].file || "") : "",
+    });
+  } catch (err) {
+    return res.status(400).json({ ok: false, error: err?.message || "Failed to toggle dataset" });
+  }
+});
+
+app.post("/comfy/tags/datasets/delete", (req, res) => {
+  setNoStore(res);
+  if (!requireSameOrigin(req, res)) return;
+  try {
+    const body = req.body || {};
+    const id = String(body.id || "").trim().toLowerCase();
+    if (!id) return res.status(400).json({ ok: false, error: "Dataset id is required" });
+    const list = loadDatasetRegistry();
+    const target = list.find((d) => d.id === id);
+    if (!target) return res.status(404).json({ ok: false, error: "Dataset not found" });
+
+    const dirResolved = path.resolve(TAGS_DIR);
+    if (target.file && target.file !== "(in-memory)") {
+      const resolved = path.resolve(target.file);
+      if (resolved.startsWith(dirResolved + path.sep) && fs.existsSync(resolved)) {
+        fs.unlinkSync(resolved);
+      }
+      tagState.fileCache.delete(target.file);
+    }
+    tagState.memoryDatasets.delete(id);
+    const nextList = list.filter((d) => d.id !== id);
+    saveDatasetRegistry(nextList);
+    const combined = ensureTagIndexLoaded(true);
+    const datasets = loadDatasetRegistry();
+    const active = datasets.filter((d) => d.enabled);
+    return res.json({
+      ok: true,
+      datasets,
+      total: combined.length,
+      tagFile: active.length ? (active[0].file || "") : "",
+    });
+  } catch (err) {
+    return res.status(400).json({ ok: false, error: err?.message || "Failed to delete dataset" });
   }
 });
 

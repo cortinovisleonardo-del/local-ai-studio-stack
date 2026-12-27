@@ -24,7 +24,10 @@ INI = os.path.join(A.base, "models.ini")
 PROFILE = os.path.join(A.base, "device-profile.json")
 CONFIG_PATH = os.path.join(A.base, "studio-config.json")
 MODEL_META_CACHE_PATH = os.path.join(A.base, "model-meta-cache.json")
-TAGS_FALLBACK_FILE = os.path.join(A.base, "presets", "tags", "danbooru_tags.csv")
+TAGS_DIR = os.path.join(A.base, "presets", "tags")
+TAGS_FALLBACK_FILE = os.path.join(TAGS_DIR, "danbooru_tags.csv")
+TAGS_MANIFEST_FILE = os.path.join(TAGS_DIR, "datasets.json")
+TAG_MAX_DATASETS = 32
 COMFY_LOG = os.path.join(A.base, "comfy.log")
 SLOTS_DIR = os.path.join(A.base, "cache", "slots")
 SLOTS_INDEX = os.path.join(SLOTS_DIR, "index.json")
@@ -837,6 +840,12 @@ COMFY_SUBFOLDERS = (
     "clip_vision", "animatediff_models", "animatediff_motion_lora",
     "hypernetworks", "style_models", "ipadapter",
     "poses", "wildcards", "workflows",
+    "ultralytics", "sams", "adetailer",
+)
+_EXTRA_ADETAILER_KEYS = (
+    "ultralytics", "ultralytics_bbox", "ultralytics_segm",
+    "sams", "adetailer", "bbox", "segm", "mmdets",
+    "mmdets_bbox", "mmdets_segm", "yolo", "mediapipe", "onnx",
 )
 EXTRA_ASSET_EXTS = {
     "workflows": (".json", ".zip"),
@@ -1398,7 +1407,9 @@ comfy_state = {
     "last_scan_at": 0.0,
     "tag_cache_path": "",
     "tag_cache_mtime": 0.0,
+    "tag_cache_sig": "",
     "tag_cache": [],
+    "tag_file_cache": {},
     "tag_prefix2": {},
     "tag_query_cache": {},
     "tag_warming": False,
@@ -1448,7 +1459,7 @@ def parse_extra_model_paths(yaml_path, base_dir=""):
         if indent == 0 and not val:
             if section and raw_entries:
                 for k, v in raw_entries:
-                    if k in COMFY_SUBFOLDERS:
+                    if k in COMFY_SUBFOLDERS or k in _EXTRA_ADETAILER_KEYS:
                         for part in [p.strip() for p in re.split(r"[\r\n|]+", v) if p.strip()]:
                             full = part if os.path.isabs(part) else os.path.normpath(os.path.join(sec_base or base_dir, part))
                             out.setdefault(k, [])
@@ -1464,7 +1475,7 @@ def parse_extra_model_paths(yaml_path, base_dir=""):
                 raw_entries.append((key, val))
     if section and raw_entries:
         for k, v in raw_entries:
-            if k in COMFY_SUBFOLDERS:
+            if k in COMFY_SUBFOLDERS or k in _EXTRA_ADETAILER_KEYS:
                 for part in [p.strip() for p in re.split(r"[\r\n|]+", v) if p.strip()]:
                     full = part if os.path.isabs(part) else os.path.normpath(os.path.join(sec_base or base_dir, part))
                     out.setdefault(k, [])
@@ -1860,6 +1871,49 @@ TAG_STARTER_PACKS = [
             ("nick_wilde", 4, 98000), ("judy_hopps", 4, 94000), ("krystal", 4, 86000), ("lucario", 4, 142000),
         ]),
     },
+    {
+        "id": "flux_photography",
+        "name": "Photography, Realism & Flux Lighting",
+        "description": "Camera optics, film stocks, studio lighting, materials, skin/fabric detail, and realism terms for Flux, SDXL, and Qwen (~80 tags).",
+        "tags": _build_starter_pack_tags([
+            ("photorealistic", 5, 2200000), ("raw_photo", 5, 1950000), ("editorial_photography", 5, 1450000), ("film_photography", 5, 1320000),
+            ("35mm_film", 0, 1480000), ("medium_format", 0, 920000), ("kodak_portra_400", 0, 840000), ("fujifilm_pro_400h", 0, 620000),
+            ("cinestill_800t", 0, 710000), ("ilford_hp5", 0, 410000), ("85mm_f/1.4", 0, 1180000), ("50mm_f/1.2", 0, 1120000),
+            ("24mm_wide_angle", 0, 780000), ("anamorphic_lens", 0, 690000), ("shallow_depth_of_field", 0, 1650000), ("creamy_bokeh", 0, 940000),
+            ("film_grain", 0, 1380000), ("natural_skin_texture", 0, 1250000), ("skin_pores", 0, 890000), ("subsurface_scattering", 0, 760000),
+            ("chiaroscuro", 0, 820000), ("rembrandt_lighting", 0, 790000), ("split_lighting", 0, 560000), ("butterfly_lighting", 0, 480000),
+            ("softbox_lighting", 0, 720000), ("ring_light", 0, 440000), ("golden_hour", 0, 1520000), ("blue_hour", 0, 980000),
+            ("overcast_daylight", 0, 830000), ("window_light", 0, 910000), ("practical_lighting", 0, 640000), ("volumetric_haze", 0, 860000),
+            ("neon_reflections", 0, 770000), ("wet_asphalt", 0, 690000), ("rainy_street", 0, 740000), ("candid_portrait", 0, 1190000),
+            ("environmental_portrait", 0, 850000), ("fashion_editorial", 0, 1080000), ("architectural_photography", 0, 760000), ("street_photography", 0, 1140000),
+            ("macro_photography", 0, 880000), ("long_exposure", 0, 670000), ("motion_blur", 0, 790000), ("tilt_shift", 0, 420000),
+            ("color_grading", 0, 950000), ("teal_and_orange", 0, 530000), ("muted_tones", 0, 680000), ("high_contrast", 0, 970000),
+            ("matte_finish", 0, 490000), ("brushed_metal", 0, 580000), ("linen_texture", 0, 430000), ("weathered_concrete", 0, 470000),
+            ("condensation_droplets", 0, 460000), ("caustics", 0, 510000), ("dust_motes", 0, 620000), ("lens_flare", 0, 730000),
+            ("catchlight", 0, 810000), ("flyaway_hairs", 0, 640000), ("faint_freckles", 0, 590000), ("specular_highlights", 0, 660000),
+        ]),
+    },
+    {
+        "id": "anime_styles_effects",
+        "name": "Anime Styles, Effects & Framing",
+        "description": "Traditional & digital art mediums, expressive camera angles, atmospheric effects, and stylized rendering tags (~70 tags).",
+        "tags": _build_starter_pack_tags([
+            ("watercolor_(medium)", 0, 890000), ("oil_painting_(medium)", 0, 760000), ("ink_(medium)", 0, 640000), ("gouache_(medium)", 0, 410000),
+            ("colored_pencil_(medium)", 0, 380000), ("pastel_(medium)", 0, 340000), ("cel_shading", 0, 920000), ("painterly", 0, 980000),
+            ("thick_outline", 0, 520000), ("lineless", 0, 460000), ("sketch", 0, 1120000), ("pixel_art", 0, 740000),
+            ("ukiyo-e", 0, 360000), ("stained_glass", 0, 440000), ("retro_artstyle", 0, 680000), ("1990s_(style)", 0, 610000),
+            ("1980s_(style)", 0, 430000), ("anime_screencap", 0, 870000), ("key_visual", 0, 590000), ("official_art", 5, 1480000),
+            ("fisheye", 0, 620000), ("vanishing_point", 0, 540000), ("extreme_perspective", 0, 490000), ("dutch_angle", 0, 690000),
+            ("low-angle_view", 0, 810000), ("high-angle_view", 0, 770000), ("bird's-eye_view", 0, 530000), ("worm's-eye_view", 0, 450000),
+            ("over-the-shoulder_shot", 0, 510000), ("wide_shot", 0, 720000), ("panoramic", 0, 390000), ("split_screen", 0, 420000),
+            ("motion_lines", 0, 680000), ("speed_lines", 0, 590000), ("impact_frame", 0, 350000), ("chromatic_aberration", 0, 740000),
+            ("bloom", 0, 660000), ("light_particles", 0, 840000), ("floating_petals", 0, 790000), ("sakura_petals", 0, 710000),
+            ("falling_leaves", 0, 560000), ("snowflakes", 0, 670000), ("embers", 0, 640000), ("bioluminescence", 0, 580000),
+            ("magic_circle", 0, 610000), ("aurora", 0, 470000), ("crescent_moon", 0, 630000), ("torii", 0, 520000),
+            ("floating_island", 0, 410000), ("ruins", 0, 550000), ("library", 0, 480000), ("cathedral", 0, 440000),
+            ("train_interior", 0, 460000), ("classroom_window", 0, 530000), ("starry_night", 0, 650000), ("sunbeam", 0, 720000),
+        ]),
+    },
 ]
 
 
@@ -1975,7 +2029,8 @@ def _parse_tag_lines_iter(lines):
 def _build_prefix2(tags):
     prefix2 = {}
     for entry in tags:
-        t, t_sp, _c, _cat = entry
+        t = entry[0]
+        t_sp = entry[1]
         if len(t) >= 2:
             k1 = t[:2]
             prefix2.setdefault(k1, []).append(entry)
@@ -1985,48 +2040,253 @@ def _build_prefix2(tags):
     return prefix2
 
 
-def _load_tag_index(tag_path):
-    """Parse local danbooru tag CSV/TXT safely with bounded memory and 2-char prefix index."""
+def _slugify_dataset_id(raw_name, used_ids=None):
+    used = {str(x or "").lower() for x in (used_ids or [])}
+    base = re.sub(r"[^a-z0-9]+", "_", str(raw_name or "").strip().lower()).strip("_")[:36]
+    if not base or not re.match(r"^[a-z0-9]", base):
+        base = "dataset"
+    if base not in used:
+        return base
+    for n in range(2, 1000):
+        cand = f"{base[:30]}_{n}"
+        if cand not in used:
+            return cand
+    return f"dataset_{int(time.time())}"
+
+
+def _title_from_tag_filename(file_path):
+    stem = os.path.splitext(os.path.basename(file_path))[0]
+    if stem.lower() == "danbooru_tags":
+        return "Danbooru Tags"
+    return re.sub(r"[_-]+", " ", stem).strip().title() or stem
+
+
+def _safe_dataset_path_in_dir(ds_id):
+    clean_id = str(ds_id or "").strip().lower()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,48}", clean_id):
+        raise ValueError("Invalid dataset identifier")
+    dir_resolved = os.path.realpath(TAGS_DIR)
+    fname = "danbooru_tags.csv" if clean_id == "danbooru_tags" else f"{clean_id}.csv"
+    target = os.path.realpath(os.path.join(dir_resolved, fname))
+    if not target.startswith(dir_resolved + os.sep):
+        raise ValueError("Dataset path outside presets/tags directory")
+    return target
+
+
+def _read_tag_file_cached(tag_path):
     if not tag_path or not os.path.isfile(tag_path):
-        return [], {}
+        return 0.0, []
     try:
         st = os.stat(tag_path)
     except OSError:
-        return [], {}
+        return 0.0, []
     with comfy_lock:
-        if comfy_state["tag_cache_path"] == tag_path and comfy_state["tag_cache_mtime"] == st.st_mtime and comfy_state["tag_cache"]:
-            return comfy_state["tag_cache"], comfy_state["tag_prefix2"]
+        rec = comfy_state["tag_file_cache"].get(tag_path)
+        if rec and rec[0] == st.st_mtime:
+            return rec[0], rec[1]
     try:
         with open(tag_path, "r", encoding="utf-8", errors="replace") as f:
             raw_text = f.read(TAG_MAX_BYTES)
     except OSError:
-        return [], {}
+        return 0.0, []
     tags = _parse_tag_lines_iter(io.StringIO(raw_text))
-    prefix2 = _build_prefix2(tags)
     with comfy_lock:
-        comfy_state["tag_cache_path"] = tag_path
-        comfy_state["tag_cache_mtime"] = st.st_mtime
-        comfy_state["tag_cache"] = tags
-        comfy_state["tag_prefix2"] = prefix2
-        comfy_state["tag_query_cache"] = {}
-        comfy_state["tag_warming"] = False
+        fcache = comfy_state["tag_file_cache"]
+        if len(fcache) > 64:
+            fcache.clear()
+        fcache[tag_path] = (st.st_mtime, tags)
+    return st.st_mtime, tags
+
+
+def _load_tag_index(tag_path):
+    """Parse single local tag CSV/TXT safely with bounded memory and 2-char prefix index."""
+    mtime, tags = _read_tag_file_cached(tag_path)
+    prefix2 = _build_prefix2(tags)
     return tags, prefix2
 
 
-def _ensure_tag_cache_warm(tag_path):
-    """Pre-parse and index tag file in the background so first keypress is instant."""
-    if not tag_path or not os.path.isfile(tag_path):
-        return
+def _save_dataset_registry(entries):
+    try:
+        os.makedirs(TAGS_DIR, exist_ok=True)
+        clean = [
+            {
+                "id": d["id"],
+                "name": d["name"],
+                "file": d["file"],
+                "enabled": bool(d.get("enabled", True)),
+                "source": d.get("source") or "local",
+                "count": int(d.get("count") or 0),
+            }
+            for d in entries[:TAG_MAX_DATASETS]
+        ]
+        tmp = TAGS_MANIFEST_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"datasets": clean}, f, indent=2)
+        os.replace(tmp, TAGS_MANIFEST_FILE)
+    except OSError:
+        pass
+
+
+def _load_dataset_registry():
+    entries = []
+    seen_files = set()
+    seen_ids = set()
+    manifest_loaded = False
+    try:
+        if os.path.isfile(TAGS_MANIFEST_FILE):
+            with open(TAGS_MANIFEST_FILE, "r", encoding="utf-8", errors="replace") as f:
+                raw = json.load(f) or {}
+            if isinstance(raw.get("datasets"), list):
+                manifest_loaded = True
+                for row in raw["datasets"]:
+                    if not isinstance(row, dict):
+                        continue
+                    fp = str(row.get("file") or "").strip()
+                    ds_id = str(row.get("id") or "").strip().lower()
+                    if not fp or not os.path.isfile(fp) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,48}", ds_id) or ds_id in seen_ids:
+                        continue
+                    norm_fp = os.path.normcase(os.path.realpath(fp))
+                    seen_ids.add(ds_id)
+                    seen_files.add(norm_fp)
+                    _mt, parsed = _read_tag_file_cached(fp)
+                    entries.append({
+                        "id": ds_id,
+                        "name": str(row.get("name") or _title_from_tag_filename(fp)).strip()[:60],
+                        "file": fp,
+                        "enabled": bool(row.get("enabled", True)),
+                        "source": str(row.get("source") or "local"),
+                        "count": len(parsed) or int(row.get("count") or 0),
+                        "removable": True,
+                    })
+    except Exception:
+        pass
+
+    # Register configured/discovered primary tag file if not already listed
+    cfg = _load_config()
+    cfg_tag = str(cfg.get("tagDatasetFile") or "").strip()
+    primary_cands = [cfg_tag] if cfg_tag else []
+    cfg_dir = str(cfg.get("comfyInstallDir") or A.comfy_dir or "").strip()
+    if cfg_dir and os.path.isdir(cfg_dir):
+        tf = _find_danbooru_tag_file(cfg_dir)
+        if tf:
+            primary_cands.append(tf)
+    for cand in primary_cands:
+        if cand and os.path.isfile(cand):
+            norm_fp = os.path.normcase(os.path.realpath(cand))
+            if norm_fp not in seen_files and len(entries) < TAG_MAX_DATASETS:
+                ds_id = "danbooru_tags" if "danbooru_tags" not in seen_ids else _slugify_dataset_id(os.path.splitext(os.path.basename(cand))[0], seen_ids)
+                _mt, parsed = _read_tag_file_cached(cand)
+                seen_ids.add(ds_id)
+                seen_files.add(norm_fp)
+                entries.append({
+                    "id": ds_id,
+                    "name": _title_from_tag_filename(cand),
+                    "file": cand,
+                    "enabled": True,
+                    "source": "local",
+                    "count": len(parsed),
+                    "removable": True,
+                })
+
+    # Auto-discover any extra .csv/.txt/.tsv datasets placed in presets/tags/
+    if os.path.isdir(TAGS_DIR):
+        dir_resolved = os.path.realpath(TAGS_DIR)
+        try:
+            dir_files = sorted(
+                [fn for fn in os.listdir(TAGS_DIR) if fn.lower().endswith((".csv", ".txt", ".tsv"))],
+                key=lambda fn: (0 if fn.lower() == "danbooru_tags.csv" else 1, fn.lower()),
+            )
+        except OSError:
+            dir_files = []
+        for fn in dir_files:
+            if len(entries) >= TAG_MAX_DATASETS:
+                break
+            full = os.path.realpath(os.path.join(dir_resolved, fn))
+            if not full.startswith(dir_resolved + os.sep) or not os.path.isfile(full):
+                continue
+            norm_fp = os.path.normcase(full)
+            if norm_fp in seen_files:
+                continue
+            ds_id = "danbooru_tags" if (fn.lower() == "danbooru_tags.csv" and "danbooru_tags" not in seen_ids) else _slugify_dataset_id(os.path.splitext(fn)[0], seen_ids)
+            _mt, parsed = _read_tag_file_cached(full)
+            seen_ids.add(ds_id)
+            seen_files.add(norm_fp)
+            entries.append({
+                "id": ds_id,
+                "name": _title_from_tag_filename(full),
+                "file": full,
+                "enabled": True,
+                "source": "local",
+                "count": len(parsed),
+                "removable": True,
+            })
+
+    if entries and not manifest_loaded:
+        _save_dataset_registry(entries)
+    return entries
+
+
+def _load_combined_tag_index(force_rebuild=False):
+    datasets = _load_dataset_registry()
+    active = [d for d in datasets if d.get("enabled")]
+    sig_parts = []
+    loaded_parts = []
+    for ds in active:
+        mt, parsed = _read_tag_file_cached(ds["file"])
+        ds["count"] = len(parsed)
+        sig_parts.append(f"{ds['id']}:{ds['file']}:{mt}:{len(parsed)}")
+        loaded_parts.append((ds, parsed))
+    sig = "|".join(sig_parts)
+
     with comfy_lock:
-        if comfy_state["tag_cache_path"] == tag_path and comfy_state["tag_cache"]:
-            return
+        if not force_rebuild and sig == comfy_state.get("tag_cache_sig") and (comfy_state.get("tag_cache") or not active):
+            return comfy_state["tag_cache"], comfy_state["tag_prefix2"], datasets
+
+    merged = {}
+    for ds, parsed in loaded_parts:
+        ds_id = ds["id"]
+        ds_name = ds["name"]
+        for t, t_sp, c, k in parsed:
+            prev = merged.get(t)
+            if prev is None:
+                merged[t] = (t, t_sp, c, k, ds_id, ds_name)
+            else:
+                take_new = c > prev[2]
+                best_k = k if (k != 0 and (prev[3] == 0 or take_new)) else prev[3]
+                merged[t] = (
+                    t,
+                    t_sp,
+                    max(prev[2], c),
+                    best_k,
+                    ds_id if take_new else prev[4],
+                    ds_name if take_new else prev[5],
+                )
+
+    combined = sorted(merged.values(), key=lambda x: (-x[2], x[0]))[:TAG_MAX_ENTRIES]
+    prefix2 = _build_prefix2(combined)
+    primary_file = active[0]["file"] if active else ""
+    with comfy_lock:
+        comfy_state["tag_cache_sig"] = sig
+        comfy_state["tag_cache_path"] = primary_file
+        comfy_state["tag_cache"] = combined
+        comfy_state["tag_prefix2"] = prefix2
+        comfy_state["tag_query_cache"] = {}
+        comfy_state["tag_warming"] = False
+    return combined, prefix2, datasets
+
+
+def _ensure_tag_cache_warm(tag_path):
+    """Pre-parse and index active tag datasets in the background so first keypress is instant."""
+    with comfy_lock:
         if comfy_state.get("tag_warming"):
+            return
+        if comfy_state.get("tag_cache") and comfy_state.get("tag_cache_sig"):
             return
         comfy_state["tag_warming"] = True
 
     def _warm():
         try:
-            _load_tag_index(tag_path)
+            _load_combined_tag_index()
         finally:
             with comfy_lock:
                 comfy_state["tag_warming"] = False
@@ -2035,35 +2295,22 @@ def _ensure_tag_cache_warm(tag_path):
 
 
 def _resolve_tag_file_fast():
-    """Return active tag dataset file path without blocking on slow disk scans."""
-    cfg = _load_config()
-    cfg_tag = str(cfg.get("tagDatasetFile") or "").strip()
-    if cfg_tag and os.path.isfile(cfg_tag):
-        return cfg_tag
-    with comfy_lock:
-        cached_path = comfy_state.get("tag_cache_path") or ""
-        if cached_path and os.path.isfile(cached_path):
-            return cached_path
-        last_scan = comfy_state.get("last_scan")
-        if last_scan:
-            tf = last_scan.get("tagFile") or ""
-            if tf and os.path.isfile(tf):
-                return tf
-    cfg_dir = str(cfg.get("comfyInstallDir") or A.comfy_dir or "").strip()
-    if cfg_dir and os.path.isdir(cfg_dir):
-        tf = _find_danbooru_tag_file(cfg_dir)
-        if tf:
-            return tf
-    if os.path.isfile(TAGS_FALLBACK_FILE):
-        return TAGS_FALLBACK_FILE
+    """Return primary active tag dataset file path without blocking on slow disk scans."""
+    datasets = _load_dataset_registry()
+    active = [d for d in datasets if d.get("enabled")]
+    if active:
+        return active[0]["file"]
+    if datasets:
+        return datasets[0]["file"]
     return discover_comfyui(force=False).get("tagFile") or ""
 
 
 def search_danbooru_tags(query, limit=20, cat=None):
-    tag_file = _resolve_tag_file_fast()
-    if not tag_file:
-        return {"tagFile": "", "total": 0, "items": []}
-    tags, prefix2 = _load_tag_index(tag_file)
+    tags, prefix2, datasets = _load_combined_tag_index()
+    active = [d for d in datasets if d.get("enabled")]
+    tag_file = active[0]["file"] if active else ""
+    if not tags:
+        return {"tagFile": "", "activeDatasets": len(active), "total": 0, "items": []}
     q = str(query or "").strip().lower().replace(" ", "_")
     lim = max(1, min(40, int(limit or 20)))
     cat_filter = None
@@ -2073,20 +2320,23 @@ def search_danbooru_tags(query, limit=20, cat=None):
     def _ok_cat(c_val):
         return cat_filter is None or c_val == cat_filter
 
+    def _item(entry):
+        return {"tag": entry[0], "count": entry[2], "cat": entry[3], "dataset": entry[5]}
+
     if not q:
         out = []
-        for t, _sp, c, k in tags:
-            if _ok_cat(k):
-                out.append({"tag": t, "count": c, "cat": k})
+        for entry in tags:
+            if _ok_cat(entry[3]):
+                out.append(_item(entry))
                 if len(out) >= lim:
                     break
-        return {"tagFile": tag_file, "total": len(tags), "items": out}
+        return {"tagFile": tag_file, "activeDatasets": len(active), "total": len(tags), "items": out}
 
     cache_key = (q, lim, cat_filter)
     with comfy_lock:
         cached_res = comfy_state["tag_query_cache"].get(cache_key)
     if cached_res is not None:
-        return {"tagFile": tag_file, "total": len(tags), "items": cached_res}
+        return {"tagFile": tag_file, "activeDatasets": len(active), "total": len(tags), "items": cached_res}
 
     q_space = q.replace("_", " ")
     prefix = []
@@ -2097,22 +2347,24 @@ def search_danbooru_tags(query, limit=20, cat=None):
         if q_space[:2] != q[:2]:
             buckets.append(prefix2.get(q_space[:2], ()))
         for bucket in buckets:
-            for t, t_sp, c, k in bucket:
+            for entry in bucket:
+                t, t_sp, _c, k = entry[0], entry[1], entry[2], entry[3]
                 if t in prefix_seen or not _ok_cat(k):
                     continue
                 if t.startswith(q) or t_sp.startswith(q_space):
-                    prefix.append({"tag": t, "count": c, "cat": k})
+                    prefix.append(_item(entry))
                     prefix_seen.add(t)
                     if len(prefix) >= lim:
                         break
             if len(prefix) >= lim:
                 break
     else:
-        for t, t_sp, c, k in tags:
+        for entry in tags:
+            t, t_sp, _c, k = entry[0], entry[1], entry[2], entry[3]
             if not _ok_cat(k):
                 continue
             if t.startswith(q) or t_sp.startswith(q_space):
-                prefix.append({"tag": t, "count": c, "cat": k})
+                prefix.append(_item(entry))
                 prefix_seen.add(t)
                 if len(prefix) >= lim:
                     break
@@ -2120,13 +2372,14 @@ def search_danbooru_tags(query, limit=20, cat=None):
     if len(prefix) < lim:
         need = lim - len(prefix)
         substr = []
-        for t, t_sp, c, k in tags:
+        for entry in tags:
+            t, t_sp, _c, k = entry[0], entry[1], entry[2], entry[3]
             if not _ok_cat(k):
                 continue
             if q in t or q_space in t_sp:
                 if t in prefix_seen:
                     continue
-                substr.append({"tag": t, "count": c, "cat": k})
+                substr.append(_item(entry))
                 if len(substr) >= need:
                     break
         items = prefix + substr
@@ -2138,29 +2391,46 @@ def search_danbooru_tags(query, limit=20, cat=None):
         if len(qcache) >= 512:
             qcache.clear()
         qcache[cache_key] = items
-    return {"tagFile": tag_file, "total": len(tags), "items": items}
+    return {"tagFile": tag_file, "activeDatasets": len(active), "total": len(tags), "items": items}
 
 
 def _category_counts(tags):
     counts = {str(k): 0 for k in VALID_TAG_CATS}
-    for _t, _sp, _c, k in tags:
+    for entry in tags:
+        k = entry[3]
         sk = str(k if k in VALID_TAG_CATS else 0)
         counts[sk] = counts.get(sk, 0) + 1
     return counts
 
 
-def get_tag_dataset_summary(query="", cat=None, min_count=0, limit=200, offset=0):
-    tag_file = _resolve_tag_file_fast()
-    if not tag_file:
-        return {
-            "tagFile": "",
-            "total": 0,
-            "filteredTotal": 0,
-            "categoryCounts": {str(k): 0 for k in VALID_TAG_CATS},
-            "items": [],
-        }
-    tags, _ = _load_tag_index(tag_file)
-    cat_counts = _category_counts(tags)
+def get_tag_datasets():
+    combined, _, datasets = _load_combined_tag_index()
+    active = [d for d in datasets if d.get("enabled")]
+    return {
+        "datasets": datasets,
+        "total": len(combined),
+        "tagFile": active[0]["file"] if active else "",
+    }
+
+
+def get_tag_dataset_summary(query="", cat=None, min_count=0, limit=200, offset=0, dataset=""):
+    combined, _, datasets = _load_combined_tag_index()
+    req_ds = str(dataset or "").strip().lower()
+    target_ds = None
+    source_tags = combined
+    if req_ds and req_ds != "all":
+        target_ds = next((d for d in datasets if d["id"] == req_ds), None)
+        if target_ds:
+            _, parsed = _read_tag_file_cached(target_ds["file"])
+            source_tags = [(e[0], e[1], e[2], e[3], target_ds["id"], target_ds["name"]) for e in parsed]
+        else:
+            source_tags = []
+    elif not req_ds and datasets:
+        target_ds = next((d for d in datasets if d.get("enabled")), datasets[0])
+        _, parsed = _read_tag_file_cached(target_ds["file"])
+        source_tags = [(e[0], e[1], e[2], e[3], target_ds["id"], target_ds["name"]) for e in parsed]
+
+    cat_counts = _category_counts(source_tags)
     q = str(query or "").strip().lower().replace(" ", "_")
     q_sp = q.replace("_", " ")
     mc = max(0, int(min_count or 0))
@@ -2171,7 +2441,8 @@ def get_tag_dataset_summary(query="", cat=None, min_count=0, limit=200, offset=0
         cat_set = {_normalize_tag_cat(x) for x in str(cat).split(",") if x.strip() != ""}
 
     matched = []
-    for t, t_sp, c, k in tags:
+    for entry in source_tags:
+        t, t_sp, c, k = entry[0], entry[1], entry[2], entry[3]
         if c < mc:
             continue
         if cat_set is not None and k not in cat_set:
@@ -2179,9 +2450,14 @@ def get_tag_dataset_summary(query="", cat=None, min_count=0, limit=200, offset=0
         if q and (q not in t and q_sp not in t_sp):
             continue
         matched.append({"tag": t, "count": c, "cat": k})
+    active = [d for d in datasets if d.get("enabled")]
     return {
-        "tagFile": tag_file,
-        "total": len(tags),
+        "datasetId": "all" if req_ds == "all" else (target_ds["id"] if target_ds else ""),
+        "datasetName": "All enabled datasets" if req_ds == "all" else (target_ds["name"] if target_ds else ""),
+        "tagFile": target_ds["file"] if target_ds else (active[0]["file"] if active else ""),
+        "datasets": datasets,
+        "combinedTotal": len(combined),
+        "total": len(source_tags),
         "filteredTotal": len(matched),
         "categoryCounts": cat_counts,
         "items": matched[off:off + lim],
@@ -2351,16 +2627,34 @@ def save_tag_dataset(body):
     mode = str(body.get("mode") or "replace").strip().lower()
     if mode not in ("replace", "merge"):
         mode = "replace"
+    create_new = bool(body.get("createNew"))
     raw_tags = body.get("tags")
     if not isinstance(raw_tags, list):
         raise ValueError("tags list is required")
+
+    existing_list = _load_dataset_registry()
+    existing_ids = [d["id"] for d in existing_list]
+    req_id = str(body.get("datasetId") or "").strip().lower()
+    target = None if create_new else next((d for d in existing_list if d["id"] == req_id), None)
+    if not create_new and not req_id and existing_list and not str(body.get("datasetName") or "").strip():
+        target = next((d for d in existing_list if d["id"] == "danbooru_tags"), existing_list[0])
+
+    ds_id = target["id"] if target else ""
+    ds_name = str(body.get("datasetName") or "").strip()[:60]
+    if not ds_id:
+        if len(existing_list) >= TAG_MAX_DATASETS:
+            raise ValueError(f"Maximum of {TAG_MAX_DATASETS} tag datasets reached")
+        if not ds_name:
+            ds_name = f"Custom Dataset {len(existing_list) + 1}" if existing_list else "Danbooru Tags"
+        ds_id = "danbooru_tags" if (len(existing_list) == 0 and ds_name == "Danbooru Tags") else _slugify_dataset_id(ds_name, existing_ids)
+    elif not ds_name:
+        ds_name = target["name"]
+
     merged = {}
-    if mode == "merge":
-        existing_file = _resolve_tag_file_fast()
-        if existing_file and os.path.isfile(existing_file):
-            cur_tags, _ = _load_tag_index(existing_file)
-            for t, _sp, cnt, cat in cur_tags:
-                merged[t] = (t, t.replace("_", " "), cnt, cat)
+    if mode == "merge" and target and os.path.isfile(target["file"]):
+        _, cur_tags = _read_tag_file_cached(target["file"])
+        for t, _sp, cnt, cat in cur_tags:
+            merged[t] = (t, t.replace("_", " "), cnt, cat)
     for row in raw_tags:
         if len(merged) >= TAG_MAX_ENTRIES:
             break
@@ -2384,7 +2678,7 @@ def save_tag_dataset(body):
             merged[t] = (t, t.replace("_", " "), best_cnt, best_cat)
 
     tags = sorted(merged.values(), key=lambda x: (-x[2], x[0]))[:TAG_MAX_ENTRIES]
-    target_path = _choose_tag_write_path()
+    target_path = target["file"] if (target and target.get("file")) else _safe_dataset_path_in_dir(ds_id)
     os.makedirs(os.path.dirname(target_path), exist_ok=True)
     tmp_path = target_path + ".tmp"
     with open(tmp_path, "w", encoding="utf-8", newline="") as f:
@@ -2393,31 +2687,111 @@ def save_tag_dataset(body):
             w.writerow([t, cat, cnt])
     os.replace(tmp_path, target_path)
 
-    with config_lock:
-        cfg = _load_config()
-        cfg["tagDatasetFile"] = target_path
-        _save_config(cfg)
-
     try:
         mtime = os.stat(target_path).st_mtime
     except OSError:
         mtime = time.time()
-    prefix2 = _build_prefix2(tags)
     with comfy_lock:
-        comfy_state["tag_cache_path"] = target_path
-        comfy_state["tag_cache_mtime"] = mtime
-        comfy_state["tag_cache"] = tags
-        comfy_state["tag_prefix2"] = prefix2
-        comfy_state["tag_query_cache"] = {}
-        comfy_state["tag_warming"] = False
+        comfy_state["tag_file_cache"][target_path] = (mtime, tags)
+
+    enabled_val = bool(body.get("enabled")) if "enabled" in body else (bool(target.get("enabled", True)) if target else True)
+    saved_entry = {
+        "id": ds_id,
+        "name": ds_name,
+        "file": target_path,
+        "enabled": enabled_val,
+        "source": str(body.get("source") or (target.get("source") if target else "") or "local"),
+        "count": len(tags),
+        "removable": True,
+    }
+    next_registry = [saved_entry if d["id"] == ds_id else d for d in existing_list] if target else [*existing_list, saved_entry]
+    _save_dataset_registry(next_registry)
+    combined, _, datasets = _load_combined_tag_index(force_rebuild=True)
+    active = [d for d in datasets if d.get("enabled")]
+    primary_file = active[0]["file"] if active else ""
+
+    with config_lock:
+        cfg = _load_config()
+        cfg["tagDatasetFile"] = primary_file or target_path
+        _save_config(cfg)
+    with comfy_lock:
         if isinstance(comfy_state.get("last_scan"), dict):
-            comfy_state["last_scan"]["tagFile"] = target_path
+            comfy_state["last_scan"]["tagFile"] = primary_file
+            comfy_state["last_scan"]["tagDatasets"] = datasets
+            comfy_state["last_scan"]["tagCount"] = len(combined)
+
+    src_tuples = [(e[0], e[1], e[2], e[3], ds_id, ds_name) for e in tags]
     return {
         "ok": True,
-        "tagFile": target_path,
+        "dataset": saved_entry,
+        "datasets": datasets,
+        "tagFile": primary_file,
+        "combinedTotal": len(combined),
         "total": len(tags),
-        "categoryCounts": _category_counts(tags),
+        "categoryCounts": _category_counts(src_tuples),
     }
+
+
+def toggle_tag_dataset(body):
+    ds_id = str((body or {}).get("id") or "").strip().lower()
+    if not ds_id:
+        raise ValueError("Dataset id is required")
+    datasets = _load_dataset_registry()
+    idx = next((i for i, d in enumerate(datasets) if d["id"] == ds_id), -1)
+    if idx < 0:
+        raise ValueError("Dataset not found")
+    next_enabled = bool(body.get("enabled")) if "enabled" in body else (not datasets[idx].get("enabled", True))
+    datasets[idx]["enabled"] = next_enabled
+    _save_dataset_registry(datasets)
+    combined, _, datasets = _load_combined_tag_index(force_rebuild=True)
+    active = [d for d in datasets if d.get("enabled")]
+    primary_file = active[0]["file"] if active else ""
+    with config_lock:
+        cfg = _load_config()
+        cfg["tagDatasetFile"] = primary_file
+        _save_config(cfg)
+    with comfy_lock:
+        if isinstance(comfy_state.get("last_scan"), dict):
+            comfy_state["last_scan"]["tagFile"] = primary_file
+            comfy_state["last_scan"]["tagDatasets"] = datasets
+            comfy_state["last_scan"]["tagCount"] = len(combined)
+    return {"ok": True, "datasets": datasets, "total": len(combined), "tagFile": primary_file}
+
+
+def delete_tag_dataset(body):
+    ds_id = str((body or {}).get("id") or "").strip().lower()
+    if not ds_id:
+        raise ValueError("Dataset id is required")
+    datasets = _load_dataset_registry()
+    target = next((d for d in datasets if d["id"] == ds_id), None)
+    if not target:
+        raise ValueError("Dataset not found")
+    dir_resolved = os.path.realpath(TAGS_DIR)
+    fp = target.get("file") or ""
+    if fp:
+        fp_resolved = os.path.realpath(fp)
+        if fp_resolved.startswith(dir_resolved + os.sep) and os.path.isfile(fp_resolved):
+            try:
+                os.unlink(fp_resolved)
+            except OSError:
+                pass
+        with comfy_lock:
+            comfy_state["tag_file_cache"].pop(fp, None)
+    next_list = [d for d in datasets if d["id"] != ds_id]
+    _save_dataset_registry(next_list)
+    combined, _, datasets = _load_combined_tag_index(force_rebuild=True)
+    active = [d for d in datasets if d.get("enabled")]
+    primary_file = active[0]["file"] if active else ""
+    with config_lock:
+        cfg = _load_config()
+        cfg["tagDatasetFile"] = primary_file
+        _save_config(cfg)
+    with comfy_lock:
+        if isinstance(comfy_state.get("last_scan"), dict):
+            comfy_state["last_scan"]["tagFile"] = primary_file
+            comfy_state["last_scan"]["tagDatasets"] = datasets
+            comfy_state["last_scan"]["tagCount"] = len(combined)
+    return {"ok": True, "datasets": datasets, "total": len(combined), "tagFile": primary_file}
 
 
 def _count_subfolder_models(models_dir, extra_dirs):
@@ -2772,14 +3146,15 @@ def discover_comfyui(force=False):
     if models_dir and os.path.isdir(models_dir):
         _ensure_comfy_subfolders(models_dir)
     extra_dirs = selected.get("extraModelDirs", {}) if selected else {}
+    install_dir = selected.get("dir", "") if selected else ""
     offline_by_cat = _scan_offline_by_category(models_dir, extra_dirs) if models_dir or extra_dirs else {}
+    adetailer_scan = _scan_adetailer_models(models_dir, extra_dirs, install_dir=install_dir)
     model_meta = _build_offline_model_meta(models_dir, extra_dirs, offline_by_cat) if offline_by_cat else {}
     running = _check_comfy_http(port, timeout=1.2) is not None
-    cfg_tag_file = str(cfg.get("tagDatasetFile") or "").strip()
-    tag_file = cfg_tag_file if (cfg_tag_file and os.path.isfile(cfg_tag_file)) else (selected.get("tagFile", "") if selected else "")
-    if not tag_file and os.path.isfile(TAGS_FALLBACK_FILE):
-        tag_file = TAGS_FALLBACK_FILE
-    if tag_file:
+    datasets = _load_dataset_registry()
+    active_ds = [d for d in datasets if d.get("enabled")]
+    tag_file = active_ds[0]["file"] if active_ds else ""
+    if tag_file or active_ds:
         _ensure_tag_cache_warm(tag_file)
     proc_cur = comfy_state.get("proc")
     is_starting = bool(proc_cur is not None and proc_cur.poll() is None and not running)
@@ -2795,10 +3170,16 @@ def discover_comfyui(force=False):
         "launcherId": active_lid,
         "extraArgs": str(cfg.get("comfyExtraArgs") or ""),
         "tagFile": tag_file,
+        "tagDatasets": datasets,
+        "tagCount": sum(int(d.get("count") or 0) for d in active_ds),
         "modelsDir": models_dir,
         "extraModelDirs": extra_dirs,
         "subfolders": selected.get("subfolders", {}) if selected else {},
         "offlineModels": offline_by_cat,
+        "adetailerModels": adetailer_scan,
+        "detailerNodes": {
+            "installedPacks": adetailer_scan.get("installedPacks", []),
+        },
         "modelMeta": model_meta,
         "startedBySL": bool(comfy_state["started_by_sl"]),
         "autoStartComfy": bool(cfg.get("autoStartComfy", False)),
@@ -2972,6 +3353,172 @@ def _scan_offline_by_category(models_dir, extra_dirs):
                 pass
         by_cat[sub].sort(key=str.lower)
     return by_cat
+
+
+def _scan_adetailer_models(models_dir, extra_dirs=None, install_dir=""):
+    """Scan all standard ADetailer/Ultralytics/SAM/MMDet/MediaPipe/ONNX folders plus custom_nodes packs."""
+    exts = (".pt", ".pth", ".onnx", ".safetensors", ".ckpt", ".bin", ".task")
+    bbox = []
+    segm = []
+    sams = []
+    other = []
+    seen_files = set()
+    seen_names = {"bbox": set(), "segm": set(), "sams": set(), "other": set()}
+
+    def _add(bucket, label):
+        norm = str(label or "").replace("\\", "/").strip()
+        if not norm:
+            return
+        k = norm.lower()
+        if k in seen_names[bucket]:
+            return
+        seen_names[bucket].add(k)
+        if bucket == "bbox":
+            bbox.append(norm)
+        elif bucket == "segm":
+            segm.append(norm)
+        elif bucket == "sams":
+            sams.append(norm)
+        else:
+            other.append(norm)
+
+    def _walk_dir(root_dir, default_bucket, prefix=""):
+        if not root_dir or not os.path.isdir(root_dir):
+            return
+        try:
+            for dirpath, _ds, files in os.walk(root_dir):
+                for fn in files:
+                    ext = os.path.splitext(fn)[1].lower()
+                    if ext not in exts:
+                        continue
+                    fp = os.path.normpath(os.path.join(dirpath, fn))
+                    rp = os.path.realpath(fp)
+                    if rp in seen_files:
+                        continue
+                    seen_files.add(rp)
+                    rel = os.path.relpath(fp, root_dir).replace("\\", "/")
+                    low = f"{prefix}{rel}".lower()
+                    if default_bucket == "sams" or re.search(r"(^|/)sams?(/|$)|^sam[_-]|sam2|sam_vit|sam_hq|mobile_sam|fastsam|esam", low):
+                        _add("sams", rel)
+                    elif default_bucket == "segm" or re.search(r"segm|[-_]seg\b|yoloseg|yolov\d+[a-z]*-seg", low):
+                        _add("segm", f"{prefix}{rel}" if prefix and not rel.lower().startswith(prefix.lower()) else rel)
+                    elif default_bucket == "bbox" or ext == ".pt" or re.search(r"yolo|adetailer|eyeful|deepfashion|mediapipe|face|hand|person|foot|feet|mouth|lip|hair|nsfw", low):
+                        _add("bbox", f"{prefix}{rel}" if prefix and not rel.lower().startswith(prefix.lower()) else rel)
+                    else:
+                        _add("other", f"{prefix}{rel}" if prefix and not rel.lower().startswith(prefix.lower()) else rel)
+        except OSError:
+            pass
+
+    if models_dir and os.path.isdir(models_dir):
+        _walk_dir(os.path.join(models_dir, "ultralytics", "bbox"), "bbox", "bbox/")
+        _walk_dir(os.path.join(models_dir, "ultralytics", "segm"), "segm", "segm/")
+        _walk_dir(os.path.join(models_dir, "ultralytics"), "bbox", "")
+        _walk_dir(os.path.join(models_dir, "sams"), "sams", "")
+        _walk_dir(os.path.join(models_dir, "adetailer"), "bbox", "")
+        _walk_dir(os.path.join(models_dir, "bbox"), "bbox", "bbox/")
+        _walk_dir(os.path.join(models_dir, "segm"), "segm", "segm/")
+        _walk_dir(os.path.join(models_dir, "mmdets", "bbox"), "bbox", "bbox/")
+        _walk_dir(os.path.join(models_dir, "mmdets", "segm"), "segm", "segm/")
+        _walk_dir(os.path.join(models_dir, "yolo"), "bbox", "")
+        _walk_dir(os.path.join(models_dir, "mediapipe"), "other", "")
+        _walk_dir(os.path.join(models_dir, "onnx"), "other", "")
+
+    ex = extra_dirs if isinstance(extra_dirs, dict) else {}
+    key_map = (
+        ("ultralytics_bbox", "bbox", "bbox/"),
+        ("ultralytics_segm", "segm", "segm/"),
+        ("ultralytics", "bbox", ""),
+        ("sams", "sams", ""),
+        ("adetailer", "bbox", ""),
+        ("bbox", "bbox", "bbox/"),
+        ("segm", "segm", "segm/"),
+        ("mmdets_bbox", "bbox", "bbox/"),
+        ("mmdets_segm", "segm", "segm/"),
+        ("mmdets", "bbox", ""),
+        ("yolo", "bbox", ""),
+        ("mediapipe", "other", ""),
+        ("onnx", "other", ""),
+    )
+    for k, bucket, pref in key_map:
+        for d in ex.get(k, []) or []:
+            _walk_dir(d, bucket, pref)
+
+    installed_packs = []
+    cn_candidates = []
+    if install_dir:
+        cn_candidates.append(os.path.join(install_dir, "custom_nodes"))
+    if models_dir:
+        cn_candidates.append(os.path.join(os.path.dirname(os.path.normpath(models_dir)), "custom_nodes"))
+    pack_targets = ("ComfyUI-Impact-Pack", "ComfyUI-Impact-Subpack", "ComfyUI-ADetailer", "comfyui-impact-pack", "comfyui-impact-subpack")
+    seen_packs = set()
+    for cn_dir in cn_candidates:
+        if not os.path.isdir(cn_dir):
+            continue
+        try:
+            for entry in os.listdir(cn_dir):
+                low_e = entry.lower()
+                if any(t.lower() in low_e for t in pack_targets) and low_e not in seen_packs:
+                    seen_packs.add(low_e)
+                    installed_packs.append(entry)
+        except OSError:
+            pass
+
+    bbox.sort(key=str.lower)
+    segm.sort(key=str.lower)
+    sams.sort(key=str.lower)
+    other.sort(key=str.lower)
+    all_det = []
+    seen_all = set()
+    for x in bbox + segm + other:
+        lx = x.lower()
+        if lx not in seen_all:
+            seen_all.add(lx)
+            all_det.append(x)
+    return {
+        "bbox": bbox,
+        "segm": segm,
+        "sams": sams,
+        "other": other,
+        "all": all_det,
+        "installedPacks": sorted(installed_packs),
+        "scannedDirs": [d for d in (models_dir, install_dir) if d],
+    }
+
+
+def scan_comfy_adetailer():
+    """Force fresh ADetailer model scan across disk and live ComfyUI nodes."""
+    disc = discover_comfyui(force=True)
+    scan = disc.get("adetailerModels") or _scan_adetailer_models(
+        disc.get("modelsDir") or "",
+        disc.get("extraModelDirs") or {},
+        install_dir=(disc.get("selected") or {}).get("dir") or "",
+    )
+    st = comfy_status()
+    merged_all = list(scan.get("all") or [])
+    seen_all = {x.lower() for x in merged_all}
+    for x in (st.get("ultralyticsDetectors") or []):
+        if str(x).lower() not in seen_all:
+            seen_all.add(str(x).lower())
+            merged_all.append(x)
+    merged_sams = list(scan.get("sams") or [])
+    seen_sams = {x.lower() for x in merged_sams}
+    for x in (st.get("samModels") or []):
+        if str(x).lower() not in seen_sams:
+            seen_sams.add(str(x).lower())
+            merged_sams.append(x)
+    merged_all.sort(key=str.lower)
+    merged_sams.sort(key=str.lower)
+    return {
+        "ok": True,
+        "bbox": list(st.get("ultralyticsBbox") or scan.get("bbox") or []),
+        "segm": list(st.get("ultralyticsSegm") or scan.get("segm") or []),
+        "sams": merged_sams,
+        "other": list(scan.get("other") or []),
+        "all": merged_all,
+        "installedPacks": list(scan.get("installedPacks") or []),
+        "detailerNodes": dict(st.get("detailerNodes") or {}),
+        "reachable": bool(st.get("reachable")),
+    }
 
 
 def _classify_model_filename(rel_path):
@@ -4128,8 +4675,19 @@ def _comfy_json(method, path, payload=None, timeout=10):
 def comfy_status():
     disc = discover_comfyui(force=False)
     off = disc.get("offlineModels") or {}
+    ad_scan = disc.get("adetailerModels") or {}
     port = _effective_comfy_port()
     base = _comfy_base_url(port)
+    detailer_nodes = {
+        "FaceDetailer": False,
+        "UltralyticsDetectorProvider": False,
+        "SAMLoader": False,
+        "DetailerForEach": False,
+        "ImageScale": False,
+        "ImageScaleBy": False,
+        "LatentUpscaleBy": False,
+        "installedPacks": list(ad_scan.get("installedPacks") or []),
+    }
     out = {
         "reachable": False,
         "starting": False,
@@ -4151,6 +4709,12 @@ def comfy_status():
         "unetModels": list(off.get("diffusion_models") or []) + [x for x in (off.get("unet") or []) if x not in (off.get("diffusion_models") or [])],
         "clipVisions": list(off.get("clip_vision") or []),
         "animateDiffModels": list(off.get("animatediff_models") or []),
+        "ultralyticsDetectors": list(ad_scan.get("all") or []),
+        "ultralyticsBbox": list(ad_scan.get("bbox") or []),
+        "ultralyticsSegm": list(ad_scan.get("segm") or []),
+        "samModels": list(ad_scan.get("sams") or []),
+        "adetailerOther": list(ad_scan.get("other") or []),
+        "detailerNodes": detailer_nodes,
         "samplers": [],
         "schedulers": [],
         "offline": True,
@@ -4208,13 +4772,37 @@ def comfy_status():
         ("VAELoader", "vae_name", "vaes"),
         ("ControlNetLoader", "control_net_name", "controlnets"),
         ("UpscaleModelLoader", "model_name", "upscaleModels"),
+        ("UltralyticsDetectorProvider", "model_name", "ultralyticsDetectors"),
+        ("SAMLoader", "model_name", "samModels"),
     )
     for node_cls, field, key in node_map:
         try:
             oi = _comfy_json("GET", f"/object_info/{node_cls}", timeout=2.5)
-            vals = oi.get(node_cls, {}).get("input", {}).get("required", {}).get(field, [[]])[0]
+            node_info = oi.get(node_cls)
+            if node_cls in detailer_nodes and isinstance(node_info, dict):
+                detailer_nodes[node_cls] = True
+            vals = (node_info or {}).get("input", {}).get("required", {}).get(field, [[]])[0]
             if isinstance(vals, list) and vals:
-                out[key] = vals
+                if key == "ultralyticsDetectors":
+                    # Merge disk-scanned + live provider lists cleanly
+                    merged = list(vals)
+                    seen_m = {str(v).lower() for v in merged}
+                    for dv in (ad_scan.get("all") or []):
+                        if str(dv).lower() not in seen_m:
+                            seen_m.add(str(dv).lower())
+                            merged.append(dv)
+                    out[key] = merged
+                    out["ultralyticsBbox"] = [v for v in vals if str(v).lower().startswith("bbox/") or ("segm/" not in str(v).lower() and "-seg" not in str(v).lower())]
+                    out["ultralyticsSegm"] = [v for v in vals if str(v).lower().startswith("segm/") or "-seg" in str(v).lower()]
+                else:
+                    out[key] = vals
+        except Exception:
+            pass
+    for probe_cls in ("FaceDetailer", "DetailerForEach", "ImageScale", "ImageScaleBy", "LatentUpscaleBy"):
+        try:
+            oi = _comfy_json("GET", f"/object_info/{probe_cls}", timeout=1.5)
+            if isinstance(oi.get(probe_cls), dict):
+                detailer_nodes[probe_cls] = True
         except Exception:
             pass
     try:
@@ -4262,6 +4850,14 @@ _COMFY_NODE_LABELS = {
     "ImageUpscaleWithModel": "Upscaling image",
     "ImageScale": "Resizing image",
     "ImageScaleBy": "Resizing image",
+    "LatentUpscaleBy": "Upscaling latent",
+    "UltralyticsDetectorProvider": "Loading ADetailer detector",
+    "SAMLoader": "Loading SAM model",
+    "FaceDetailer": "Running ADetailer pass",
+    "FaceDetailerPipe": "Running ADetailer pass",
+    "DetailerForEach": "Running detailer pass",
+    "BboxDetectorSEGS": "Detecting regions (BBox)",
+    "SegmDetectorSEGS": "Detecting regions (Segm)",
     "SaveImage": "Saving output image",
     "PreviewImage": "Preparing preview",
     "CLIPVisionLoader": "Loading CLIP Vision encoder",
@@ -5299,6 +5895,10 @@ def _suggest_comfy_subfolder(model_type, filename=""):
         return "workflows"
     if mt in ("clip_vision",) or "clip_vision" in fn or "clip-vision" in fn:
         return "clip_vision"
+    if mt in ("sam", "sams", "segment_anything") or re.search(r"(^|[_\-/])sam(?:2|_vit|_hq|_b|_l|_h)|mobile_sam|fastsam", fn):
+        return "sams"
+    if mt in ("adetailer", "ultralytics", "yolo", "bbox", "segm", "detection") or re.search(r"yolov\d|yoloseg|adetailer|eyeful|deepfashion|mediapipe|(?:face|hand|person)_yolo", fn):
+        return "ultralytics"
     if mt in ("vae",) or "vae" in fn:
         return "vae"
     if mt in ("controlnet", "t2i-adapter") or "controlnet" in fn:
@@ -8035,6 +8635,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, discover_comfyui(force=force))
             if route == "/comfy/status":
                 return self.reply(200, comfy_status())
+            if route == "/comfy/adetailer/scan":
+                return self.reply(200, scan_comfy_adetailer())
             if route == "/comfy/video-capabilities":
                 return self.reply(200, comfy_video_capabilities())
             if route == "/comfy/models":
@@ -8051,15 +8653,18 @@ class Handler(BaseHTTPRequestHandler):
                 lim = int((qs.get("limit", ["20"])[0] or "20"))
                 cat = qs.get("cat", [""])[0]
                 return self.reply(200, search_danbooru_tags(q, lim, cat=cat if cat != "" else None))
+            if route == "/comfy/tags/datasets":
+                return self.reply(200, get_tag_datasets())
             if route == "/comfy/tags/summary":
                 q = qs.get("q", [""])[0] or ""
                 cat = qs.get("cat", [""])[0]
                 mc = int((qs.get("minCount", ["0"])[0] or "0"))
                 lim = int((qs.get("limit", ["200"])[0] or "200"))
                 off = int((qs.get("offset", ["0"])[0] or "0"))
-                return self.reply(200, get_tag_dataset_summary(q, cat=cat if cat != "" else None, min_count=mc, limit=lim, offset=off))
+                ds = (qs.get("dataset", [""])[0] or "").strip()
+                return self.reply(200, get_tag_dataset_summary(q, cat=cat if cat != "" else None, min_count=mc, limit=lim, offset=off, dataset=ds))
             if route == "/comfy/tags/packs":
-                return self.reply(200, {"packs": TAG_STARTER_PACKS, "remotePresets": TAG_REMOTE_PRESETS})
+                return self.reply(200, {"packs": TAG_STARTER_PACKS, "remotePresets": TAG_REMOTE_PRESETS, "datasets": _load_dataset_registry()})
             if route == "/sources/config":
                 cfg = _load_config()
                 disc = discover_comfyui(force=False)
@@ -8283,6 +8888,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, fetch_remote_tag_dataset(body if isinstance(body, dict) else {}))
             if route == "/comfy/tags/save":
                 return self.reply(200, save_tag_dataset(body if isinstance(body, dict) else {}))
+            if route == "/comfy/tags/datasets/toggle":
+                return self.reply(200, toggle_tag_dataset(body if isinstance(body, dict) else {}))
+            if route == "/comfy/tags/datasets/delete":
+                return self.reply(200, delete_tag_dataset(body if isinstance(body, dict) else {}))
             if route == "/api/auth/client-config":
                 pid = str(body.get("provider") or "").strip().lower()
                 if pid == "huggingface":

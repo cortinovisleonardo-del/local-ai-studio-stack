@@ -10,6 +10,7 @@
     "clip_vision", "animatediff_models", "animatediff_motion_lora",
     "hypernetworks", "style_models", "ipadapter",
     "poses", "wildcards", "workflows",
+    "ultralytics", "sams", "adetailer",
   ];
 
   function classifyModelFormat(filename) {
@@ -37,6 +38,8 @@
     if (/^(wildcards?|wildcard)$/.test(mt)) return "wildcards";
     if (/^(workflows?|workflow)$/.test(mt)) return "workflows";
     if (/clip_vision/.test(mt) || /clip[-_ ]?vision/.test(fn)) return "clip_vision";
+    if (/^(sam|sams|segment_anything)$/.test(mt) || /(^|[_\-/])sam(?:2|_vit|_hq|_b|_l|_h)|mobile_sam|fastsam/.test(fn)) return "sams";
+    if (/^(adetailer|ultralytics|yolo|bbox|segm|detection)$/.test(mt) || /yolov\d|yoloseg|adetailer|eyeful|deepfashion|mediapipe|(?:face|hand|person)_yolo/.test(fn)) return "ultralytics";
     if (mt === "vae" || /\bvae\b/.test(fn)) return "vae";
     if (/controlnet|t2i-adapter/.test(mt) || /controlnet/.test(fn)) return "controlnet";
     if (/upscaler|esrgan/.test(mt) || /upscale|esrgan/.test(fn)) return "upscale_models";

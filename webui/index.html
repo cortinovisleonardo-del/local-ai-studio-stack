@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-26.17" />
+  <meta name="sl-ui-version" content="2026-12-27.1" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -567,6 +567,42 @@
     .cm-lora-row .row { gap: 6px; flex-wrap: nowrap; font-size: 12px; }
     .cm-lora-row .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .cm-lora-row input[type=range] { flex: 1; min-width: 0; }
+    .cm-up-size { font: 500 11px var(--mono); font-variant-numeric: tabular-nums; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--muted); }
+    .cm-up-size strong { color: var(--text); }
+    .cm-up-size.is-warn { border-color: #f59e0b66; background: #f59e0b14; color: #fcd34d; }
+    .cm-ad-warn { font-size: 11px; line-height: 1.4; padding: 6px 8px; border-radius: 6px; border: 1px solid #f59e0b66; background: #f59e0b14; color: #fcd34d; }
+    .cm-ad-inv { border: 1px solid var(--line); border-radius: 7px; background: var(--bg); overflow: hidden; }
+    .cm-ad-inv > summary { list-style: none; cursor: pointer; padding: 6px 8px; font-size: 11.5px; color: var(--text); display: flex; align-items: center; gap: 6px; user-select: none; }
+    .cm-ad-inv > summary::-webkit-details-marker { display: none; }
+    .cm-ad-inv > summary:hover { background: var(--raise); }
+    .cm-ad-inv-counts { font: 500 10.5px var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); }
+    .cm-ad-inv-body { border-top: 1px solid var(--line); padding: 7px 8px; max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+    .cm-ad-inv-grp { display: flex; flex-direction: column; gap: 3px; }
+    .cm-ad-inv-grp-h { font: 600 10px var(--mono); text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+    .cm-ad-inv-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 3px 6px; border-radius: 5px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: 500 10.5px var(--mono); cursor: pointer; text-align: left; }
+    .cm-ad-inv-item:hover { border-color: #2ee59d66; background: #2ee59d12; color: var(--mint); }
+    .cm-ad-inv-item span.t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    .cm-ad-inv-item span.k { flex: none; font-size: 9.5px; color: var(--muted); text-transform: uppercase; }
+    .cm-ad-quickadd { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+    .cm-ad-quickadd button { font-size: 10.5px; padding: 4px 2px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); cursor: pointer; white-space: nowrap; transition: border-color .15s, color .15s, background .15s; }
+    .cm-ad-quickadd button:hover { border-color: #2ee59d66; color: var(--mint); background: #2ee59d12; }
+    .cm-ad-quickadd button.has-model { border-color: #2ee59d44; }
+    .cm-ad-quickadd button.no-model { color: var(--muted); border-style: dashed; }
+    .cm-ad-list { display: flex; flex-direction: column; gap: 7px; }
+    .cm-ad-card { border: 1px solid var(--line); border-radius: 7px; background: var(--bg); padding: 7px 8px; display: flex; flex-direction: column; gap: 6px; }
+    .cm-ad-card.is-off { opacity: .62; }
+    .cm-ad-card-head { display: flex; align-items: center; gap: 5px; }
+    .cm-ad-card-head strong { font-size: 11.5px; color: var(--text); white-space: nowrap; }
+    .cm-ad-card-head .cm-ad-kind { font: 500 9.5px var(--mono); color: var(--mint); text-transform: uppercase; }
+    .cm-ad-card-acts { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
+    .cm-ad-card-acts button { background: transparent; border: 1px solid transparent; color: var(--muted); border-radius: 4px; padding: 1px 5px; font-size: 11px; cursor: pointer; line-height: 1.3; }
+    .cm-ad-card-acts button:hover { color: var(--text); background: var(--raise); border-color: var(--line); }
+    .cm-ad-card-acts button.del:hover { color: #fca5a5; border-color: #ef444455; }
+    .cm-ad-adv { border-top: 1px solid var(--line); padding-top: 5px; }
+    .cm-ad-adv > summary { cursor: pointer; font-size: 11px; color: var(--muted); user-select: none; padding: 2px 0; }
+    .cm-ad-adv > summary:hover { color: var(--mint); }
+    .cm-ad-adv-body { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; }
+    .cm-ad-prompt-row { display: grid; grid-template-columns: minmax(0, 1fr) 92px; gap: 5px; align-items: end; }
     #cm-i2i-canvas { width: 100%; max-height: 240px; object-fit: contain; background: #07090c repeating-conic-gradient(#12161d 0% 25%, #0c0f14 0% 50%) 0 0 / 16px 16px; border: 1px solid var(--line); border-radius: 8px; cursor: crosshair; touch-action: none; display: block; }
     .cm-seg { display: inline-flex; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 2px; gap: 2px; }
     .cm-seg button { background: transparent; border: 0; color: var(--muted); padding: 4px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; transition: background .15s, color .15s; white-space: nowrap; }
@@ -724,20 +760,32 @@
     .cm-img-bubble img { width: 100%; border-radius: 10px; border: 1px solid var(--line); cursor: zoom-in; background: var(--bg); }
     .cm-img-wait { padding: 24px 16px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); font-size: 13px; text-align: center; }
     /* Danbooru tag autocomplete popup */
-    #cm-tag-pop { position: fixed; z-index: 40; max-height: 220px; overflow-y: auto; background: #141820; border: 1px solid #30394a; border-radius: 8px; padding: 4px; display: flex; flex-direction: column; gap: 2px; box-shadow: 0 12px 30px #000a; }
+    #cm-tag-pop { position: fixed; z-index: 40; max-height: 220px; overflow-y: auto; background: var(--panel); border: 1px solid var(--line-strong); border-radius: 8px; padding: 4px; display: flex; flex-direction: column; gap: 2px; box-shadow: 0 12px 30px #000a; }
     .cm-tag-opt { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; text-align: left; background: none; border: 1px solid transparent; border-radius: 6px; padding: 5px 8px; font-size: 12.5px; color: var(--text); }
     .cm-tag-opt:hover, .cm-tag-opt.active { background: #2ee59d1c; border-color: #2ee59d55; color: var(--mint); }
-    .cm-tag-cat { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin-right: 6px; }
-    #cm-tags-box { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 18px; width: min(94vw, 880px); max-height: 88vh; overflow: hidden; }
+    .cm-tag-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cm-tag-meta { flex: none; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+    .cm-tag-cat { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+    .cm-tag-ds { font-size: 11px; color: var(--muted); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #cm-tags-box { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 18px; width: min(94vw, 900px); max-height: 88vh; overflow: hidden; }
     #cm-tags-box[open] { display: flex; flex-direction: column; gap: 10px; }
+    #cm-tags-box label:not(.cm-tags-drop) { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+    #cm-tags-box label:not(.cm-tags-drop) input, #cm-tags-box label:not(.cm-tags-drop) select, #cm-tags-box label:not(.cm-tags-drop) textarea { width: 100%; color: var(--text); font-size: 13px; }
     .cm-tags-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 2px; }
     .cm-tags-panel { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+    .cm-tags-ds-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 6px; }
+    .cm-tags-ds-row { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 7px 9px; display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .cm-tags-ds-row.is-editing { border-color: var(--mint); }
+    .cm-tags-ds-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .cm-tags-ds-name { font-size: 12.5px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cm-tags-ds-sub { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cm-tags-ds-row.is-disabled .cm-tags-ds-name { opacity: 0.6; }
     .cm-tags-packs { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; }
     .cm-tags-pack { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; display: flex; flex-direction: column; gap: 5px; }
     .cm-tags-pack p { margin: 0; font-size: 11.5px; color: var(--muted); line-height: 1.35; }
     .cm-tags-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; align-items: end; }
     .cm-tags-cats { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 12px; }
-    .cm-tags-cats label { display: inline-flex; flex-direction: row; align-items: center; gap: 5px; margin: 0; color: var(--text); cursor: pointer; }
+    #cm-tags-box .cm-tags-cats label { display: inline-flex; flex-direction: row; align-items: center; gap: 5px; margin: 0; color: var(--text); cursor: pointer; }
     .cm-tags-drop { display: flex; align-items: center; justify-content: space-between; gap: 10px; border: 1px dashed var(--line); border-radius: 8px; padding: 8px 10px; background: var(--panel); font-size: 12px; cursor: pointer; }
     .cm-tags-drop:hover { border-color: var(--mint); }
     .cm-tags-tally { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -1433,10 +1481,74 @@
               </div>
             </details>
             <details id="cm-up-details" class="cm-sec">
-              <summary><span>Upscale</span><span id="cm-up-badge" class="cm-sec-badge"></span></summary>
+              <summary><span>Upscale / Hires Fix</span><span id="cm-up-badge" class="cm-sec-badge"></span></summary>
               <div class="cm-sec-body">
-                <label class="cm-check"><input id="cm-up-enable" type="checkbox">Upscale output with model</label>
-                <label>Upscale model<select id="cm-up-model"><option value="">No upscale models found</option></select></label>
+                <div class="cm-dock-checks">
+                  <label class="cm-check"><input id="cm-up-enable" type="checkbox">Enable upscale</label>
+                  <label class="cm-check" style="font-size:11.5px;color:var(--muted)"><input id="cm-up-save-base" type="checkbox">Also save base</label>
+                </div>
+                <label>Mode
+                  <select id="cm-up-mode">
+                    <option value="model">Pixel upscale (fast model pass)</option>
+                    <option value="hires">Hires Fix (model + resample pass)</option>
+                    <option value="latent">Latent Hires (latent scale + resample)</option>
+                  </select>
+                </label>
+                <label id="cm-up-model-wrap">Upscale model<select id="cm-up-model"><option value="">No upscale models found</option></select></label>
+                <div class="cm-grid2" style="grid-template-columns:1.25fr 0.9fr">
+                  <label>Target scale
+                    <select id="cm-up-scale">
+                      <option value="0">Native (default)</option>
+                      <option value="1.25">1.25×</option>
+                      <option value="1.5">1.5×</option>
+                      <option value="2">2×</option>
+                      <option value="3">3×</option>
+                      <option value="4">4×</option>
+                    </select>
+                  </label>
+                  <label>Resize method
+                    <select id="cm-up-method">
+                      <option value="lanczos">lanczos</option>
+                      <option value="bicubic">bicubic</option>
+                      <option value="bilinear">bilinear</option>
+                      <option value="area">area</option>
+                      <option value="nearest-exact">nearest-exact</option>
+                    </select>
+                  </label>
+                </div>
+                <div id="cm-up-hires-row" class="cm-grid2" hidden>
+                  <label><span class="cm-row-val">Hires denoise <span id="cm-up-denoise-val">0.40</span></span><input id="cm-up-denoise" type="range" min="0.05" max="1" step="0.05" value="0.4"></label>
+                  <label>Hires steps <span class="dim" style="font-size:10px">(0 = auto)</span><input id="cm-up-steps" type="number" min="0" max="100" step="1" value="0"></label>
+                </div>
+                <div id="cm-up-size-info" class="cm-up-size">Base size → upscaled preview</div>
+              </div>
+            </details>
+            <details id="cm-ad-details" class="cm-sec">
+              <summary><span>ADetailer</span><span id="cm-ad-badge" class="cm-sec-badge"></span></summary>
+              <div class="cm-sec-body">
+                <div class="cm-grid2" style="align-items:center">
+                  <label class="cm-check"><input id="cm-ad-enable" type="checkbox">Enable ADetailer</label>
+                  <select id="cm-ad-order" aria-label="ADetailer execution order">
+                    <option value="after_upscale">Upscale → Detail</option>
+                    <option value="before_upscale">Detail → Upscale</option>
+                  </select>
+                </div>
+                <div id="cm-ad-node-warn" class="cm-ad-warn" hidden></div>
+                <details id="cm-ad-inv" class="cm-ad-inv">
+                  <summary>
+                    <strong>Detected models</strong>
+                    <span id="cm-ad-inv-counts" class="cm-ad-inv-counts">Scanning…</span>
+                    <button type="button" id="cm-ad-rescan" class="quiet" style="margin-left:auto;font-size:10.5px;padding:2px 6px">Rescan</button>
+                  </summary>
+                  <div id="cm-ad-inv-list" class="cm-ad-inv-body">
+                    <div class="dim" style="font-size:11px">No detector models scanned yet.</div>
+                  </div>
+                </details>
+                <div style="display:flex;flex-direction:column;gap:4px">
+                  <span class="dim" style="font-size:11px">Quick-add pass (auto-picks best local model)</span>
+                  <div id="cm-ad-quickadd" class="cm-ad-quickadd"></div>
+                </div>
+                <div id="cm-ad-list" class="cm-ad-list"></div>
               </div>
             </details>
           </div>
@@ -3282,18 +3394,30 @@
   <dialog id="cm-tags-box" aria-labelledby="cm-tags-title">
     <div class="row" style="align-items:center">
       <div class="grow">
-        <h3 id="cm-tags-title" style="margin:0">Autocompletion Tag Dataset</h3>
-        <div id="cm-tags-active-info" class="dim" style="font-size:12px;font-variant-numeric:tabular-nums">Loading active dataset…</div>
+        <h3 id="cm-tags-title" style="margin:0">Autocompletion Tag Datasets</h3>
+        <div id="cm-tags-active-info" class="dim" style="font-size:12px;font-variant-numeric:tabular-nums">Loading datasets…</div>
       </div>
+      <button type="button" id="cm-tags-new-ds-btn" style="font-size:12px;padding:4px 10px">+ New dataset</button>
       <select id="cm-tags-mode" aria-label="Import mode" style="width:auto;font-size:12px;padding:4px 8px">
         <option value="replace">Replace staged list</option>
         <option value="merge">Merge into staged list</option>
       </select>
-      <button type="button" id="cm-tags-reload-active" class="quiet" style="font-size:12px;padding:4px 9px">Reload active</button>
+      <button type="button" id="cm-tags-reload-active" class="quiet" style="font-size:12px;padding:4px 9px">Reload</button>
       <button type="button" id="cm-tags-close" class="quiet" aria-label="Close">×</button>
     </div>
 
     <div class="cm-tags-scroll">
+      <div class="cm-tags-panel">
+        <div class="row" style="align-items:center;gap:8px;flex-wrap:wrap">
+          <strong style="font-size:12.5px">Installed datasets</strong>
+          <span id="cm-tags-ds-meta" class="dim grow" style="font-size:11.5px;font-variant-numeric:tabular-nums">Toggle checkboxes to stack multiple datasets in autocomplete.</span>
+        </div>
+        <div id="cm-tags-ds-list" class="cm-tags-ds-list"></div>
+        <div class="row" style="gap:8px;align-items:end;flex-wrap:wrap">
+          <label style="flex:1 1 280px"><span id="cm-tags-editing-label">Dataset name</span><input id="cm-tags-ds-name" type="text" maxlength="60" placeholder="e.g. Flux Photography or My LoRA Triggers"></label>
+        </div>
+      </div>
+
       <div id="cm-tags-src-tabs" class="cm-seg" role="tablist" aria-label="Dataset source" style="width:max-content">
         <button type="button" role="tab" data-tsrc="packs" aria-pressed="true">Starter packs</button>
         <button type="button" role="tab" data-tsrc="api" aria-pressed="false">Danbooru live API</button>
@@ -3336,7 +3460,7 @@
           <input id="cm-tags-file-in" class="sr" type="file" accept=".csv,.txt,.tsv,.json">
           <span class="quiet" style="padding:3px 8px;border:1px solid var(--line);border-radius:6px">Browse</span>
         </label>
-        <label>Or paste tag list (<code>tag,cat,count</code> CSV, TSV, <code>tag count</code>, or one tag per line)
+        <label><span>Or paste tag list (<code>tag,cat,count</code> CSV, TSV, <code>tag count</code>, or one tag per line)</span>
           <textarea id="cm-tags-paste" rows="3" class="mono" placeholder="1girl,0,6268955&#10;hatsune_miku,4,385000&#10;masterpiece"></textarea>
         </label>
         <div class="row" style="justify-content:flex-end">
@@ -3386,11 +3510,12 @@
       <div id="cm-tags-table-note" class="dim" style="font-size:11.5px"></div>
     </div>
 
-    <div class="row" style="gap:8px;align-items:center;border-top:1px solid var(--line);padding-top:10px">
+    <div class="row" style="gap:8px;align-items:center;border-top:1px solid var(--line);padding-top:10px;flex-wrap:wrap">
       <span id="cm-tags-status" class="dim grow" style="font-size:12px"></span>
       <button type="button" id="cm-tags-export-csv" class="quiet">Export CSV</button>
       <button type="button" id="cm-tags-export-txt" class="quiet">Export TXT</button>
       <button type="button" id="cm-tags-cancel" class="quiet">Cancel</button>
+      <button type="button" id="cm-tags-save-new-btn">Save as new dataset</button>
       <button type="button" id="cm-tags-save-btn" class="main-btn">Save &amp; Apply</button>
     </div>
   </dialog>

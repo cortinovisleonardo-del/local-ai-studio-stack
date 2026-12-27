@@ -10,6 +10,179 @@
     return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fb;
   };
 
+  function detectUpscaleNativeScale(modelName = "") {
+    const s = String(modelName || "").toLowerCase();
+    const m1 = s.match(/(?:^|[^0-9])([12348])\s*x(?=$|[^a-z0-9])/i);
+    if (m1) return Number(m1[1]);
+    const m2 = s.match(/(?:^|[^a-z0-9])x([12348])(?:plus|[_.\-]|$)/i);
+    if (m2) return Number(m2[1]);
+    const m3 = s.match(/([12348])x/i);
+    if (m3) return Number(m3[1]);
+    return 4;
+  }
+
+  const ADETAILER_SAM_HINTS = [
+    "center-1", "horizontal-2", "vertical-2", "rect-4",
+    "diamond-4", "mask-area", "mask-points", "mask-point-bbox", "none",
+  ];
+
+  const ADETAILER_SORT_ORDERS = [
+    "area", "left-to-right", "right-to-left",
+    "top-to-bottom", "bottom-to-top", "confidence",
+  ];
+
+  const ADETAILER_TARGETS = [
+    { id: "face", label: "Face", short: "Face", denoise: 0.40, guideSize: 512, maxSize: 1024, bboxCropFactor: 3.0, bboxThreshold: 0.50, bboxDilation: 10, feather: 5, dropSize: 10, keywords: ["face", "head", "portrait", "yolov8m", "yolov9c"] },
+    { id: "eyes", label: "Eyes", short: "Eyes", denoise: 0.35, guideSize: 384, maxSize: 768, bboxCropFactor: 2.5, bboxThreshold: 0.45, bboxDilation: 8, feather: 5, dropSize: 10, keywords: ["eyeful", "eye", "eyes", "iris"] },
+    { id: "hands", label: "Hands", short: "Hands", denoise: 0.40, guideSize: 512, maxSize: 1024, bboxCropFactor: 3.0, bboxThreshold: 0.45, bboxDilation: 10, feather: 5, dropSize: 10, keywords: ["hand", "hands", "finger"] },
+    { id: "person", label: "Person / Full Body", short: "Person", denoise: 0.38, guideSize: 768, maxSize: 1280, bboxCropFactor: 2.0, bboxThreshold: 0.50, bboxDilation: 12, feather: 8, dropSize: 20, keywords: ["person", "fullbody", "body", "human"] },
+    { id: "mouth", label: "Mouth / Lips", short: "Mouth", denoise: 0.35, guideSize: 384, maxSize: 768, bboxCropFactor: 2.5, bboxThreshold: 0.40, bboxDilation: 8, feather: 5, dropSize: 10, keywords: ["mouth", "lips", "lip", "smile", "teeth"] },
+    { id: "hair", label: "Hair", short: "Hair", denoise: 0.35, guideSize: 512, maxSize: 1024, bboxCropFactor: 2.2, bboxThreshold: 0.40, bboxDilation: 12, feather: 8, dropSize: 15, keywords: ["hair"] },
+    { id: "feet", label: "Feet / Legs", short: "Feet", denoise: 0.40, guideSize: 512, maxSize: 1024, bboxCropFactor: 2.8, bboxThreshold: 0.45, bboxDilation: 10, feather: 5, dropSize: 10, keywords: ["feet", "foot", "legs", "leg", "shoe", "toes"] },
+    { id: "fashion", label: "Clothing / Fashion", short: "Fashion", denoise: 0.35, guideSize: 640, maxSize: 1280, bboxCropFactor: 2.0, bboxThreshold: 0.40, bboxDilation: 10, feather: 6, dropSize: 15, keywords: ["deepfashion", "fashion", "cloth", "outfit", "dress", "garment", "wear", "shirt", "pants", "skirt"] },
+    { id: "anatomy", label: "NSFW / Anatomy", short: "Anatomy", denoise: 0.40, guideSize: 512, maxSize: 1024, bboxCropFactor: 2.6, bboxThreshold: 0.35, bboxDilation: 10, feather: 6, dropSize: 10, keywords: ["nsfw", "pussy", "penis", "breast", "boob", "nipple", "areola", "vulva", "vagina", "cock", "dick", "groin", "crotch", "anus", "ass", "butt", "genital", "anatomy", "nude"] },
+    { id: "custom", label: "Custom / SAM", short: "Custom", denoise: 0.40, guideSize: 512, maxSize: 1024, bboxCropFactor: 3.0, bboxThreshold: 0.50, bboxDilation: 10, feather: 5, dropSize: 10, keywords: [] },
+  ];
+
+  const ADETAILER_TARGET_MAP = Object.fromEntries(ADETAILER_TARGETS.map(t => [t.id, t]));
+
+  function classifyAdetailerModel(name = "") {
+    const raw = String(name || "").trim();
+    const s = raw.toLowerCase();
+    const base = raw.split(/[\\/]/).pop() || raw;
+    let kind = "other";
+    if (/(^|[\\/])sams?[\\/]|^sam[_-]|sam2|sam_vit|sam_hq|mobile_sam|fastsam|esam/i.test(s)) {
+      kind = "sam";
+    } else if (/segm|[-_]seg\b|yoloseg|yolov\d+[a-z]*-seg/i.test(s)) {
+      kind = "segm";
+    } else if (/\.onnx$/i.test(s)) {
+      kind = "onnx";
+    } else if (/(^|[\\/])bbox[\\/]|yolo|adetailer|eyeful|deepfashion|mediapipe|face|hand|person|foot|feet|mouth|lip|hair|nsfw/i.test(s)) {
+      kind = "bbox";
+    }
+
+    let target = "custom";
+    if (kind !== "sam") {
+      // Check most specific targets before generic "face" / "person"
+      const checkOrder = ["eyes", "mouth", "hands", "feet", "hair", "fashion", "anatomy", "person", "face"];
+      for (const tid of checkOrder) {
+        const spec = ADETAILER_TARGET_MAP[tid];
+        if (!spec) continue;
+        const kws = tid === "face" ? ["face", "head", "portrait", "mediapipe"] : spec.keywords;
+        if (kws.some(kw => s.includes(kw))) {
+          target = tid;
+          break;
+        }
+      }
+    }
+
+    let qualityScore = 20;
+    if (kind === "sam") {
+      qualityScore = 50;
+      if (/sam2/.test(s)) qualityScore += 20;
+      if (/vit_h|large|hq/.test(s)) qualityScore += 15;
+      else if (/vit_l/.test(s)) qualityScore += 10;
+      else if (/vit_b/.test(s)) qualityScore += 5;
+      if (/mobile|fast/.test(s)) qualityScore -= 5;
+    } else {
+      if (/v11|yolov11|yolo11/.test(s)) qualityScore += 95;
+      else if (/v10|yolov10|yolo10/.test(s)) qualityScore += 92;
+      else if (/v9e/.test(s)) qualityScore += 92;
+      else if (/v9c/.test(s)) qualityScore += 90;
+      else if (/v9/.test(s)) qualityScore += 80;
+      else if (/v8x/.test(s)) qualityScore += 75;
+      else if (/v8l/.test(s)) qualityScore += 70;
+      else if (/v8m/.test(s)) qualityScore += 60;
+      else if (/v8s/.test(s)) qualityScore += 45;
+      else if (/v8n/.test(s)) qualityScore += 30;
+      if (kind === "segm") qualityScore += 8;
+      if (/paired|v2|2d/.test(s)) qualityScore += 12;
+      if (/anime/.test(s)) qualityScore += 6;
+      if (/onnx/.test(s)) qualityScore -= 5;
+    }
+
+    const label = target === "sam" || kind === "sam"
+      ? "SAM"
+      : (ADETAILER_TARGET_MAP[target]?.label || "Custom");
+    return { name: raw, base, target, kind, qualityScore, label };
+  }
+
+  function groupAdetailerModels(models = []) {
+    const groups = {
+      face: [], eyes: [], hands: [], person: [], mouth: [],
+      hair: [], feet: [], fashion: [], anatomy: [], custom: [], sam: [],
+    };
+    const seen = new Set();
+    for (const m of (Array.isArray(models) ? models : [])) {
+      const name = String(m || "").trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      const info = classifyAdetailerModel(name);
+      const bucket = info.kind === "sam" ? "sam" : (groups[info.target] ? info.target : "custom");
+      groups[bucket].push(info);
+    }
+    for (const k of Object.keys(groups)) {
+      groups[k].sort((a, b) => (b.qualityScore - a.qualityScore) || a.name.localeCompare(b.name));
+    }
+    return groups;
+  }
+
+  function matchBestAdetailerModel(targetId, models = []) {
+    const grouped = groupAdetailerModels(models);
+    if (targetId === "sam") return grouped.sam[0]?.name || "";
+    const exact = grouped[targetId];
+    if (exact && exact.length) return exact[0].name;
+    if (targetId === "custom") {
+      for (const k of ["face", "person", "hands", "eyes", "custom"]) {
+        if (grouped[k]?.length) return grouped[k][0].name;
+      }
+    }
+    return "";
+  }
+
+  function createDefaultAdetailerPass(targetId = "face", models = [], samModels = []) {
+    const spec = ADETAILER_TARGET_MAP[targetId] || ADETAILER_TARGET_MAP.custom;
+    const model = matchBestAdetailerModel(spec.id, models);
+    return {
+      id: `ad_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      target: spec.id,
+      label: spec.label,
+      enabled: true,
+      model,
+      prompt: "",
+      negative: "",
+      promptMode: "append",
+      negativeMode: "append",
+      denoise: spec.denoise,
+      bboxThreshold: spec.bboxThreshold,
+      guideSize: spec.guideSize,
+      guideSizeFor: true,
+      maxSize: spec.maxSize,
+      bboxCropFactor: spec.bboxCropFactor,
+      bboxDilation: spec.bboxDilation,
+      feather: spec.feather,
+      noiseMask: true,
+      forceInpaint: true,
+      dropSize: spec.dropSize,
+      cycle: 1,
+      steps: 0,
+      cfg: 0,
+      sampler: "",
+      scheduler: "",
+      samModel: "",
+      samHint: "center-1",
+      samDilation: 0,
+      samThreshold: 0.93,
+      samBboxExpansion: 0,
+      samMaskHintThreshold: 0.7,
+      samMaskHintUseNegative: "False",
+      sortOrder: "area",
+      maxDetections: 0,
+      wildcard: "",
+      _availableSam: Array.isArray(samModels) && samModels.length > 0,
+    };
+  }
+
   function compileStudioWorkflow(params = {}) {
     const checkpoint = String(params.checkpoint || "").trim();
     if (!checkpoint) throw new Error("Choose a checkpoint model first.");
@@ -145,16 +318,184 @@
     }, "VAE Decode");
     let imgOutRef = [decId, 0];
 
-    if (params.upscale?.enabled && params.upscale.model) {
-      const upLoadId = addNode("UpscaleModelLoader", {
-        model_name: String(params.upscale.model).trim(),
-      }, "Load Upscaler");
-      const upId = addNode("ImageUpscaleWithModel", {
-        upscale_model: [upLoadId, 0],
-        image: imgOutRef,
-      }, "Upscale Image");
-      imgOutRef = [upId, 0];
+    const runAdetailerPasses = () => {
+      const adCfg = params.adetailer;
+      if (!adCfg?.enabled || !Array.isArray(adCfg.passes)) return;
+      const activePasses = adCfg.passes.filter(p => p && p.enabled !== false && String(p.model || "").trim());
+      if (!activePasses.length) return;
+      const samCache = new Map();
+      const detCache = new Map();
+      activePasses.forEach((p, idx) => {
+        const modelName = String(p.model).trim();
+        const info = classifyAdetailerModel(modelName);
+        let detId = detCache.get(modelName);
+        if (!detId) {
+          detId = addNode("UltralyticsDetectorProvider", { model_name: modelName }, `Detector: ${info.base}`);
+          detCache.set(modelName, detId);
+        }
+        let passPosRef = posRef;
+        let passNegRef = negRef;
+        const pPos = String(p.prompt || "").trim();
+        const pNeg = String(p.negative || "").trim();
+        if (pPos) {
+          const text = p.promptMode === "replace" ? pPos : (positive ? `${positive}, ${pPos}` : pPos);
+          const posEncId = addNode("CLIPTextEncode", { text, clip: clipRef }, `ADetailer #${idx + 1} Prompt`);
+          passPosRef = [posEncId, 0];
+        }
+        if (pNeg) {
+          const text = p.negativeMode === "replace" ? pNeg : (negative ? `${negative}, ${pNeg}` : pNeg);
+          const negEncId = addNode("CLIPTextEncode", { text, clip: clipRef }, `ADetailer #${idx + 1} Negative`);
+          passNegRef = [negEncId, 0];
+        }
+
+        const inputs = {
+          image: imgOutRef,
+          model: modelRef,
+          clip: clipRef,
+          vae: vaeRef,
+          positive: passPosRef,
+          negative: passNegRef,
+          bbox_detector: [detId, 0],
+          guide_size: clampNum(p.guideSize, 64, 4096, 512),
+          guide_size_for: p.guideSizeFor !== false,
+          max_size: clampNum(p.maxSize, 256, 4096, 1024),
+          seed: seed + idx + 1,
+          steps: Number(p.steps) > 0 ? clampInt(p.steps, 1, 150, steps) : steps,
+          cfg: Number(p.cfg) > 0 ? clampNum(p.cfg, 0.1, 30, cfg) : cfg,
+          sampler_name: String(p.sampler || "").trim() || sampler,
+          scheduler: String(p.scheduler || "").trim() || scheduler,
+          denoise: clampNum(p.denoise, 0.01, 1, 0.4),
+          feather: clampInt(p.feather, 0, 100, 5),
+          noise_mask: p.noiseMask !== false,
+          force_inpaint: p.forceInpaint !== false,
+          bbox_threshold: clampNum(p.bboxThreshold, 0.05, 1, 0.5),
+          bbox_dilation: clampInt(p.bboxDilation, -512, 512, 10),
+          bbox_crop_factor: clampNum(p.bboxCropFactor, 1, 10, 3),
+          sam_detection_hint: ADETAILER_SAM_HINTS.includes(p.samHint) ? p.samHint : "center-1",
+          sam_dilation: clampInt(p.samDilation, -512, 512, 0),
+          sam_threshold: clampNum(p.samThreshold, 0, 1, 0.93),
+          sam_bbox_expansion: clampInt(p.samBboxExpansion, 0, 1000, 0),
+          sam_mask_hint_threshold: clampNum(p.samMaskHintThreshold, 0, 1, 0.7),
+          sam_mask_hint_use_negative: p.samMaskHintUseNegative === "True" ? "True" : "False",
+          drop_size: clampInt(p.dropSize, 1, 8192, 10),
+          wildcard: String(p.wildcard || ""),
+          cycle: clampInt(p.cycle, 1, 10, 1),
+        };
+        if (info.kind === "segm") {
+          inputs.segm_detector_opt = [detId, 1];
+        }
+        const samModel = String(p.samModel || "").trim();
+        if (samModel && samModel !== "none") {
+          let samId = samCache.get(samModel);
+          if (!samId) {
+            samId = addNode("SAMLoader", { model_name: samModel, device_mode: "AUTO" }, `SAM: ${samModel.split(/[\\/]/).pop()}`);
+            samCache.set(samModel, samId);
+          }
+          inputs.sam_model_opt = [samId, 0];
+        }
+        const label = p.label || ADETAILER_TARGET_MAP[p.target]?.label || "Detail";
+        const fdId = addNode("FaceDetailer", inputs, `ADetailer: ${label}`);
+        imgOutRef = [fdId, 0];
+      });
+    };
+
+    const adOrder = params.adetailer?.order === "before_upscale" ? "before_upscale" : "after_upscale";
+    if (adOrder === "before_upscale") runAdetailerPasses();
+
+    if (params.upscale?.enabled) {
+      const upMode = ["model", "hires", "latent"].includes(params.upscale.mode) ? params.upscale.mode : "model";
+      const upModel = String(params.upscale.model || "").trim();
+      const upScaleReq = Number(params.upscale.scale);
+      const upMethod = ["lanczos", "bicubic", "bilinear", "area", "nearest-exact"].includes(params.upscale.method)
+        ? params.upscale.method
+        : "lanczos";
+      const upSteps = Number(params.upscale.steps) > 0
+        ? clampInt(params.upscale.steps, 1, 150, steps)
+        : Math.max(8, Math.round(steps * 0.65));
+      const upDenoise = clampNum(params.upscale.denoise, 0.05, 1, 0.40);
+      const canRunUp = upMode === "latent" || !!upModel;
+
+      if (canRunUp) {
+        if (params.upscale.saveBase) {
+          addNode("SaveImage", {
+            filename_prefix: `${prefix}_base`,
+            images: imgOutRef,
+          }, "Save Base Image");
+        }
+        if (upMode === "latent") {
+          const latScale = upScaleReq > 0 ? clampNum(upScaleReq, 1.05, 4, 1.5) : 1.5;
+          const latUpId = addNode("LatentUpscaleBy", {
+            upscale_method: upMethod === "lanczos" ? "bislerp" : upMethod,
+            scale_by: latScale,
+            samples: [ksId, 0],
+          }, `Latent Upscale (${latScale}x)`);
+          const hiKsId = addNode("KSampler", {
+            seed,
+            steps: upSteps,
+            cfg,
+            sampler_name: sampler,
+            scheduler,
+            denoise: upDenoise,
+            model: modelRef,
+            positive: posRef,
+            negative: negRef,
+            latent_image: [latUpId, 0],
+          }, "Hires KSampler");
+          const hiDecId = addNode("VAEDecode", {
+            samples: [hiKsId, 0],
+            vae: vaeRef,
+          }, "Hires Decode");
+          imgOutRef = [hiDecId, 0];
+        } else {
+          const upLoadId = addNode("UpscaleModelLoader", {
+            model_name: upModel,
+          }, "Load Upscaler");
+          const upId = addNode("ImageUpscaleWithModel", {
+            upscale_model: [upLoadId, 0],
+            image: imgOutRef,
+          }, "Upscale Image");
+          imgOutRef = [upId, 0];
+          const nativeScale = detectUpscaleNativeScale(upModel);
+          if (Number.isFinite(upScaleReq) && upScaleReq > 0 && Math.abs(upScaleReq - nativeScale) > 0.01) {
+            const targetW = Math.max(64, Math.round((width * upScaleReq) / 8) * 8);
+            const targetH = Math.max(64, Math.round((height * upScaleReq) / 8) * 8);
+            const rsId = addNode("ImageScale", {
+              image: imgOutRef,
+              upscale_method: upMethod,
+              width: targetW,
+              height: targetH,
+              crop: "disabled",
+            }, `Resize (${targetW}×${targetH})`);
+            imgOutRef = [rsId, 0];
+          }
+          if (upMode === "hires") {
+            const hiEncId = addNode("VAEEncode", {
+              pixels: imgOutRef,
+              vae: vaeRef,
+            }, "Hires Encode");
+            const hiKsId = addNode("KSampler", {
+              seed,
+              steps: upSteps,
+              cfg,
+              sampler_name: sampler,
+              scheduler,
+              denoise: upDenoise,
+              model: modelRef,
+              positive: posRef,
+              negative: negRef,
+              latent_image: [hiEncId, 0],
+            }, "Hires KSampler");
+            const hiDecId = addNode("VAEDecode", {
+              samples: [hiKsId, 0],
+              vae: vaeRef,
+            }, "Hires Decode");
+            imgOutRef = [hiDecId, 0];
+          }
+        }
+      }
     }
+
+    if (adOrder === "after_upscale") runAdetailerPasses();
 
     addNode("SaveImage", {
       filename_prefix: prefix,
@@ -228,6 +569,37 @@
         });
       }
     }
+    const upLoader = nodes.find(n => n?.class_type === "UpscaleModelLoader" && n.inputs?.model_name);
+    if (upLoader) {
+      out.upscale = {
+        enabled: true,
+        model: String(upLoader.inputs.model_name),
+      };
+    }
+    const adPasses = [];
+    for (const n of nodes) {
+      if (n?.class_type === "FaceDetailer" && n.inputs) {
+        const detLink = Array.isArray(n.inputs.bbox_detector) ? promptObj[String(n.inputs.bbox_detector[0])] : null;
+        const samLink = Array.isArray(n.inputs.sam_model_opt) ? promptObj[String(n.inputs.sam_model_opt[0])] : null;
+        const detModel = detLink?.inputs?.model_name ? String(detLink.inputs.model_name) : "";
+        if (!detModel) continue;
+        const info = classifyAdetailerModel(detModel);
+        adPasses.push({
+          ...createDefaultAdetailerPass(info.target, [detModel]),
+          model: detModel,
+          denoise: clampNum(n.inputs.denoise, 0.01, 1, 0.4),
+          bboxThreshold: clampNum(n.inputs.bbox_threshold, 0.05, 1, 0.5),
+          guideSize: clampNum(n.inputs.guide_size, 64, 4096, 512),
+          maxSize: clampNum(n.inputs.max_size, 256, 4096, 1024),
+          bboxCropFactor: clampNum(n.inputs.bbox_crop_factor, 1, 10, 3),
+          bboxDilation: clampInt(n.inputs.bbox_dilation, -512, 512, 10),
+          feather: clampInt(n.inputs.feather, 0, 100, 5),
+          samModel: samLink?.inputs?.model_name ? String(samLink.inputs.model_name) : "",
+          samHint: ADETAILER_SAM_HINTS.includes(n.inputs.sam_detection_hint) ? n.inputs.sam_detection_hint : "center-1",
+        });
+      }
+    }
+    if (adPasses.length) out.adetailerPasses = adPasses;
     return out;
   }
 
@@ -569,9 +941,92 @@
     return clean.map(e => `${csvEsc(e.tag)},${e.cat},${e.count}`).join("\n") + (clean.length ? "\n" : "");
   }
 
+  function slugifyDatasetId(rawName = "", existingIds = []) {
+    const used = new Set((existingIds || []).map(x => String(x || "").toLowerCase()));
+    let base = String(rawName || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 36);
+    if (!base || !/^[a-z0-9]/.test(base)) base = "dataset";
+    if (!used.has(base)) return base;
+    for (let n = 2; n < 1000; n++) {
+      const cand = `${base.slice(0, 30)}_${n}`;
+      if (!used.has(cand)) return cand;
+    }
+    return `dataset_${Date.now()}`;
+  }
+
+  function formatTagAutocompleteHint(datasets = [], fallbackTagFile = "", fallbackTotal = 0) {
+    const list = Array.isArray(datasets) ? datasets : [];
+    const enabled = list.filter(d => d && d.enabled !== false && (Number(d.count || 0) > 0 || d.file));
+    if (enabled.length > 1) {
+      const sum = enabled.reduce((acc, d) => acc + (Number(d.count || 0) || 0), 0);
+      const countText = sum > 0 ? ` (${sum.toLocaleString()} tags)` : "";
+      return `Tag autocomplete · ${enabled.length} datasets${countText}`;
+    }
+    if (enabled.length === 1) {
+      const d = enabled[0];
+      const name = String(d.name || "").trim() || (d.file ? String(d.file).split(/[\\/]/).pop() : "Dataset");
+      const cnt = Number(d.count || fallbackTotal || 0);
+      return `Tag autocomplete · ${name}${cnt > 0 ? ` (${cnt.toLocaleString()})` : ""}`;
+    }
+    if (list.length > 0 && !enabled.length) {
+      return `Tag autocomplete paused (${list.length} dataset${list.length > 1 ? "s" : ""} disabled)`;
+    }
+    if (fallbackTagFile) {
+      const fn = String(fallbackTagFile).split(/[\\/]/).pop();
+      return `Tag autocomplete active · ${fn}`;
+    }
+    return "No local tag dataset active";
+  }
+
+  function mergeMultiDatasetTags(datasetInputs = [], maxEntries = TAG_MAX_ENTRIES) {
+    const lim = Math.max(1, Math.min(TAG_MAX_ENTRIES, Number(maxEntries) || TAG_MAX_ENTRIES));
+    const map = new Map();
+    for (const ds of datasetInputs || []) {
+      if (!ds || ds.enabled === false) continue;
+      const dsId = String(ds.id || "");
+      const dsName = String(ds.name || dsId || "").trim();
+      for (const row of ds.tags || []) {
+        const tag = normalizeTagName(typeof row === "string" ? row : (row?.tag || row?.name));
+        if (!tag) continue;
+        const count = typeof row === "string" ? 0 : Math.max(0, Number.parseInt(String(row?.count ?? 0), 10) || 0);
+        const cat = typeof row === "string" ? 0 : normalizeTagCategory(row && "cat" in row ? row.cat : row?.category);
+        const prev = map.get(tag);
+        if (!prev) {
+          map.set(tag, { tag, cat, count, datasetId: dsId, dataset: dsName });
+        } else {
+          const takeNew = count > prev.count;
+          const bestCat = (cat !== 0 && (prev.cat === 0 || takeNew)) ? cat : prev.cat;
+          map.set(tag, {
+            tag,
+            cat: bestCat,
+            count: Math.max(prev.count, count),
+            datasetId: takeNew ? dsId : prev.datasetId,
+            dataset: takeNew ? dsName : prev.dataset,
+          });
+        }
+      }
+    }
+    return [...map.values()]
+      .sort((a, b) => (b.count - a.count) || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0))
+      .slice(0, lim);
+  }
+
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
       compileStudioWorkflow,
+      detectUpscaleNativeScale,
+      ADETAILER_TARGETS,
+      ADETAILER_SAM_HINTS,
+      ADETAILER_SORT_ORDERS,
+      classifyAdetailerModel,
+      groupAdetailerModels,
+      matchBestAdetailerModel,
+      createDefaultAdetailerPass,
+      extractFromComfyPromptGraph,
       parsePngMetadata,
       parseA1111Parameters,
       getPromptTokenAtCursor,
@@ -586,6 +1041,9 @@
       filterTagEntries,
       mergeTagEntries,
       serializeTagDataset,
+      slugifyDatasetId,
+      formatTagAutocompleteHint,
+      mergeMultiDatasetTags,
     };
   }
   if (typeof document === "undefined") return;
@@ -593,6 +1051,15 @@
   // ---------- browser helpers: Inpaint canvas + Tag autocomplete ----------
   window.SLMultitaskerComfyTools = {
     compileStudioWorkflow,
+    detectUpscaleNativeScale,
+    ADETAILER_TARGETS,
+    ADETAILER_SAM_HINTS,
+    ADETAILER_SORT_ORDERS,
+    classifyAdetailerModel,
+    groupAdetailerModels,
+    matchBestAdetailerModel,
+    createDefaultAdetailerPass,
+    extractFromComfyPromptGraph,
     parsePngMetadata,
     parseA1111Parameters,
     getPromptTokenAtCursor,
@@ -607,6 +1074,9 @@
     filterTagEntries,
     mergeTagEntries,
     serializeTagDataset,
+    slugifyDatasetId,
+    formatTagAutocompleteHint,
+    mergeMultiDatasetTags,
     createInpaintPad(opts) {
       const { canvas, imgInput, brushInput, modeButtons, clearBtn, invertBtn, infoEl, onChange } = opts;
       if (!canvas) return null;

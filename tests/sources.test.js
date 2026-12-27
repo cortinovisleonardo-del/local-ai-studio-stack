@@ -38,6 +38,10 @@ assert.equal(suggestComfySubfolder("Wildcards", "colors.txt"), "wildcards");
 assert.equal(suggestComfySubfolder("Workflows", "flux.json"), "workflows");
 assert.equal(suggestComfySubfolder("LLM", "Qwen3-8B-Q4_K_M.gguf"), "strata");
 assert.equal(suggestComfySubfolder("", "flux1-dev-Q4_K_S.gguf"), "checkpoints");
+assert.equal(suggestComfySubfolder("adetailer", "face_yolov8m.pt"), "ultralytics");
+assert.equal(suggestComfySubfolder("", "hand_yolov8s.pt"), "ultralytics");
+assert.equal(suggestComfySubfolder("sam", "sam_vit_b_01ec64.pth"), "sams");
+assert.equal(suggestComfySubfolder("", "sam2_hiera_base.pt"), "sams");
 
 // parseGithubRepoInput
 assert.equal(parseGithubRepoInput("owner/repo"), "owner/repo");

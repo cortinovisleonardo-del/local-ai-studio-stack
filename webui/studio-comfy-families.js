@@ -546,6 +546,212 @@
     return bits.join(" · ");
   }
 
+  const NO_CLIP_SKIP_FAMILIES = new Set(["flux", "moss", "anima", "sd3"]);
+
+  function allowsClipSkip(familyId = "") {
+    return !NO_CLIP_SKIP_FAMILIES.has(String(familyId || "").trim().toLowerCase());
+  }
+
+  function getPipelineProfile(metaOrFamily, availableClipTypes = null) {
+    const fam = typeof metaOrFamily === "string"
+      ? String(metaOrFamily || "other").trim().toLowerCase()
+      : String(metaOrFamily?.family || "other").trim().toLowerCase();
+    const clipList = Array.isArray(availableClipTypes) ? availableClipTypes.map(x => String(x || "").trim()).filter(Boolean) : null;
+    const pickType = (preferred, fallbacks = []) => {
+      if (!clipList || !clipList.length) return preferred;
+      for (const c of [preferred, ...fallbacks]) {
+        if (c && clipList.includes(c)) return c;
+      }
+      return preferred;
+    };
+
+    if (fam === "anima") {
+      return {
+        family: "anima",
+        requiresExternalClip: true,
+        requiresExternalVae: true,
+        clipType: pickType("stable_diffusion", ["anima", "qwen_image", "lumina2"]),
+        dualClipType: "",
+        allowsClipSkip: false,
+        recommendedClipLabel: "qwen_3_06b_base.safetensors",
+        recommendedClipHint: "Anima checkpoints do not embed CLIP — ComfyUI loads a Qwen-3 0.6B encoder via CLIPLoader + qwen_image_vae.",
+      };
+    }
+    if (fam === "moss") {
+      return {
+        family: "moss",
+        requiresExternalClip: true,
+        requiresExternalVae: true,
+        clipType: pickType("moss_image", ["qwen_image", "stable_diffusion"]),
+        dualClipType: "",
+        allowsClipSkip: false,
+        recommendedClipLabel: "Qwen3.5-9B / MOSS text encoder",
+        recommendedClipHint: "MOSS Image does not embed CLIP — ComfyUI loads a Qwen3.5 / MOSS encoder via CLIPLoader + flux2-vae.",
+      };
+    }
+    if (fam === "flux") {
+      return {
+        family: "flux",
+        requiresExternalClip: false,
+        requiresExternalVae: false,
+        clipType: pickType("lumina2", ["flux", "stable_diffusion"]),
+        dualClipType: pickType("flux"),
+        allowsClipSkip: false,
+        recommendedClipLabel: "t5xxl + clip_l or qwen_3_4b",
+        recommendedClipHint: "Full Flux checkpoints bundle CLIP/VAE; split Flux/Z-Image diffusion models need text_encoders/ + ae.safetensors.",
+      };
+    }
+    if (fam === "sd3") {
+      return {
+        family: "sd3",
+        requiresExternalClip: false,
+        requiresExternalVae: false,
+        clipType: pickType("sd3"),
+        dualClipType: pickType("sd3"),
+        allowsClipSkip: false,
+        recommendedClipLabel: "t5xxl + clip_l / clip_g",
+        recommendedClipHint: "Full SD 3.5 checkpoints bundle text encoders; medium/large UNet-only files need separate encoders.",
+      };
+    }
+    return {
+      family: fam || "other",
+      requiresExternalClip: false,
+      requiresExternalVae: false,
+      clipType: "stable_diffusion",
+      dualClipType: "",
+      allowsClipSkip: true,
+      recommendedClipLabel: "",
+      recommendedClipHint: "",
+    };
+  }
+
+  function scoreTextEncoderForFamily(familyId = "", filename = "") {
+    const fam = String(familyId || "").toLowerCase();
+    const s = String(filename || "").replace(/\\/g, "/").toLowerCase();
+    if (!s) return -1;
+    if (fam === "anima") {
+      if (/qwen[_-]?3[_-]?0?\.?6b|anima/i.test(s)) return 100;
+      if (/qwen[_-]?3|qwen/i.test(s)) return 60;
+      if (/t5|clip_l|clip_g|umt5/i.test(s)) return 5;
+      return 20;
+    }
+    if (fam === "moss") {
+      if (/\bmoss\b|qwen[_-]?3\.?5|qwen3[_-]?5|qwen.*9b/i.test(s)) return 100;
+      if (/qwen(?![_-]?3[_-]?0?\.?6b)/i.test(s)) return 70;
+      if (/qwen/i.test(s)) return 30;
+      if (/t5|clip_l|clip_g/i.test(s)) return 5;
+      return 15;
+    }
+    if (fam === "flux") {
+      if (/qwen[_-]?3[_-]?4b|lumina/i.test(s)) return 95;
+      if (/t5xxl|t5/i.test(s)) return 90;
+      if (/clip_l/i.test(s)) return 50;
+      return 10;
+    }
+    if (fam === "sd3") {
+      if (/t5xxl|t5/i.test(s)) return 90;
+      if (/clip_g|clip_l/i.test(s)) return 60;
+      return 10;
+    }
+    return 10;
+  }
+
+  function pickMatchingTextEncoder(familyId = "", textEncoders = [], preferred = "") {
+    const list = Array.isArray(textEncoders) ? textEncoders.map(x => String(x || "").trim()).filter(Boolean) : [];
+    const fam = String(familyId || "").toLowerCase();
+    if (!list.length) return { primary: "", secondary: "", matched: false, score: 0 };
+
+    const pref = String(preferred || "").trim();
+    if (pref && pref !== "builtin" && list.includes(pref)) {
+      const prefScore = scoreTextEncoderForFamily(fam, pref);
+      const bestScore = Math.max(...list.map(x => scoreTextEncoderForFamily(fam, x)));
+      if (prefScore >= 50 || prefScore >= bestScore) {
+        let secondary = "";
+        if (fam === "flux" && /t5/i.test(pref)) {
+          secondary = list.find(x => x !== pref && /clip[_-]?l\b/i.test(x)) || "";
+        }
+        return { primary: pref, secondary, matched: prefScore >= 50, score: prefScore };
+      }
+    }
+
+    const ranked = list
+      .map(name => ({ name, score: scoreTextEncoderForFamily(fam, name) }))
+      .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+    const best = ranked[0];
+    let secondary = "";
+    if (fam === "flux" && /t5/i.test(best.name)) {
+      secondary = list.find(x => x !== best.name && /clip[_-]?l\b/i.test(x)) || "";
+    }
+    return {
+      primary: best.name,
+      secondary,
+      matched: best.score >= 50,
+      score: best.score,
+    };
+  }
+
+  function pickMatchingVae(familyId = "", vaes = [], metaMap = {}) {
+    const list = Array.isArray(vaes) ? vaes.map(x => String(x || "").trim()).filter(Boolean) : [];
+    if (!list.length) return "";
+    const grouped = groupVaesByFamily(list, metaMap, familyId);
+    if (grouped.hasRecommended && grouped.groups[0]?.items?.length) {
+      return grouped.groups[0].items[0];
+    }
+    return "";
+  }
+
+  function reconcileCheckpointChange({
+    prevFamily = "",
+    nextFamily = "other",
+    currentClipSkip = 1,
+    currentVae = "default",
+    currentTextEncoder = "",
+    vaes = [],
+    textEncoders = [],
+    metaMap = {},
+    isUnetModel = false,
+  } = {}) {
+    const pf = String(prevFamily || "").toLowerCase();
+    const nf = String(nextFamily || "other").toLowerCase();
+    const profile = getPipelineProfile(nf);
+    const switchedFamily = Boolean(pf && pf !== nf);
+
+    let clipSkip = Math.max(1, Math.min(12, Math.round(Number(currentClipSkip) || 1)));
+    if (!profile.allowsClipSkip) {
+      clipSkip = 1;
+    } else if (switchedFamily) {
+      clipSkip = getRecommendedSettings({ family: nf }).clipSkip || 1;
+    }
+
+    const expectedVaeGroup = vaeGroupForFamily(nf);
+    const curVae = String(currentVae || "default").trim() || "default";
+    const matchedVae = pickMatchingVae(nf, vaes, metaMap);
+    let vae = curVae;
+    if (profile.requiresExternalVae || isUnetModel) {
+      const curGroup = curVae !== "default" ? classifyVaeByName(curVae, metaMap) : "other";
+      const curMatches = curVae !== "default" && (curGroup === expectedVaeGroup || expectedVaeGroup === "other") && vaes.includes(curVae);
+      if (!curMatches) vae = matchedVae || "default";
+    } else if (switchedFamily && curVae !== "default") {
+      const curGroup = classifyVaeByName(curVae, metaMap);
+      if (expectedVaeGroup !== "other" && curGroup !== expectedVaeGroup) {
+        vae = "default";
+      }
+    }
+
+    let textEncoder = String(currentTextEncoder || "").trim();
+    if (textEncoder === "builtin") textEncoder = "";
+    let textEncoderSecondary = "";
+    if (profile.requiresExternalClip || isUnetModel) {
+      const tePick = pickMatchingTextEncoder(nf, textEncoders, textEncoder);
+      textEncoder = tePick.primary || "";
+      textEncoderSecondary = tePick.secondary || "";
+    } else if (switchedFamily) {
+      textEncoder = "";
+    }
+
+    return { clipSkip, vae, textEncoder, textEncoderSecondary, profile };
+  }
+
   const api = {
     FAMILY_ORDER,
     MODEL_FAMILIES,
@@ -564,6 +770,11 @@
     classifyVaeByName,
     groupVaesByFamily,
     bestVaeSpecForFamily,
+    allowsClipSkip,
+    getPipelineProfile,
+    pickMatchingTextEncoder,
+    pickMatchingVae,
+    reconcileCheckpointChange,
     normalizeCivitaiSampler,
     buildGallerySettingsPatch,
     pickFeaturedAuthorExample,

@@ -4956,6 +4956,8 @@ def comfy_status():
         pass
     node_map = (
         ("CheckpointLoaderSimple", "ckpt_name", "checkpoints"),
+        ("UNETLoader", "unet_name", "unetModels"),
+        ("CLIPLoader", "clip_name", "clipModels"),
         ("LoraLoader", "lora_name", "loras"),
         ("VAELoader", "vae_name", "vaes"),
         ("ControlNetLoader", "control_net_name", "controlnets"),
@@ -4969,19 +4971,26 @@ def comfy_status():
             node_info = oi.get(node_cls)
             if node_cls in detailer_nodes and isinstance(node_info, dict):
                 detailer_nodes[node_cls] = True
-            vals = (node_info or {}).get("input", {}).get("required", {}).get(field, [[]])[0]
+            req_in = (node_info or {}).get("input", {}).get("required", {})
+            if node_cls == "CLIPLoader":
+                ctypes = req_in.get("type", [[]])[0]
+                if isinstance(ctypes, list) and ctypes:
+                    out["clipTypes"] = [str(x) for x in ctypes if x]
+            vals = req_in.get(field, [[]])[0]
             if isinstance(vals, list) and vals:
-                if key == "ultralyticsDetectors":
+                if key in ("ultralyticsDetectors", "clipModels", "unetModels"):
                     # Merge disk-scanned + live provider lists cleanly
                     merged = list(vals)
                     seen_m = {str(v).lower() for v in merged}
-                    for dv in (ad_scan.get("all") or []):
+                    extra = (ad_scan.get("all") or []) if key == "ultralyticsDetectors" else out.get(key, [])
+                    for dv in extra:
                         if str(dv).lower() not in seen_m:
                             seen_m.add(str(dv).lower())
                             merged.append(dv)
                     out[key] = merged
-                    out["ultralyticsBbox"] = [v for v in vals if str(v).lower().startswith("bbox/") or ("segm/" not in str(v).lower() and "-seg" not in str(v).lower())]
-                    out["ultralyticsSegm"] = [v for v in vals if str(v).lower().startswith("segm/") or "-seg" in str(v).lower()]
+                    if key == "ultralyticsDetectors":
+                        out["ultralyticsBbox"] = [v for v in vals if str(v).lower().startswith("bbox/") or ("segm/" not in str(v).lower() and "-seg" not in str(v).lower())]
+                        out["ultralyticsSegm"] = [v for v in vals if str(v).lower().startswith("segm/") or "-seg" in str(v).lower()]
                 else:
                     out[key] = vals
         except Exception:

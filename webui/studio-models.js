@@ -605,6 +605,10 @@
       : `<div class="m-hw-warn">The local helper is not running, so fit tags and downloads are off. Start the studio with <code>code-llm -chat</code>.</div>`;
     renderInstalled();
     renderDiskHealth();
+    const cachedPicks = llmPicksCache.get(llmPickCat);
+    renderLlmPicksShell(llmPickCat, cachedPicks ? "ready" : (started ? "loading" : "loading"), cachedPicks || null);
+    window.SLMultitaskerSources?.refreshPicks?.();
+    window.dispatchEvent(new CustomEvent("sl-hw-info", { detail: hw }));
   }
   const mDescCache = new Map(), mDescInflight = new Set(), mDescQueue = [], mHasReadme = new Set(), mExpDescs = new Set();
   let mDescActive = 0, mDescObserver = null;
@@ -743,19 +747,39 @@
   function renderLlmPicksShell(cat, state = "loading", payload = null) {
     const box = el("m-llm-picks");
     if (!box) return;
-    const specs = window.SLMultitaskerPicks?.LLM_CATEGORY_SPECS || [
+    const picksApi = window.SLMultitaskerPicks;
+    const specs = picksApi?.LLM_CATEGORY_SPECS || [
       { id: "trending", label: "Trending", sort: "trendingScore", q: "" },
     ];
     const spec = specs.find(s => s.id === cat) || specs[0];
     const localNames = local.map(m => m.id);
+    const pcAdvice = picksApi?.recommendLlmForPc?.(hw, spec.id) || null;
     const raw = Array.isArray(payload?.items) ? payload.items : [];
     const enriched = raw.map(r => {
-      const fit = window.SLMultitaskerPicks?.estimateLlmPickFit?.(r, hw) || { tag: "", paramsB: 0, estGB: 0 };
-      const installed = window.SLMultitaskerPicks?.isPickInstalled?.({ title: r.title, id: r.id, repo: r.id }, localNames) || false;
+      const fit = picksApi?.scoreLlmPickForPc?.(r, hw)
+        || picksApi?.estimateLlmPickFit?.(r, hw)
+        || { tag: "", paramsB: 0, estGB: 0, isBestForPc: false, rank: 5 };
+      const installed = picksApi?.isPickInstalled?.({ title: r.title, id: r.id, repo: r.id }, localNames) || false;
       return { ...r, fit, installed };
     });
+    if (hw) {
+      enriched.sort((a, b) => {
+        if (a.installed !== b.installed) return a.installed ? 1 : -1;
+        return (a.fit.rank ?? 5) - (b.fit.rank ?? 5);
+      });
+    }
     const shown = llmPicksHideInstalled ? enriched.filter(r => !r.installed) : enriched;
-    const tabsHtml = specs.map(s => `<button type="button" class="chip" data-llm-pick-cat="${esc(s.id)}" aria-pressed="${s.id === spec.id}">${esc(s.label)}</button>`).join("");
+    const tabsHtml = specs.map(s => `<button type="button" class="chip" data-llm-pick-cat="${esc(s.id)}" aria-pressed="${s.id === spec.id}" title="${esc(s.tip || s.label)}">${esc(s.label)}</button>`).join("");
+
+    const pcBarHtml = llmPicksOpen && pcAdvice
+      ? `<div class="picks-pc-bar">
+          <div class="picks-pc-head">
+            <span><b>${esc(pcAdvice.headline)}</b></span>
+          </div>
+          <div class="picks-pc-tip">${esc(pcAdvice.catTip ? `${pcAdvice.catTip} · ${pcAdvice.quantTip}` : pcAdvice.quantTip)}</div>
+        </div>`
+      : "";
+
     let bodyHtml = "";
     if (!llmPicksOpen) {
       bodyHtml = "";
@@ -765,19 +789,21 @@
       bodyHtml = `<div class="dim" style="font-size:12px;padding:6px 2px">${enriched.length ? "All top picks in this category are already installed." : "Could not fetch live picks from Hugging Face right now. Try Refresh."}</div>`;
     } else {
       bodyHtml = `<div class="picks-grid">${shown.slice(0, 6).map(r => {
-        const fitCls = r.fit.tag === "GPU" ? "is-gpu" : r.fit.tag === "RAM" ? "is-ram" : r.fit.tag === "TIGHT" ? "is-tight" : r.fit.tag === "HEAVY" ? "is-heavy" : "";
+        const isBest = Boolean(r.fit.isBestForPc && !r.installed);
+        const fitCls = r.fit.tag === "GPU" ? (isBest ? "is-best" : "is-gpu") : r.fit.tag === "RAM" ? "is-ram" : r.fit.tag === "TIGHT" ? "is-tight" : r.fit.tag === "HEAVY" ? "is-heavy" : "";
+        const badgeText = r.installed ? "Installed" : (isBest ? "Best for PC" : r.fit.tag);
         const stats = [
           r.author ? esc(r.author) : "",
           r.fit.paramsB ? `${Math.round(r.fit.paramsB * 10) / 10}B` : "",
           r.downloads ? `↓ ${compact(r.downloads)}` : "",
           r.likes ? `♥ ${compact(r.likes)}` : "",
         ].filter(Boolean).join(" · ");
-        return `<div class="pick-card is-text${r.installed ? " is-installed" : ""}">
+        return `<div class="pick-card is-text${r.installed ? " is-installed" : ""}${isBest ? " is-best" : ""}">
           <div class="pick-mono" aria-hidden="true">${esc(r.title.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() || "LM")}</div>
           <div class="pick-body">
             <div class="pick-title-row">
               <b class="pick-title" title="${esc(r.id)}">${esc(r.title)}</b>
-              ${r.installed ? `<span class="pick-badge is-ok">Installed</span>` : r.fit.tag ? `<span class="pick-badge ${fitCls}" title="${r.fit.estGB ? `~${r.fit.estGB} GB est. at Q4` : ""}">${esc(r.fit.tag)}</span>` : ""}
+              ${badgeText ? `<span class="pick-badge ${r.installed ? "is-ok" : fitCls}" title="${r.fit.estGB ? `~${r.fit.estGB} GB est. at Q4` : ""}">${esc(badgeText)}</span>` : ""}
             </div>
             <div class="pick-meta">${stats || "GGUF"}</div>
             <div class="pick-acts">
@@ -802,6 +828,7 @@
         </div>
       </div>
       ${llmPicksOpen ? `<div class="picks-tabs row">${tabsHtml}</div>` : ""}
+      ${pcBarHtml}
       ${bodyHtml}
     `;
   }

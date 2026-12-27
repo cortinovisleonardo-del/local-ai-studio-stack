@@ -121,6 +121,38 @@
     };
   }
 
+  function evaluateComfyModeUnload(prev = {}, next = {}) {
+    const prevMode = String(prev.mode || "simple");
+    const nextMode = String(next.mode || prevMode);
+    const prevEngine = String(prev.animEngine || "canvas");
+    const nextEngine = String(next.animEngine || prevEngine);
+    const loaded = String(prev.loadedPipeline || "");
+    const hadStillConfig = Boolean(prev.checkpoint || prev.hasTools || loaded.startsWith("simple:"));
+    const prevVideoActive = prevEngine !== "canvas" && Boolean(
+      prev.animModel || prev.animCkpt || loaded.startsWith("anim:")
+    );
+
+    if (prevMode !== "animate" && nextMode === "animate") {
+      if (hadStillConfig) {
+        return { unload: true, label: "image model", reason: "mode-to-animate" };
+      }
+      return { unload: false, label: "", reason: "" };
+    }
+
+    if (prevMode === "animate" && nextMode !== "animate") {
+      if (prevVideoActive) {
+        return { unload: true, label: "video model", reason: "mode-from-animate" };
+      }
+      return { unload: false, label: "", reason: "" };
+    }
+
+    if (nextMode === "animate" && prevEngine !== nextEngine && prevVideoActive) {
+      return { unload: true, label: "video model", reason: "engine-switch" };
+    }
+
+    return { unload: false, label: "", reason: "" };
+  }
+
   function maxSafeFramesPerSegment(engineId, tier) {
     if (engineId === "svd") return 25;
     if (engineId === "animatediff") return tier === "high" ? 32 : tier === "mid" ? 24 : 16;
@@ -1087,6 +1119,7 @@
     clampFramesForEngine,
     splitPromptBeats,
     recommendAnimatePreset,
+    evaluateComfyModeUnload,
     planVideoGeneration,
     buildAnimateWorkflow,
     computeCameraFrameTransform,

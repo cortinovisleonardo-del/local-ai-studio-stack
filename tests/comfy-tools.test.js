@@ -510,4 +510,54 @@ assert.throws(() => tools.compileStudioWorkflow({}), /checkpoint/i);
   assert.strictEqual(fullbody[2].target, "hands");
 }
 
+// 13. Split-architecture workflows (Anima / MOSS Image / UNet) never feed None CLIP into CLIPSetLastLayer
+{
+  assert.throws(() => {
+    tools.compileStudioWorkflow({
+      checkpoint: "anima-preview2.safetensors",
+      family: "anima",
+      clipSkip: 2,
+      vae: "qwen_image_vae.safetensors",
+      textEncoder: "",
+    });
+  }, /requires a text encoder/i);
+
+  const animaBuilt = tools.compileStudioWorkflow({
+    checkpoint: "anima-preview2.safetensors",
+    family: "anima",
+    clipSkip: 2, // stale from Illustrious — must NOT emit CLIPSetLastLayer
+    vae: "qwen_image_vae.safetensors",
+    textEncoder: "qwen_3_06b_base.safetensors",
+    prompt: "1girl, green hair",
+    seed: 42,
+  });
+  const animaNodes = Object.values(animaBuilt.graph);
+  assert.strictEqual(animaNodes.some(n => n.class_type === "CLIPSetLastLayer"), false);
+  const cliLoader = animaNodes.find(n => n.class_type === "CLIPLoader");
+  assert.ok(cliLoader, "CLIPLoader must be emitted for Anima");
+  assert.strictEqual(cliLoader.inputs.clip_name, "qwen_3_06b_base.safetensors");
+  assert.strictEqual(cliLoader.inputs.type, "stable_diffusion");
+  const vaeLoader = animaNodes.find(n => n.class_type === "VAELoader");
+  assert.ok(vaeLoader && vaeLoader.inputs.vae_name === "qwen_image_vae.safetensors");
+  const posNode = animaNodes.find(n => n.class_type === "CLIPTextEncode" && n._meta?.title === "Positive Prompt");
+  const cliId = Object.entries(animaBuilt.graph).find(([, n]) => n.class_type === "CLIPLoader")[0];
+  assert.deepStrictEqual(posNode.inputs.clip, [cliId, 0]);
+
+  const mossUnetBuilt = tools.compileStudioWorkflow({
+    checkpoint: "moss_image_bf16.safetensors",
+    family: "moss",
+    modelSource: "unet",
+    clipSkip: 2,
+    vae: "flux2-vae_small.safetensors",
+    textEncoder: "qwen_3.5_9b.safetensors",
+    prompt: "cinematic portrait",
+    seed: 77,
+  });
+  const mossNodes = Object.values(mossUnetBuilt.graph);
+  assert.strictEqual(mossNodes.some(n => n.class_type === "CLIPSetLastLayer"), false);
+  assert.strictEqual(mossNodes.some(n => n.class_type === "UNETLoader"), true);
+  const mossClip = mossNodes.find(n => n.class_type === "CLIPLoader");
+  assert.strictEqual(mossClip.inputs.type, "moss_image");
+}
+
 console.log("comfy-tools.test.js: all checks passed");

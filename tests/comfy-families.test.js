@@ -173,4 +173,53 @@ const communityFallback = fam.pickFeaturedAuthorExample({
 assert.equal(communityFallback.isAuthorPrompt, false);
 assert.equal(communityFallback.label, "Top gallery prompt · @topfan");
 
+// Pipeline profiles & checkpoint-switch reconciliation (Anima / MOSS / Illustrious)
+assert.equal(fam.allowsClipSkip("illustrious"), true);
+assert.equal(fam.allowsClipSkip("anima"), false);
+assert.equal(fam.allowsClipSkip("moss"), false);
+assert.equal(fam.allowsClipSkip("flux"), false);
+
+const animaProf = fam.getPipelineProfile("anima");
+assert.equal(animaProf.requiresExternalClip, true);
+assert.equal(animaProf.requiresExternalVae, true);
+assert.equal(animaProf.allowsClipSkip, false);
+assert.equal(animaProf.clipType, "stable_diffusion");
+
+const mossProf = fam.getPipelineProfile("moss", ["stable_diffusion", "flux", "moss_image"]);
+assert.equal(mossProf.requiresExternalClip, true);
+assert.equal(mossProf.clipType, "moss_image");
+assert.equal(mossProf.allowsClipSkip, false);
+
+const teAnima = fam.pickMatchingTextEncoder("anima", ["t5xxl_fp8.safetensors", "qwen_3_06b_base.safetensors", "qwen_3.5_9b_moss.safetensors"]);
+assert.equal(teAnima.primary, "qwen_3_06b_base.safetensors");
+
+const teMoss = fam.pickMatchingTextEncoder("moss", ["qwen_3_06b_base.safetensors", "qwen_3.5_9b_moss.safetensors"]);
+assert.equal(teMoss.primary, "qwen_3.5_9b_moss.safetensors");
+
+const switchToAnima = fam.reconcileCheckpointChange({
+  prevFamily: "illustrious",
+  nextFamily: "anima",
+  currentClipSkip: 2,
+  currentVae: "sdxl_vae.safetensors",
+  currentTextEncoder: "",
+  vaes: ["sdxl_vae.safetensors", "qwen_image_vae.safetensors", "flux2-vae_small.safetensors"],
+  textEncoders: ["qwen_3_06b_base.safetensors", "qwen_3.5_9b_moss.safetensors"],
+});
+assert.equal(switchToAnima.clipSkip, 1);
+assert.equal(switchToAnima.vae, "qwen_image_vae.safetensors");
+assert.equal(switchToAnima.textEncoder, "qwen_3_06b_base.safetensors");
+
+const switchBackToIlxl = fam.reconcileCheckpointChange({
+  prevFamily: "anima",
+  nextFamily: "illustrious",
+  currentClipSkip: 1,
+  currentVae: "qwen_image_vae.safetensors",
+  currentTextEncoder: "qwen_3_06b_base.safetensors",
+  vaes: ["sdxl_vae.safetensors", "qwen_image_vae.safetensors"],
+  textEncoders: ["qwen_3_06b_base.safetensors"],
+});
+assert.equal(switchBackToIlxl.clipSkip, 2);
+assert.equal(switchBackToIlxl.vae, "default");
+assert.equal(switchBackToIlxl.textEncoder, "");
+
 console.log("comfy-families tests ok");

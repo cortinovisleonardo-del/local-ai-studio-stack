@@ -50,4 +50,48 @@ assert.strictEqual(picks.estimateLlmPickFit({ id: "x/Model-7B-GGUF" }, { vram: 1
 assert.strictEqual(picks.estimateLlmPickFit({ id: "x/Model-14B-GGUF" }, { vram: 8 * GB, ram: 32 * GB }).tag, "RAM");
 assert.strictEqual(picks.estimateLlmPickFit({ id: "x/Model-70B-GGUF" }, { vram: 8 * GB, ram: 32 * GB }).tag, "HEAVY");
 
+// AnimateDiff category & every core category has tips + curated PC picks
+assert.strictEqual(picks.getComfyCategorySpec("animatediff_models").short, "AnimateDiff");
+assert.strictEqual(picks.classifyLocalAction({ subfolder: "animatediff_models", name: "mm_sd_v15_v2.ckpt" }).action, "use-anim-diff");
+for (const cat of picks.CORE_COMFY_CATEGORIES) {
+  const spec = picks.getComfyCategorySpec(cat);
+  assert.ok(spec.tip && spec.tip.length > 20, `Missing tip for ${cat}`);
+  assert.ok(Array.isArray(spec.pcRecs) && spec.pcRecs.length >= 2, `Missing pcRecs for ${cat}`);
+}
+
+// Per-category PC recommendations (Low / Mid / High VRAM)
+const lowHw = { gpu: "RTX 3050", vram: 4 * GB, ram: 16 * GB };
+const midHw = { gpu: "RTX 4060", vram: 8 * GB, ram: 32 * GB };
+const highHw = { gpu: "RTX 4090", vram: 24 * GB, ram: 64 * GB };
+
+const lowCkptRecs = picks.recommendComfyPicksForPc("checkpoints", lowHw, []);
+assert.strictEqual(lowCkptRecs.tierInfo.tier, "low");
+assert.ok(lowCkptRecs.picks[0].isBestForPc);
+assert.ok(lowCkptRecs.picks.some(p => p.fitTag === "HEAVY" && p.minVramGB >= 10));
+
+const midVidRecs = picks.recommendComfyPicksForPc("diffusion_models", midHw, ["Wan2.1-T2V-1.3B.safetensors"]);
+assert.strictEqual(midVidRecs.tierInfo.tier, "mid");
+assert.ok(midVidRecs.picks.some(p => p.installed));
+assert.strictEqual(midVidRecs.picks[0].installed, false); // uninstalled best pick prioritized first
+
+const highSamRecs = picks.recommendComfyPicksForPc("sams", highHw, []);
+assert.strictEqual(highSamRecs.tierInfo.tier, "high");
+assert.ok(highSamRecs.picks[0].title.includes("sam_vit_h") || highSamRecs.picks[0].isBestForPc);
+
+// LLM PC recommendation & best-for-PC scoring
+const llmRecMid = picks.recommendLlmForPc(midHw, "coding");
+assert.ok(llmRecMid.headline.includes("8 GB VRAM"));
+assert.ok(llmRecMid.catTip.length > 15);
+const scored7b = picks.scoreLlmPickForPc({ id: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF" }, midHw);
+assert.strictEqual(scored7b.tag, "GPU");
+assert.strictEqual(scored7b.isBestForPc, true);
+const scored70b = picks.scoreLlmPickForPc({ id: "meta/Llama-70B-GGUF" }, midHw);
+assert.strictEqual(scored70b.isBestForPc, false);
+
+// Images tab field guides for every model field
+for (const field of ["checkpoint", "vae", "loras", "controlnet", "upscaler", "adetailer", "sams", "video_model", "video_vae", "text_encoder", "clip_vision", "animatediff"]) {
+  const g = picks.getImageFieldGuide(field, midHw);
+  assert.ok(g && g.tip.length > 15 && g.category && g.actionLabel, `Field guide missing for ${field}`);
+}
+
 console.log("picks.test.js: all checks passed");

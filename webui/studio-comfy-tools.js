@@ -183,6 +183,39 @@
     };
   }
 
+  function getCompilerFamiliesApi() {
+    if (typeof window !== "undefined" && window.SLMultitaskerComfyFamilies) return window.SLMultitaskerComfyFamilies;
+    if (typeof require === "function") {
+      try { return require("./studio-comfy-families.js"); } catch {}
+    }
+    return null;
+  }
+
+  function resolvePipelineForCompile(params = {}) {
+    const fams = getCompilerFamiliesApi();
+    const ckpt = String(params.checkpoint || "").trim();
+    const explicitFam = String(params.family || "").trim().toLowerCase();
+    const inferredFam = fams?.classifyModelByName
+      ? fams.classifyModelByName(ckpt).family
+      : (/\banima\b/i.test(ckpt) && !/animagine/i.test(ckpt) ? "anima" : /\bmoss\b/i.test(ckpt) ? "moss" : /\bflux\b/i.test(ckpt) ? "flux" : /\bsd3/i.test(ckpt) ? "sd3" : "other");
+    const family = explicitFam && explicitFam !== "other" ? explicitFam : inferredFam;
+    const baseProfile = fams?.getPipelineProfile
+      ? fams.getPipelineProfile(family, params.availableClipTypes)
+      : {
+          family,
+          requiresExternalClip: family === "anima" || family === "moss",
+          requiresExternalVae: family === "anima" || family === "moss",
+          clipType: family === "moss" ? "moss_image" : family === "sd3" ? "sd3" : family === "flux" ? "flux" : "stable_diffusion",
+          dualClipType: family === "flux" ? "flux" : family === "sd3" ? "sd3" : "",
+          allowsClipSkip: !["flux", "moss", "anima", "sd3"].includes(family),
+          recommendedClipLabel: family === "anima" ? "qwen_3_06b_base.safetensors" : family === "moss" ? "Qwen3.5-9B / MOSS text encoder" : "",
+        };
+    return {
+      ...baseProfile,
+      clipType: String(params.clipType || baseProfile.clipType || "stable_diffusion").trim(),
+    };
+  }
+
   function compileStudioWorkflow(params = {}) {
     const checkpoint = String(params.checkpoint || "").trim();
     if (!checkpoint) throw new Error("Choose a checkpoint model first.");
@@ -202,6 +235,25 @@
     const negative = String(params.negative || "").trim();
     const prefix = String(params.prefix || "SLMultitasker").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40) || "SLMultitasker";
 
+    const profile = resolvePipelineForCompile(params);
+    const modelSource = params.modelSource === "unet" ? "unet" : "checkpoint";
+    const rawTe = String(params.textEncoder || "").trim();
+    const textEncoder = rawTe && rawTe !== "builtin" && rawTe !== "default" ? rawTe : "";
+    const textEncoderSecondary = String(params.textEncoderSecondary || "").trim();
+    const rawVae = String(params.vae || "").trim();
+    const vaeName = rawVae && rawVae !== "default" ? rawVae : "";
+
+    if (!textEncoder && (profile.requiresExternalClip || modelSource === "unet")) {
+      const famLabel = profile.family === "moss" ? "MOSS Image" : profile.family === "anima" ? "Anima" : "This diffusion";
+      const hint = profile.recommendedClipLabel || "matching text encoder";
+      throw new Error(`${famLabel} requires a text encoder (${hint}) in ComfyUI/models/text_encoders/. Pick one in Text Encoder or download it from Models -> ComfyUI -> text_encoders.`);
+    }
+    if (!vaeName && (profile.requiresExternalVae || modelSource === "unet")) {
+      const famLabel = profile.family === "moss" ? "MOSS Image" : profile.family === "anima" ? "Anima" : "This diffusion";
+      const vaeHint = profile.family === "moss" ? "flux2-vae_small.safetensors" : profile.family === "anima" ? "qwen_image_vae.safetensors" : "matching VAE";
+      throw new Error(`${famLabel} requires an external VAE (${vaeHint}) in ComfyUI/models/vae/. Select it in the VAE dropdown or click Rescan PC.`);
+    }
+
     const graph = {};
     let nextId = 1;
     const addNode = (class_type, inputs, metaTitle = "") => {
@@ -211,30 +263,67 @@
       return id;
     };
 
-    const ckptId = addNode("CheckpointLoaderSimple", { ckpt_name: checkpoint }, "Load Checkpoint");
-    let modelRef = [ckptId, 0];
-    let clipRef = [ckptId, 1];
-    let vaeRef = [ckptId, 2];
+    let modelRef;
+    let clipRef = null;
+    let vaeRef = null;
+    if (modelSource === "unet") {
+      const unetId = addNode("UNETLoader", {
+        unet_name: checkpoint,
+        weight_dtype: String(params.weightDtype || "default"),
+      }, "Load Diffusion Model");
+      modelRef = [unetId, 0];
+    } else {
+      const ckptId = addNode("CheckpointLoaderSimple", { ckpt_name: checkpoint }, "Load Checkpoint");
+      modelRef = [ckptId, 0];
+      clipRef = profile.requiresExternalClip ? null : [ckptId, 1];
+      vaeRef = profile.requiresExternalVae ? null : [ckptId, 2];
+    }
 
-    if (params.vae && String(params.vae).trim() && params.vae !== "default") {
-      const vaeId = addNode("VAELoader", { vae_name: String(params.vae).trim() }, "Load VAE");
+    if (textEncoder) {
+      if (textEncoderSecondary) {
+        const dualId = addNode("DualCLIPLoader", {
+          clip_name1: textEncoder,
+          clip_name2: textEncoderSecondary,
+          type: profile.dualClipType || profile.clipType || "flux",
+        }, "Load Dual Text Encoder");
+        clipRef = [dualId, 0];
+      } else {
+        const clipId = addNode("CLIPLoader", {
+          clip_name: textEncoder,
+          type: profile.clipType || "stable_diffusion",
+        }, "Load Text Encoder");
+        clipRef = [clipId, 0];
+      }
+    }
+
+    if (vaeName) {
+      const vaeId = addNode("VAELoader", { vae_name: vaeName }, "Load VAE");
       vaeRef = [vaeId, 0];
     }
 
     const loras = Array.isArray(params.loras) ? params.loras.filter(l => l && l.enabled !== false && String(l.name || "").trim()) : [];
     for (const l of loras) {
-      const loraId = addNode("LoraLoader", {
-        lora_name: String(l.name).trim(),
-        strength_model: clampNum(l.strengthModel, -4, 4, 0.8),
-        strength_clip: clampNum(l.strengthClip ?? l.strengthModel, -4, 4, 0.8),
-        model: modelRef,
-        clip: clipRef,
-      }, `LoRA: ${String(l.name).split("/").pop()}`);
-      modelRef = [loraId, 0];
-      clipRef = [loraId, 1];
+      if (clipRef) {
+        const loraId = addNode("LoraLoader", {
+          lora_name: String(l.name).trim(),
+          strength_model: clampNum(l.strengthModel, -4, 4, 0.8),
+          strength_clip: clampNum(l.strengthClip ?? l.strengthModel, -4, 4, 0.8),
+          model: modelRef,
+          clip: clipRef,
+        }, `LoRA: ${String(l.name).split("/").pop()}`);
+        modelRef = [loraId, 0];
+        clipRef = [loraId, 1];
+      } else {
+        const loraId = addNode("LoraLoaderModelOnly", {
+          lora_name: String(l.name).trim(),
+          strength_model: clampNum(l.strengthModel, -4, 4, 0.8),
+          model: modelRef,
+        }, `LoRA (Model): ${String(l.name).split("/").pop()}`);
+        modelRef = [loraId, 0];
+      }
     }
 
-    if (clipSkip > 1) {
+    if (clipSkip > 1 && profile.allowsClipSkip && clipRef) {
       const csId = addNode("CLIPSetLastLayer", {
         stop_at_clip_layer: -clipSkip,
         clip: clipRef,

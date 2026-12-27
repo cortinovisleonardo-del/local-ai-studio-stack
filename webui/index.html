@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-27.7" />
+  <meta name="sl-ui-version" content="2026-12-27.9" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -1030,10 +1030,29 @@
     .pick-title-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
     .pick-title { font-size: 12.5px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
     .pick-badge { flex: none; font: 700 9.5px/1 var(--mono); letter-spacing: .04em; padding: 3px 5px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); background: var(--bg); text-transform: uppercase; }
-    .pick-badge.is-ok, .pick-badge.is-gpu { color: var(--mint); border-color: color-mix(in srgb, var(--mint) 42%, transparent); background: color-mix(in srgb, var(--mint) 11%, transparent); }
+    .pick-badge.is-ok, .pick-badge.is-gpu, .pick-badge.is-best { color: var(--mint); border-color: color-mix(in srgb, var(--mint) 42%, transparent); background: color-mix(in srgb, var(--mint) 11%, transparent); }
     .pick-badge.is-ram { color: #93c5fd; border-color: color-mix(in srgb, #93c5fd 42%, transparent); background: color-mix(in srgb, #93c5fd 11%, transparent); }
     .pick-badge.is-tight { color: #fbbf24; border-color: color-mix(in srgb, #fbbf24 45%, transparent); background: color-mix(in srgb, #fbbf24 11%, transparent); }
     .pick-badge.is-heavy { color: #fb7185; border-color: color-mix(in srgb, #fb7185 45%, transparent); background: color-mix(in srgb, #fb7185 11%, transparent); }
+    .pick-card.is-best { border-color: color-mix(in srgb, var(--mint) 44%, var(--line)); }
+    .picks-pc-bar { border: 1px solid color-mix(in srgb, var(--mint) 24%, var(--line)); border-radius: 8px; background: color-mix(in srgb, var(--mint) 5%, var(--bg)); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+    .picks-pc-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+    .picks-pc-head b { color: var(--mint); font-weight: 650; }
+    .picks-pc-tip { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+    .picks-cur-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 7px; }
+    .picks-cur-card { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 7px 9px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+    .picks-cur-card.is-best { border-color: color-mix(in srgb, var(--mint) 38%, var(--line)); }
+    .picks-cur-card.is-installed { opacity: 0.78; }
+    .picks-cur-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+    .picks-cur-title { font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .picks-cur-reason { font-size: 11px; color: var(--muted); line-height: 1.38; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .picks-cur-acts { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: auto; padding-top: 2px; }
+    .picks-cur-acts button { padding: 2px 9px; font-size: 11px; line-height: 1.35; border-radius: 5px; }
+    .chip.is-empty { opacity: 0.72; border-style: dashed; }
+    .cm-field-hint { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--muted); line-height: 1.4; padding: 4px 7px; border-radius: 6px; background: color-mix(in srgb, var(--bg) 75%, var(--panel)); border: 1px solid color-mix(in srgb, var(--line) 80%, transparent); }
+    .cm-field-hint-txt { flex: 1 1 180px; min-width: 0; }
+    .cm-field-link { background: none; border: 0; padding: 0; color: var(--mint); font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap; text-decoration: none; }
+    .cm-field-link:hover { text-decoration: underline; }
     .pick-meta { font: 500 11px/1.3 var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
     .pick-acts { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 3px; }
     .pick-acts button { padding: 3px 10px; font-size: 11.5px; line-height: 1.35; border-radius: 6px; }
@@ -1508,12 +1527,19 @@
             <div id="cm-simple-fields" style="display:flex;flex-direction:column;gap:7px">
               <div id="cm-family-chips" hidden role="group" aria-label="Filter models by base family"></div>
               <label>Checkpoint<select id="cm-ckpt"><option value="">Scanning local models…</option></select></label>
+              <div class="cm-field-hint" data-field-guide="checkpoint"></div>
               <div id="cm-prompt-guide" hidden></div>
               <div class="cm-grid-vae">
                 <label>VAE<select id="cm-vae"><option value="">Use checkpoint VAE</option></select></label>
                 <label>Batch<input id="cm-batch" type="number" min="1" max="16" value="1"></label>
               </div>
               <div id="cm-vae-hint" class="dim" style="font-size:11px;margin-top:-2px" hidden></div>
+              <div class="cm-field-hint" data-field-guide="vae"></div>
+              <div id="cm-te-row" hidden style="display:flex;flex-direction:column;gap:5px">
+                <label>Text encoder (CLIP)<select id="cm-text-encoder"><option value="">Checkpoint built-in CLIP</option></select></label>
+                <div id="cm-te-hint" class="dim" style="font-size:11px;margin-top:-2px" hidden></div>
+                <div class="cm-field-hint" data-field-guide="simple_text_encoder"></div>
+              </div>
               <div class="cm-size-head">
                 <span class="dim" style="font-size:11px">Dimensions</span>
                 <button type="button" id="cm-swap-wh" class="cm-inline-btn" title="Swap width and height (Portrait ↔ Landscape)">⇄ Swap W/H</button>
@@ -1544,6 +1570,7 @@
                 <div class="cm-sec-body">
                   <select id="cm-lora-add-select" aria-label="Add LoRA"><option value="">+ Add LoRA…</option></select>
                   <div id="cm-lora-list" class="cm-lora-list"></div>
+                  <div class="cm-field-hint" data-field-guide="loras"></div>
                 </div>
               </details>
               <details id="cm-i2i-details" class="cm-sec">
@@ -1577,6 +1604,7 @@
               <div class="cm-sec-body">
                 <label class="cm-check"><input id="cm-cn-enable" type="checkbox">Enable ControlNet</label>
                 <label>Model<select id="cm-cn-model"><option value="">No ControlNet models found</option></select></label>
+                <div class="cm-field-hint" data-field-guide="controlnet"></div>
                 <div class="row" style="gap:6px">
                   <label class="filebtn" style="padding:4px 9px;font-size:12px"><input id="cm-cn-file" class="sr" type="file" accept="image/png,image/jpeg,image/webp">Upload guide</label>
                   <span id="cm-cn-img-state" class="dim mono" style="font-size:11px">No guide image</span>
@@ -1603,6 +1631,7 @@
                   </select>
                 </label>
                 <label id="cm-up-model-wrap">Upscale model<select id="cm-up-model"><option value="">No upscale models found</option></select></label>
+                <div class="cm-field-hint" data-field-guide="upscaler"></div>
                 <div class="cm-grid2" style="grid-template-columns:1.25fr 0.9fr">
                   <label>Target scale
                     <select id="cm-up-scale">
@@ -1661,6 +1690,8 @@
                   <div id="cm-ad-quickadd" class="cm-ad-quickadd"></div>
                 </div>
                 <div id="cm-ad-list" class="cm-ad-list"></div>
+                <div class="cm-field-hint" data-field-guide="adetailer"></div>
+                <div class="cm-field-hint" data-field-guide="sams"></div>
               </div>
             </details>
           </div>
@@ -1735,12 +1766,15 @@
             </div>
             <div id="cm-anim-ai-opts" hidden style="display:flex;flex-direction:column;gap:8px">
               <label>Video / motion model<select id="cm-anim-model"><option value="">No video model selected</option></select></label>
+              <div class="cm-field-hint" data-field-guide="video_model"></div>
               <label id="cm-anim-ckpt-row" hidden>SD 1.5 checkpoint<select id="cm-anim-ckpt"><option value="">No checkpoint</option></select></label>
               <div class="cm-grid2">
                 <label>Video VAE<select id="cm-anim-vae"><option value="">Checkpoint built-in</option></select></label>
                 <label>Text encoder<select id="cm-anim-clip"><option value="">None / auto</option></select></label>
               </div>
+              <div class="cm-field-hint" data-field-guide="text_encoder"></div>
               <label id="cm-anim-cv-row">CLIP Vision (Wan I2V optional)<select id="cm-anim-clipvision"><option value="">None</option></select></label>
+              <div class="cm-field-hint" data-field-guide="clip_vision"></div>
               <div class="cm-grid2">
                 <label>Width<input id="cm-anim-width" type="number" min="256" max="1280" step="32" value="640"></label>
                 <label>Height<input id="cm-anim-height" type="number" min="256" max="1280" step="32" value="384"></label>

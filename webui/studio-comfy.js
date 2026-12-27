@@ -260,6 +260,7 @@
     negative: "low quality, blurry, watermark, distorted, bad anatomy",
     checkpoint: "",
     vae: "default",
+    textEncoder: "",
     clipSkip: 1,
     batchSize: 1,
     loras: [], // [{ name, strengthModel, strengthClip, enabled }]
@@ -355,10 +356,11 @@
   }
 
   let lastDisc = null, lastStatus = null, bootState = null, generatingJob = false, activePromptId = "", timerTick = 0, jobStart = 0;
-  let unloadTimer = 0, unloadInFlight = false, pendingUnloadLabel = "";
+  let unloadTimer = 0, unloadInFlight = false, pendingUnloadLabel = "", loadedComfyPipeline = "";
   const MODEL_UNLOAD_LABELS = {
     checkpoint: "checkpoint",
     vae: "VAE",
+    textEncoder: "text encoder",
     controlNetModel: "ControlNet model",
     upscaleModel: "upscale model",
     animModel: "video model",
@@ -373,6 +375,25 @@
     if (!prev || prev.toLowerCase() === "none" || prev.toLowerCase() === "default") return false;
     return prev !== next;
   };
+  const buildComfyPipelineCtx = (overrides = {}) => ({
+    mode: settings.mode,
+    checkpoint: settings.checkpoint,
+    hasTools: Boolean(
+      settings.controlNetEnabled ||
+      settings.upscaleEnabled ||
+      settings.adetailerEnabled ||
+      (Array.isArray(settings.loras) && settings.loras.some(l => l && l.enabled !== false))
+    ),
+    animEngine: settings.animEngine || "canvas",
+    animModel: settings.animModel || "",
+    animCkpt: settings.animCkpt || "",
+    loadedPipeline: loadedComfyPipeline,
+    ...overrides,
+  });
+  const maybeUnloadPipelineTransition = (prevCtx, nextCtx) => {
+    const decision = Anim()?.evaluateComfyModeUnload?.(prevCtx, nextCtx);
+    if (decision?.unload) scheduleComfyUnload(decision.label || "previous model");
+  };
   const scheduleComfyUnload = (label = "model") => {
     if (!lastStatus?.reachable || generatingJob) return;
     pendingUnloadLabel = pendingUnloadLabel && pendingUnloadLabel !== label ? "model" : label;
@@ -385,6 +406,7 @@
       unloadInFlight = true;
       try {
         await helper("/comfy/free", { unload_models: true, free_memory: true });
+        loadedComfyPipeline = "";
         toast(`Unloaded previous ${what} from VRAM`);
       } catch {
         // Silently ignore if ComfyUI disconnected or helper stub returned 501
@@ -436,8 +458,19 @@
     const adSegm = merge(lastStatus?.ultralyticsSegm, adScan.segm);
     const samModels = merge(lastStatus?.samModels, adScan.sams);
     const adOther = merge(lastStatus?.adetailerOther, adScan.other);
+    const rawCheckpoints = merge(lastStatus?.checkpoints, off.checkpoints);
+    const rawCkptSet = new Set(rawCheckpoints.map(x => x.toLowerCase()));
+    const unetModels = merge(lastStatus?.unetModels, [...(off.diffusion_models || []), ...(off.unet || [])]);
+    const unetOnly = unetModels.filter(x => !rawCkptSet.has(x.toLowerCase()));
+    const unetOnlySet = new Set(unetOnly.map(x => x.toLowerCase()));
+    const textEncoders = merge(lastStatus?.clipModels, [...(off.text_encoders || []), ...(off.clip || [])]);
     return {
-      checkpoints: merge(lastStatus?.checkpoints, off.checkpoints),
+      checkpoints: [...rawCheckpoints, ...unetOnly],
+      rawCheckpoints,
+      rawCkptSet,
+      unetModels,
+      unetOnlySet,
+      textEncoders,
       loras: merge(lastStatus?.loras, off.loras),
       vaes: merge(lastStatus?.vaes, off.vae),
       controlnets: merge(lastStatus?.controlnets, off.controlnet),
@@ -695,6 +728,32 @@
     }
     renderAnimateHwBanner();
     populateAnimateSelectors();
+    renderFieldGuides();
+  }
+
+  function renderFieldGuides() {
+    const picksApi = window.SLMultitaskerPicks;
+    if (!picksApi?.getImageFieldGuide) return;
+    let hw = window.SLMultitaskerModels?.getHw?.() || null;
+    if (!hw && lastVideoCaps) {
+      hw = {
+        gpu: lastVideoCaps.gpuName || "",
+        vram: (Number(lastVideoCaps.vramGB) || 0) * (1024 ** 3),
+        ram: 0,
+      };
+    }
+    document.querySelectorAll("#view-images [data-field-guide]").forEach(el => {
+      const rawKey = el.dataset.fieldGuide || "";
+      const effKey = (rawKey === "video_model" && effectiveAnimEngine() === "animatediff")
+        ? "animatediff"
+        : rawKey === "simple_text_encoder"
+          ? "text_encoder"
+          : rawKey;
+      const g = picksApi.getImageFieldGuide(effKey, hw);
+      if (!g) { el.hidden = true; el.innerHTML = ""; return; }
+      el.hidden = false;
+      el.innerHTML = `<span class="cm-field-hint-txt">${esc(g.tip)}</span><button type="button" class="cm-field-link" data-field-pick-cat="${esc(g.category)}">${esc(g.actionLabel)} →</button>`;
+    });
   }
 
   async function setAnimateStartImageFromUrl(url, label = "frame.png", promptHint = "") {
@@ -1401,7 +1460,12 @@
       const ck = $("cm-ckpt"); if (ck) ck.value = lists.checkpoints[0];
       dirtySettings = true;
     }
+    if (syncCheckpointPipelineState("", settings.checkpoint, lists, meta, f)) {
+      dirtySettings = true;
+    }
     renderVaeOptions(lists, meta, f);
+    renderTextEncoderOptions(lists, meta, f);
+    syncClipSkipControlState(meta, f);
     fill("cm-sampler", lists.samplers, settings.sampler, "euler", "sampler");
     fill("cm-scheduler", lists.schedulers, settings.scheduler, "normal", "scheduler");
     fill("cm-cn-model", lists.controlnets, settings.controlNetModel, "No ControlNet models found", "controlNetModel");
@@ -1436,6 +1500,108 @@
     renderAdetailerInventory();
     renderAdetailerPasses();
     autoEnsureVaeForCheckpoint(lists, meta, f);
+  }
+
+  function syncClipSkipControlState(meta, f) {
+    const inp = $("cm-clip-skip");
+    const valEl = $("cm-clip-skip-val");
+    if (!inp || !valEl) return;
+    const activeMeta = f && settings.checkpoint ? f.resolveModelMeta("checkpoints", settings.checkpoint, meta) : null;
+    const allowed = f?.allowsClipSkip ? f.allowsClipSkip(activeMeta?.family || "") : true;
+    if (!allowed) {
+      if (Number(settings.clipSkip) > 1) settings.clipSkip = 1;
+      inp.value = "1";
+      inp.disabled = true;
+      inp.title = "Not used by Anima / MOSS Image / Flux / SD 3.5 (disabled to prevent ComfyUI CLIPSetLastLayer errors)";
+      valEl.textContent = "1 (off)";
+    } else {
+      inp.disabled = false;
+      inp.title = "";
+      inp.value = String(settings.clipSkip || 1);
+      valEl.textContent = String(settings.clipSkip || 1);
+    }
+  }
+
+  function syncCheckpointPipelineState(prevCkpt, nextCkpt, lists, meta, f) {
+    if (!f?.reconcileCheckpointChange || !nextCkpt) return false;
+    const prevFamily = prevCkpt ? (f.resolveModelMeta("checkpoints", prevCkpt, meta)?.family || "") : "";
+    const nextFamily = f.resolveModelMeta("checkpoints", nextCkpt, meta)?.family || "other";
+    const isUnet = Boolean(lists?.unetOnlySet?.has(String(nextCkpt || "").toLowerCase()));
+    const rec = f.reconcileCheckpointChange({
+      prevFamily,
+      nextFamily,
+      currentClipSkip: settings.clipSkip,
+      currentVae: settings.vae,
+      currentTextEncoder: settings.textEncoder,
+      vaes: lists?.vaes || [],
+      textEncoders: lists?.textEncoders || [],
+      metaMap: meta,
+      isUnetModel: isUnet,
+    });
+    let changed = false;
+    if (rec.clipSkip !== Number(settings.clipSkip || 1)) {
+      settings.clipSkip = rec.clipSkip;
+      changed = true;
+    }
+    if (rec.vae !== (settings.vae || "default")) {
+      settings.vae = rec.vae;
+      changed = true;
+    }
+    if (rec.textEncoder !== (settings.textEncoder || "")) {
+      settings.textEncoder = rec.textEncoder;
+      changed = true;
+    }
+    return changed;
+  }
+
+  function renderTextEncoderOptions(lists, meta, f) {
+    const row = $("cm-te-row");
+    const sel = $("cm-text-encoder");
+    const hint = $("cm-te-hint");
+    if (!row || !sel) return;
+    const encs = Array.isArray(lists?.textEncoders) ? lists.textEncoders : [];
+    const activeMeta = f && settings.checkpoint ? f.resolveModelMeta("checkpoints", settings.checkpoint, meta) : null;
+    const fam = activeMeta?.family || "other";
+    const profile = f?.getPipelineProfile ? f.getPipelineProfile(activeMeta, lastStatus?.clipTypes) : { requiresExternalClip: false };
+    const isUnet = Boolean(lists?.unetOnlySet?.has(String(settings.checkpoint || "").toLowerCase()));
+    const mustExternal = Boolean(profile.requiresExternalClip || isUnet);
+    const curTe = String(settings.textEncoder || "").trim();
+    const show = Boolean(mustExternal || (curTe && curTe !== "builtin") || (fam === "flux" && encs.length > 0));
+    row.hidden = !show;
+    if (!show) return;
+
+    const picked = f?.pickMatchingTextEncoder ? f.pickMatchingTextEncoder(fam, encs, curTe) : { primary: encs[0] || "" };
+    const recName = picked.primary || "";
+    const opts = [];
+    if (!mustExternal) {
+      opts.push(`<option value="" ${!curTe ? "selected" : ""}>Checkpoint built-in CLIP</option>`);
+    }
+    if (encs.length) {
+      for (const x of encs) {
+        const lbl = x === recName ? `★ ${x} (recommended)` : x;
+        opts.push(`<option value="${esc(x)}" ${curTe === x ? "selected" : ""}>${esc(lbl)}</option>`);
+      }
+    } else if (mustExternal) {
+      opts.push(`<option value="">No text encoders found in text_encoders/</option>`);
+    }
+    sel.innerHTML = opts.join("");
+    if (curTe && encs.includes(curTe)) sel.value = curTe;
+
+    if (hint) {
+      if (mustExternal && !encs.length) {
+        hint.hidden = false;
+        hint.textContent = `Missing required encoder (${profile.recommendedClipLabel || "text encoder"}) in ComfyUI/models/text_encoders/. Download one below before generating.`;
+      } else if (mustExternal && curTe) {
+        hint.hidden = false;
+        hint.textContent = `CLIPLoader (${profile.clipType || "stable_diffusion"}) active — external text encoder wired automatically.`;
+      } else if (profile.recommendedClipHint) {
+        hint.hidden = false;
+        hint.textContent = profile.recommendedClipHint;
+      } else {
+        hint.hidden = true;
+        hint.textContent = "";
+      }
+    }
   }
 
   const autoVaeAttempted = new Set();
@@ -1921,8 +2087,7 @@
     $("cm-height").value = settings.height || 1024;
     $("cm-steps").value = settings.steps || 24;
     $("cm-cfg").value = settings.cfg || 7;
-    $("cm-clip-skip").value = settings.clipSkip || 1;
-    $("cm-clip-skip-val").textContent = String(settings.clipSkip || 1);
+    syncClipSkipControlState(modelMetaMap(), Fams());
     $("cm-batch").value = settings.batchSize || 1;
     $("cm-denoise").value = settings.denoise ?? 0.72;
     $("cm-denoise-val").textContent = Number(settings.denoise ?? 0.72).toFixed(2);
@@ -2232,6 +2397,7 @@
   async function loadGalleryItemIntoAnimate(im) {
     if (!im) return;
     try {
+      const prevCtx = buildComfyPipelineCtx();
       const url = await ensureClipUrl(im);
       const isVid = isVideoItem(im);
       if (isVid && Anim()?.captureLastFrameDataUrl) {
@@ -2245,6 +2411,7 @@
       if (!settings.prompt?.trim() && im.prompt) settings.prompt = im.prompt;
       saveSettings();
       syncForm();
+      maybeUnloadPipelineTransition(prevCtx, buildComfyPipelineCtx());
       toast(isVid ? "Captured last frame into From Image (I2V)" : "Loaded start image into Animate / Video");
     } catch (err) {
       toast(err.message || "Could not load media into Animate / Video");
@@ -2483,7 +2650,22 @@
       : settings.seed !== "" && Number.isFinite(Number(settings.seed)) && Number(settings.seed) >= 0
         ? Math.floor(Number(settings.seed))
         : Math.floor(Math.random() * 2147483647);
-    const ckpt = ov.checkpoint || settings.checkpoint || mergedLists().checkpoints[0] || "";
+    const lists = mergedLists();
+    const metaMap = modelMetaMap();
+    const f = Fams();
+    const ckpt = ov.checkpoint || settings.checkpoint || lists.checkpoints[0] || "";
+    const ckptMeta = f && ckpt ? f.resolveModelMeta("checkpoints", ckpt, metaMap) : null;
+    const ckptFamily = ckptMeta?.family || "other";
+    const isUnet = Boolean(lists.unetOnlySet?.has(String(ckpt).toLowerCase()));
+    const tePick = f?.pickMatchingTextEncoder ? f.pickMatchingTextEncoder(ckptFamily, lists.textEncoders || [], settings.textEncoder || "") : { primary: settings.textEncoder || "", secondary: "" };
+    const effectiveTe = settings.textEncoder && settings.textEncoder !== "builtin"
+      ? settings.textEncoder
+      : ((f?.getPipelineProfile?.(ckptFamily)?.requiresExternalClip || isUnet) ? tePick.primary : "");
+    const effectiveTe2 = effectiveTe && tePick.primary === effectiveTe ? (tePick.secondary || "") : "";
+    let effectiveVae = settings.vae || "default";
+    if (effectiveVae === "default" && (f?.getPipelineProfile?.(ckptFamily)?.requiresExternalVae || isUnet)) {
+      effectiveVae = f?.pickMatchingVae?.(ckptFamily, lists.vaes || [], metaMap) || "default";
+    }
     const baseLoras = Array.isArray(settings.loras) ? settings.loras.map(l => ({ ...l })) : [];
     if (ov.lora_weight != null && Number.isFinite(Number(ov.lora_weight))) {
       const target = baseLoras.find(l => l.enabled !== false) || baseLoras[0];
@@ -2499,7 +2681,12 @@
       prompt: promptText,
       negative: settings.negative,
       checkpoint: ckpt,
-      vae: settings.vae || "default",
+      family: ckptFamily,
+      modelSource: isUnet ? "unet" : "checkpoint",
+      vae: effectiveVae,
+      textEncoder: effectiveTe,
+      textEncoderSecondary: effectiveTe2,
+      availableClipTypes: lastStatus?.clipTypes || null,
       clipSkip: Number(settings.clipSkip) || 1,
       batchSize: ov.batchSize != null ? Number(ov.batchSize) || 1 : (Number(settings.batchSize) || 1),
       loras: baseLoras,
@@ -2668,9 +2855,19 @@
       const { workflow, params } = opts.workflowOverride
         ? { workflow: opts.workflowOverride, params: opts.paramsOverride || {} }
         : buildWorkflowFromUI(opts.prompt, opts.size, uploaded, opts.paramOverrides || null);
+      const targetPipelineKey = opts.pipelineKey || `simple:${params.checkpoint || settings.checkpoint || ""}:${params.textEncoder || ""}:${params.vae || "default"}`;
+      const needsPendingFlush = Boolean(unloadTimer || pendingUnloadLabel);
+      if (unloadTimer) { clearTimeout(unloadTimer); unloadTimer = 0; }
+      pendingUnloadLabel = "";
+      if (!opts.skipPipelineUnload && (needsPendingFlush || (loadedComfyPipeline && loadedComfyPipeline !== targetPipelineKey))) {
+        setStage("Unloading previous ComfyUI model from VRAM…", 17);
+        await helper("/comfy/free", { unload_models: true, free_memory: true }).catch(() => {});
+        loadedComfyPipeline = "";
+      }
       setStage("Submitting workflow to ComfyUI queue…", 18);
       const gen = await helper("/comfy/generate", { prompt: workflow });
       if (!gen.promptId) throw new Error("ComfyUI did not return a prompt id.");
+      loadedComfyPipeline = targetPipelineKey;
       activePromptId = gen.promptId;
       genPhase = "render";
       genPhaseStart = Date.now();
@@ -3692,8 +3889,10 @@
     });
     $("cm-mode").onclick = e => {
       const b = e.target.closest("button"); if (!b) return;
+      const prevCtx = buildComfyPipelineCtx();
       settings.mode = b.dataset.mode;
       saveSettings(); syncForm();
+      maybeUnloadPipelineTransition(prevCtx, buildComfyPipelineCtx());
     };
     const bindInput = (id, key, isNum = false) => {
       const node = $(id); if (!node) return;
@@ -3715,9 +3914,15 @@
           editingMetaOpen = false;
           const lists = mergedLists();
           const meta = modelMetaMap();
-          renderVaeOptions(lists, meta, Fams());
+          const f = Fams();
+          if (syncCheckpointPipelineState(prevVal, settings.checkpoint, lists, meta, f)) {
+            saveSettings();
+          }
+          renderVaeOptions(lists, meta, f);
+          renderTextEncoderOptions(lists, meta, f);
+          syncClipSkipControlState(meta, f);
           renderPromptGuide(); renderLoraStack(); renderPromptLint();
-          autoEnsureVaeForCheckpoint(lists, meta, Fams());
+          autoEnsureVaeForCheckpoint(lists, meta, f);
         }
         else if (id === "cm-prompt" || id === "cm-negative" || id === "cm-cfg" || id === "cm-steps" || id === "cm-scheduler" || id === "cm-sampler" || id === "cm-width" || id === "cm-height") {
           renderPromptLint();
@@ -3901,6 +4106,7 @@
     bindInput("cm-negative", "negative");
     bindInput("cm-ckpt", "checkpoint");
     bindInput("cm-vae", "vae");
+    bindInput("cm-text-encoder", "textEncoder");
     bindInput("cm-clip-skip", "clipSkip", true);
     bindInput("cm-batch", "batchSize", true);
     bindInput("cm-width", "width", true);
@@ -4104,9 +4310,12 @@
       if ($("cm-anim-str-val")) $("cm-anim-str-val").textContent = Number($("cm-anim-str").value).toFixed(2);
     });
     $("cm-anim-engine")?.addEventListener("change", () => {
+      const prevCtx = buildComfyPipelineCtx();
       settings.animEngine = $("cm-anim-engine").value;
       saveSettings();
       populateAnimateSelectors();
+      renderFieldGuides();
+      maybeUnloadPipelineTransition(prevCtx, buildComfyPipelineCtx());
     });
     $("cm-anim-seed-rand")?.addEventListener("click", () => {
       settings.animSeed = "";
@@ -4303,6 +4512,14 @@
       if (f) handlePngFile(f);
     });
     const viewEl = $("view-images");
+    viewEl.addEventListener("click", e => {
+      const pickBtn = e.target.closest?.("[data-field-pick-cat]");
+      if (pickBtn) {
+        window.SLMultitaskerSources?.jumpToPicksCategory?.(pickBtn.dataset.fieldPickCat || "all");
+      }
+    });
+    renderFieldGuides();
+    window.addEventListener("sl-hw-info", renderFieldGuides);
     viewEl.addEventListener("dragover", e => { if ([...(e.dataTransfer?.types || [])].includes("Files")) e.preventDefault(); });
     viewEl.addEventListener("drop", e => {
       const f = [...(e.dataTransfer?.files || [])].find(x => x.type === "image/png" || x.name.toLowerCase().endsWith(".png"));
@@ -4489,6 +4706,13 @@
       const readySt = await ensureComfyReady(msg => { st.textContent = msg; });
       lastStatus = readySt;
 
+      const targetAnimPipeline = `anim:${eng}:${modelName}`;
+      if (loadedComfyPipeline !== targetAnimPipeline) {
+        st.textContent = "Clearing previous model from VRAM for video engine…";
+        await helper("/comfy/free", { unload_models: true, free_memory: true }).catch(() => {});
+        loadedComfyPipeline = "";
+      }
+
       const totalSegs = Math.max(1, plan.segmentCount);
       const segOutputs = [];
       let nextStartDataUrl = task === "i2v" ? animSource.dataUrl : "";
@@ -4540,6 +4764,8 @@
           const segOut = await runImageJob({
             workflowOverride: built.workflow,
             skipGalleryAppend: totalSegs > 1,
+            skipPipelineUnload: true,
+            pipelineKey: targetAnimPipeline,
             paramsOverride: {
               prompt: settings.prompt || animSource.prompt || animSource.name || "Video clip",
               negative: settings.negative,
@@ -5265,8 +5491,10 @@
     if (opts.checkpoint) {
       const ck = matchInstalledModel(lists.checkpoints, opts.checkpoint);
       if (ck) {
-        if (shouldUnloadModelChange(settings.checkpoint, ck)) scheduleComfyUnload("checkpoint");
+        const prevCk = settings.checkpoint;
+        if (shouldUnloadModelChange(prevCk, ck)) scheduleComfyUnload("checkpoint");
         settings.checkpoint = ck;
+        syncCheckpointPipelineState(prevCk, ck, lists, modelMetaMap(), Fams());
         actions.push("checkpoint");
       }
     }
@@ -5309,8 +5537,11 @@
       window.SLMultitaskerModels?.show("images");
     },
     useCheckpoint: name => {
-      if (shouldUnloadModelChange(settings.checkpoint, name)) scheduleComfyUnload("checkpoint");
-      settings.checkpoint = name; saveSettings();
+      const prevCkpt = settings.checkpoint;
+      if (shouldUnloadModelChange(prevCkpt, name)) scheduleComfyUnload("checkpoint");
+      settings.checkpoint = name;
+      syncCheckpointPipelineState(prevCkpt, name, mergedLists(), modelMetaMap(), Fams());
+      saveSettings();
       window.SLMultitaskerModels?.show("images");
       setTimeout(() => populateSelectors(), 80);
     },
@@ -5423,14 +5654,18 @@
     useVideoAsset: (kind, name) => {
       const modelName = String(name || "").trim();
       if (!modelName) return;
+      const prevCtx = buildComfyPipelineCtx();
+      const isAd = kind === "animatediff_models";
       const field = kind === "clip_vision" ? "animClipVision" : kind === "text_encoders" ? "animClip" : "animModel";
-      const label = kind === "clip_vision" ? "CLIP Vision model" : kind === "text_encoders" ? "text encoder" : "video model";
+      const label = kind === "clip_vision" ? "CLIP Vision model" : kind === "text_encoders" ? "text encoder" : isAd ? "AnimateDiff module" : "video model";
       if (shouldUnloadModelChange(settings[field], modelName)) scheduleComfyUnload(label);
       settings[field] = modelName;
+      if (isAd) settings.animEngine = "animatediff";
       settings.mode = "animate";
       saveSettings(); syncForm();
+      maybeUnloadPipelineTransition(prevCtx, buildComfyPipelineCtx());
       window.SLMultitaskerModels?.show("images");
-      setTimeout(() => populateSelectors(), 90);
+      setTimeout(() => { populateSelectors(); renderFieldGuides(); }, 90);
       toast(`Set ${label}: ${modelName.split(/[\\/]/).pop()}`);
     },
     openCompare,

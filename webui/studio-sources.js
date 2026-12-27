@@ -1299,7 +1299,7 @@
     ].filter(Boolean).join(" · ");
   }
 
-  const INV_LOOKUP_CATS = ["checkpoints", "loras", "diffusion_models", "embeddings", "ultralytics", "adetailer", "sams", "upscale_models", "vae", "controlnet", "clip_vision", "text_encoders"];
+  const INV_LOOKUP_CATS = ["checkpoints", "loras", "diffusion_models", "embeddings", "ultralytics", "adetailer", "sams", "upscale_models", "vae", "controlnet", "clip_vision", "text_encoders", "animatediff_models"];
   const PICKS_TTL_MS = 10 * 60 * 1000;
 
   function renderLocalActionBtn(x, realIdx) {
@@ -1335,6 +1335,7 @@
     else if (action === "use-clip-vision") comfy.useVideoAsset?.("clip_vision", x.relPath || x.name);
     else if (action === "use-text-enc") comfy.useVideoAsset?.("text_encoders", x.relPath || x.name);
     else if (action === "use-diff") comfy.useVideoAsset?.("diffusion_models", x.relPath || x.name);
+    else if (action === "use-anim-diff") comfy.useVideoAsset?.("animatediff_models", x.relPath || x.name);
   }
 
   async function fetchCategoryPicksData(cat, force = false) {
@@ -1439,22 +1440,60 @@
   function renderInvPicksShell(cat, state = "loading", payload = null) {
     const box = $("inv-picks");
     if (!box) return;
-    const spec = window.SLMultitaskerPicks?.getComfyCategorySpec?.(cat) || { label: "All models", short: "Featured" };
+    const picksApi = window.SLMultitaskerPicks;
+    const spec = picksApi?.getComfyCategorySpec?.(cat) || { label: "All models", short: "Featured" };
     const localNames = (invData?.items || []).map(x => x.name);
+    const hw = window.SLMultitaskerModels?.getHw?.() || null;
+    const pcPlan = picksApi?.recommendComfyPicksForPc?.(cat, hw, localNames) || null;
     const rawItems = Array.isArray(payload?.items) ? payload.items : [];
     const enriched = rawItems.map(p => ({
       ...p,
-      installed: window.SLMultitaskerPicks?.isPickInstalled?.(p, localNames) || false,
+      installed: picksApi?.isPickInstalled?.(p, localNames) || false,
     }));
     const shown = invPicksHideInstalled ? enriched.filter(p => !p.installed) : enriched;
     const srcLabel = payload?.sourceNote ? ` · ${payload.sourceNote}` : "";
+
+    let pcBarHtml = "";
+    if (invPicksOpen && pcPlan) {
+      const curList = invPicksHideInstalled ? pcPlan.picks.filter(r => !r.installed) : pcPlan.picks;
+      const curCardsHtml = curList.length
+        ? `<div class="picks-cur-grid">${curList.slice(0, 4).map(r => {
+            const fitCls = r.installed ? "is-ok"
+              : r.fitTag === "BEST FOR PC" ? "is-best"
+              : r.fitTag === "FITS VRAM" || r.fitTag === "GOOD FIT" ? "is-gpu"
+              : r.fitTag === "TIGHT" ? "is-tight"
+              : "is-heavy";
+            const badgeLbl = r.installed ? "Installed" : r.fitTag;
+            return `<div class="picks-cur-card${r.isBestForPc && !r.installed ? " is-best" : ""}${r.installed ? " is-installed" : ""}">
+              <div class="picks-cur-top">
+                <b class="picks-cur-title" title="${esc(r.title)}">${esc(r.title)}</b>
+                <span class="pick-badge ${fitCls}">${esc(badgeLbl)}</span>
+              </div>
+              <div class="picks-cur-reason">${esc(r.reason)}</div>
+              <div class="picks-cur-acts">
+                <span class="dim mono" style="font-size:10px">${r.source === "hf" ? "HF" : "CIV"}${r.minVramGB ? ` · ${r.minVramGB}+ GB` : ""}</span>
+                <button type="button" class="${r.installed ? "quiet" : "main-btn"}" data-pick-get="${esc(r.source)}" data-pick-q="${esc(r.query)}">${r.installed ? "Find" : "Get for PC"}</button>
+              </div>
+            </div>`;
+          }).join("")}</div>`
+        : "";
+      pcBarHtml = `<div class="picks-pc-bar">
+        <div class="picks-pc-head">
+          <span><b>Best for ${esc(pcPlan.hwHeadline)}</b> · ${esc(pcPlan.tierInfo?.label || "")}</span>
+          <span class="dim" style="font-size:11px">Recommended for ${esc(spec.label)}</span>
+        </div>
+        ${pcPlan.tip ? `<div class="picks-pc-tip">${esc(pcPlan.tip)}</div>` : ""}
+        ${curCardsHtml}
+      </div>`;
+    }
+
     let bodyHtml = "";
     if (!invPicksOpen) {
       bodyHtml = "";
     } else if (state === "loading") {
       bodyHtml = `<div class="picks-grid">${Array.from({ length: 4 }, () => `<div class="pick-card is-skel"><div class="pick-skel-line" style="width:65%"></div><div class="pick-skel-line" style="width:40%"></div></div>`).join("")}</div>`;
     } else if (!shown.length) {
-      bodyHtml = `<div class="dim" style="font-size:12px;padding:6px 2px">${enriched.length ? "All top picks are already installed on this PC." : "Could not load live picks right now. Click Refresh or browse Find models online below."}</div>`;
+      bodyHtml = `<div class="dim" style="font-size:12px;padding:6px 2px">${enriched.length ? "All top live picks are already installed on this PC." : "Could not load live online picks right now — use the PC-matched recommendations above or click Refresh."}</div>`;
     } else {
       bodyHtml = `<div class="picks-grid">${shown.slice(0, 6).map((p, idx) => {
         const blurCls = p.nsfw && blurNsfw ? "nsfw-blur" : "";
@@ -1487,7 +1526,7 @@
       <div class="picks-head">
         <button type="button" class="picks-toggle" data-picks-toggle="1" aria-expanded="${invPicksOpen}">
           <span class="m-sec-chev" aria-hidden="true">${invPicksOpen ? "▾" : "▸"}</span>
-          <span>Best picks · <b>${esc(spec.label)}</b></span>
+          <span>Best picks &amp; PC guide · <b>${esc(spec.label)}</b></span>
           <span class="dim" style="font-weight:400;font-size:11.5px">${esc(srcLabel)}</span>
         </button>
         <div class="picks-controls">
@@ -1496,6 +1535,7 @@
           <button type="button" class="quiet" data-picks-all="${esc(cat)}" style="padding:2px 8px;font-size:11.5px">Browse all →</button>
         </div>
       </div>
+      ${pcBarHtml}
       ${bodyHtml}
     `;
   }
@@ -1635,9 +1675,17 @@
     }
     const counts = {};
     list.forEach(x => { counts[x.subfolder] = (counts[x.subfolder] || 0) + 1; });
+    const coreCats = window.SLMultitaskerPicks?.CORE_COMFY_CATEGORIES || [];
+    const extraCats = Object.keys(counts).filter(k => !coreCats.includes(k)).sort();
+    const installedCore = coreCats.filter(k => (counts[k] || 0) > 0);
+    const missingCore = coreCats.filter(k => !(counts[k] > 0));
+    const orderedCats = [...installedCore, ...extraCats, ...missingCore];
     if (chipsBox) {
       chipsBox.innerHTML = [`<button type="button" class="chip" data-inv="all" aria-pressed="${invFilter === "all"}">All ${list.length}</button>`]
-        .concat(Object.keys(counts).sort().map(k => `<button type="button" class="chip" data-inv="${esc(k)}" aria-pressed="${invFilter === k}">${esc(k)} ${counts[k]}</button>`))
+        .concat(orderedCats.map(k => {
+          const n = counts[k] || 0;
+          return `<button type="button" class="chip${n ? "" : " is-empty"}" data-inv="${esc(k)}" aria-pressed="${invFilter === k}" title="${n ? `${n} installed` : `No ${k} files installed yet — click for PC picks & tips`}">${esc(k)} ${n}</button>`;
+        }))
         .join("");
     }
     const ql = invQuery.trim().toLowerCase();
@@ -1651,7 +1699,12 @@
     invLastFiltered = shown;
     if (!shown.length) {
       invLastShown = [];
-      body.innerHTML = `<div class="dim" style="padding:14px 4px">${list.length ? "No local models match your filter." : "No ComfyUI model files found in this folder yet."}</div>`;
+      const emptyMsg = ql
+        ? "No local models match your filter."
+        : (invFilter !== "all"
+          ? `No ${invFilter} models installed on disk yet — use the PC-matched recommendations above to grab one.`
+          : "No ComfyUI model files found in this folder yet — pick a category chip above for PC picks.");
+      body.innerHTML = `<div class="dim" style="padding:14px 4px">${esc(emptyMsg)}</div>`;
       return;
     }
 
@@ -1863,7 +1916,7 @@
           <button type="button" class="quiet" id="inv-refresh">Rescan</button>
         </div>
       </div>
-      ${list.length ? `<div class="row" id="inv-chips"></div>` : ""}
+      <div class="row" id="inv-chips"></div>
       <div id="inv-picks" class="picks-shelf"></div>
       <div id="inv-body"></div>
     `;
@@ -3643,6 +3696,21 @@
       }, 90);
     },
     jumpToCategory: jumpToCategorySearch,
+    jumpToPicksCategory: async (cat = "all") => {
+      const target = String(cat || "all").toLowerCase().trim() || "all";
+      invFilter = target;
+      invPicksOpen = true;
+      try { localStorage.setItem("sl_multitasker_inv_picks_open", "1"); } catch {}
+      window.SLMultitaskerModels?.show?.("models");
+      if (!invData) await loadInventory();
+      else renderInventoryList();
+      loadInvPicks(invFilter, false);
+      setTimeout(() => $("m-comfy-local")?.scrollIntoView({ behavior: "smooth", block: "start" }), 90);
+    },
+    refreshPicks: () => {
+      const cached = invPicksCache.get(String(invFilter || "all").toLowerCase());
+      renderInvPicksShell(invFilter, cached ? "ready" : "loading", cached || null);
+    },
     switchSource: src => { activeSource = src; syncSourcePanels(); },
     getInventory: () => invData,
   };

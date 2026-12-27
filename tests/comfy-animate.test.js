@@ -182,4 +182,26 @@ const adT2v = anim.buildAnimateWorkflow({
 assert.ok(Object.values(adT2v.workflow).some(n => n.class_type === "EmptyLatentImage"));
 assert.throws(() => anim.buildAnimateWorkflow({ task: "t2v", engine: "svd", modelName: "svd_xt.safetensors" }), /SVD XT requires a start image/);
 
+// 9. Mode / Animate / Engine switch VRAM unload decisions
+assert.deepStrictEqual(
+  anim.evaluateComfyModeUnload({ mode: "simple", checkpoint: "juggernautXL.safetensors" }, { mode: "animate", animEngine: "canvas" }),
+  { unload: true, label: "image model", reason: "mode-to-animate" }
+);
+assert.deepStrictEqual(
+  anim.evaluateComfyModeUnload({ mode: "simple", checkpoint: "", hasTools: false, loadedPipeline: "" }, { mode: "animate" }),
+  { unload: false, label: "", reason: "" }
+);
+assert.deepStrictEqual(
+  anim.evaluateComfyModeUnload({ mode: "animate", animEngine: "ltxv", animModel: "ltx.safetensors" }, { mode: "simple" }),
+  { unload: true, label: "video model", reason: "mode-from-animate" }
+);
+assert.deepStrictEqual(
+  anim.evaluateComfyModeUnload({ mode: "animate", animEngine: "canvas" }, { mode: "simple" }),
+  { unload: false, label: "", reason: "" }
+);
+assert.deepStrictEqual(
+  anim.evaluateComfyModeUnload({ mode: "animate", animEngine: "ltxv", animModel: "ltx.safetensors" }, { mode: "animate", animEngine: "wan" }),
+  { unload: true, label: "video model", reason: "engine-switch" }
+);
+
 console.log("comfy-animate tests ok");

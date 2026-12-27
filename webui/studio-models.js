@@ -1484,7 +1484,11 @@
     const tag = fitTag(g.size, hw);
     if (["TOO_BIG", "NEEDS_GPU"].includes(tag) && !confirm(`${TAGS[tag].label}: ${TAGS[tag].tip}\n\nDownload ${size(g.size)} anyway?`)) return;
     b.disabled = true;
-    try { await helper("/download", { repo: d.repo, files: g.files }); await pollDownloads(); }
+    try {
+      const job = await helper("/download", { repo: d.repo, files: g.files });
+      recordDownloadIntent(job, "hf-repo", { repo: d.repo, files: g.files });
+      await pollDownloads();
+    }
     catch (err) { el("m-msg").textContent = "Download not started: " + err.message; b.disabled = false; }
   };
   if (el("m-limit")) {
@@ -1607,17 +1611,57 @@
   });
   window.addEventListener("sl-inventory-update", () => renderDiskHealth());
   let jobs = [], timer = 0;
-  const finished = new Set(), failedSeen = new Set();
-  async function pollDownloads() {
-    clearTimeout(timer);
-    try { jobs = await helper("/downloads"); } catch { if (jobs.some(j => j.state === "downloading")) timer = setTimeout(pollDownloads, 3000); return; }
-    window.dispatchEvent(new CustomEvent("sl-downloads-update", { detail: jobs }));
+  const finished = new Set(), failedSeen = new Set(), retryingIds = new Set();
+  const DL_SPECS_KEY = "sl_multitasker_dl_specs";
+  let savedDlSpecs = (() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(DL_SPECS_KEY) || "{}");
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch { return {}; }
+  })();
+  function persistDlSpecs() {
+    const keys = Object.keys(savedDlSpecs);
+    if (keys.length > 80) {
+      for (const k of keys.slice(0, keys.length - 80)) delete savedDlSpecs[k];
+    }
+    try { localStorage.setItem(DL_SPECS_KEY, JSON.stringify(savedDlSpecs)); } catch {}
+  }
+  function recordDownloadIntent(job, kind, body) {
+    if (!body || typeof body !== "object") return;
+    const entry = { kind, body, ts: Date.now() };
+    if (job?.id) savedDlSpecs[`id:${job.id}`] = entry;
+    const fname = job?.names?.[0] || body?.filename || "";
+    if (fname) savedDlSpecs[`name:${fname}`] = entry;
+    persistDlSpecs();
+  }
+  function findSavedDlSpec(j) {
+    if (!j) return null;
+    if (j.id && savedDlSpecs[`id:${j.id}`]) return savedDlSpecs[`id:${j.id}`];
+    const fname = j.names?.[0];
+    if (fname && savedDlSpecs[`name:${fname}`]) return savedDlSpecs[`name:${fname}`];
+    return null;
+  }
+  function hasRetryCapability(j) {
+    return Boolean(j?.canRetry || findSavedDlSpec(j));
+  }
+  function renderJobsPanel() {
+    const box = el("m-jobs");
+    if (!box) return;
     const srcLabel = s => s === "civitai" ? "Civitai" : s === "github" ? "GitHub" : "HF";
-    el("m-jobs").innerHTML = jobs.filter(j => j.state === "downloading" || j.state === "error").map(j => {
+    const visibleJobs = jobs.filter(j => j.state === "downloading" || j.state === "error" || (j.state === "cancelled" && hasRetryCapability(j)));
+    const retryableJobs = visibleJobs.filter(j => (j.state === "error" || j.state === "cancelled") && hasRetryCapability(j));
+    const failedOnly = visibleJobs.filter(j => j.state === "error" || j.state === "cancelled");
+    const headerHtml = failedOnly.length ? `<div class="jobs-bar">
+      <div class="grow"><b>${failedOnly.length} download${failedOnly.length === 1 ? "" : "s"} ${failedOnly.some(j => j.state === "error") ? "failed" : "paused"}</b> <span class="dim" style="font-size:12px">· Kept in your queue until retried or dismissed</span></div>
+      ${retryableJobs.length ? `<button type="button" class="main-btn" data-retry-all="1">Retry all (${retryableJobs.length})</button>` : ""}
+      <button type="button" class="quiet" data-clear-failed="1">Clear failed</button>
+    </div>` : "";
+    box.innerHTML = headerHtml + visibleJobs.map(j => {
       const pc = j.size ? Math.min(100, Math.floor(100 * (j.done || 0) / Math.max(1, j.size || 1))) : 0;
       const badge = j.source ? note(srcLabel(j.source), j.source === "civitai" ? "#f472b6" : j.source === "github" ? "#a78bfa" : "#38bdf8") : "";
       const dest = j.subfolder && j.subfolder !== "strata" ? `<span class="dim"> → ${esc(j.subfolder)}</span>` : "";
       const keySrc = j.authSource || j.source || "civitai";
+      const isBusyRetry = retryingIds.has(j.id);
       const label = j.state === "downloading"
         ? (j.speed === "verifying"
             ? `Verifying ${pc}% of ${size(j.size)}${j.eta ? " · " + esc(j.eta) + " left" : ""}`
@@ -1628,16 +1672,109 @@
               : (j.sideBySide && j.subfolder && j.subfolder !== "strata"
                   ? `Installed alongside in ${esc(j.subfolder)}`
                   : (j.subfolder && j.subfolder !== "strata" ? `Saved to ${esc(j.subfolder)}` : "Downloaded")))
-          : "Failed: " + esc(cleanAuthErr(j.error, keySrc, Boolean(j.authAlreadySignedIn)));
+          : j.state === "cancelled"
+            ? "Paused / cancelled"
+            : "Failed: " + esc(cleanAuthErr(j.error, keySrc, Boolean(j.authAlreadySignedIn)));
       const isAuthErr = j.state === "error" && (j.authRequired || /\((401|403)\)/.test(String(j.error || "")));
       const keyBtnLabel = j.authAlreadySignedIn
         ? (keySrc === "civitai" ? "Add API key" : keySrc === "hf" ? "Manage HF" : "Manage GitHub")
         : (keySrc === "hf" ? "Sign in to HF" : keySrc === "github" ? "Sign in to GitHub" : "Sign in to Civitai");
       const advAttr = j.authAlreadySignedIn ? ` data-open-auth-adv="1"` : "";
+      const canRetry = (j.state === "error" || j.state === "cancelled") && hasRetryCapability(j);
+      const retryBtn = canRetry ? `<button type="button" class="${isAuthErr ? "quiet" : "main-btn"}" data-retry="${esc(j.id)}" ${isBusyRetry ? "disabled" : ""}>${isBusyRetry ? "Retrying…" : "Retry"}</button>` : "";
       const authBtn = isAuthErr ? `<button type="button" class="quiet" data-open-cfg-key="${esc(keySrc)}"${advAttr} style="color:var(--mint);border-color:color-mix(in srgb,var(--mint) 45%,transparent)">${keyBtnLabel}</button>` : "";
-      return `<div class="job"><div class="row"><span class="grow">${badge} ${esc(j.names?.[0] || "")}${dest}</span><span class="dim mono">${label}</span>
-        ${authBtn}${j.state === "downloading" ? `<button data-cancel="${esc(j.id)}">Cancel</button>` : ""}</div>${j.state === "downloading" ? `<progress max="100" value="${pc}"></progress>` : ""}</div>`;
+      const dismissBtn = j.state !== "downloading" ? `<button type="button" class="quiet" data-dismiss-job="${esc(j.id)}" title="Remove from queue" aria-label="Dismiss ${esc(j.names?.[0] || "download")}">×</button>` : "";
+      const acts = [retryBtn, authBtn, j.state === "downloading" ? `<button type="button" data-cancel="${esc(j.id)}">Cancel</button>` : "", dismissBtn].filter(Boolean).join("");
+      return `<div class="job${j.state === "error" ? " is-error" : ""}"><div class="row"><span class="grow">${badge} <b>${esc(j.names?.[0] || "")}</b>${dest}</span><span class="dim mono">${label}</span>
+        ${acts ? `<span class="job-acts">${acts}</span>` : ""}</div>${j.state === "downloading" ? `<progress max="100" value="${pc}"></progress>` : ""}</div>`;
     }).join("");
+  }
+  async function retryDownload(jobId) {
+    const j = jobs.find(x => x.id === jobId);
+    if (!jobId) return null;
+    retryingIds.add(jobId);
+    renderJobsPanel();
+    try {
+      try {
+        const updated = await helper("/download/retry", { id: jobId });
+        if (updated?.id) {
+          const idx = jobs.findIndex(x => x.id === updated.id);
+          if (idx >= 0) jobs[idx] = updated; else jobs.push(updated);
+        }
+        return updated;
+      } catch (err) {
+        const msg = String(err?.message || "");
+        const fallback = findSavedDlSpec(j);
+        if (fallback && /(not implemented|404|not found|501|unsupported|unknown)/i.test(msg)) {
+          const endpoint = fallback.kind === "hf-repo" ? "/download" : "/download/ext";
+          const created = await helper(endpoint, fallback.body);
+          if (created?.id) recordDownloadIntent(created, fallback.kind, fallback.body);
+          await helper("/downloads/remove", { id: jobId }).catch(() => {});
+          return created;
+        }
+        throw err;
+      }
+    } finally {
+      retryingIds.delete(jobId);
+      await pollDownloads();
+    }
+  }
+  async function retryFailedDownloads(opts = {}) {
+    const retryable = jobs.filter(j => (j.state === "error" || j.state === "cancelled") && hasRetryCapability(j) && (!opts.source || j.source === opts.source));
+    if (!retryable.length) return { ok: true, retried: [] };
+    retryable.forEach(j => retryingIds.add(j.id));
+    renderJobsPanel();
+    try {
+      try {
+        const res = await helper("/downloads/retry-failed", {
+          ids: retryable.map(j => j.id),
+          source: opts.source || "",
+          includeCancelled: true,
+        });
+        const count = Array.isArray(res?.retried) ? res.retried.length : retryable.length;
+        window.SLMultitasker?.toast?.(`Retrying ${count} download${count === 1 ? "" : "s"}…`);
+        if (Array.isArray(res?.failed) && res.failed.length) {
+          window.SLMultitasker?.toast?.(`${res.failed.length} could not start: ${res.failed[0].error || "check details"}`);
+        }
+        return res;
+      } catch (err) {
+        const msg = String(err?.message || "");
+        if (/(not implemented|404|not found|501|unsupported|unknown)/i.test(msg)) {
+          let okCount = 0;
+          for (const j of retryable) {
+            try { await retryDownload(j.id); okCount += 1; } catch {}
+          }
+          if (okCount) window.SLMultitasker?.toast?.(`Retrying ${okCount} download${okCount === 1 ? "" : "s"}…`);
+          return { ok: true, retried: retryable.slice(0, okCount).map(j => j.id) };
+        }
+        window.SLMultitasker?.toast?.(err.message || "Could not retry downloads");
+        throw err;
+      }
+    } finally {
+      retryable.forEach(j => retryingIds.delete(j.id));
+      await pollDownloads();
+    }
+  }
+  async function dismissDownloadJob(jobId) {
+    if (!jobId) return;
+    try {
+      await helper("/downloads/remove", { id: jobId });
+    } catch {
+      jobs = jobs.filter(j => j.id !== jobId);
+    }
+    await pollDownloads();
+  }
+  async function clearFailedDownloads() {
+    try {
+      await helper("/downloads/clear", { onlyFailed: true });
+    } catch {}
+    await pollDownloads();
+  }
+  async function pollDownloads() {
+    clearTimeout(timer);
+    try { jobs = await helper("/downloads"); } catch { if (jobs.some(j => j.state === "downloading")) timer = setTimeout(pollDownloads, 3000); return; }
+    window.dispatchEvent(new CustomEvent("sl-downloads-update", { detail: jobs }));
+    renderJobsPanel();
     const fresh = jobs.filter(j => j.state === "done" && !finished.has(j.id));
     if (fresh.length) {
       fresh.forEach(j => finished.add(j.id));
@@ -1683,13 +1820,39 @@
       else window.SLMultitaskerSources?.openConfig?.(cfgBtn.dataset.openCfgKey);
       return;
     }
-    if (e.target.dataset.cancel) { await helper("/cancel", { id: e.target.dataset.cancel }).catch(() => {}); pollDownloads(); }
+    const retryBtn = e.target.closest?.("[data-retry]");
+    if (retryBtn) {
+      try { await retryDownload(retryBtn.dataset.retry); }
+      catch (err) { window.SLMultitasker?.toast?.(err.message || "Could not retry download"); }
+      return;
+    }
+    if (e.target.closest?.("[data-retry-all]")) {
+      await retryFailedDownloads().catch(() => {});
+      return;
+    }
+    if (e.target.closest?.("[data-clear-failed]")) {
+      await clearFailedDownloads();
+      return;
+    }
+    const dismissBtn = e.target.closest?.("[data-dismiss-job]");
+    if (dismissBtn) {
+      await dismissDownloadJob(dismissBtn.dataset.dismissJob);
+      return;
+    }
+    const cancelBtn = e.target.closest?.("[data-cancel]");
+    if (cancelBtn) { await helper("/cancel", { id: cancelBtn.dataset.cancel }).catch(() => {}); pollDownloads(); }
   };
   window.SLMultitaskerModels = {
     show, helper, api, apiUrl, refreshLocal, loadInfo, pollDownloads,
     syncTabScope: () => { renderRepos(); },
     renderDiskHealth,
     openBulkDeleteModal,
+    recordDownloadIntent,
+    hasRetryCapability,
+    retryDownload,
+    retryFailedDownloads,
+    dismissDownloadJob,
+    clearFailedDownloads,
     getJobs: () => jobs.slice(),
     getLocal: () => local.slice(),
     getHw: () => hw,

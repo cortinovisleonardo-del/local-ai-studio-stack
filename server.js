@@ -193,11 +193,47 @@ app.post("/cancel", (req, res) => {
   return res.json(job);
 });
 
-app.post("/downloads/clear", (_req, res) => {
+app.post("/download/retry", (req, res) => {
   setNoStore(res);
+  const id = typeof req.body?.id === "string" ? req.body.id : "";
+  const job = jobs.get(id);
+  if (!job) {
+    return res.status(404).json({ error: "Download job not found" });
+  }
+  return res.status(501).json({
+    error: "Retrying downloads requires the local Windows helper (studio.py).",
+  });
+});
+
+app.post("/downloads/retry-failed", (_req, res) => {
+  setNoStore(res);
+  return res.status(501).json({
+    error: "Retrying failed downloads requires the local Windows helper (studio.py).",
+  });
+});
+
+app.post("/downloads/remove", (req, res) => {
+  setNoStore(res);
+  const id = typeof req.body?.id === "string" ? req.body.id : "";
+  const job = jobs.get(id);
+  if (!job) return res.json({ ok: true, removed: 0 });
+  if (job.state === "downloading") {
+    return res.status(400).json({ error: "Cancel the active download before removing it." });
+  }
+  jobs.delete(id);
+  return res.json({ ok: true, removed: 1 });
+});
+
+app.post("/downloads/clear", (req, res) => {
+  setNoStore(res);
+  const onlyFailed = Boolean(req.body?.onlyFailed);
+  const includeFailed = req.body?.includeFailed === undefined ? true : Boolean(req.body.includeFailed);
   let removed = 0;
   for (const [id, job] of jobs.entries()) {
-    if (job.state !== "downloading") {
+    const shouldDrop = onlyFailed
+      ? (job.state === "error" || job.state === "cancelled")
+      : (includeFailed ? job.state !== "downloading" : (job.state !== "downloading" && job.state !== "error"));
+    if (shouldDrop) {
       jobs.delete(id);
       removed += 1;
     }

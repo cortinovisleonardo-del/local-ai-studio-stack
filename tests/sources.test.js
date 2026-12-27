@@ -270,4 +270,87 @@ const resUnrelated = filterUpdatesAgainstInstalled(oldCkpt, rawUpd, [oldCkpt, un
 assert.equal(resUnrelated.hasUpdate, true);
 assert.equal(resUnrelated.latestVersion.id, "2002");
 
+// 7. Python studio.py retry/persistence/auth helpers
+const { execFileSync } = require("node:child_process");
+const pyOut = execFileSync("python3", ["-c", `
+import ast, json, os, tempfile, threading, time
+src = open("studio.py", encoding="utf-8").read()
+tree = ast.parse(src, filename="studio.py")
+wanted = {
+    "_serialize_job_disk", "_save_download_jobs", "_load_download_jobs",
+    "public", "_oauth_status_payload", "_get_provider_tokens",
+    "_retry_download_job", "_retry_failed_downloads", "_remove_download_job",
+    "_oauth_refresh_if_needed", "_load_config", "_save_config",
+}
+ns = {
+    "json": json, "os": os, "time": time, "threading": threading,
+    "jobs": {}, "jobs_lock": threading.Lock(),
+    "_MAX_SAVED_DONE_JOBS": 20,
+    "OAUTH_PROVIDERS": {
+        "civitai": {"label": "Civitai", "tokenKey": "civitaiKey", "flow": "pkce", "setupUrl": "https://civitai.com/user/account", "envClientId": "CIVITAI_CLIENT_ID"},
+        "hf": {"label": "Hugging Face", "tokenKey": "hfToken", "flow": "pkce", "setupUrl": "https://huggingface.co/settings/connected-applications", "envClientId": "HF_CLIENT_ID"},
+        "github": {"label": "GitHub", "tokenKey": "githubToken", "flow": "device", "setupUrl": "https://github.com/settings/developers", "envClientId": "GITHUB_CLIENT_ID"},
+    },
+    "oauth_lock": threading.Lock(),
+    "oauth_refresh_lock": threading.Lock(),
+    "_oauth_device": {},
+    "_oauth_client_creds": lambda p, cfg=None: ("", ""),
+    "_oauth_callback_url": lambda p: f"http://127.0.0.1:8080/auth/callback/{p}",
+}
+with tempfile.TemporaryDirectory() as td:
+    ns["DOWNLOAD_JOBS_PATH"] = os.path.join(td, "download-jobs.json")
+    ns["CONFIG_PATH"] = os.path.join(td, "studio-config.json")
+    started = []
+    ns["_start_hf_repo_download"] = lambda body, existing_job=None: (started.append(("hf", body, existing_job["id"])), existing_job.update({"state": "downloading", "error": ""}) or existing_job)[1]
+    ns["_start_ext_download"] = lambda body, existing_job=None: (started.append(("ext", body, existing_job["id"])), existing_job.update({"state": "downloading", "error": ""}) or existing_job)[1]
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in wanted:
+            exec(compile(ast.Module(body=[node], type_ignores=[]), "studio.py", "exec"), ns)
+
+    ns["jobs"]["j1"] = {
+        "id": "j1", "source": "civitai", "subfolder": "checkpoints", "names": ["modelA.safetensors"],
+        "size": 1000, "done": 250, "state": "downloading", "error": "",
+        "_retry": {"kind": "ext", "body": {"url": "https://civitai.com/api/download/models/1", "filename": "modelA.safetensors", "source": "civitai"}},
+    }
+    ns["jobs"]["j2"] = {"id": "j2", "source": "hf", "names": ["ok.gguf"], "state": "done", "done": 100, "size": 100}
+    ns["_save_download_jobs"]()
+    ns["jobs"].clear()
+    ns["_load_download_jobs"]()
+    assert "j1" in ns["jobs"] and ns["jobs"]["j1"]["state"] == "error"
+    assert "interrupted" in ns["jobs"]["j1"]["error"].lower()
+    pub = ns["public"](ns["jobs"]["j1"])
+    assert "_retry" not in pub and pub["canRetry"] is True
+
+    res_all = ns["_retry_failed_downloads"]()
+    assert res_all["retried"] == ["j1"] and len(started) == 1
+    assert ns["jobs"]["j1"]["state"] == "downloading"
+    try:
+        ns["_remove_download_job"]("j1")
+        raise AssertionError("expected ValueError for active job")
+    except ValueError:
+        pass
+    assert ns["_remove_download_job"]("j2") == 1
+
+    with open(ns["CONFIG_PATH"], "w", encoding="utf-8") as f:
+        json.dump({
+            "civitaiKey": "personal_key_123",
+            "oauth": {"civitai": {"accessToken": "oauth_tok_456", "expiresAt": int(time.time()) + 3600, "user": "bob"}},
+        }, f)
+    toks = ns["_get_provider_tokens"]("civitaiKey")
+    assert toks == ["personal_key_123", "oauth_tok_456"], toks
+
+    with open(ns["CONFIG_PATH"], "w", encoding="utf-8") as f:
+        json.dump({
+            "civitaiKey": "",
+            "oauth": {"civitai": {"accessToken": "expired_tok", "expiresAt": int(time.time()) - 60, "user": "alice"}},
+        }, f)
+    status = ns["_oauth_status_payload"]()
+    civ = status["providers"]["civitai"]
+    assert civ["connected"] is False, civ
+    assert civ["mode"] == "none" and civ["expired"] is True, civ
+    print("py_ok")
+`], { encoding: "utf8" });
+assert.equal(pyOut.trim(), "py_ok");
+
 console.log("sources tests ok");
+

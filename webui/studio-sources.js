@@ -762,6 +762,7 @@
         authState.setupOpen.delete(pid);
         renderAuthDialog();
         loadConfig();
+        renderAuthRetryBanner();
         toast(`Signed in to ${p.label}${p.user ? ` as ${p.user}` : ""}`);
       } else if (p.device && (p.device.status === "error" || p.device.status === "expired")) {
         stopAuthTimers();
@@ -841,6 +842,24 @@
     }
   }
 
+  function renderAuthRetryBanner() {
+    const bar = $("auth-retry-banner");
+    if (!bar) return;
+    const jobsList = window.SLMultitaskerModels?.getJobs?.() || [];
+    const retryable = jobsList.filter(j => (j.state === "error" || j.state === "cancelled") && window.SLMultitaskerModels?.hasRetryCapability?.(j));
+    if (!retryable.length) {
+      bar.hidden = true;
+      bar.innerHTML = "";
+      return;
+    }
+    const focusPid = authState.focusProvider || "";
+    const matching = focusPid ? retryable.filter(j => (j.authSource || j.source) === focusPid) : retryable;
+    const count = matching.length || retryable.length;
+    bar.hidden = false;
+    bar.innerHTML = `<span class="grow"><b>${count} failed download${count === 1 ? "" : "s"}</b> waiting in your queue</span>
+      <button type="button" class="main-btn" data-auth-retry-failed="1">Retry ${count === retryable.length ? "all" : "failed"} (${count})</button>`;
+  }
+
   async function openAuthDialog(focusProvider = "", opts = {}) {
     const pid = focusProvider === "huggingface" ? "hf" : focusProvider;
     authState.focusProvider = pid || "";
@@ -849,16 +868,19 @@
     const dlg = $("auth-box");
     if (!dlg) return;
     await loadAuthStatus(true);
-    if (pid && authState.providers[pid] && !authState.providers[pid].connected && !authState.providers[pid].clientConfigured) {
+    const pObj = pid ? authState.providers[pid] : null;
+    if (pid && pObj && !pObj.connected && !pObj.clientConfigured) {
       authState.setupOpen.add(pid);
     }
     renderAuthDialog();
+    renderAuthRetryBanner();
     const adv = $("auth-adv-details");
-    if (opts?.openAdvanced && adv && !adv.hidden) adv.open = true;
+    const shouldExpandAdv = Boolean(opts?.openAdvanced || (authState.runtime !== "cloud" && pid && pObj && !pObj.connected && !pObj.clientConfigured));
+    if (adv && !adv.hidden) adv.open = shouldExpandAdv;
     if (!dlg.open) dlg.showModal();
     if (pid) {
       setTimeout(() => {
-        if (opts?.openAdvanced && adv && !adv.hidden) {
+        if ((opts?.openAdvanced || (pid === "civitai" && !pObj?.clientConfigured)) && adv && !adv.hidden) {
           const inp = $(`auth-key-${pid}`);
           if (inp) { inp.scrollIntoView({ block: "nearest", behavior: "smooth" }); inp.focus(); return; }
         }
@@ -1156,7 +1178,8 @@
       } else {
         payload.sideBySide = true;
       }
-      await helper("/download/ext", payload);
+      const job = await helper("/download/ext", payload);
+      window.SLMultitaskerModels?.recordDownloadIntent?.(job, "ext", payload);
       invUpdates.delete(ctx.key);
       $("inv-update-box")?.close();
       toast(mode === "replace" ? `Downloading ${chosenVer.name} to replace ${ctx.entry.name}…` : `Downloading ${chosenVer.name} alongside ${ctx.entry.name}…`);
@@ -3046,7 +3069,7 @@
         const subfolder = destSel ? destSel.value : f.subfolder;
         b.disabled = true; b.textContent = "Starting…";
         try {
-          await helper("/download/ext", {
+          const extPayload = {
             source: det.source,
             url: f.url,
             filename: f.name,
@@ -3056,7 +3079,9 @@
             repo: det.id || "",
             civitaiModelId: det.source === "civitai" ? String(det.id || "") : "",
             civitaiVersionId: det.source === "civitai" ? String(f.versionId || det.versionId || "") : "",
-          });
+          };
+          const job = await helper("/download/ext", extPayload);
+          window.SLMultitaskerModels?.recordDownloadIntent?.(job, "ext", extPayload);
           toast(`Downloading ${f.name} → ${subfolder}/`);
           window.SLMultitaskerModels?.pollDownloads?.();
         } catch (err) {
@@ -3443,6 +3468,13 @@
       }
     });
     $("auth-box")?.addEventListener("click", async e => {
+      const retryBtn = e.target instanceof Element ? e.target.closest("[data-auth-retry-failed]") : null;
+      if (retryBtn) {
+        retryBtn.disabled = true;
+        $("auth-box")?.close();
+        await window.SLMultitaskerModels?.retryFailedDownloads?.().catch(() => {});
+        return;
+      }
       const btn = e.target instanceof Element ? e.target.closest("[data-auth-save-key]") : null;
       if (!btn) return;
       const pid = btn.getAttribute("data-auth-save-key");
@@ -3455,7 +3487,10 @@
         if ($(inputId)) $(inputId).value = "";
         await loadAuthStatus(true);
         await loadConfig();
-        toast("API key saved locally");
+        renderAuthRetryBanner();
+        const jobsList = window.SLMultitaskerModels?.getJobs?.() || [];
+        const failedCnt = jobsList.filter(j => (j.state === "error" || j.state === "cancelled") && window.SLMultitaskerModels?.hasRetryCapability?.(j)).length;
+        toast(failedCnt ? `API key saved — click Retry (${failedCnt}) to resume failed downloads` : "API key saved locally");
       } catch (err) {
         toast(err.message || "Could not save API key");
       }
@@ -3471,6 +3506,7 @@
         if (pid) { authState.errors[pid] = ""; authState.setupOpen.delete(pid); }
         await loadAuthStatus(true);
         await loadConfig();
+        renderAuthRetryBanner();
         const label = authState.providers[pid]?.label || "account";
         toast(`Signed in to ${label}`);
       } else if (e.data?.type === "OAUTH_AUTH_ERROR") {

@@ -23,6 +23,7 @@ MODELS = os.path.join(A.base, "models")
 INI = os.path.join(A.base, "models.ini")
 PROFILE = os.path.join(A.base, "device-profile.json")
 CONFIG_PATH = os.path.join(A.base, "studio-config.json")
+DOWNLOAD_JOBS_PATH = os.path.join(A.base, "download-jobs.json")
 MODEL_META_CACHE_PATH = os.path.join(A.base, "model-meta-cache.json")
 TAGS_DIR = os.path.join(A.base, "presets", "tags")
 TAGS_FALLBACK_FILE = os.path.join(TAGS_DIR, "danbooru_tags.csv")
@@ -224,6 +225,64 @@ def info():
 
 # ---------- downloads ----------
 jobs, jobs_lock, ini_lock = {}, threading.Lock(), threading.Lock()
+_MAX_SAVED_DONE_JOBS = 20
+
+
+def _serialize_job_disk(j):
+    keep_keys = (
+        "id", "source", "subfolder", "targetDir", "repo", "names", "size", "done",
+        "state", "error", "model", "replaced", "replaceName", "sideBySide",
+        "metaSaved", "authRequired", "authSource", "authAlreadySignedIn",
+        "autoVaeFamily", "createdAt", "_retry",
+    )
+    out = {k: j[k] for k in keep_keys if k in j}
+    if out.get("state") == "downloading":
+        out["state"] = "error"
+        out["error"] = "Download interrupted when the app closed. Click Retry to resume."
+    out["speed"] = ""
+    out["eta"] = ""
+    return out
+
+
+def _save_download_jobs():
+    with jobs_lock:
+        all_jobs = list(jobs.values())
+    active_or_failed = [j for j in all_jobs if j.get("state") != "done"]
+    done_jobs = [j for j in all_jobs if j.get("state") == "done"][-_MAX_SAVED_DONE_JOBS:]
+    payload = [_serialize_job_disk(j) for j in (active_or_failed + done_jobs)]
+    try:
+        os.makedirs(os.path.dirname(DOWNLOAD_JOBS_PATH) or ".", exist_ok=True)
+        tmp = DOWNLOAD_JOBS_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+        os.replace(tmp, DOWNLOAD_JOBS_PATH)
+    except OSError:
+        pass
+
+
+def _load_download_jobs():
+    try:
+        if not os.path.isfile(DOWNLOAD_JOBS_PATH):
+            return
+        with open(DOWNLOAD_JOBS_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, list):
+            return
+        with jobs_lock:
+            for item in data:
+                if not isinstance(item, dict) or not item.get("id"):
+                    continue
+                if item.get("state") == "downloading":
+                    item["state"] = "error"
+                    item["error"] = "Download interrupted when the app closed. Click Retry to resume."
+                item.setdefault("speed", "")
+                item.setdefault("eta", "")
+                jobs[str(item["id"])] = item
+    except Exception:
+        pass
+
+
+_load_download_jobs()
 
 
 def register(path):
@@ -525,7 +584,10 @@ def download(job, repo, files):
                 http_m = re.search(r"status=(\d{3})", detail)
                 http_code = int(http_m[1]) if http_m else 0
                 if code == 24 or http_code in (401, 403):
-                    msg = "Hugging Face denied access (login or gated model terms needed). Accept the model terms on Hugging Face, then set HF_TOKEN."
+                    job["authRequired"] = True
+                    job["authSource"] = "hf"
+                    job["authAlreadySignedIn"] = bool(_get_provider_tokens("hfToken"))
+                    msg = "Hugging Face denied access (login or gated model terms needed). Accept the model terms on Hugging Face, then sign in or set HF_TOKEN."
                 elif code == 3 or http_code == 404:
                     msg = "File not found on Hugging Face (404). It may have been renamed or removed."
                 elif http_code == 429:
@@ -577,8 +639,10 @@ def download(job, repo, files):
             job["done"] = done
         job["model"] = register(os.path.join(MODELS, files[0]["path"].split("/")[-1]))
         job["state"] = "done"
+        _save_download_jobs()
     except Exception as e:  # shown in the page
         job["state"], job["error"] = "error", str(e)
+        _save_download_jobs()
 
 
 # ---------- persistent KV-cache slots ----------
@@ -724,7 +788,9 @@ def slot_cache_clear():
 
 
 def public(j):
-    return {k: v for k, v in j.items() if k != "proc"}
+    out = {k: v for k, v in j.items() if k not in ("proc", "_retry")}
+    out["canRetry"] = bool(j.get("_retry"))
+    return out
 
 
 # ---------- graceful shutdown ----------
@@ -1173,7 +1239,11 @@ def _oauth_status_payload():
             "hfToken": "HF_TOKEN",
             "githubToken": "GITHUB_TOKEN",
         }.get(spec["tokenKey"], ""), "") or "").strip()
-        has_oauth = bool(str(entry.get("accessToken") or "").strip())
+        access_tok = str(entry.get("accessToken") or "").strip()
+        refresh_tok = str(entry.get("refreshToken") or "").strip()
+        expires_at = float(entry.get("expiresAt") or 0)
+        oauth_expired = bool(access_tok and expires_at > 0 and expires_at <= time.time() and not refresh_tok)
+        has_oauth = bool(access_tok) and not oauth_expired
         mode = "oauth" if has_oauth else ("key" if (manual_key or env_key) else "none")
         dev = dev_snap.get(pid) or {}
         if dev.get("expiresAt") and dev["expiresAt"] <= time.time() and dev.get("status") == "pending":
@@ -1186,6 +1256,7 @@ def _oauth_status_payload():
             "flow": spec["flow"],
             "connected": mode != "none",
             "mode": mode,
+            "expired": oauth_expired,
             "user": str(entry.get("user") or "") if has_oauth else "",
             "hasApiKey": bool(manual_key or env_key),
             "clientConfigured": bool(cid),
@@ -1450,13 +1521,21 @@ def _get_provider_tokens(name):
             out.append(s)
 
     pid = provider_map.get(name, "")
-    if pid:
-        _push(_oauth_refresh_if_needed(pid))
     cfg = _load_config()
-    _push(cfg.get(name))
     env_name = env_map.get(name, "")
-    if env_name:
-        _push(os.environ.get(env_name))
+    if name == "civitaiKey":
+        # Prefer explicit personal API key on Civitai first since API keys work on all gated downloads
+        _push(cfg.get(name))
+        if env_name:
+            _push(os.environ.get(env_name))
+        if pid:
+            _push(_oauth_refresh_if_needed(pid))
+    else:
+        if pid:
+            _push(_oauth_refresh_if_needed(pid))
+        _push(cfg.get(name))
+        if env_name:
+            _push(os.environ.get(env_name))
     return out
 
 
@@ -8321,6 +8400,7 @@ def _ensure_vae_worker(job, urls, target_dir, filename):
         chosen = urls[0] if urls else ""
     if not chosen:
         job["state"], job["error"] = "error", f"No reachable VAE URL ({last_err or 'missing'})."
+        _save_download_jobs()
         return
     _download_ext_worker(job, chosen, target_dir, filename, 0, "", "hf", "vae")
 
@@ -8375,8 +8455,11 @@ def ensure_vae_for_family(body):
             "error": "",
             "model": "",
             "autoVaeFamily": group,
+            "createdAt": time.time(),
+            "_retry": {"kind": "ext", "body": {"url": list(spec["urls"])[0], "source": "hf", "subfolder": "vae", "filename": filename, "size": 0, "repo": spec["repo"]}},
         }
         jobs[job["id"]] = job
+    _save_download_jobs()
     threading.Thread(target=_ensure_vae_worker, args=(job, list(spec["urls"]), target_dir, filename), daemon=True).start()
     return {"ok": True, "status": "downloading", "family": fam, "group": group, "filename": filename, "job": public(job)}
 
@@ -8552,6 +8635,7 @@ def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, so
         with comfy_lock:
             comfy_state["last_scan_at"] = 0.0
         job["state"] = "done"
+        _save_download_jobs()
     except HTTPError as he:
         token_name = {"hf": "hfToken", "github": "githubToken", "civitai": "civitaiKey"}.get(source, "")
         toks_present = used_tokens or (_get_provider_tokens(token_name) if token_name else [])
@@ -8572,6 +8656,7 @@ def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, so
         else:
             msg = f"HTTP error {he.code}: {_scrub_secret(he.reason, toks_present)}"
         job["state"], job["error"] = "error", msg
+        _save_download_jobs()
     except Exception as e:
         token_name = {"hf": "hfToken", "github": "githubToken", "civitai": "civitaiKey"}.get(source, "")
         scrub_list = used_tokens or (_get_provider_tokens(token_name) if token_name else [])
@@ -8579,6 +8664,249 @@ def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, so
         if detail and str(e) not in detail:
             msg += f" ({_scrub_secret(detail, scrub_list)})"
         job["state"], job["error"] = "error", msg
+        _save_download_jobs()
+
+
+def _start_hf_repo_download(body, existing_job=None):
+    repo, files, size = check(body)
+    names = [f["path"].split("/")[-1] for f in files]
+    retry_spec = {
+        "kind": "hf-repo",
+        "body": {
+            "repo": repo,
+            "files": [f["path"] for f in files],
+        },
+    }
+    with jobs_lock:
+        if existing_job is not None:
+            if existing_job.get("state") == "downloading":
+                return existing_job
+            existing_job.update({
+                "source": "hf",
+                "subfolder": "strata",
+                "repo": repo,
+                "names": names,
+                "size": size,
+                "done": 0,
+                "speed": "",
+                "eta": "",
+                "state": "downloading",
+                "error": "",
+                "model": "",
+                "authRequired": False,
+                "authSource": "",
+                "authAlreadySignedIn": False,
+                "_retry": retry_spec,
+            })
+            job = existing_job
+        else:
+            job = {
+                "id": uuid.uuid4().hex,
+                "source": "hf",
+                "subfolder": "strata",
+                "repo": repo,
+                "names": names,
+                "size": size,
+                "done": 0,
+                "speed": "",
+                "eta": "",
+                "state": "downloading",
+                "error": "",
+                "model": "",
+                "createdAt": time.time(),
+                "_retry": retry_spec,
+            }
+            jobs[job["id"]] = job
+    _save_download_jobs()
+    threading.Thread(target=download, args=(job, repo, files), daemon=True).start()
+    return job
+
+
+def _start_ext_download(body, existing_job=None):
+    url = str(body.get("url") or "").strip()
+    if not _is_allowed_ext_url(url, allow_cdn=False):
+        raise ValueError("Download URL host is not in the allow-list")
+    source = str(body.get("source") or "hf").lower()
+    if source not in ("hf", "civitai", "github"):
+        raise ValueError("Invalid download source")
+    fsize = max(0, int(body.get("size") or 0))
+    sha = str(body.get("sha") or "").strip().lower()
+    if sha and not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise ValueError("Invalid SHA-256 checksum")
+    target_dir, filename, sf = _resolve_ext_target(body.get("subfolder"), body.get("filename"))
+    replace_raw = str(body.get("replacePath") or "").strip()
+    side_by_side = bool(body.get("sideBySide"))
+    old_meta_key = str(body.get("oldMetaKey") or "").strip()
+    civitai_model_id = str(body.get("civitaiModelId") or "").strip()
+    if civitai_model_id and not re.fullmatch(r"\d{1,12}", civitai_model_id):
+        civitai_model_id = ""
+    civitai_ver_id = str(body.get("civitaiVersionId") or "").strip()
+    if civitai_ver_id and not re.fullmatch(r"\d{1,12}", civitai_ver_id):
+        civitai_ver_id = ""
+    replace_real = ""
+    if replace_raw:
+        try:
+            replace_real = _validate_comfy_replace_path(replace_raw)
+        except ValueError:
+            if existing_job is None:
+                raise
+            replace_raw = ""
+    elif side_by_side and os.path.exists(os.path.join(target_dir, filename)):
+        filename = _unique_side_by_side_name(target_dir, filename, str(body.get("versionTag") or ""))
+    final_dest = os.path.realpath(os.path.join(target_dir, filename))
+    if os.path.exists(final_dest) and (not replace_real or final_dest != replace_real):
+        if existing_job is not None:
+            with jobs_lock:
+                existing_job["state"] = "done"
+                existing_job["error"] = ""
+                existing_job["speed"] = ""
+                existing_job["eta"] = ""
+                existing_job["authRequired"] = False
+                existing_job["done"] = os.path.getsize(final_dest)
+                existing_job["size"] = max(int(existing_job.get("size") or 0), existing_job["done"])
+            _save_download_jobs()
+            return existing_job
+        raise ValueError(f"{filename} is already installed in {sf}")
+    with jobs_lock:
+        if any(j["state"] == "downloading" and filename in j["names"] and (existing_job is None or j["id"] != existing_job["id"]) for j in jobs.values()):
+            raise ValueError(f"{filename} is already downloading")
+    if fsize > 0 and fsize + 512 * 2**20 > shutil.disk_usage(target_dir).free:
+        raise ValueError("Not enough free disk space in destination drive")
+    retry_spec = {
+        "kind": "ext",
+        "body": {
+            "url": url,
+            "source": source,
+            "subfolder": sf,
+            "filename": filename,
+            "size": fsize,
+            "sha": sha,
+            "repo": str(body.get("repo") or ""),
+            "replacePath": replace_raw,
+            "sideBySide": side_by_side,
+            "versionTag": str(body.get("versionTag") or ""),
+            "oldMetaKey": old_meta_key,
+            "civitaiModelId": civitai_model_id,
+            "civitaiVersionId": civitai_ver_id,
+        },
+    }
+    with jobs_lock:
+        if existing_job is not None:
+            if existing_job.get("state") == "downloading":
+                return existing_job
+            existing_job.update({
+                "source": source,
+                "subfolder": sf,
+                "targetDir": target_dir,
+                "repo": str(body.get("repo") or ""),
+                "names": [filename],
+                "size": fsize,
+                "done": 0,
+                "speed": "",
+                "eta": "",
+                "state": "downloading",
+                "error": "",
+                "model": "",
+                "replaced": False,
+                "replaceName": os.path.basename(replace_real) if replace_real else "",
+                "sideBySide": side_by_side,
+                "metaSaved": False,
+                "authRequired": False,
+                "authSource": "",
+                "authAlreadySignedIn": False,
+                "_retry": retry_spec,
+            })
+            job = existing_job
+        else:
+            job = {
+                "id": uuid.uuid4().hex,
+                "source": source,
+                "subfolder": sf,
+                "targetDir": target_dir,
+                "repo": str(body.get("repo") or ""),
+                "names": [filename],
+                "size": fsize,
+                "done": 0,
+                "speed": "",
+                "eta": "",
+                "state": "downloading",
+                "error": "",
+                "model": "",
+                "replaced": False,
+                "replaceName": os.path.basename(replace_real) if replace_real else "",
+                "sideBySide": side_by_side,
+                "metaSaved": False,
+                "createdAt": time.time(),
+                "_retry": retry_spec,
+            }
+            jobs[job["id"]] = job
+    _save_download_jobs()
+    threading.Thread(
+        target=_download_ext_worker,
+        args=(
+            job, url, target_dir, filename, fsize, sha, source, sf,
+            replace_real, old_meta_key if replace_real else "",
+            civitai_model_id, civitai_ver_id,
+        ),
+        daemon=True,
+    ).start()
+    return job
+
+
+def _retry_download_job(job_id):
+    with jobs_lock:
+        job = jobs.get(job_id)
+        retry_spec = dict(job.get("_retry") or {}) if job else None
+        state = job.get("state") if job else ""
+    if not job:
+        raise ValueError("Download job not found")
+    if state == "downloading":
+        return job
+    if state not in ("error", "cancelled"):
+        return job
+    if not retry_spec or not retry_spec.get("kind"):
+        raise ValueError("This job has no saved retry details — start the download again from Models.")
+    kind = retry_spec.get("kind")
+    payload = dict(retry_spec.get("body") or {})
+    if kind == "hf-repo":
+        return _start_hf_repo_download(payload, existing_job=job)
+    return _start_ext_download(payload, existing_job=job)
+
+
+def _retry_failed_downloads(ids=None, source="", include_cancelled=True):
+    wanted = {str(x) for x in ids} if ids else None
+    states = ("error", "cancelled") if include_cancelled else ("error",)
+    with jobs_lock:
+        candidates = [
+            j["id"] for j in jobs.values()
+            if j.get("state") in states
+            and j.get("_retry")
+            and (wanted is None or j["id"] in wanted)
+            and (not source or str(j.get("source") or "").lower() == source)
+        ]
+    retried = []
+    failed = []
+    for jid in candidates:
+        try:
+            job = _retry_download_job(jid)
+            retried.append(job["id"])
+        except Exception as ex:
+            failed.append({"id": jid, "error": str(ex)})
+    with jobs_lock:
+        snap = [public(j) for j in jobs.values()]
+    return {"ok": True, "retried": retried, "failed": failed, "jobs": snap}
+
+
+def _remove_download_job(job_id):
+    with jobs_lock:
+        job = jobs.get(job_id)
+        if not job:
+            return 0
+        if job.get("state") == "downloading":
+            raise ValueError("Cancel the active download before removing it.")
+        jobs.pop(job_id, None)
+    _save_download_jobs()
+    return 1
 
 
 # ---------- http ----------
@@ -8848,93 +9176,49 @@ class Handler(BaseHTTPRequestHandler):
             raw_len = min(clen, max_body)
             body = json.loads((self.rfile.read(raw_len) if raw_len else b"{}") or b"{}")
             if route == "/download":
-                repo, files, size = check(body)
-                names = [f["path"].split("/")[-1] for f in files]
-                job = {"id": uuid.uuid4().hex, "source": "hf", "subfolder": "strata", "repo": repo, "names": names, "size": size,
-                       "done": 0, "speed": "", "eta": "", "state": "downloading", "error": "", "model": ""}
-                with jobs_lock:
-                    jobs[job["id"]] = job
-                threading.Thread(target=download, args=(job, repo, files), daemon=True).start()
+                job = _start_hf_repo_download(body)
                 return self.reply(200, public(job))
             if route == "/download/ext":
-                url = str(body.get("url") or "").strip()
-                if not _is_allowed_ext_url(url, allow_cdn=False):
-                    raise ValueError("Download URL host is not in the allow-list")
-                source = str(body.get("source") or "hf").lower()
-                if source not in ("hf", "civitai", "github"):
-                    raise ValueError("Invalid download source")
-                fsize = max(0, int(body.get("size") or 0))
-                sha = str(body.get("sha") or "").strip().lower()
-                if sha and not re.fullmatch(r"[0-9a-f]{64}", sha):
-                    raise ValueError("Invalid SHA-256 checksum")
-                target_dir, filename, sf = _resolve_ext_target(body.get("subfolder"), body.get("filename"))
-                replace_raw = str(body.get("replacePath") or "").strip()
-                side_by_side = bool(body.get("sideBySide"))
-                old_meta_key = str(body.get("oldMetaKey") or "").strip()
-                civitai_model_id = str(body.get("civitaiModelId") or "").strip()
-                if civitai_model_id and not re.fullmatch(r"\d{1,12}", civitai_model_id):
-                    civitai_model_id = ""
-                civitai_ver_id = str(body.get("civitaiVersionId") or "").strip()
-                if civitai_ver_id and not re.fullmatch(r"\d{1,12}", civitai_ver_id):
-                    civitai_ver_id = ""
-                replace_real = ""
-                if replace_raw:
-                    replace_real = _validate_comfy_replace_path(replace_raw)
-                elif side_by_side and os.path.exists(os.path.join(target_dir, filename)):
-                    filename = _unique_side_by_side_name(target_dir, filename, str(body.get("versionTag") or ""))
-                final_dest = os.path.realpath(os.path.join(target_dir, filename))
-                if os.path.exists(final_dest) and (not replace_real or final_dest != replace_real):
-                    raise ValueError(f"{filename} is already installed in {sf}")
-                with jobs_lock:
-                    if any(j["state"] == "downloading" and filename in j["names"] for j in jobs.values()):
-                        raise ValueError(f"{filename} is already downloading")
-                if fsize > 0 and fsize + 512 * 2**20 > shutil.disk_usage(target_dir).free:
-                    raise ValueError("Not enough free disk space in destination drive")
-                job = {
-                    "id": uuid.uuid4().hex,
-                    "source": source,
-                    "subfolder": sf,
-                    "targetDir": target_dir,
-                    "repo": str(body.get("repo") or ""),
-                    "names": [filename],
-                    "size": fsize,
-                    "done": 0,
-                    "speed": "",
-                    "eta": "",
-                    "state": "downloading",
-                    "error": "",
-                    "model": "",
-                    "replaced": False,
-                    "replaceName": os.path.basename(replace_real) if replace_real else "",
-                    "sideBySide": side_by_side,
-                    "metaSaved": False,
-                }
-                with jobs_lock:
-                    jobs[job["id"]] = job
-                threading.Thread(
-                    target=_download_ext_worker,
-                    args=(
-                        job, url, target_dir, filename, fsize, sha, source, sf,
-                        replace_real, old_meta_key if replace_real else "",
-                        civitai_model_id, civitai_ver_id,
-                    ),
-                    daemon=True,
-                ).start()
+                job = _start_ext_download(body)
                 return self.reply(200, public(job))
+            if route == "/download/retry":
+                job_id = str(body.get("id") or "").strip()
+                job = _retry_download_job(job_id)
+                return self.reply(200, public(job))
+            if route == "/downloads/retry-failed":
+                ids = body.get("ids") if isinstance(body.get("ids"), list) else None
+                src = str(body.get("source") or "").strip().lower()
+                include_cancelled = bool(body.get("includeCancelled", True))
+                res = _retry_failed_downloads(ids=ids, source=src, include_cancelled=include_cancelled)
+                return self.reply(200, res)
+            if route == "/downloads/remove":
+                job_id = str(body.get("id") or "").strip()
+                removed = _remove_download_job(job_id)
+                return self.reply(200, {"ok": True, "removed": removed})
             if route == "/cancel":
                 with jobs_lock:
                     job = jobs[body["id"]]
-                if job["state"] == "downloading":
-                    job["state"] = "cancelled"  # the .part file stays, so downloading again resumes
-                    if job.get("proc"):
-                        job["proc"].terminate()
-                return self.reply(200, public(job))
+                    if job["state"] == "downloading":
+                        job["state"] = "cancelled"  # the .part file stays, so downloading again resumes
+                        if job.get("proc"):
+                            job["proc"].terminate()
+                    snap = public(job)
+                _save_download_jobs()
+                return self.reply(200, snap)
             if route == "/downloads/clear":
+                only_failed = bool(body.get("onlyFailed", False))
+                include_failed = bool(body.get("includeFailed", True))
                 with jobs_lock:
-                    keep = {k: v for k, v in jobs.items() if v.get("state") == "downloading"}
+                    if only_failed:
+                        keep = {k: v for k, v in jobs.items() if v.get("state") not in ("error", "cancelled")}
+                    elif include_failed:
+                        keep = {k: v for k, v in jobs.items() if v.get("state") == "downloading"}
+                    else:
+                        keep = {k: v for k, v in jobs.items() if v.get("state") in ("downloading", "error")}
                     removed = len(jobs) - len(keep)
                     jobs.clear()
                     jobs.update(keep)
+                _save_download_jobs()
                 return self.reply(200, {"ok": True, "removed": removed})
             if route == "/context":
                 return self.reply(200, set_model_ctx(body.get("model"), body.get("ctx")))

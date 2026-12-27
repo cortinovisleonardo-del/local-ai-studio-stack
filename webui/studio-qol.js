@@ -790,14 +790,22 @@
       const body = $("qol-dl-list");
       const meta = $("qol-dl-meta");
       const clrBtn = $("qol-dl-clear");
-      if (clrBtn) clrBtn.hidden = !doneOrErr.length;
+      const retryAllBtn = $("qol-dl-retry-all");
+      const doneVisible = visible.filter(j => j.state === "done" || j.state === "cancelled");
+      const retryableFailed = visible.filter(j => (j.state === "error" || j.state === "cancelled") && window.SLMultitaskerModels?.hasRetryCapability?.(j));
+      if (clrBtn) clrBtn.hidden = !doneVisible.length;
+      if (retryAllBtn) {
+        retryAllBtn.hidden = !retryableFailed.length;
+        if (retryableFailed.length) retryAllBtn.textContent = `Retry all (${retryableFailed.length})`;
+      }
       if (meta) {
         if (active.length) {
           const sumSize = active.reduce((s, j) => s + (Number(j.size) || 0), 0);
           const sumDone = active.reduce((s, j) => s + (Number(j.done) || 0), 0);
           meta.textContent = `${active.length} active${sumSize ? ` · ${fmtSize(sumDone)} / ${fmtSize(sumSize)}` : ""}`;
         } else {
-          meta.textContent = visible.length ? `${visible.length} recent` : "Idle";
+          const failCnt = visible.filter(j => j.state === "error").length;
+          meta.textContent = failCnt ? `${failCnt} failed · ${visible.length} total` : (visible.length ? `${visible.length} recent` : "Idle");
         }
       }
       if (!body) return;
@@ -810,6 +818,7 @@
         const pc = j.size ? Math.min(100, Math.floor(100 * (j.done || 0) / Math.max(1, j.size || 1))) : 0;
         const keySrc = j.authSource || j.source || "civitai";
         const isAuthErr = j.state === "error" && (j.authRequired || /\((401|403)\)/.test(String(j.error || "")));
+        const canRetry = (j.state === "error" || j.state === "cancelled") && window.SLMultitaskerModels?.hasRetryCapability?.(j);
         const sub = j.state === "downloading"
           ? (j.speed === "verifying"
               ? `Verifying ${pc}%${j.eta ? " · " + esc(j.eta) + " left" : ""}`
@@ -817,17 +826,19 @@
           : j.state === "done"
             ? (j.replaced ? `Replaced ${esc(j.replaceName || "old file")}` : `Saved${j.subfolder && j.subfolder !== "strata" ? " to " + esc(j.subfolder) : ""}`)
             : j.state === "cancelled"
-              ? "Cancelled"
+              ? "Paused / cancelled"
               : esc(sanitizeAuthError(j.error, keySrc));
-        const authLabel = keySrc === "hf" ? "Sign in to HF" : keySrc === "github" ? "Sign in to GitHub" : "Sign in to Civitai";
+        const authLabel = j.authAlreadySignedIn
+          ? (keySrc === "civitai" ? "Add API key" : keySrc === "hf" ? "Manage HF" : "Manage GH")
+          : (keySrc === "hf" ? "Sign in to HF" : keySrc === "github" ? "Sign in to GitHub" : "Sign in to Civitai");
         return `<div class="qol-dl-row is-${esc(j.state || "idle")}">
           <div class="qol-dl-top">
             <span class="qol-dl-src">${esc(srcLabel(j.source))}</span>
             <b class="qol-dl-name grow" title="${esc(j.names?.[0] || "")}">${esc(j.names?.[0] || "Model file")}</b>
-            ${j.state === "downloading" ? `<button type="button" class="quiet" data-dl-cancel="${esc(j.id)}">Cancel</button>` : ""}
-            ${isAuthErr ? `<button type="button" class="quiet qol-dl-auth" data-dl-auth="${esc(keySrc)}">${authLabel}</button>` : ""}
+            ${j.state === "downloading" ? `<button type="button" class="quiet" data-dl-cancel="${esc(j.id)}">Cancel</button>` : `<button type="button" class="quiet" data-dl-dismiss="${esc(j.id)}" title="Remove from list" aria-label="Remove ${esc(j.names?.[0] || "download")}">×</button>`}
           </div>
           <div class="qol-dl-sub mono">${sub}</div>
+          ${(canRetry || isAuthErr) ? `<div class="qol-dl-acts">${canRetry ? `<button type="button" class="${isAuthErr ? "quiet" : "main-btn"} qol-dl-retry" data-dl-retry="${esc(j.id)}">Retry</button>` : ""}${isAuthErr ? `<button type="button" class="quiet qol-dl-auth" data-dl-auth="${esc(keySrc)}" data-dl-auth-adv="${j.authAlreadySignedIn ? "1" : "0"}">${authLabel}</button>` : ""}</div>` : ""}
           ${j.state === "downloading" ? `<div class="qol-dl-track"><i style="width:${pc}%"></i></div>` : ""}
         </div>`;
       }).join("");
@@ -1649,27 +1660,45 @@
       $("hud-vram")?.addEventListener("click", freeVram);
       $("hud-dl-btn")?.addEventListener("click", () => toggleDownloadsDrawer());
       $("qol-dl-close")?.addEventListener("click", () => toggleDownloadsDrawer(false));
+      $("qol-dl-retry-all")?.addEventListener("click", async () => {
+        await window.SLMultitaskerModels?.retryFailedDownloads?.().catch(() => {});
+        renderDownloadsDrawer();
+      });
       $("qol-dl-clear")?.addEventListener("click", async () => {
-        const clearedIds = dlJobs.filter(j => j.state !== "downloading" && !dlDismissed.has(j.id)).map(j => j.id);
+        const clearedIds = dlJobs.filter(j => (j.state === "done" || j.state === "cancelled") && !dlDismissed.has(j.id)).map(j => j.id);
         if (!clearedIds.length) return;
         clearedIds.forEach(id => dlDismissed.add(id));
         saveDlDismissed();
         renderDownloadsDrawer();
         pushUndo({
-          label: `Cleared ${clearedIds.length} transfer${clearedIds.length === 1 ? "" : "s"}`,
+          label: `Cleared ${clearedIds.length} finished transfer${clearedIds.length === 1 ? "" : "s"}`,
           onUndo: () => {
             clearedIds.forEach(id => dlDismissed.delete(id));
             saveDlDismissed();
             renderDownloadsDrawer();
           },
           onCommit: () => {
-            window.SLMultitaskerModels?.helper?.("/downloads/clear", {}).then(() => {
+            window.SLMultitaskerModels?.helper?.("/downloads/clear", { includeFailed: false }).then(() => {
               window.SLMultitaskerModels?.pollDownloads?.();
             }).catch(() => {});
           },
         });
       });
       $("qol-dl-list")?.addEventListener("click", async e => {
+        const retryBtn = e.target.closest?.("[data-dl-retry]");
+        if (retryBtn) {
+          retryBtn.disabled = true;
+          try { await window.SLMultitaskerModels?.retryDownload?.(retryBtn.dataset.dlRetry); }
+          catch (err) { toast(err.message || "Could not retry download"); }
+          renderDownloadsDrawer();
+          return;
+        }
+        const dismissBtn = e.target.closest?.("[data-dl-dismiss]");
+        if (dismissBtn) {
+          await window.SLMultitaskerModels?.dismissDownloadJob?.(dismissBtn.dataset.dlDismiss);
+          renderDownloadsDrawer();
+          return;
+        }
         const cancelBtn = e.target.closest?.("[data-dl-cancel]");
         if (cancelBtn) {
           await window.SLMultitaskerModels?.helper?.("/cancel", { id: cancelBtn.dataset.dlCancel }).catch(() => {});
@@ -1678,8 +1707,9 @@
         }
         const authBtn = e.target.closest?.("[data-dl-auth]");
         if (authBtn) {
+          const openAdv = authBtn.dataset.dlAuthAdv === "1";
           toggleDownloadsDrawer(false);
-          if (window.SLMultitaskerSources?.openAuth) window.SLMultitaskerSources.openAuth(authBtn.dataset.dlAuth);
+          if (window.SLMultitaskerSources?.openAuth) window.SLMultitaskerSources.openAuth(authBtn.dataset.dlAuth, { openAdvanced: openAdv });
           else window.SLMultitaskerSources?.openConfig?.(authBtn.dataset.dlAuth);
         }
       });

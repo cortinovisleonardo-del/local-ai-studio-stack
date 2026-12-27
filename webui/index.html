@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-27.6" />
+  <meta name="sl-ui-version" content="2026-12-27.7" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -454,6 +454,10 @@
     .chip[aria-pressed=true] { border-color: color-mix(in srgb, var(--c, var(--mint)) 65%, transparent); background: color-mix(in srgb, var(--c, var(--mint)) 12%, transparent); color: var(--c, var(--mint)); font-weight: 600; }
     .warn { color: #fbbf24; margin-top: 6px; font-size: 12.5px; }
     .card, .tile, .job, #m-local, #m-comfy-local { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+    .job.is-error { border-color: color-mix(in srgb, #f87171 38%, var(--line)); }
+    .job-acts { display: inline-flex; align-items: center; gap: 6px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
+    .jobs-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 14px; border: 1px solid color-mix(in srgb, #f87171 42%, var(--line)); border-radius: 10px; background: color-mix(in srgb, #f87171 7%, var(--panel)); }
+    .jobs-bar b { font-size: 13px; color: #fca5a5; }
     #m-local, #m-comfy-local { padding: 12px 14px; }
     .m-hw-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
     .m-hw-cell { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 11px 14px; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
@@ -992,6 +996,8 @@
     .auth-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--line); margin-right: 6px; vertical-align: middle; }
     .auth-dot.is-on { background: #2ee59d; }
     .auth-foot { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 11.5px; color: var(--muted); }
+    .auth-retry-bar { position: sticky; bottom: -1px; z-index: 3; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding: 9px 12px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--mint) 48%, var(--line)); background: color-mix(in srgb, var(--mint) 12%, var(--panel)); box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.35); font-size: 12.5px; }
+    .auth-key-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .inv-card-match { font: 500 10.5px var(--mono); color: var(--muted); }
     .inv-card-match.is-hash { color: var(--mint); }
     .inv-card-match.is-search { color: #93c5fd; }
@@ -3342,23 +3348,24 @@
     </div>
     <div id="auth-list" class="auth-list"></div>
     <details id="auth-adv-details" class="auth-adv">
-      <summary>Advanced: use a personal API key instead</summary>
+      <summary>Quick option: use a personal API key instead (easiest for Civitai)</summary>
       <div class="auth-adv-body">
-        <div class="dim" style="font-size:11.5px">Prefer a personal token? Paste it here (local desktop helper only):</div>
+        <div class="dim" style="font-size:11.5px">Paste your personal token below (saved locally on this PC; works immediately without creating an OAuth App):</div>
         <div class="row">
-          <label class="grow">Civitai API Key<input id="auth-key-civitai" type="password" placeholder="Paste Civitai API key…"></label>
+          <label class="grow"><span class="auth-key-head"><span>Civitai API Key</span><a class="src-ext-link" href="https://civitai.com/user/account" target="_blank" rel="noopener noreferrer">Get Civitai key ↗</a></span><input id="auth-key-civitai" type="password" placeholder="Paste Civitai API key…"></label>
           <button type="button" class="quiet" data-auth-save-key="civitai">Save</button>
         </div>
         <div class="row">
-          <label class="grow">Hugging Face Token<input id="auth-key-hf" type="password" placeholder="Paste Hugging Face token…"></label>
+          <label class="grow"><span class="auth-key-head"><span>Hugging Face Token</span><a class="src-ext-link" href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener noreferrer">Get HF token ↗</a></span><input id="auth-key-hf" type="password" placeholder="Paste Hugging Face token…"></label>
           <button type="button" class="quiet" data-auth-save-key="hf">Save</button>
         </div>
         <div class="row">
-          <label class="grow">GitHub Token<input id="auth-key-github" type="password" placeholder="Paste GitHub token…"></label>
+          <label class="grow"><span class="auth-key-head"><span>GitHub Token</span><a class="src-ext-link" href="https://github.com/settings/tokens" target="_blank" rel="noopener noreferrer">Get GitHub token ↗</a></span><input id="auth-key-github" type="password" placeholder="Paste GitHub token…"></label>
           <button type="button" class="quiet" data-auth-save-key="github">Save</button>
         </div>
       </div>
     </details>
+    <div id="auth-retry-banner" class="auth-retry-bar" hidden></div>
     <div class="auth-foot">
       <span id="auth-runtime-note" class="grow">Tokens refresh automatically when supported.</span>
       <button type="button" id="auth-close" class="quiet">Done</button>
@@ -4056,6 +4063,7 @@
   <aside id="qol-dl-drawer" class="qol-dl-drawer" hidden aria-label="Downloads and transfers">
     <div class="qol-dl-head">
       <div class="grow"><b>Downloads &amp; transfers</b><div id="qol-dl-meta" class="dim mono" style="font-size:11px">Idle</div></div>
+      <button type="button" id="qol-dl-retry-all" class="main-btn" hidden style="font-size:11.5px;padding:3px 9px">Retry all</button>
       <button type="button" id="qol-dl-clear" class="quiet" hidden style="font-size:11.5px;padding:3px 8px">Clear done</button>
       <button type="button" id="qol-dl-close" class="quiet" aria-label="Close downloads drawer" style="font-size:17px;line-height:1;padding:2px 7px">×</button>
     </div>

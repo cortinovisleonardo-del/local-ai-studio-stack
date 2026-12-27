@@ -265,6 +265,89 @@ def set_model_ctx(model, ctx):
     return {"model": model, "ctx": ctx}
 
 
+def delete_llm_models(names):
+    """Safely delete one or more local GGUF LLM files inside MODELS and prune models.ini."""
+    if isinstance(names, str):
+        names = [names]
+    if not isinstance(names, list) or not names:
+        raise ValueError("Missing model file names")
+    if len(names) > 200:
+        raise ValueError("Too many models in one delete request")
+    models_root = os.path.realpath(MODELS)
+    deleted = []
+    failed = []
+    freed = 0
+    removed_sections = set()
+    for raw in names:
+        name = str(raw or "").strip()
+        if not name or "/" in name or "\\" in name or ".." in name or "\x00" in name:
+            failed.append({"name": name, "error": "Invalid model filename"})
+            continue
+        candidate = name if name.lower().endswith(".gguf") else name + ".gguf"
+        rp = os.path.realpath(os.path.join(MODELS, candidate))
+        if not os.path.isfile(rp) and name != candidate:
+            rp_alt = os.path.realpath(os.path.join(MODELS, name))
+            if os.path.isfile(rp_alt):
+                rp = rp_alt
+                candidate = name
+        if not rp.startswith(models_root + os.sep):
+            failed.append({"name": name, "error": "Target file is outside the models folder"})
+            continue
+        if os.path.splitext(rp)[1].lower() != ".gguf":
+            failed.append({"name": name, "error": "Refusing to delete non-GGUF file type"})
+            continue
+        if not os.path.isfile(rp):
+            failed.append({"name": name, "error": "Model file does not exist"})
+            continue
+        try:
+            sz = int(os.path.getsize(rp))
+            os.remove(rp)
+            freed += sz
+            base_no_ext = os.path.basename(rp)[:-5]
+            san = re.sub(r"[^A-Za-z0-9._ -]", "-", base_no_ext)
+            removed_sections.add(san)
+            removed_sections.add(base_no_ext)
+            removed_sections.add(os.path.basename(rp))
+            deleted.append({"name": os.path.basename(rp), "bytes": sz})
+        except OSError as e:
+            failed.append({"name": os.path.basename(rp), "error": str(e)})
+    if removed_sections and os.path.exists(INI):
+        with ini_lock:
+            try:
+                lines = open(INI, encoding="utf-8").read().splitlines()
+                out_lines = []
+                i = 0
+                deleted_names = {d["name"].lower() for d in deleted}
+                while i < len(lines):
+                    s = lines[i].strip()
+                    if s.startswith("[") and s.endswith("]"):
+                        sec = s[1:-1].strip()
+                        j = i + 1
+                        block = [lines[i]]
+                        points_deleted = False
+                        while j < len(lines) and not (lines[j].strip().startswith("[") and lines[j].strip().endswith("]")):
+                            block.append(lines[j])
+                            m = re.match(r"^\s*model\s*=\s*(.+)$", lines[j], re.IGNORECASE)
+                            if m and os.path.basename(m.group(1).strip().strip('"')).lower() in deleted_names:
+                                points_deleted = True
+                            j += 1
+                        if sec in removed_sections or points_deleted:
+                            i = j
+                            continue
+                        out_lines.extend(block)
+                        i = j
+                    else:
+                        out_lines.append(lines[i])
+                        i += 1
+                tmp = INI + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write("\n".join(out_lines).rstrip() + "\n")
+                os.replace(tmp, INI)
+            except OSError:
+                pass
+    return {"ok": len(deleted) > 0 or len(failed) == 0, "deleted": deleted, "failed": failed, "freedBytes": freed}
+
+
 def check(body):
     """Validate a download request; raises ValueError with a message for the page."""
     repo, files = body.get("repo", ""), body.get("files") or []
@@ -3322,6 +3405,32 @@ def delete_comfy_model(target_path):
     with comfy_lock:
         comfy_state["last_scan_at"] = 0.0
     return {"ok": True, "deleted": target_path}
+
+
+def delete_comfy_models_bulk(paths):
+    """Safely delete multiple ComfyUI model files with per-file validation and freed-byte totals."""
+    if not isinstance(paths, list) or not paths:
+        raise ValueError("Missing model file paths")
+    if len(paths) > 500:
+        raise ValueError("Too many files in one bulk delete request")
+    deleted = []
+    failed = []
+    freed = 0
+    seen = set()
+    for p in paths:
+        sp = str(p or "").strip()
+        if not sp or sp in seen:
+            continue
+        seen.add(sp)
+        try:
+            rp = os.path.realpath(sp)
+            sz = int(os.path.getsize(rp)) if os.path.isfile(rp) else 0
+            delete_comfy_model(sp)
+            freed += sz
+            deleted.append({"path": sp, "name": os.path.basename(sp), "bytes": sz})
+        except (ValueError, OSError) as e:
+            failed.append({"path": sp, "name": os.path.basename(sp), "error": str(e)})
+    return {"ok": len(deleted) > 0 or len(failed) == 0, "deleted": deleted, "failed": failed, "freedBytes": freed}
 
 
 def _scan_offline_by_category(models_dir, extra_dirs):
@@ -8866,6 +8975,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"ok": True})
             if route == "/comfy/models/delete":
                 return self.reply(200, delete_comfy_model(body.get("path")))
+            if route == "/comfy/models/delete-bulk":
+                return self.reply(200, delete_comfy_models_bulk(body.get("paths") or []))
+            if route == "/models/delete":
+                names = body.get("names")
+                if not names and body.get("name"):
+                    names = [body.get("name")]
+                return self.reply(200, delete_llm_models(names or []))
             if route == "/comfy/model-meta":
                 return self.reply(200, set_model_meta_override(
                     body.get("category"),

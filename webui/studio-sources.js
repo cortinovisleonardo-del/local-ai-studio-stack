@@ -339,6 +339,10 @@
   let items = [], nextCursor = "", details = new Map(), opened = new Set(), blurNsfw = true;
   let invFilter = "all", invQuery = "", invData = null;
   let invSort = "name", invView = "grid", invLimit = 24, srcLimit = 0;
+  let invSelectMode = false;
+  const invSelected = new Set();
+  let invLastShown = [];
+  let invLastFiltered = [];
   try {
     invSort = localStorage.getItem("sl_multitasker_inv_sort") || "name";
     invView = localStorage.getItem("sl_multitasker_inv_view") === "list" ? "list" : "grid";
@@ -1275,11 +1279,90 @@
     return updBadge.trim();
   }
 
+  function triggerInvBulkDelete(targetItems) {
+    const unique = [];
+    const seen = new Set();
+    for (const it of (targetItems || [])) {
+      if (!it?.path || seen.has(it.path)) continue;
+      seen.add(it.path);
+      unique.push(it);
+    }
+    if (!unique.length) return;
+    const totalBytes = unique.reduce((s, x) => s + (Number(x.size) || 0), 0);
+    const runDelete = async () => {
+      const paths = unique.map(x => x.path);
+      let deleted = [];
+      let failed = [];
+      let freed = 0;
+      let usedFallback = false;
+      if (paths.length === 1) {
+        const r = await helper("/comfy/models/delete", { path: paths[0] });
+        if (r?.ok === false) failed.push({ path: paths[0], error: r.error || "Delete failed" });
+        else { deleted.push(paths[0]); freed += Number(unique[0].size) || 0; }
+      } else {
+        try {
+          const r = await helper("/comfy/models/delete-bulk", { paths });
+          deleted = Array.isArray(r?.deleted) ? r.deleted : [];
+          failed = Array.isArray(r?.failed) ? r.failed : [];
+          freed = Number(r?.freedBytes) || 0;
+        } catch (err) {
+          const msg = String(err?.message || "");
+          if (/404|405|501|not found|not supported|unknown/i.test(msg)) {
+            usedFallback = true;
+            for (const x of unique) {
+              try {
+                await helper("/comfy/models/delete", { path: x.path });
+                deleted.push(x.path);
+                freed += Number(x.size) || 0;
+              } catch (e2) {
+                failed.push({ path: x.path, error: e2?.message || "Delete failed" });
+              }
+            }
+          } else {
+            throw err;
+          }
+        }
+      }
+      const delSet = new Set(deleted.map(x => typeof x === "object" && x ? String(x.path || "") : String(x || "")).filter(Boolean));
+      for (const p of delSet) invSelected.delete(p);
+      if (!invSelected.size && deleted.length) invSelectMode = false;
+      await loadInventory();
+      window.SLMultitaskerComfy?.refreshDiscovery?.(true);
+      if (deleted.length) {
+        toast(`Deleted ${deleted.length} model${deleted.length === 1 ? "" : "s"}${freed > 0 ? ` · ${size(freed)} freed` : ""}${usedFallback ? " (per-file fallback)" : ""}`);
+      }
+      if (failed.length) {
+        toast(`${failed.length} failed: ${failed[0].error || "unknown error"}`);
+      }
+    };
+    const openModal = window.SLMultitaskerModels?.openBulkDeleteModal;
+    if (openModal) {
+      openModal({
+        title: `Delete ${unique.length} ComfyUI model${unique.length === 1 ? "" : "s"}?`,
+        desc: `Permanently delete ${unique.length} file${unique.length === 1 ? "" : "s"}${totalBytes > 0 ? ` and free ${size(totalBytes)}` : ""} from your ComfyUI folder. This cannot be undone.`,
+        items: unique.map(x => ({ name: x.name, sub: x.subfolder || "", size: Number(x.size) || 0 })),
+        confirmLabel: unique.length === 1 ? "Delete permanently" : `Delete ${unique.length} (${totalBytes > 0 ? size(totalBytes) : "files"})`,
+        onConfirm: runDelete,
+      });
+    } else if (confirm(`Permanently delete ${unique.length} model${unique.length === 1 ? "" : "s"} from your ComfyUI folder?`)) {
+      runDelete().catch(err => toast(err?.message || "Delete failed"));
+    }
+  }
+
   function renderInventoryList() {
     const body = $("inv-body");
     const chipsBox = $("inv-chips");
     if (!body || !invData?.modelsDir) return;
     const list = invData.items || [];
+    const validPaths = new Set(list.map(x => x.path));
+    for (const p of [...invSelected]) {
+      if (!validPaths.has(p)) invSelected.delete(p);
+    }
+    const selBtn = $("inv-sel-btn");
+    if (selBtn) {
+      selBtn.setAttribute("aria-pressed", String(invSelectMode));
+      selBtn.textContent = invSelectMode ? "Done" : "Select";
+    }
     const counts = {};
     list.forEach(x => { counts[x.subfolder] = (counts[x.subfolder] || 0) + 1; });
     if (chipsBox) {
@@ -1295,7 +1378,9 @@
       return hay.includes(ql);
     });
     const shown = sortInvItems(filtered);
+    invLastFiltered = shown;
     if (!shown.length) {
+      invLastShown = [];
       body.innerHTML = `<div class="dim" style="padding:14px 4px">${list.length ? "No local models match your filter." : "No ComfyUI model files found in this folder yet."}</div>`;
       return;
     }
@@ -1345,18 +1430,34 @@
     }
     const maxInv = invLimit > 0 ? invLimit : shown.length;
     const shownSlice = shown.slice(0, maxInv);
+    invLastShown = shownSlice;
     const hiddenInv = Math.max(0, shown.length - shownSlice.length);
+    let bulkBarHtml = "";
+    if (invSelectMode) {
+      const selCount = invSelected.size;
+      const byPath = new Map(list.map(x => [x.path, x]));
+      const selBytes = [...invSelected].reduce((s, p) => s + (Number(byPath.get(p)?.size) || 0), 0);
+      bulkBarHtml = `<div class="m-bulk-bar" id="inv-bulk-bar" style="margin-top:4px">
+        <span><b>${selCount}</b> selected${selBytes > 0 ? ` · ${size(selBytes)}` : ""}</span>
+        <button type="button" class="quiet" data-inv-sel-vis="1">Select visible (${shownSlice.length})</button>
+        ${shown.length > shownSlice.length ? `<button type="button" class="quiet" data-inv-sel-filt="1">Select filtered (${shown.length})</button>` : ""}
+        <button type="button" class="quiet" data-inv-sel-clear="1" ${selCount ? "" : "disabled"}>Clear</button>
+        <button type="button" class="m-bulk-del-btn" data-inv-sel-del="1" style="margin-left:auto" ${selCount ? "" : "disabled"}>Delete selected${selCount ? ` (${selCount})` : ""}</button>
+        <button type="button" class="quiet" data-inv-sel-toggle="1">Done</button>
+      </div>`;
+    }
     const invFootHtml = hiddenInv > 0
       ? `<div class="m-limit-bar"><span>Showing ${shownSlice.length} of ${shown.length} models</span><span class="row" style="gap:6px"><button type="button" class="quiet" data-inv-more="1">Show ${Math.min(24, hiddenInv)} more</button><button type="button" class="quiet" data-inv-all="1">Show all</button></span></div>`
       : "";
 
     if (invView === "list") {
-      body.innerHTML = `<div class="inv-list">${shownSlice.map(x => {
+      body.innerHTML = `${bulkBarHtml}<div class="inv-list">${shownSlice.map(x => {
         const realIdx = list.indexOf(x);
         const key = invModelKey(x);
         const fmt = classifyModelFormat(x.name);
         const title = invCleanTitle(x);
         const isBusy = invEnrichBusy.has(key);
+        const isSel = invSelected.has(x.path);
         const metaParts = invMetaParts(x);
         const canLookup = ["checkpoints", "loras", "diffusion_models", "embeddings"].includes(x.subfolder);
         const sendBtn = x.triggerWords?.length ? `<button type="button" class="quiet src-trig-act" data-local-send="${realIdx}">Send to Images</button>` : "";
@@ -1364,8 +1465,10 @@
         const descHtml = x.description ? renderDescBlock(x.description, `local:${key}`, "src-desc inv-row-desc") : "";
         const badge = invMatchBadge(x, isBusy);
         const rematchHtml = renderRematchRow(x, key, isBusy);
-        return `<div class="inv-row">
+        const chkHtml = invSelectMode ? `<label class="m-sel-chk" title="Select ${esc(title)}"><input type="checkbox" data-inv-chk="${esc(x.path)}" ${isSel ? "checked" : ""}></label>` : "";
+        return `<div class="inv-row${invSelectMode ? " is-selecting" : ""}${invSelectMode && isSel ? " is-selected" : ""}" data-inv-path="${esc(x.path)}">
           <div class="inv-row-main">
+            ${chkHtml}
             ${renderInvThumb(x, true)}
             <div class="grow" style="min-width:0">
               <div class="inv-row-name" title="${esc(x.name)}">${esc(title)}${x.versionName ? ` <span class="dim" style="font-weight:400">· ${esc(x.versionName)}</span>` : ""}${badge ? ` ${badge}` : ""}</div>
@@ -1389,12 +1492,13 @@
       return;
     }
 
-    body.innerHTML = `<div class="inv-grid">${shownSlice.map(x => {
+    body.innerHTML = `${bulkBarHtml}<div class="inv-grid">${shownSlice.map(x => {
       const realIdx = list.indexOf(x);
       const key = invModelKey(x);
       const fmt = classifyModelFormat(x.name);
       const title = invCleanTitle(x);
       const isBusy = invEnrichBusy.has(key);
+      const isSel = invSelected.has(x.path);
       const metaParts = invMetaParts(x);
       const canLookup = ["checkpoints", "loras", "diffusion_models", "embeddings"].includes(x.subfolder);
       const sendBtn = x.triggerWords?.length ? `<button type="button" class="quiet src-trig-act" data-local-send="${realIdx}">Send to Images</button>` : "";
@@ -1402,8 +1506,10 @@
       const descHtml = x.description ? renderDescBlock(x.description, `local:${key}`, "src-desc inv-row-desc") : "";
       const badge = invMatchBadge(x, isBusy);
       const rematchHtml = renderRematchRow(x, key, isBusy);
-      return `<article class="inv-card" data-inv-idx="${realIdx}" data-inv-key="${esc(key)}">
+      const chkHtml = invSelectMode ? `<label class="m-sel-chk" style="margin-top:2px" title="Select ${esc(title)}"><input type="checkbox" data-inv-chk="${esc(x.path)}" ${isSel ? "checked" : ""}></label>` : "";
+      return `<article class="inv-card${invSelectMode ? " is-selecting" : ""}${invSelectMode && isSel ? " is-selected" : ""}" data-inv-idx="${realIdx}" data-inv-key="${esc(key)}" data-inv-path="${esc(x.path)}">
         <div class="inv-card-head">
+          ${chkHtml}
           ${renderInvThumb(x, false)}
           <div class="inv-card-body">
             <div class="row" style="gap:6px;align-items:baseline;flex-wrap:wrap">
@@ -1451,6 +1557,7 @@
       return;
     }
     const list = invData.items || [];
+    if (!list.length) { invSelectMode = false; invSelected.clear(); }
     window.dispatchEvent(new CustomEvent("sl-inventory-update", { detail: invData }));
     const ckptCount = list.filter(x => x.subfolder === "checkpoints").length;
     const loraCount = list.filter(x => x.subfolder === "loras").length;
@@ -1479,6 +1586,7 @@
             <button type="button" data-inv-view="list" aria-pressed="${invView === "list"}">List</button>
           </div>` : ""}
           ${list.length ? `<label class="m-limit-ctl">Show <select id="inv-limit" aria-label="How many ComfyUI models to show">${[6, 12, 24, 50, 100, 0].map(n => `<option value="${n}" ${invLimit === n ? "selected" : ""}>${n || "All"}</option>`).join("")}</select></label>` : ""}
+          ${list.length ? `<button type="button" id="inv-sel-btn" class="quiet" aria-pressed="${invSelectMode}">${invSelectMode ? "Done" : "Select"}</button>` : ""}
           ${list.length ? `<button type="button" id="inv-fetch-all" title="Search Civitai for thumbnails, descriptions, triggers, and author stats on installed models">Fetch info</button>` : ""}
           ${list.length ? `<button type="button" id="inv-check-updates" title="Check matched Civitai models for newer versions">Check updates</button>` : ""}
           <button type="button" class="quiet" id="inv-refresh">Rescan</button>
@@ -1501,17 +1609,55 @@
       try { localStorage.setItem("sl_multitasker_inv_limit", String(invLimit)); } catch {}
       renderInventoryList();
     });
+    $("inv-sel-btn")?.addEventListener("click", () => {
+      invSelectMode = !invSelectMode;
+      if (!invSelectMode) invSelected.clear();
+      renderInventoryList();
+    });
+    $("inv-body")?.addEventListener("change", e => {
+      const chk = e.target instanceof Element ? e.target.closest("input[data-inv-chk]") : null;
+      if (!chk) return;
+      const p = chk.dataset.invChk;
+      if (chk.checked) invSelected.add(p); else invSelected.delete(p);
+      renderInventoryList();
+    });
     $("inv-body")?.addEventListener("click", e => {
       const btn = e.target instanceof Element ? e.target.closest("button") : null;
-      if (!btn) return;
-      if (btn.dataset.invMore) {
-        invLimit = (invLimit || 24) + 24;
-        try { localStorage.setItem("sl_multitasker_inv_limit", String(invLimit)); } catch {}
-        renderInventoryList();
-      } else if (btn.dataset.invAll) {
-        invLimit = 0;
-        try { localStorage.setItem("sl_multitasker_inv_limit", "0"); } catch {}
-        renderInventoryList();
+      if (btn) {
+        if (btn.dataset.invSelToggle) {
+          invSelectMode = !invSelectMode;
+          if (!invSelectMode) invSelected.clear();
+          renderInventoryList();
+        } else if (btn.dataset.invSelVis) {
+          for (const x of invLastShown) invSelected.add(x.path);
+          renderInventoryList();
+        } else if (btn.dataset.invSelFilt) {
+          for (const x of invLastFiltered) invSelected.add(x.path);
+          renderInventoryList();
+        } else if (btn.dataset.invSelClear) {
+          invSelected.clear();
+          renderInventoryList();
+        } else if (btn.dataset.invSelDel) {
+          const byPath = new Map((invData?.items || []).map(x => [x.path, x]));
+          triggerInvBulkDelete([...invSelected].map(p => byPath.get(p)).filter(Boolean));
+        } else if (btn.dataset.invMore) {
+          invLimit = (invLimit || 24) + 24;
+          try { localStorage.setItem("sl_multitasker_inv_limit", String(invLimit)); } catch {}
+          renderInventoryList();
+        } else if (btn.dataset.invAll) {
+          invLimit = 0;
+          try { localStorage.setItem("sl_multitasker_inv_limit", "0"); } catch {}
+          renderInventoryList();
+        }
+        return;
+      }
+      if (invSelectMode && e.target instanceof Element && !e.target.closest("a, input, label.m-sel-chk, select, .inv-rematch-row")) {
+        const card = e.target.closest("[data-inv-path]");
+        if (card) {
+          const p = card.dataset.invPath;
+          if (invSelected.has(p)) invSelected.delete(p); else invSelected.add(p);
+          renderInventoryList();
+        }
       }
     });
     $("inv-fetch-all")?.addEventListener("click", () => runInventoryLookup(true));
@@ -2721,13 +2867,8 @@
         return;
       }
       if (d.delPath) {
-        if (!confirm(`Permanently delete "${d.delName}" from your ComfyUI folder?`)) return;
-        try {
-          await helper("/comfy/models/delete", { path: d.delPath });
-          toast("Model deleted");
-          await loadInventory();
-          window.SLMultitaskerComfy?.refreshDiscovery?.(true);
-        } catch (err) { toast(err.message); }
+        const hit = (invData?.items || []).find(x => x.path === d.delPath);
+        triggerInvBulkDelete([hit || { path: d.delPath, name: d.delName || d.delPath, subfolder: "", size: 0 }]);
       }
     });
     $("m-comfy-local")?.addEventListener("input", e => {

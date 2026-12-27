@@ -1555,12 +1555,12 @@ app.post("/comfy/tags/datasets/delete", (req, res) => {
   }
 });
 
-app.post(["/comfy/start", "/comfy/stop", "/comfy/generate", "/comfy/upload", "/comfy/interrupt", "/comfy/queue/delete", "/comfy/free", "/comfy/models/delete", "/comfy/model-meta", "/comfy/identify", "/comfy/stitch", "/comfy/ensure-vae"], (_req, res) => {
+app.post(["/models/delete", "/comfy/start", "/comfy/stop", "/comfy/generate", "/comfy/upload", "/comfy/interrupt", "/comfy/queue/delete", "/comfy/free", "/comfy/models/delete", "/comfy/models/delete-bulk", "/comfy/model-meta", "/comfy/identify", "/comfy/stitch", "/comfy/ensure-vae"], (_req, res) => {
   setNoStore(res);
   return res.status(501).json({
     ok: false,
     unsupported: true,
-    error: "ComfyUI control requires the local Windows helper (studio.py)."
+    error: "Local model deletion and ComfyUI control require the local Windows helper (studio.py)."
   });
 });
 

@@ -724,6 +724,132 @@
   };
   let localLimit = readNumPref("sl_multitasker_llm_limit", 12);
   let repoLimit = readNumPref("sl_multitasker_m_limit", 0);
+  let llmSelectMode = false;
+  const llmSelected = new Set();
+
+  function getLlmByteSize(id, found) {
+    const metaSize = Number(found?.meta?.size) || 0;
+    if (metaSize > 0) return metaSize;
+    const sizes = hw?.installedSizes;
+    if (!sizes || typeof sizes !== "object") return 0;
+    if (found?.fn && Number(sizes[found.fn]) > 0) return Number(sizes[found.fn]);
+    if (Number(sizes[id]) > 0) return Number(sizes[id]);
+    if (Number(sizes[id + ".gguf"]) > 0) return Number(sizes[id + ".gguf"]);
+    const base = String(id || "").split(/[\\/]/).pop().toLowerCase();
+    for (const [k, v] of Object.entries(sizes)) {
+      if (k.toLowerCase() === base || k.replace(/\.gguf$/i, "").toLowerCase() === base) return Number(v) || 0;
+    }
+    return 0;
+  }
+
+  function resolveLlmTarget(id) {
+    const m = local.find(x => x.id === id);
+    const found = findInstalledMeta(id);
+    const rawFn = found?.fn || String(id || "").split(/[\\/]/).pop();
+    const fn = rawFn && !/\.gguf$/i.test(rawFn) ? `${rawFn}.gguf` : rawFn;
+    const info = parseLocalLlmDisplay(id, found?.meta);
+    const bytes = getLlmByteSize(id, found);
+    const isLoaded = Boolean(m && (!router || m.status?.value === "loaded"));
+    return { id, fn, display: info.title || fn || id, bytes, isLoaded };
+  }
+
+  function openBulkDeleteModal({ title, desc, warn, items = [], confirmLabel, onConfirm }) {
+    const dlg = el("m-bulk-del-box");
+    const tEl = el("m-bd-title");
+    const dEl = el("m-bd-desc");
+    const wEl = el("m-bd-warn");
+    const lEl = el("m-bulk-del-list");
+    const cancelBtn = el("m-bd-cancel");
+    const okBtn = el("m-bd-confirm");
+    if (!dlg || !tEl || !dEl || !lEl || !cancelBtn || !okBtn) {
+      if (!window.confirm(`${title || "Delete selected models?"}\n\n${items.map(i => i.name).join("\n")}`)) return;
+      Promise.resolve(onConfirm?.()).catch(err => window.SLMultitasker?.toast?.(err?.message || "Delete failed"));
+      return;
+    }
+    tEl.textContent = title || `Delete ${items.length} selected model${items.length === 1 ? "" : "s"}?`;
+    dEl.textContent = desc || "These files will be permanently removed from disk.";
+    if (wEl) {
+      wEl.hidden = !warn;
+      wEl.textContent = warn || "";
+    }
+    lEl.innerHTML = items.map(it => {
+      const sz = Number(it.size) > 0 ? size(Number(it.size)) : "—";
+      const label = it.sub ? `${it.name} (${it.sub})` : it.name;
+      return `<div class="m-bulk-del-item"><span title="${esc(label)}">${esc(label)}</span><span class="dim" style="flex:none">${esc(sz)}</span></div>`;
+    }).join("");
+    const baseConfirm = confirmLabel || (items.length === 1 ? "Delete permanently" : `Delete ${items.length} permanently`);
+    okBtn.textContent = baseConfirm;
+    okBtn.disabled = false;
+    cancelBtn.disabled = false;
+    let running = false;
+    const closeDlg = () => { if (!running && dlg.open) dlg.close(); };
+    cancelBtn.onclick = closeDlg;
+    dlg.oncancel = e => { if (running) e.preventDefault(); };
+    dlg.onclick = e => { if (e.target === dlg) closeDlg(); };
+    okBtn.onclick = async () => {
+      if (running) return;
+      running = true;
+      okBtn.disabled = true;
+      cancelBtn.disabled = true;
+      okBtn.textContent = "Deleting…";
+      try {
+        await onConfirm?.();
+        running = false;
+        if (dlg.open) dlg.close();
+      } catch (err) {
+        running = false;
+        okBtn.disabled = false;
+        cancelBtn.disabled = false;
+        okBtn.textContent = baseConfirm;
+        window.SLMultitasker?.toast?.(err?.message || "Delete failed");
+      }
+    };
+    if (!dlg.open) dlg.showModal();
+  }
+
+  function triggerLlmBulkDelete(ids) {
+    const uniqueIds = [...new Set((ids || []).filter(Boolean))];
+    if (!uniqueIds.length) return;
+    const targets = uniqueIds.map(resolveLlmTarget);
+    const totalBytes = targets.reduce((s, t) => s + (t.bytes || 0), 0);
+    const loadedTargets = targets.filter(t => t.isLoaded);
+    const warn = loadedTargets.length
+      ? (router
+        ? `${loadedTargets.length === 1 ? `"${loadedTargets[0].display}" is` : `${loadedTargets.length} selected models are`} currently loaded in memory and will be unloaded before deleting.`
+        : "Your single-model server is currently running without router mode — stop it if deletion fails due to a file lock.")
+      : "";
+    openBulkDeleteModal({
+      title: `Delete ${targets.length} local LLM${targets.length === 1 ? "" : "s"}?`,
+      desc: `Permanently delete ${targets.length} file${targets.length === 1 ? "" : "s"}${totalBytes > 0 ? ` and free ${size(totalBytes)}` : ""} from your models folder. This cannot be undone.`,
+      warn,
+      items: targets.map(t => ({ name: t.fn, sub: t.isLoaded ? "loaded" : "", size: t.bytes })),
+      confirmLabel: targets.length === 1 ? "Delete permanently" : `Delete ${targets.length} (${totalBytes > 0 ? size(totalBytes) : "files"})`,
+      onConfirm: async () => {
+        if (router) {
+          for (const t of loadedTargets) {
+            await change(t.id, false).catch(() => {});
+          }
+        }
+        const res = await helper("/models/delete", { names: targets.map(t => t.fn) });
+        const deleted = Array.isArray(res?.deleted) ? res.deleted : [];
+        const failed = Array.isArray(res?.failed) ? res.failed : [];
+        const freed = Number(res?.freedBytes) || 0;
+        const deletedSet = new Set(deleted.map(x => String(typeof x === "object" && x ? x.name || x.path || "" : x).toLowerCase()).filter(Boolean));
+        for (const t of targets) {
+          if (deletedSet.has(t.fn.toLowerCase()) || deletedSet.has(t.id.toLowerCase())) llmSelected.delete(t.id);
+        }
+        if (!llmSelected.size && deleted.length) llmSelectMode = false;
+        await refreshLocal();
+        await loadInfo();
+        if (deleted.length) {
+          window.SLMultitasker?.toast?.(`Deleted ${deleted.length} LLM${deleted.length === 1 ? "" : "s"}${freed > 0 ? ` · ${size(freed)} freed` : ""}`);
+        }
+        if (failed.length) {
+          window.SLMultitasker?.toast?.(`${failed.length} failed: ${failed[0].error || "unknown error"}`);
+        }
+      },
+    });
+  }
 
   const loadCollapsePrefs = () => {
     try { return JSON.parse(localStorage.getItem("sl_multitasker_m_collapse") || "{}") || {}; } catch { return {}; }
@@ -763,15 +889,36 @@
       cntBadge.textContent = local.length ? `${local.length} ${local.length === 1 ? "model" : "models"}` : "";
     }
     if (!local.length) {
+      llmSelectMode = false;
+      llmSelected.clear();
       box.innerHTML = `<div class="dim">No models installed yet. Pick one below.</div>`;
       return;
     }
+    const validIds = new Set(local.map(m => m.id));
+    for (const id of [...llmSelected]) {
+      if (!validIds.has(id)) llmSelected.delete(id);
+    }
     const loadedCount = local.filter(m => !router || m.status?.value === "loaded").length;
     const limitSel = `<label class="m-limit-ctl">Show <select id="m-local-limit" aria-label="How many installed LLMs to show">${[4, 6, 12, 24, 0].map(n => `<option value="${n}" ${localLimit === n ? "selected" : ""}>${n || "All"}</option>`).join("")}</select></label>`;
-    const summaryHtml = `<div class="m-local-summary"><span><b>${local.length}</b> ${local.length === 1 ? "model" : "models"} installed</span><span class="row" style="gap:8px;flex-wrap:wrap"><span>${loadedCount ? `${loadedCount} active in memory` : "Ready to load"}</span>${limitSel}<button type="button" class="quiet" data-llm-fetch="1" style="padding:2px 8px;font-size:11.5px">Fetch info</button></span></div>`;
+    const selToggleBtn = `<button type="button" class="quiet m-local-sel-toggle" data-llm-sel-toggle="1" aria-pressed="${llmSelectMode}" style="padding:2px 8px;font-size:11.5px">${llmSelectMode ? "Done" : "Select"}</button>`;
+    const summaryHtml = `<div class="m-local-summary"><span><b>${local.length}</b> ${local.length === 1 ? "model" : "models"} installed</span><span class="row" style="gap:8px;flex-wrap:wrap"><span>${loadedCount ? `${loadedCount} active in memory` : "Ready to load"}</span>${limitSel}${selToggleBtn}<button type="button" class="quiet" data-llm-fetch="1" style="padding:2px 8px;font-size:11.5px">Fetch info</button></span></div>`;
     const visibleLocal = localLimit > 0 ? local.slice(0, localLimit) : local;
+    let bulkBarHtml = "";
+    if (llmSelectMode) {
+      const selCount = llmSelected.size;
+      const selBytes = [...llmSelected].reduce((s, id) => s + getLlmByteSize(id, findInstalledMeta(id)), 0);
+      bulkBarHtml = `<div class="m-bulk-bar" id="m-llm-bulk-bar">
+        <span><b>${selCount}</b> selected${selBytes > 0 ? ` · ${size(selBytes)}` : ""}</span>
+        <button type="button" class="quiet" data-llm-sel-vis="1">Select visible</button>
+        ${local.length > visibleLocal.length ? `<button type="button" class="quiet" data-llm-sel-all="1">Select all (${local.length})</button>` : ""}
+        <button type="button" class="quiet" data-llm-sel-clear="1" ${selCount ? "" : "disabled"}>Clear</button>
+        <button type="button" class="m-bulk-del-btn" data-llm-sel-del="1" style="margin-left:auto" ${selCount ? "" : "disabled"}>Delete selected${selCount ? ` (${selCount})` : ""}</button>
+        <button type="button" class="quiet" data-llm-sel-toggle="1">Done</button>
+      </div>`;
+    }
     const cardsHtml = visibleLocal.map(m => {
       const on = !router || m.status?.value === "loaded";
+      const isSel = llmSelected.has(m.id);
       const found = findInstalledMeta(m.id);
       const cachedInfo = mDescCache.get(`llmi:${m.id}`) || null;
       const desc = found?.meta?.description || cachedInfo?.description || "";
@@ -789,8 +936,10 @@
       }
       const stateText = on ? "● ACTIVE" : "READY";
       const repoUrl = effRepo && /^[\w.-]+\/[\w.-]+$/.test(effRepo) ? `https://huggingface.co/${encodeURIComponent(effRepo).replace(/%2F/g, "/")}` : "";
-      return `<article class="m-local-card${on ? " is-loaded" : ""}" data-llm-id="${esc(m.id)}" data-llm-on="${on ? "1" : "0"}" data-llm-url="${esc(repoUrl)}">
+      const chkHtml = llmSelectMode ? `<label class="m-sel-chk" title="Select ${esc(info.title)}"><input type="checkbox" data-llm-chk="${esc(m.id)}" ${isSel ? "checked" : ""}></label>` : "";
+      return `<article class="m-local-card${on ? " is-loaded" : ""}${llmSelectMode ? " is-selecting" : ""}${llmSelectMode && isSel ? " is-selected" : ""}" data-llm-id="${esc(m.id)}" data-llm-on="${on ? "1" : "0"}" data-llm-url="${esc(repoUrl)}">
         <div class="m-local-head">
+          ${chkHtml}
           <div class="m-local-tile" aria-hidden="true">${esc(info.mono)}</div>
           <div class="m-local-info">
             <div class="m-local-title-row">
@@ -812,7 +961,7 @@
     const footHtml = hiddenLocal > 0
       ? `<div class="m-limit-bar"><span>Showing ${visibleLocal.length} of ${local.length} installed models</span><span class="row" style="gap:6px"><button type="button" class="quiet" data-local-more="1">Show ${Math.min(12, hiddenLocal)} more</button><button type="button" class="quiet" data-local-all="1">Show all</button></span></div>`
       : "";
-    box.innerHTML = `${summaryHtml}<div class="m-local-grid">${cardsHtml}</div>${footHtml}`;
+    box.innerHTML = `${summaryHtml}${bulkBarHtml}<div class="m-local-grid">${cardsHtml}</div>${footHtml}`;
     const sel = el("m-local-limit");
     if (sel) {
       sel.onchange = () => {
@@ -847,46 +996,90 @@
         .finally(() => mDescInflight.delete(ck));
     }
   }
-  el("m-local").onclick = e => {
-    const b = e.target.closest("button"); if (!b) return;
-    if (b.dataset.localMore) {
-      localLimit = Math.min(local.length, (localLimit || 12) + 12);
-      try { localStorage.setItem("sl_multitasker_llm_limit", String(localLimit)); } catch {}
-      renderInstalled();
-      return;
-    }
-    if (b.dataset.localAll) {
-      localLimit = 0;
-      try { localStorage.setItem("sl_multitasker_llm_limit", "0"); } catch {}
-      renderInstalled();
-      return;
-    }
-    if (b.dataset.llmFetch) {
-      for (const m of local) mDescCache.delete(`llmi:${m.id}`);
-      renderInstalled();
-      return;
-    }
-    if (b.dataset.toggleDesc != null) {
-      const k = b.dataset.toggleDesc;
-      const txt = b.closest(".m-desc-wrap")?.querySelector(".m-desc");
-      const exp = !mExpDescs.has(k);
-      if (exp) mExpDescs.add(k); else mExpDescs.delete(k);
-      if (txt) txt.classList.toggle("expanded", exp);
-      b.textContent = exp ? "Show less" : "Read more";
-      return;
-    }
-    const { load, unload } = b.dataset;
-    if (load) {
-      const wantLoad = async () => { await change(load, true); renderInstalled(); };
-      if (window.SLMultitaskerQoL?.guardVram) {
-        window.SLMultitaskerQoL.guardVram({ target: "llm", label: load.split(/[\\/]/).pop() || load, onContinue: wantLoad });
-      } else {
-        wantLoad();
-      }
-      return;
-    }
-    if (unload) change(unload, false);
+  el("m-local").addEventListener("change", e => {
+    const chk = e.target.closest?.("input[data-llm-chk]");
+    if (!chk) return;
+    const id = chk.dataset.llmChk;
+    if (chk.checked) llmSelected.add(id); else llmSelected.delete(id);
     renderInstalled();
+  });
+  el("m-local").onclick = e => {
+    const b = e.target.closest("button");
+    if (b) {
+      if (b.dataset.llmSelToggle) {
+        llmSelectMode = !llmSelectMode;
+        if (!llmSelectMode) llmSelected.clear();
+        renderInstalled();
+        return;
+      }
+      if (b.dataset.llmSelVis) {
+        const vis = localLimit > 0 ? local.slice(0, localLimit) : local;
+        for (const m of vis) llmSelected.add(m.id);
+        renderInstalled();
+        return;
+      }
+      if (b.dataset.llmSelAll) {
+        for (const m of local) llmSelected.add(m.id);
+        renderInstalled();
+        return;
+      }
+      if (b.dataset.llmSelClear) {
+        llmSelected.clear();
+        renderInstalled();
+        return;
+      }
+      if (b.dataset.llmSelDel) {
+        triggerLlmBulkDelete([...llmSelected]);
+        return;
+      }
+      if (b.dataset.localMore) {
+        localLimit = Math.min(local.length, (localLimit || 12) + 12);
+        try { localStorage.setItem("sl_multitasker_llm_limit", String(localLimit)); } catch {}
+        renderInstalled();
+        return;
+      }
+      if (b.dataset.localAll) {
+        localLimit = 0;
+        try { localStorage.setItem("sl_multitasker_llm_limit", "0"); } catch {}
+        renderInstalled();
+        return;
+      }
+      if (b.dataset.llmFetch) {
+        for (const m of local) mDescCache.delete(`llmi:${m.id}`);
+        renderInstalled();
+        return;
+      }
+      if (b.dataset.toggleDesc != null) {
+        const k = b.dataset.toggleDesc;
+        const txt = b.closest(".m-desc-wrap")?.querySelector(".m-desc");
+        const exp = !mExpDescs.has(k);
+        if (exp) mExpDescs.add(k); else mExpDescs.delete(k);
+        if (txt) txt.classList.toggle("expanded", exp);
+        b.textContent = exp ? "Show less" : "Read more";
+        return;
+      }
+      const { load, unload } = b.dataset;
+      if (load) {
+        const wantLoad = async () => { await change(load, true); renderInstalled(); };
+        if (window.SLMultitaskerQoL?.guardVram) {
+          window.SLMultitaskerQoL.guardVram({ target: "llm", label: load.split(/[\\/]/).pop() || load, onContinue: wantLoad });
+        } else {
+          wantLoad();
+        }
+        return;
+      }
+      if (unload) change(unload, false);
+      renderInstalled();
+      return;
+    }
+    if (llmSelectMode && !e.target.closest("a, input, label.m-sel-chk, select")) {
+      const card = e.target.closest(".m-local-card[data-llm-id]");
+      if (card) {
+        const id = card.dataset.llmId;
+        if (llmSelected.has(id)) llmSelected.delete(id); else llmSelected.add(id);
+        renderInstalled();
+      }
+    }
   };
   el("m-local")?.addEventListener("contextmenu", e => {
     const card = e.target.closest?.(".m-local-card[data-llm-id]");
@@ -903,6 +1096,7 @@
     }
     items.push({ label: "Copy model ID", run: () => navigator.clipboard?.writeText(mid).then(() => window.SLMultitasker?.toast?.("Model ID copied")) });
     if (url) items.push({ label: "Open Hugging Face page", run: () => window.open(url, "_blank", "noopener") });
+    items.push({ label: "Delete file…", run: () => triggerLlmBulkDelete([mid]) });
     window.SLMultitaskerQoL.openContextMenu(e.clientX, e.clientY, items);
   });
   async function search(more) {
@@ -1323,6 +1517,7 @@
     show, helper, api, apiUrl, refreshLocal, loadInfo, pollDownloads,
     syncTabScope: () => { renderRepos(); },
     renderDiskHealth,
+    openBulkDeleteModal,
     getJobs: () => jobs.slice(),
     getLocal: () => local.slice(),
     getHw: () => hw,

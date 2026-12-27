@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-27.5" />
+  <meta name="sl-ui-version" content="2026-12-27.6" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -996,6 +996,45 @@
     .inv-card-match.is-hash { color: var(--mint); }
     .inv-card-match.is-search { color: #93c5fd; }
     .inv-card-match.is-update { color: #fbbf24; font-weight: 600; }
+    .inv-card-match.is-kind { color: var(--mint); background: color-mix(in srgb, var(--mint) 11%, transparent); border: 1px solid color-mix(in srgb, var(--mint) 32%, transparent); border-radius: 4px; padding: 1px 5px; font-size: 10px; letter-spacing: .01em; white-space: nowrap; }
+    .picks-shelf { margin: 10px 0 12px; border: 1px solid var(--line); border-radius: 11px; background: color-mix(in srgb, var(--panel) 72%, var(--bg)); padding: 10px 12px; display: flex; flex-direction: column; gap: 9px; }
+    .picks-shelf:empty { display: none; }
+    .picks-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .picks-toggle { background: none; border: 0; color: var(--text); padding: 2px 4px; margin: -2px -4px; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; cursor: pointer; min-width: 0; text-align: left; }
+    .picks-toggle:hover { color: var(--mint); }
+    .picks-toggle b { color: var(--mint); font-weight: 650; }
+    .picks-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .picks-controls label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+    .picks-tabs { gap: 5px; flex-wrap: wrap; }
+    .picks-tabs .chip { font-size: 11.5px; padding: 3px 9px; }
+    .picks-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(268px, 1fr)); gap: 9px; }
+    .pick-card { display: flex; align-items: stretch; gap: 10px; min-width: 0; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); padding: 9px 10px; transition: border-color 140ms ease, background 140ms ease; }
+    .pick-card:hover { border-color: var(--line-strong); background: color-mix(in srgb, var(--panel) 88%, var(--raise)); }
+    .pick-card.is-installed { border-color: color-mix(in srgb, var(--mint) 36%, var(--line)); }
+    .pick-card.is-skel { flex-direction: column; justify-content: center; gap: 7px; min-height: 76px; padding: 11px; }
+    .pick-skel-line { height: 10px; border-radius: 5px; background: linear-gradient(90deg, var(--raise) 25%, color-mix(in srgb, var(--line-strong) 60%, var(--raise)) 50%, var(--raise) 75%); background-size: 200% 100%; animation: picksShimmer 1.3s ease-in-out infinite; }
+    @keyframes picksShimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+    .pick-media { width: 52px; height: 68px; flex: none; border-radius: 7px; overflow: hidden; border: 1px solid var(--line); background: var(--bg); position: relative; }
+    .pick-thumb { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .pick-thumb.nsfw-blur { filter: blur(10px); }
+    .pick-card:hover .pick-thumb.nsfw-blur { filter: none; }
+    .pick-thumb-fb, .pick-mono { width: 100%; height: 100%; display: grid; place-items: center; font: 700 13px/1 var(--mono); color: var(--muted); background: color-mix(in srgb, var(--raise) 70%, var(--bg)); letter-spacing: .04em; }
+    .pick-mono { width: 42px; height: 42px; flex: none; border-radius: 8px; border: 1px solid var(--line); align-self: flex-start; color: var(--mint); background: color-mix(in srgb, var(--mint) 9%, var(--bg)); }
+    .pick-body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }
+    .pick-title-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+    .pick-title { font-size: 12.5px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .pick-badge { flex: none; font: 700 9.5px/1 var(--mono); letter-spacing: .04em; padding: 3px 5px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); background: var(--bg); text-transform: uppercase; }
+    .pick-badge.is-ok, .pick-badge.is-gpu { color: var(--mint); border-color: color-mix(in srgb, var(--mint) 42%, transparent); background: color-mix(in srgb, var(--mint) 11%, transparent); }
+    .pick-badge.is-ram { color: #93c5fd; border-color: color-mix(in srgb, #93c5fd 42%, transparent); background: color-mix(in srgb, #93c5fd 11%, transparent); }
+    .pick-badge.is-tight { color: #fbbf24; border-color: color-mix(in srgb, #fbbf24 45%, transparent); background: color-mix(in srgb, #fbbf24 11%, transparent); }
+    .pick-badge.is-heavy { color: #fb7185; border-color: color-mix(in srgb, #fb7185 45%, transparent); background: color-mix(in srgb, #fb7185 11%, transparent); }
+    .pick-meta { font: 500 11px/1.3 var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+    .pick-acts { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 3px; }
+    .pick-acts button { padding: 3px 10px; font-size: 11.5px; line-height: 1.35; border-radius: 6px; }
+    .pick-acts button.quiet { border: 1px solid var(--line); background: color-mix(in srgb, var(--raise) 55%, transparent); color: var(--text); }
+    .pick-acts button.quiet:hover:not(:disabled) { border-color: var(--line-strong); background: var(--raise); }
+    .pick-acts .src-ext-link { font-size: 11.5px; color: var(--muted); text-decoration: none; display: inline-flex; align-items: center; align-self: center; line-height: 1.2; padding: 3px 4px; }
+    .pick-acts .src-ext-link:hover { color: var(--mint); text-decoration: underline; }
     .inv-upd-btn { border-color: color-mix(in srgb, #fbbf24 55%, var(--line)) !important; color: #fbbf24 !important; font-weight: 600; }
     .inv-upd-btn:hover:not(:disabled) { background: color-mix(in srgb, #fbbf24 14%, transparent) !important; }
     .src-tag-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
@@ -1919,6 +1958,7 @@
       </div>
       <div id="m-sec-llms" class="m-sec-body">
         <div id="m-local"></div>
+        <div id="m-llm-picks" class="picks-shelf"></div>
       </div>
       <div class="m-sec-head">
         <button type="button" class="m-sec-toggle" data-m-collapse="comfy" aria-expanded="true" aria-controls="m-sec-comfy">
@@ -3164,7 +3204,7 @@
         if (window.caches?.keys) await Promise.all((await caches.keys()).map(k => caches.delete(k))).catch(() => {});
         if (navigator.serviceWorker?.getRegistrations) await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.unregister())).catch(() => {});
         try { sessionStorage.removeItem("sl_multitasker_ui_reloaded"); } catch {}
-        await Promise.all(["index.html", "studio-styles.css", "studio-safety.js", "studio-extensions.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
+        await Promise.all(["index.html", "studio-styles.css", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
       } finally {
         const u = new URL(location.href);
         u.searchParams.set("v", String(Date.now()));
@@ -4069,7 +4109,7 @@
   </div>
 
   <script>
-    for (const file of ["studio-extensions.js", "studio-safety.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js"]) {
+    for (const file of ["studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js"]) {
       const ext = document.createElement("script");
       ext.src = file + "?t=" + Date.now();
       ext.async = false; // keep this order

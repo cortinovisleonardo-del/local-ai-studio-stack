@@ -5314,6 +5314,125 @@
       window.SLMultitaskerModels?.show("images");
       setTimeout(() => populateSelectors(), 80);
     },
+    useAdetailerModel: (name, targetHint = "face") => {
+      const modelName = String(name || "").trim();
+      if (!modelName) return;
+      const tools = window.SLMultitaskerComfyTools;
+      if (!Array.isArray(settings.adetailerPasses)) settings.adetailerPasses = [];
+      const existing = settings.adetailerPasses.find(p => p && String(p.model || "").toLowerCase() === modelName.toLowerCase());
+      if (existing) {
+        existing.enabled = true;
+      } else if (tools?.createDefaultAdetailerPass) {
+        const pass = tools.createDefaultAdetailerPass(targetHint || "custom", [modelName], mergedLists().samModels || []);
+        pass.model = modelName;
+        settings.adetailerPasses.push(pass);
+      } else {
+        settings.adetailerPasses.push({ id: `ad_${Date.now().toString(36)}`, target: targetHint || "custom", label: targetHint || "Detail", enabled: true, model: modelName, denoise: 0.4, bboxThreshold: 0.5 });
+      }
+      settings.adetailerEnabled = true;
+      settings.mode = "simple";
+      saveSettings(); syncForm();
+      window.SLMultitaskerModels?.show("images");
+      setTimeout(() => {
+        populateSelectors(); renderAdetailerPasses(); syncToolBadges();
+        const det = $("cm-ad-enable")?.closest("details");
+        if (det) { det.open = true; det.scrollIntoView({ behavior: "smooth", block: "nearest" }); }
+      }, 90);
+      toast(`Added ${modelName.split(/[\\/]/).pop()} to ADetailer`);
+    },
+    useSamModel: name => {
+      const modelName = String(name || "").trim();
+      if (!modelName) return;
+      const tools = window.SLMultitaskerComfyTools;
+      if (!Array.isArray(settings.adetailerPasses)) settings.adetailerPasses = [];
+      if (!settings.adetailerPasses.length && tools?.createDefaultAdetailerPass) {
+        settings.adetailerPasses.push(tools.createDefaultAdetailerPass("face", mergedLists().adetailerAll || [], mergedLists().samModels || []));
+      }
+      const changed = settings.adetailerPasses.some(p => shouldUnloadModelChange(p?.samModel, modelName));
+      settings.adetailerPasses.forEach(p => { if (p) p.samModel = modelName; });
+      if (changed) scheduleComfyUnload("SAM model");
+      settings.adetailerEnabled = true;
+      settings.mode = "simple";
+      saveSettings(); syncForm();
+      window.SLMultitaskerModels?.show("images");
+      setTimeout(() => {
+        populateSelectors(); renderAdetailerPasses(); syncToolBadges();
+        const det = $("cm-ad-enable")?.closest("details");
+        if (det) { det.open = true; det.scrollIntoView({ behavior: "smooth", block: "nearest" }); }
+      }, 90);
+      toast(`Set SAM model to ${modelName.split(/[\\/]/).pop()}`);
+    },
+    useUpscaleModel: name => {
+      const modelName = String(name || "").trim();
+      if (!modelName) return;
+      if (shouldUnloadModelChange(settings.upscaleModel, modelName)) scheduleComfyUnload("upscale model");
+      settings.upscaleModel = modelName;
+      settings.upscaleEnabled = true;
+      settings.mode = "simple";
+      saveSettings(); syncForm();
+      window.SLMultitaskerModels?.show("images");
+      setTimeout(() => {
+        populateSelectors(); renderUpSizeInfo(); syncToolBadges();
+        const det = $("cm-up-enable")?.closest("details");
+        if (det) { det.open = true; det.scrollIntoView({ behavior: "smooth", block: "nearest" }); }
+      }, 90);
+      toast(`Enabled upscaler: ${modelName.split(/[\\/]/).pop()}`);
+    },
+    useVae: name => {
+      const modelName = String(name || "").trim();
+      if (!modelName) return;
+      if (shouldUnloadModelChange(settings.vae, modelName)) scheduleComfyUnload("VAE");
+      settings.vae = modelName;
+      settings.mode = "simple";
+      saveSettings(); syncForm();
+      window.SLMultitaskerModels?.show("images");
+      setTimeout(() => { populateSelectors(); syncForm(); }, 90);
+      toast(`Selected VAE: ${modelName.split(/[\\/]/).pop()}`);
+    },
+    useControlNet: name => {
+      const modelName = String(name || "").trim();
+      if (!modelName) return;
+      if (shouldUnloadModelChange(settings.controlNetModel, modelName)) scheduleComfyUnload("ControlNet model");
+      settings.controlNetModel = modelName;
+      settings.controlNetEnabled = true;
+      settings.mode = "simple";
+      saveSettings(); syncForm();
+      window.SLMultitaskerModels?.show("images");
+      setTimeout(() => {
+        populateSelectors(); syncToolBadges();
+        const det = $("cm-cn-enable")?.closest("details");
+        if (det) { det.open = true; det.scrollIntoView({ behavior: "smooth", block: "nearest" }); }
+      }, 90);
+      toast(`Enabled ControlNet: ${modelName.split(/[\\/]/).pop()}`);
+    },
+    useEmbedding: (name, isNeg = false) => {
+      const stem = String(name || "").split(/[\\/]/).pop().replace(/\.(safetensors|ckpt|pt|pth|bin|gguf|onnx|sft)$/i, "");
+      if (!stem) return;
+      const tok = `embedding:${stem}`;
+      const key = isNeg ? "negative" : "prompt";
+      const cur = String(settings[key] || "").trim();
+      if (!cur.toLowerCase().includes(tok.toLowerCase())) {
+        settings[key] = cur ? `${cur}, ${tok}` : tok;
+      }
+      settings.mode = "simple";
+      saveSettings(); syncForm();
+      window.SLMultitaskerModels?.show("images");
+      setTimeout(() => { renderPromptLint(); $(isNeg ? "cm-negative" : "cm-prompt")?.focus(); }, 90);
+      toast(`Added ${tok} to ${isNeg ? "negative" : "positive"} prompt`);
+    },
+    useVideoAsset: (kind, name) => {
+      const modelName = String(name || "").trim();
+      if (!modelName) return;
+      const field = kind === "clip_vision" ? "animClipVision" : kind === "text_encoders" ? "animClip" : "animModel";
+      const label = kind === "clip_vision" ? "CLIP Vision model" : kind === "text_encoders" ? "text encoder" : "video model";
+      if (shouldUnloadModelChange(settings[field], modelName)) scheduleComfyUnload(label);
+      settings[field] = modelName;
+      settings.mode = "animate";
+      saveSettings(); syncForm();
+      window.SLMultitaskerModels?.show("images");
+      setTimeout(() => populateSelectors(), 90);
+      toast(`Set ${label}: ${modelName.split(/[\\/]/).pop()}`);
+    },
     openCompare,
     openXYPlot: () => window.__cmOpenXYPlot?.(),
     exportWorkflowBundle,

@@ -343,9 +343,15 @@
   const invSelected = new Set();
   let invLastShown = [];
   let invLastFiltered = [];
+  const invPicksCache = new Map(); // cat -> { ts, items, sourceNote }
+  let invPicksOpen = true;
+  let invPicksHideInstalled = false;
+  let invPicksReqToken = 0;
   try {
     invSort = localStorage.getItem("sl_multitasker_inv_sort") || "name";
     invView = localStorage.getItem("sl_multitasker_inv_view") === "list" ? "list" : "grid";
+    invPicksOpen = localStorage.getItem("sl_multitasker_inv_picks_open") !== "0";
+    invPicksHideInstalled = localStorage.getItem("sl_multitasker_inv_picks_hide") === "1";
     const il = localStorage.getItem("sl_multitasker_inv_limit");
     if (il !== null && Number.isFinite(Number(il)) && Number(il) >= 0) invLimit = Number(il);
     const sl = localStorage.getItem("sl_multitasker_src_limit");
@@ -1256,15 +1262,256 @@
   function invMetaParts(x) {
     const fmt = classifyModelFormat(x.name);
     const fam = x.civitaiBase || (x.family && x.family !== "other" ? x.family.toUpperCase() : "");
+    const fmtHtml = fmt.pickle
+      ? `<span class="inv-pickle">${glTerm(fmt.label, "pickle")}</span>`
+      : glTerm(fmt.label);
     return [
       `${glTerm(x.subfolder)}${x.isExtra ? " · extra" : ""}`,
       fam ? glTerm(fam) : "",
       esc(size(x.size)),
-      glTerm(fmt.label),
+      fmtHtml,
       x.author ? esc(`by ${x.author}`) : "",
       x.downloads ? esc(`↓ ${compact(x.downloads)}`) : "",
       x.likes ? esc(`♥ ${compact(x.likes)}`) : "",
     ].filter(Boolean).join(" · ");
+  }
+
+  const INV_LOOKUP_CATS = ["checkpoints", "loras", "diffusion_models", "embeddings", "ultralytics", "adetailer", "sams", "upscale_models", "vae", "controlnet", "clip_vision", "text_encoders"];
+  const PICKS_TTL_MS = 10 * 60 * 1000;
+
+  function renderLocalActionBtn(x, realIdx) {
+    const info = window.SLMultitaskerPicks?.classifyLocalAction?.(x);
+    if (info?.action) {
+      const cls = info.primary ? "main-btn" : "quiet";
+      if (info.action === "use-ckpt") return `<button type="button" class="${cls}" data-use-ckpt="${esc(x.relPath)}">${esc(info.label)}</button>`;
+      if (info.action === "use-lora") return `<button type="button" class="${cls}" data-use-lora="${realIdx}">${esc(info.label)}</button>`;
+      return `<button type="button" class="${cls}" data-local-act="${esc(info.action)}" data-local-idx="${realIdx}" data-local-target="${esc(info.target || "")}">${esc(info.label)}</button>`;
+    }
+    if (x.subfolder === "checkpoints") return `<button type="button" class="main-btn" data-use-ckpt="${esc(x.relPath)}">Use in Images</button>`;
+    if (x.subfolder === "loras") return `<button type="button" class="main-btn" data-use-lora="${realIdx}">Add LoRA</button>`;
+    return "";
+  }
+
+  function renderLocalKindBadge(x) {
+    const info = window.SLMultitaskerPicks?.classifyLocalAction?.(x);
+    if (!info?.badge) return "";
+    return `<span class="inv-card-match is-kind">${esc(info.badge)}</span>`;
+  }
+
+  function runLocalAction(action, x, targetHint = "") {
+    const comfy = window.SLMultitaskerComfy;
+    if (!x || !comfy) return;
+    if (action === "use-ckpt") comfy.useCheckpoint?.(x.relPath);
+    else if (action === "use-lora") comfy.sendToImages?.({ addLora: x.relPath, appendTriggers: x.triggerWords });
+    else if (action === "use-ad") comfy.useAdetailerModel?.(x.relPath || x.name, targetHint || "custom");
+    else if (action === "use-sam") comfy.useSamModel?.(x.relPath || x.name);
+    else if (action === "use-upscale") comfy.useUpscaleModel?.(x.relPath || x.name);
+    else if (action === "use-vae") comfy.useVae?.(x.relPath || x.name);
+    else if (action === "use-cn") comfy.useControlNet?.(x.relPath || x.name);
+    else if (action === "use-emb") comfy.useEmbedding?.(x.relPath || x.name, window.SLMultitaskerPicks?.isNegativeEmbedding?.(x.name));
+    else if (action === "use-clip-vision") comfy.useVideoAsset?.("clip_vision", x.relPath || x.name);
+    else if (action === "use-text-enc") comfy.useVideoAsset?.("text_encoders", x.relPath || x.name);
+    else if (action === "use-diff") comfy.useVideoAsset?.("diffusion_models", x.relPath || x.name);
+  }
+
+  async function fetchCategoryPicksData(cat, force = false) {
+    const key = String(cat || "all").toLowerCase();
+    const cached = invPicksCache.get(key);
+    if (!force && cached && Date.now() - cached.ts < PICKS_TTL_MS) return cached;
+    const spec = window.SLMultitaskerPicks?.getComfyCategorySpec?.(key) || {
+      label: "All models", short: "Featured", source: "civitai",
+      civitai: { type: "Checkpoint", sort: "Most Downloaded", period: "Month" },
+      hf: { q: "sdxl safetensors", sort: "downloads" },
+    };
+    const results = [];
+    const notes = [];
+    const fetchCiv = async () => {
+      if (!spec.civitai || window.__slSourcesUnsupported) return;
+      const p = new URLSearchParams({ source: "civitai" });
+      if (spec.civitai.q) p.set("q", spec.civitai.q);
+      if (spec.civitai.type) p.set("type", spec.civitai.type);
+      if (spec.civitai.baseModel) p.set("baseModel", spec.civitai.baseModel);
+      if (spec.civitai.sort) p.set("sort", spec.civitai.sort);
+      if (spec.civitai.period) p.set("period", spec.civitai.period);
+      p.set("nsfw", $("src-civ-nsfw")?.checked ? "true" : "false");
+      try {
+        const res = await helper("/sources/search?" + p.toString());
+        const norm = (res?.items || []).map(x => normalizeSourceResult(x, "civitai"));
+        if (norm.length) {
+          notes.push("civitai.red");
+          for (const m of norm.slice(0, 6)) {
+            results.push({
+              source: "civitai",
+              id: m.id,
+              title: m.title,
+              author: m.author || "",
+              downloads: Number(m.downloads) || 0,
+              likes: Number(m.likes) || 0,
+              baseModel: m.baseModel || m.type || "",
+              thumbnail: m.thumbnail || "",
+              url: m.url || "",
+              nsfw: Boolean(m.nsfw),
+              query: m.title,
+            });
+          }
+        }
+      } catch {}
+    };
+    const fetchHf = async () => {
+      if (!spec.hf) return;
+      const p = new URLSearchParams({ sort: spec.hf.sort || "downloads", limit: "8", direction: "-1" });
+      if (spec.hf.q) p.set("search", spec.hf.q);
+      for (const ex of ["downloads", "likes", "lastModified"]) p.append("expand[]", ex);
+      try {
+        const r = await fetch("https://huggingface.co/api/models?" + p.toString());
+        if (!r.ok) return;
+        const arr = await r.json();
+        if (Array.isArray(arr) && arr.length) {
+          notes.push("Hugging Face");
+          for (const m of arr.slice(0, 6)) {
+            const id = String(m.id || "");
+            if (!id) continue;
+            results.push({
+              source: "hf",
+              id,
+              repo: id,
+              title: id.split("/").pop() || id,
+              author: id.includes("/") ? id.split("/")[0] : (m.author || ""),
+              downloads: Number(m.downloads) || 0,
+              likes: Number(m.likes) || 0,
+              baseModel: "Hugging Face",
+              thumbnail: "",
+              url: `https://huggingface.co/${encodeURIComponent(id).replace(/%2F/g, "/")}`,
+              nsfw: false,
+              query: id,
+            });
+          }
+        }
+      } catch {}
+    };
+
+    if (spec.source === "civitai") {
+      await fetchCiv();
+      if (!results.length) await fetchHf();
+    } else if (spec.source === "hf") {
+      await fetchHf();
+      if (!results.length) await fetchCiv();
+    } else {
+      await Promise.all([fetchCiv(), fetchHf()]);
+    }
+
+    const dedup = [];
+    const seen = new Set();
+    for (const item of results) {
+      const k = `${item.source}:${item.id}`.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      dedup.push(item);
+    }
+    const payload = { ts: Date.now(), items: dedup.slice(0, 8), sourceNote: [...new Set(notes)].join(" + ") };
+    if (payload.items.length) invPicksCache.set(key, payload);
+    return payload;
+  }
+
+  function renderInvPicksShell(cat, state = "loading", payload = null) {
+    const box = $("inv-picks");
+    if (!box) return;
+    const spec = window.SLMultitaskerPicks?.getComfyCategorySpec?.(cat) || { label: "All models", short: "Featured" };
+    const localNames = (invData?.items || []).map(x => x.name);
+    const rawItems = Array.isArray(payload?.items) ? payload.items : [];
+    const enriched = rawItems.map(p => ({
+      ...p,
+      installed: window.SLMultitaskerPicks?.isPickInstalled?.(p, localNames) || false,
+    }));
+    const shown = invPicksHideInstalled ? enriched.filter(p => !p.installed) : enriched;
+    const srcLabel = payload?.sourceNote ? ` · ${payload.sourceNote}` : "";
+    let bodyHtml = "";
+    if (!invPicksOpen) {
+      bodyHtml = "";
+    } else if (state === "loading") {
+      bodyHtml = `<div class="picks-grid">${Array.from({ length: 4 }, () => `<div class="pick-card is-skel"><div class="pick-skel-line" style="width:65%"></div><div class="pick-skel-line" style="width:40%"></div></div>`).join("")}</div>`;
+    } else if (!shown.length) {
+      bodyHtml = `<div class="dim" style="font-size:12px;padding:6px 2px">${enriched.length ? "All top picks are already installed on this PC." : "Could not load live picks right now. Click Refresh or browse Find models online below."}</div>`;
+    } else {
+      bodyHtml = `<div class="picks-grid">${shown.slice(0, 6).map((p, idx) => {
+        const blurCls = p.nsfw && blurNsfw ? "nsfw-blur" : "";
+        const thumb = p.thumbnail
+          ? `<img class="pick-thumb ${blurCls}" src="${esc(p.thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.hidden=true;if(this.nextElementSibling)this.nextElementSibling.hidden=false;">`
+          : "";
+        const fb = `<div class="pick-thumb-fb"${p.thumbnail ? " hidden" : ""}>${esc(initials(p.title))}</div>`;
+        const stats = [
+          p.author ? esc(p.author) : "",
+          p.downloads ? `↓ ${compact(p.downloads)}` : "",
+          p.likes ? `♥ ${compact(p.likes)}` : "",
+        ].filter(Boolean).join(" · ");
+        return `<div class="pick-card${p.installed ? " is-installed" : ""}" data-pick-idx="${idx}">
+          <div class="pick-media">${thumb}${fb}</div>
+          <div class="pick-body">
+            <div class="pick-title-row">
+              <b class="pick-title" title="${esc(p.title)}">${esc(p.title)}</b>
+              ${p.installed ? `<span class="pick-badge is-ok">Installed</span>` : `<span class="pick-badge">${esc(p.source === "hf" ? "HF" : "CIV")}</span>`}
+            </div>
+            <div class="pick-meta">${stats || esc(p.baseModel || spec.short)}</div>
+            <div class="pick-acts">
+              <button type="button" class="${p.installed ? "quiet" : "main-btn"}" data-pick-get="${esc(p.source)}" data-pick-q="${esc(p.query || p.title)}">${p.installed ? "View" : "Get"}</button>
+              ${p.url ? `<a class="src-ext-link" href="${esc(p.url)}" target="_blank" rel="noopener">Source</a>` : ""}
+            </div>
+          </div>
+        </div>`;
+      }).join("")}</div>`;
+    }
+    box.innerHTML = `
+      <div class="picks-head">
+        <button type="button" class="picks-toggle" data-picks-toggle="1" aria-expanded="${invPicksOpen}">
+          <span class="m-sec-chev" aria-hidden="true">${invPicksOpen ? "▾" : "▸"}</span>
+          <span>Best picks · <b>${esc(spec.label)}</b></span>
+          <span class="dim" style="font-weight:400;font-size:11.5px">${esc(srcLabel)}</span>
+        </button>
+        <div class="picks-controls">
+          <label class="cm-check" style="font-size:11.5px"><input type="checkbox" data-picks-hide="1" ${invPicksHideInstalled ? "checked" : ""}>Hide installed</label>
+          <button type="button" class="quiet" data-picks-refresh="1" style="padding:2px 8px;font-size:11.5px">Refresh</button>
+          <button type="button" class="quiet" data-picks-all="${esc(cat)}" style="padding:2px 8px;font-size:11.5px">Browse all →</button>
+        </div>
+      </div>
+      ${bodyHtml}
+    `;
+  }
+
+  async function loadInvPicks(cat, force = false) {
+    const key = String(cat || "all").toLowerCase();
+    const myTok = ++invPicksReqToken;
+    const cached = !force ? invPicksCache.get(key) : null;
+    if (cached && Date.now() - cached.ts < PICKS_TTL_MS) {
+      renderInvPicksShell(key, "ready", cached);
+      return;
+    }
+    renderInvPicksShell(key, "loading", null);
+    const data = await fetchCategoryPicksData(key, force);
+    if (myTok !== invPicksReqToken) return;
+    renderInvPicksShell(key, "ready", data);
+  }
+
+  function jumpToCategorySearch(cat) {
+    const key = String(cat || "all").toLowerCase();
+    const spec = window.SLMultitaskerPicks?.getComfyCategorySpec?.(key);
+    if (!spec) return;
+    const preferHf = spec.source === "hf" || (window.__slSourcesUnsupported && spec.hf);
+    if (preferHf && spec.hf) {
+      activeSource = "hf-image";
+      syncSourcePanels();
+      if ($("src-q")) $("src-q").value = spec.hf.q || "";
+      if ($("src-hf-sort")) $("src-hf-sort").value = spec.hf.sort || "downloads";
+    } else if (spec.civitai) {
+      activeSource = "civitai";
+      syncSourcePanels();
+      if ($("src-q")) $("src-q").value = spec.civitai.q || "";
+      if ($("src-civ-type")) $("src-civ-type").value = spec.civitai.type || "All";
+      if ($("src-civ-base")) $("src-civ-base").value = spec.civitai.baseModel || "All";
+      if ($("src-civ-sort")) $("src-civ-sort").value = spec.civitai.sort || "Most Downloaded";
+      if ($("src-civ-period")) $("src-civ-period").value = spec.civitai.period || "AllTime";
+    }
+    $("src-tabs")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    searchExt(false);
   }
 
   function invMatchBadge(x, isBusy) {
@@ -1454,30 +1701,30 @@
       body.innerHTML = `${bulkBarHtml}<div class="inv-list">${shownSlice.map(x => {
         const realIdx = list.indexOf(x);
         const key = invModelKey(x);
-        const fmt = classifyModelFormat(x.name);
         const title = invCleanTitle(x);
         const isBusy = invEnrichBusy.has(key);
         const isSel = invSelected.has(x.path);
         const metaParts = invMetaParts(x);
-        const canLookup = ["checkpoints", "loras", "diffusion_models", "embeddings"].includes(x.subfolder);
+        const canLookup = INV_LOOKUP_CATS.includes(x.subfolder);
         const sendBtn = x.triggerWords?.length ? `<button type="button" class="quiet src-trig-act" data-local-send="${realIdx}">Send to Images</button>` : "";
         const trigHtml = renderTriggerBar(x.triggerWords, sendBtn);
         const descHtml = x.description ? renderDescBlock(x.description, `local:${key}`, "src-desc inv-row-desc") : "";
+        const kindBadge = renderLocalKindBadge(x);
         const badge = invMatchBadge(x, isBusy);
         const rematchHtml = renderRematchRow(x, key, isBusy);
         const chkHtml = invSelectMode ? `<label class="m-sel-chk" title="Select ${esc(title)}"><input type="checkbox" data-inv-chk="${esc(x.path)}" ${isSel ? "checked" : ""}></label>` : "";
-        return `<div class="inv-row${invSelectMode ? " is-selecting" : ""}${invSelectMode && isSel ? " is-selected" : ""}" data-inv-path="${esc(x.path)}">
+        const actBtn = renderLocalActionBtn(x, realIdx);
+        return `<div class="inv-row${invSelectMode ? " is-selecting" : ""}${invSelectMode && isSel ? " is-selected" : ""}" data-inv-idx="${realIdx}" data-inv-key="${esc(key)}" data-inv-path="${esc(x.path)}">
           <div class="inv-row-main">
             ${chkHtml}
             ${renderInvThumb(x, true)}
             <div class="grow" style="min-width:0">
-              <div class="inv-row-name" title="${esc(x.name)}">${esc(title)}${x.versionName ? ` <span class="dim" style="font-weight:400">· ${esc(x.versionName)}</span>` : ""}${badge ? ` ${badge}` : ""}</div>
-              <div class="inv-row-meta">${metaParts}${fmt.pickle ? ` · <span class="inv-pickle">${glTerm("pickle", "pickle")}</span>` : ""}</div>
+              <div class="inv-row-name" title="${esc(x.name)}">${esc(title)}${x.versionName ? ` <span class="dim" style="font-weight:400">· ${esc(x.versionName)}</span>` : ""}${kindBadge ? ` ${kindBadge}` : ""}${badge ? ` ${badge}` : ""}</div>
+              <div class="inv-row-meta">${metaParts}</div>
             </div>
             <div class="inv-row-acts">
               ${getEffectiveUpdate(x)?.hasUpdate ? `<button type="button" class="inv-upd-btn" data-local-update="${esc(key)}">Update</button>` : ""}
-              ${x.subfolder === "checkpoints" ? `<button type="button" class="main-btn" data-use-ckpt="${esc(x.relPath)}">Use in Images</button>` : ""}
-              ${x.subfolder === "loras" ? `<button type="button" class="main-btn" data-use-lora="${realIdx}">Add LoRA</button>` : ""}
+              ${actBtn}
               <button type="button" data-local-gal="${realIdx}">Gallery</button>
               ${canLookup ? `<button type="button" class="quiet" data-local-find="${esc(key)}" ${isBusy ? "disabled" : ""}>${x.civitaiModelId ? "Re-match" : "Find info"}</button>` : ""}
               <button type="button" class="quiet danger" data-del-path="${esc(x.path)}" data-del-name="${esc(x.name)}">Delete</button>
@@ -1495,18 +1742,19 @@
     body.innerHTML = `${bulkBarHtml}<div class="inv-grid">${shownSlice.map(x => {
       const realIdx = list.indexOf(x);
       const key = invModelKey(x);
-      const fmt = classifyModelFormat(x.name);
       const title = invCleanTitle(x);
       const isBusy = invEnrichBusy.has(key);
       const isSel = invSelected.has(x.path);
       const metaParts = invMetaParts(x);
-      const canLookup = ["checkpoints", "loras", "diffusion_models", "embeddings"].includes(x.subfolder);
+      const canLookup = INV_LOOKUP_CATS.includes(x.subfolder);
       const sendBtn = x.triggerWords?.length ? `<button type="button" class="quiet src-trig-act" data-local-send="${realIdx}">Send to Images</button>` : "";
       const trigHtml = renderTriggerBar(x.triggerWords, sendBtn);
       const descHtml = x.description ? renderDescBlock(x.description, `local:${key}`, "src-desc inv-row-desc") : "";
+      const kindBadge = renderLocalKindBadge(x);
       const badge = invMatchBadge(x, isBusy);
       const rematchHtml = renderRematchRow(x, key, isBusy);
       const chkHtml = invSelectMode ? `<label class="m-sel-chk" style="margin-top:2px" title="Select ${esc(title)}"><input type="checkbox" data-inv-chk="${esc(x.path)}" ${isSel ? "checked" : ""}></label>` : "";
+      const actBtn = renderLocalActionBtn(x, realIdx);
       return `<article class="inv-card${invSelectMode ? " is-selecting" : ""}${invSelectMode && isSel ? " is-selected" : ""}" data-inv-idx="${realIdx}" data-inv-key="${esc(key)}" data-inv-path="${esc(x.path)}">
         <div class="inv-card-head">
           ${chkHtml}
@@ -1514,17 +1762,17 @@
           <div class="inv-card-body">
             <div class="row" style="gap:6px;align-items:baseline;flex-wrap:wrap">
               <b class="inv-card-title grow" title="${esc(x.name)}">${esc(title)}</b>
+              ${kindBadge}
               ${badge}
             </div>
             ${x.versionName ? `<div class="inv-card-sub" title="${esc(x.versionName)}">${esc(x.versionName)}</div>` : ""}
-            <div class="inv-card-meta">${metaParts}${fmt.pickle ? ` · <span class="inv-pickle">${glTerm("Legacy pickle", "pickle")}</span>` : ""}</div>
+            <div class="inv-card-meta">${metaParts}</div>
             ${descHtml}
             ${trigHtml}
             ${rematchHtml}
             <div class="inv-card-acts">
               ${getEffectiveUpdate(x)?.hasUpdate ? `<button type="button" class="inv-upd-btn" data-local-update="${esc(key)}">Update</button>` : ""}
-              ${x.subfolder === "checkpoints" ? `<button type="button" class="main-btn" data-use-ckpt="${esc(x.relPath)}">Use in Images</button>` : ""}
-              ${x.subfolder === "loras" ? `<button type="button" class="main-btn" data-use-lora="${realIdx}">Add LoRA</button>` : ""}
+              ${actBtn}
               <button type="button" data-local-gal="${realIdx}">Gallery</button>
               ${canLookup ? `<button type="button" class="quiet" data-local-find="${esc(key)}" ${isBusy ? "disabled" : ""}>${x.civitaiModelId ? "Re-match" : "Find info"}</button>` : ""}
               ${x.civitaiUrl ? `<a class="src-ext-link" href="${esc(x.civitaiUrl)}" target="_blank" rel="noopener">Source</a>` : ""}
@@ -1593,6 +1841,7 @@
         </div>
       </div>
       ${list.length ? `<div class="row" id="inv-chips"></div>` : ""}
+      <div id="inv-picks" class="picks-shelf"></div>
       <div id="inv-body"></div>
     `;
     $("inv-q")?.addEventListener("input", e => {
@@ -1670,8 +1919,48 @@
     for (const k of [...invUpdates.keys()]) {
       if (!validKeys.has(k)) invUpdates.delete(k);
     }
+    $("inv-picks")?.addEventListener("change", e => {
+      const chk = e.target instanceof Element ? e.target.closest("input[data-picks-hide]") : null;
+      if (!chk) return;
+      invPicksHideInstalled = chk.checked;
+      try { localStorage.setItem("sl_multitasker_inv_picks_hide", invPicksHideInstalled ? "1" : "0"); } catch {}
+      const cached = invPicksCache.get(String(invFilter || "all").toLowerCase());
+      renderInvPicksShell(invFilter, cached ? "ready" : "loading", cached || null);
+    });
+    $("inv-picks")?.addEventListener("click", e => {
+      const btn = e.target instanceof Element ? e.target.closest("button") : null;
+      if (!btn) return;
+      if (btn.dataset.picksToggle) {
+        invPicksOpen = !invPicksOpen;
+        try { localStorage.setItem("sl_multitasker_inv_picks_open", invPicksOpen ? "1" : "0"); } catch {}
+        const cached = invPicksCache.get(String(invFilter || "all").toLowerCase());
+        if (invPicksOpen && !cached) loadInvPicks(invFilter, false);
+        else renderInvPicksShell(invFilter, cached ? "ready" : "loading", cached || null);
+        return;
+      }
+      if (btn.dataset.picksRefresh) {
+        invPicksOpen = true;
+        loadInvPicks(invFilter, true);
+        return;
+      }
+      if (btn.dataset.picksAll != null) {
+        jumpToCategorySearch(btn.dataset.picksAll);
+        return;
+      }
+      if (btn.dataset.pickGet) {
+        const src = btn.dataset.pickGet === "hf" ? "hf-image" : "civitai";
+        const q = btn.dataset.pickQ || "";
+        activeSource = src;
+        syncSourcePanels();
+        if ($("src-q")) $("src-q").value = q;
+        $("src-tabs")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        searchExt(false);
+      }
+    });
     updateInvEnrichStatus();
     renderInventoryList();
+    if (invPicksOpen) loadInvPicks(invFilter, false);
+    else renderInvPicksShell(invFilter, "ready", invPicksCache.get(String(invFilter || "all").toLowerCase()) || null);
     if (!invAutoStarted && list.length) {
       invAutoStarted = true;
       runInventoryLookup(false);
@@ -2798,11 +3087,22 @@
         renderInventoryList();
         return;
       }
-      if (d.inv) { invFilter = d.inv; renderInventoryList(); return; }
+      if (d.inv) {
+        invFilter = d.inv;
+        renderInventoryList();
+        if (invPicksOpen) loadInvPicks(invFilter, false);
+        else renderInvPicksShell(invFilter, "ready", invPicksCache.get(String(invFilter || "all").toLowerCase()) || null);
+        return;
+      }
       if (d.useCkpt) { window.SLMultitaskerComfy?.useCheckpoint?.(d.useCkpt); return; }
       if (d.useLora != null) {
         const x = invData?.items?.[+d.useLora];
         if (x) window.SLMultitaskerComfy?.sendToImages?.({ addLora: x.relPath, appendTriggers: x.triggerWords });
+        return;
+      }
+      if (d.localAct && d.localIdx != null) {
+        const x = invData?.items?.[+d.localIdx];
+        if (x) runLocalAction(d.localAct, x, d.localTarget || "");
         return;
       }
       if (d.localSend != null) {
@@ -3197,7 +3497,7 @@
       window.SLMultitaskerComfy?.refreshDiscovery?.(true);
     });
     $("m-comfy-local")?.addEventListener("contextmenu", e => {
-      const card = e.target.closest?.(".inv-card[data-inv-idx]");
+      const card = e.target.closest?.("[data-inv-idx]");
       if (!card || !window.SLMultitaskerQoL?.openContextMenu) return;
       const idx = Number(card.dataset.invIdx);
       const x = invData?.items?.[idx];
@@ -3206,10 +3506,10 @@
       const key = card.dataset.invKey || invModelKey(x);
       const items = [];
       if (getEffectiveUpdate(x)?.hasUpdate) items.push({ label: "Update model…", run: () => openUpdateDialog(key) });
-      if (x.subfolder === "checkpoints") items.push({ label: "Use in Images", run: () => card.querySelector("[data-use-ckpt]")?.click() });
-      if (x.subfolder === "loras") items.push({ label: "Add LoRA in Images", run: () => card.querySelector("[data-use-lora]")?.click() });
+      const actInfo = window.SLMultitaskerPicks?.classifyLocalAction?.(x);
+      if (actInfo?.action) items.push({ label: actInfo.label, run: () => runLocalAction(actInfo.action, x, actInfo.target || "") });
       items.push({ label: "Open Gallery", run: () => card.querySelector("[data-local-gal]")?.click() });
-      if (["checkpoints", "loras", "diffusion_models", "embeddings"].includes(x.subfolder)) {
+      if (INV_LOOKUP_CATS.includes(x.subfolder)) {
         items.push({ label: x.civitaiModelId ? "Re-match metadata" : "Find metadata", run: () => card.querySelector("[data-local-find]")?.click() });
       }
       items.push({ sep: true });
@@ -3306,6 +3606,8 @@
         if (src !== "hf-gguf") searchExt(false);
       }, 90);
     },
+    jumpToCategory: jumpToCategorySearch,
+    switchSource: src => { activeSource = src; syncSourcePanels(); },
     getInventory: () => invData,
   };
 

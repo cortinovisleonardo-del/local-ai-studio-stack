@@ -585,7 +585,7 @@
   async function openModels() {
     if (started) return;
     started = true;
-    await loadInfo(); pollDownloads(); search();
+    await loadInfo(); pollDownloads(); search(); loadLlmPicks(llmPickCat, false);
   }
   async function loadInfo() {
     try { hw = await helper("/info"); } catch { hw = null; }
@@ -731,6 +731,173 @@
   let repoLimit = readNumPref("sl_multitasker_m_limit", 0);
   let llmSelectMode = false;
   const llmSelected = new Set();
+  const llmPicksCache = new Map();
+  let llmPickCat = "trending", llmPicksOpen = true, llmPicksHideInstalled = false, llmPicksReqToken = 0;
+  try {
+    llmPickCat = localStorage.getItem("sl_multitasker_llm_pick_cat") || "trending";
+    llmPicksOpen = localStorage.getItem("sl_multitasker_llm_picks_open") !== "0";
+    llmPicksHideInstalled = localStorage.getItem("sl_multitasker_llm_picks_hide") === "1";
+  } catch {}
+  const LLM_PICKS_TTL_MS = 10 * 60 * 1000;
+
+  function renderLlmPicksShell(cat, state = "loading", payload = null) {
+    const box = el("m-llm-picks");
+    if (!box) return;
+    const specs = window.SLMultitaskerPicks?.LLM_CATEGORY_SPECS || [
+      { id: "trending", label: "Trending", sort: "trendingScore", q: "" },
+    ];
+    const spec = specs.find(s => s.id === cat) || specs[0];
+    const localNames = local.map(m => m.id);
+    const raw = Array.isArray(payload?.items) ? payload.items : [];
+    const enriched = raw.map(r => {
+      const fit = window.SLMultitaskerPicks?.estimateLlmPickFit?.(r, hw) || { tag: "", paramsB: 0, estGB: 0 };
+      const installed = window.SLMultitaskerPicks?.isPickInstalled?.({ title: r.title, id: r.id, repo: r.id }, localNames) || false;
+      return { ...r, fit, installed };
+    });
+    const shown = llmPicksHideInstalled ? enriched.filter(r => !r.installed) : enriched;
+    const tabsHtml = specs.map(s => `<button type="button" class="chip" data-llm-pick-cat="${esc(s.id)}" aria-pressed="${s.id === spec.id}">${esc(s.label)}</button>`).join("");
+    let bodyHtml = "";
+    if (!llmPicksOpen) {
+      bodyHtml = "";
+    } else if (state === "loading") {
+      bodyHtml = `<div class="picks-grid">${Array.from({ length: 4 }, () => `<div class="pick-card is-skel"><div class="pick-skel-line" style="width:65%"></div><div class="pick-skel-line" style="width:42%"></div></div>`).join("")}</div>`;
+    } else if (!shown.length) {
+      bodyHtml = `<div class="dim" style="font-size:12px;padding:6px 2px">${enriched.length ? "All top picks in this category are already installed." : "Could not fetch live picks from Hugging Face right now. Try Refresh."}</div>`;
+    } else {
+      bodyHtml = `<div class="picks-grid">${shown.slice(0, 6).map(r => {
+        const fitCls = r.fit.tag === "GPU" ? "is-gpu" : r.fit.tag === "RAM" ? "is-ram" : r.fit.tag === "TIGHT" ? "is-tight" : r.fit.tag === "HEAVY" ? "is-heavy" : "";
+        const stats = [
+          r.author ? esc(r.author) : "",
+          r.fit.paramsB ? `${Math.round(r.fit.paramsB * 10) / 10}B` : "",
+          r.downloads ? `↓ ${compact(r.downloads)}` : "",
+          r.likes ? `♥ ${compact(r.likes)}` : "",
+        ].filter(Boolean).join(" · ");
+        return `<div class="pick-card is-text${r.installed ? " is-installed" : ""}">
+          <div class="pick-mono" aria-hidden="true">${esc(r.title.replace(/[^A-Za-z0-9]/g, "").slice(0, 2).toUpperCase() || "LM")}</div>
+          <div class="pick-body">
+            <div class="pick-title-row">
+              <b class="pick-title" title="${esc(r.id)}">${esc(r.title)}</b>
+              ${r.installed ? `<span class="pick-badge is-ok">Installed</span>` : r.fit.tag ? `<span class="pick-badge ${fitCls}" title="${r.fit.estGB ? `~${r.fit.estGB} GB est. at Q4` : ""}">${esc(r.fit.tag)}</span>` : ""}
+            </div>
+            <div class="pick-meta">${stats || "GGUF"}</div>
+            <div class="pick-acts">
+              <button type="button" class="${r.installed ? "quiet" : "main-btn"}" data-llm-pick-get="${esc(r.id)}">${r.installed ? "View" : "Get"}</button>
+              <a class="src-ext-link" href="${esc(r.url)}" target="_blank" rel="noopener">Source</a>
+            </div>
+          </div>
+        </div>`;
+      }).join("")}</div>`;
+    }
+    box.innerHTML = `
+      <div class="picks-head">
+        <button type="button" class="picks-toggle" data-llm-picks-toggle="1" aria-expanded="${llmPicksOpen}">
+          <span class="m-sec-chev" aria-hidden="true">${llmPicksOpen ? "▾" : "▸"}</span>
+          <span>Best LLM picks · <b>${esc(spec.label)}</b></span>
+          <span class="dim" style="font-weight:400;font-size:11.5px"> · Hugging Face GGUF</span>
+        </button>
+        <div class="picks-controls">
+          <label class="cm-check" style="font-size:11.5px"><input type="checkbox" data-llm-picks-hide="1" ${llmPicksHideInstalled ? "checked" : ""}>Hide installed</label>
+          <button type="button" class="quiet" data-llm-picks-refresh="1" style="padding:2px 8px;font-size:11.5px">Refresh</button>
+          <button type="button" class="quiet" data-llm-picks-all="1" style="padding:2px 8px;font-size:11.5px">Browse all →</button>
+        </div>
+      </div>
+      ${llmPicksOpen ? `<div class="picks-tabs row">${tabsHtml}</div>` : ""}
+      ${bodyHtml}
+    `;
+  }
+
+  async function loadLlmPicks(cat = "trending", force = false) {
+    const spec = window.SLMultitaskerPicks?.getLlmCategorySpec?.(cat) || { id: "trending", label: "Trending", sort: "trendingScore", q: "" };
+    llmPickCat = spec.id;
+    const cached = !force ? llmPicksCache.get(spec.id) : null;
+    if (cached && Date.now() - cached.ts < LLM_PICKS_TTL_MS) {
+      renderLlmPicksShell(spec.id, "ready", cached);
+      return;
+    }
+    const myTok = ++llmPicksReqToken;
+    renderLlmPicksShell(spec.id, "loading", null);
+    const p = new URLSearchParams({ filter: "gguf", sort: spec.sort || "trendingScore", limit: "16" });
+    if (spec.q) p.set("search", spec.q);
+    for (const x of ["gguf", "downloads", "likes", "lastModified"]) p.append("expand[]", x);
+    let items = [];
+    try {
+      const r = await fetch("https://huggingface.co/api/models?" + p.toString());
+      if (r.ok) {
+        const found = await r.json();
+        if (Array.isArray(found)) {
+          items = found.filter(m => {
+            if (!m?.id) return false;
+            if (spec.maxParamsB) {
+              const pb = window.SLMultitaskerPicks?.parseParamBillions?.(m) || 0;
+              if (pb > spec.maxParamsB) return false;
+            }
+            return true;
+          }).slice(0, 8).map(m => {
+            const id = String(m.id);
+            return {
+              id,
+              title: id.split("/").pop().replace(/-GGUF$/i, "").replace(/[-_]+/g, " "),
+              author: id.includes("/") ? id.split("/")[0] : "",
+              downloads: Number(m.downloads) || 0,
+              likes: Number(m.likes) || 0,
+              gguf: m.gguf || null,
+              url: `https://huggingface.co/${encodeURIComponent(id).replace(/%2F/g, "/")}`,
+            };
+          });
+        }
+      }
+    } catch {}
+    if (myTok !== llmPicksReqToken) return;
+    const payload = { ts: Date.now(), items };
+    if (items.length) llmPicksCache.set(spec.id, payload);
+    renderLlmPicksShell(spec.id, "ready", payload);
+  }
+
+  el("m-llm-picks")?.addEventListener("change", e => {
+    const chk = e.target.closest?.("input[data-llm-picks-hide]");
+    if (!chk) return;
+    llmPicksHideInstalled = chk.checked;
+    try { localStorage.setItem("sl_multitasker_llm_picks_hide", llmPicksHideInstalled ? "1" : "0"); } catch {}
+    const cached = llmPicksCache.get(llmPickCat);
+    renderLlmPicksShell(llmPickCat, cached ? "ready" : "loading", cached || null);
+  });
+  el("m-llm-picks")?.addEventListener("click", e => {
+    const btn = e.target.closest?.("button");
+    if (!btn) return;
+    if (btn.dataset.llmPickCat) {
+      llmPickCat = btn.dataset.llmPickCat;
+      try { localStorage.setItem("sl_multitasker_llm_pick_cat", llmPickCat); } catch {}
+      llmPicksOpen = true;
+      loadLlmPicks(llmPickCat, false);
+      return;
+    }
+    if (btn.dataset.llmPicksToggle) {
+      llmPicksOpen = !llmPicksOpen;
+      try { localStorage.setItem("sl_multitasker_llm_picks_open", llmPicksOpen ? "1" : "0"); } catch {}
+      const cached = llmPicksCache.get(llmPickCat);
+      if (llmPicksOpen && !cached) loadLlmPicks(llmPickCat, false);
+      else renderLlmPicksShell(llmPickCat, cached ? "ready" : "loading", cached || null);
+      return;
+    }
+    if (btn.dataset.llmPicksRefresh) {
+      llmPicksOpen = true;
+      loadLlmPicks(llmPickCat, true);
+      return;
+    }
+    if (btn.dataset.llmPicksAll || btn.dataset.llmPickGet) {
+      const spec = window.SLMultitaskerPicks?.getLlmCategorySpec?.(llmPickCat);
+      window.SLMultitaskerSources?.switchSource?.("hf-gguf");
+      if (btn.dataset.llmPickGet) {
+        if (el("m-q")) el("m-q").value = btn.dataset.llmPickGet;
+        if (el("m-sort")) el("m-sort").value = "downloads";
+      } else if (spec) {
+        if (el("m-q")) el("m-q").value = spec.q || "";
+        if (el("m-sort")) el("m-sort").value = spec.sort || "trendingScore";
+      }
+      el("src-tabs")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      search(false);
+    }
+  });
 
   function getLlmByteSize(id, found) {
     const metaSize = Number(found?.meta?.size) || 0;

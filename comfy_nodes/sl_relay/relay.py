@@ -6,6 +6,7 @@ canvas, where a few steps draw the detail. Those steps run the negative prompt
 only every third time, because by then it changes little.
 """
 
+import json
 import logging
 import math
 import time
@@ -24,31 +25,49 @@ from comfy.patcher_extension import WrappersMP
 from .canvas import Canvas, draft_sigmas, finish_sigmas
 
 SCALE = 0.5             # side length of the draft canvas
-MIN_SIDE = 512          # pixels; models draw badly below this
 MAX_AREA = 0.8          # above this the draft saves too little
 MIN_STEPS = 10          # fewer means a turbo model, which is already fast
-GUIDE_EVERY = 3
-FINISH_SHARE = 0.3      # finish steps, as a share of the normal step count
 
-# Share of the normal steps in the draft schedule, noise level where the full
-# canvas takes over, and sampler. Picked by comparing images on the same prompts.
+# Settings per kind of model, picked by comparing images on the same prompts.
+#   draft, finish   steps, as a share of the normal step count
+#   switch          share of noise left when the full canvas takes over
+#   side            shortest side of the draft in pixels; models draw badly below it
+#   guide_every     finish steps between two runs of the negative prompt
 TUNING = {
-    "plain": (0.5, 0.80, "res_multistep"),      # Anima
-    "packed": (0.6, 0.88, "euler"),             # MOSS Image
+    "plain": dict(draft=0.5, finish=0.3, switch=0.80, sampler="res_multistep", side=512, guide_every=3),    # Anima
+    "packed": dict(draft=0.6, finish=0.3, switch=0.88, sampler="euler", side=512, guide_every=3),           # MOSS Image
+    "sdxl": dict(draft=0.5, finish=0.3, switch=0.80, sampler="dpmpp_2m", side=768, guide_every=3),          # Illustrious, Pony, NoobAI, SDXL
+    "sd15": dict(draft=0.5, finish=0.3, switch=0.75, sampler="dpmpp_2m", side=512, guide_every=3),
 }
 
 # Conditioning that is tied to the full canvas.
 CANVAS_KEYS = ("area", "mask", "control", "hooks", "gligen", "reference_latents", "concat_latent_image")
 
 
-def _is_flow(ms):
+def _flow_kind(ms):
+    """True for flow models, False for models with plain added noise, None if unknown."""
+    if isinstance(ms, (comfy.model_sampling.X0, comfy.model_sampling.COSMOS_RFLOW)):
+        return None
+    if isinstance(ms, (comfy.model_sampling.EPS, comfy.model_sampling.V_PREDICTION)):
+        return False
     odd = (comfy.model_sampling.IMG_TO_IMG_FLOW, comfy.model_sampling.IMG_TO_IMG_VELOCITY, comfy.model_sampling.CONST_NOISY_LATENT)
-    return isinstance(ms, comfy.model_sampling.CONST) and not isinstance(ms, odd) and getattr(ms, "noise_scale", 1.0) == 1.0
+    if isinstance(ms, comfy.model_sampling.CONST) and not isinstance(ms, odd) and getattr(ms, "noise_scale", 1.0) == 1.0:
+        return True
+    return None
 
 
-def _why_not(ms, canvas, latent, latent_image, steps, conds):
+def _model_kind(fmt, flow):
+    """Which row of TUNING a model uses, or None."""
+    if flow:
+        return "packed" if isinstance(fmt, comfy.latent_formats.Flux2) and fmt.latent_channels == 128 else "plain"
+    if flow is False:
+        return {comfy.latent_formats.SDXL: "sdxl", comfy.latent_formats.SD15: "sd15"}.get(type(fmt))
+    return None
+
+
+def _why_not(kind, canvas, latent, latent_image, steps, conds):
     """Reason this job has to run the normal way, or None."""
-    if not _is_flow(ms):
+    if kind is None:
         return "this model type isn't supported"
     if latent.ndim not in (4, 5) or (latent.ndim == 5 and latent.shape[2] != 1):
         return "only still images are supported"
@@ -63,14 +82,14 @@ def _why_not(ms, canvas, latent, latent_image, steps, conds):
     return None
 
 
-def _guide_sometimes(model):
-    """Run the negative prompt only every GUIDE_EVERY steps."""
+def _guide_sometimes(model, every):
+    """Run the negative prompt only every `every` steps."""
     model = model.clone()
     count = [0]
 
     def predict(executor, *args, **kwargs):
         guider = executor.class_obj
-        cfg, due = guider.cfg, count[0] % GUIDE_EVERY == 0
+        cfg, due = guider.cfg, count[0] % every == 0
         count[0] += 1
         if due:
             return executor(*args, **kwargs)
@@ -99,31 +118,33 @@ class SLRelaySampler:
             "positive": ("CONDITIONING",),
             "negative": ("CONDITIONING",),
             "latent_image": ("LATENT",),
-        }}
+        }, "optional": {"tune": ("STRING", {"default": "{}"})}}
 
     RETURN_TYPES = ("LATENT",)
     FUNCTION = "sample"
     CATEGORY = "SL Multitasker"
-    DESCRIPTION = "Drafts the image on a small canvas and finishes it at full size. Tuned for Anima and MOSS Image."
+    DESCRIPTION = "Drafts the image on a small canvas and finishes it at full size. Tuned for Illustrious, Pony, NoobAI, SDXL, Anima and MOSS Image."
 
-    def sample(self, model, seed, steps, cfg, sampler_name, scheduler, positive, negative, latent_image):
+    def sample(self, model, seed, steps, cfg, sampler_name, scheduler, positive, negative, latent_image, tune="{}"):
         latent = comfy.sample.fix_empty_latent_channels(model, latent_image["samples"], latent_image.get("downscale_ratio_spacial"),
                                                         latent_image.get("downscale_ratio_temporal"))
         fmt = model.get_model_object("latent_format")
-        packed = isinstance(fmt, comfy.latent_formats.Flux2) and fmt.latent_channels == 128
-        canvas = Canvas(latent.shape[-2], latent.shape[-1], SCALE, MIN_SIDE / fmt.spacial_downscale_ratio, packed)
         ms = model.get_model_object("model_sampling")
+        flow = _flow_kind(ms)
+        kind = _model_kind(fmt, flow)
+        t = {**TUNING[kind or "plain"], **json.loads(tune)}
+        canvas = Canvas(latent.shape[-2], latent.shape[-1], SCALE, t["side"] / fmt.spacial_downscale_ratio, kind == "packed")
 
-        reason = _why_not(ms, canvas, latent, latent_image, steps, (positive, negative))
+        reason = _why_not(kind, canvas, latent, latent_image, steps, (positive, negative))
         if reason:
             logging.info("SL Relay: normal sampling, because %s.", reason)
             return nodes.common_ksampler(model, seed, steps, cfg, sampler_name, scheduler, positive, negative, latent_image)
 
-        share, switch, sampler_name = TUNING["packed" if packed else "plain"]
-        sampler = comfy.samplers.sampler_object(sampler_name)
+        sampler = comfy.samplers.sampler_object(t["sampler"])
+        switch = t["switch"] if flow else t["switch"] / (1.0 - t["switch"])
         schedule = lambda n: comfy.samplers.calculate_sigmas(ms, scheduler, n)
-        first = draft_sigmas(schedule(max(4, round(steps * share))), canvas.shrunk_sigma(switch, True))
-        n1, n2 = len(first) - 1, max(4, round(steps * FINISH_SHARE))
+        first = draft_sigmas(schedule(max(4, round(steps * t["draft"]))), canvas.shrunk_sigma(switch, flow))
+        n1, n2 = len(first) - 1, max(4, round(steps * t["finish"]))
         quiet = not comfy.utils.PROGRESS_BAR_ENABLED
         show = latent_preview.prepare_callback(model, n1 + n2)
         noise = comfy.sample.prepare_noise
@@ -134,13 +155,14 @@ class SLRelaySampler:
                                        callback=lambda step, x0, x, _: show(step, x0, x, n1 + n2))
         t1 = time.perf_counter()
 
-        # The sampler hands back x / (1 - sigma) in the VAE's scaling. Undo both, grow, and redo them.
+        # Samplers work in the model's own scaling, and flow models also hand back
+        # x / (1 - sigma). Undo that, grow, and redo it.
         end = float(first[-1])
-        x = model.model.process_latent_in(x.float()) * (1.0 - end)
-        x, start = canvas.grow_noisy(x, end, True, noise(latent, (seed + 1) & 0xffffffffffffffff))
-        x = model.model.process_latent_out(x / (1.0 - start))
+        x = model.model.process_latent_in(x.float()) * (1.0 - end if flow else 1.0)
+        x, start = canvas.grow_noisy(x, end, flow, noise(latent, (seed + 1) & 0xffffffffffffffff))
+        x = model.model.process_latent_out(x / (1.0 - start) if flow else x)
 
-        finisher = model if math.isclose(cfg, 1.0) else _guide_sometimes(model)
+        finisher = model if math.isclose(cfg, 1.0) else _guide_sometimes(model, t["guide_every"])
         x = comfy.sample.sample_custom(finisher, torch.zeros_like(x), cfg, sampler, finish_sigmas(schedule, start, n2), positive, negative, x,
                                        disable_pbar=quiet, seed=seed, callback=lambda step, x0, x, _: show(n1 + step, x0, x, n1 + n2))
         logging.info("SL Relay: %d draft steps at %dx%d in %.1fs, %d full steps at %dx%d in %.1fs.",

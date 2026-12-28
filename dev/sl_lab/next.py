@@ -218,7 +218,8 @@ class SecondLook:
         """cell: half a cell of the first inner grid, in cells of this one"""
         fine, k = h.shape[-2:], OPTIONS.get("share", 1.0)
         if self.pick:       # the difference where both grids have a cell, so nothing changes where they agree
-            return h + k * aligned(coarse - h[..., ::self.f, ::self.f], *fine, self.f, 0)
+            own = h[..., ::self.f, ::self.f]
+            return h + k * aligned(coarse[..., :own.shape[-2], :own.shape[-1]] - own, *fine, self.f, 0)
         own = F.interpolate(F.interpolate(h, coarse.shape[-2:], mode="area"), fine, mode="bilinear")
         return h + k * (aligned(coarse, *fine, self.f, 0 if self.pick else cell * (self.f - 1) / self.f) - own)
 

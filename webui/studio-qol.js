@@ -1210,6 +1210,8 @@
         { title: "Search in coding files", subtitle: "Jump to text across workspace", category: "Coding", keywords: "grep find ctrl+shift+f", run: () => { go("coding")(); setTimeout(() => window.SLMultitaskerCoding?.openSearch?.(), 80); } },
         { title: "Open Preferences", subtitle: "Themes, density, sound, VRAM handoff", category: "Settings", keywords: "theme accent dark compact notify", run: () => openPrefs() },
         { title: "Prompt templates", subtitle: "Saved reusable prompts across tabs", category: "Action", keywords: "snippets saved preset", run: () => openTemplates() },
+        { title: "What's new", subtitle: "What changed in each update", category: "Help", keywords: "changelog guide update version news", run: () => window.SLMultitaskerGuide?.openNews() },
+        { title: "Take the tour", subtitle: "A short walk through every tab", category: "Help", keywords: "tutorial guide help start onboarding", run: () => window.SLMultitaskerGuide?.startTour() },
         { title: "Keyboard shortcuts & remapper", subtitle: "View or remap quick keys", category: "Help", keywords: "hotkeys keys remap ?", run: () => openShortcuts() },
         { title: `Density: ${prefs.density === "compact" ? "Switch to Comfortable" : "Switch to Compact"}`, subtitle: "Adjust UI spacing", category: "Theme", keywords: "size padding", run: () => { prefs.density = prefs.density === "compact" ? "comfortable" : "compact"; savePrefs(); applyPrefs(); toast(`Density: ${prefs.density}`); } },
       ];

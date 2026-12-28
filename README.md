@@ -39,7 +39,7 @@ SL Multitasker is a launcher and a browser interface for [llama.cpp](https://git
 | **Models** | Search Hugging Face, Civitai and GitHub. Every result shows whether it [fits your PC](#fit-tags). Downloads can resume and are checked. |
 | **PC usage** | Watch CPU, RAM, GPU, VRAM, temperature, power, disk and tokens per second live. |
 
-Across all tabs you also get a command palette (`Ctrl+K`), prompt templates, drag and drop, 12 visual styles, a **Free VRAM** button, and progress for downloads and running jobs in the top bar. Every tab has its own colour, and a tab that is working fills up in the sidebar, so you can see what is running from anywhere. Prefer one colour for everything? Pick it in **Prefs**.
+Across all tabs you also get a command palette (`Ctrl+K`), prompt templates, drag and drop, 12 visual styles, a **Free VRAM** button, and progress for downloads and running jobs in the top bar. A short tour shows new users around, and **What's new** lists the changes after each update. Every tab has its own colour, and a tab that is working fills up in the sidebar, so you can see what is running from anywhere. Prefer one colour for everything? Pick it in **Prefs**.
 
 ## Install
 
@@ -81,6 +81,8 @@ Re-run the installer anytime to update (or pass `-Backend vulkan` / `-ForceReins
 4. For images, open **Images**. The app looks for ComfyUI on your PC and lists the image models it finds. If it finds nothing, click **Rescan PC**.
 
 The app opens in its own Edge, Chrome or Brave window. Add `-systemBrowser` to use your default browser instead.
+
+The first time you open the app, a tour shows you around. After an update, **What's new** opens once instead. To see either one again, click **What's new** in the top bar. In **Prefs** you can keep both from opening by themselves, until the next update or until you turn them back on.
 
 GGUF models in Ollama, your Downloads folder and `C:\Tools\llama-cpp\models` are found automatically.
 
@@ -285,6 +287,8 @@ npm test
 
 The Python tests need no graphics card or ComfyUI, but `test_relay_canvas.py` needs PyTorch. Run one with, for example, `python tests/test_unsaved_outputs.py`.
 
+Every update that people will notice gets an entry at the top of `webui/studio-changelog.js`; the steps are at the top of that file. `npm test` fails when the interface version has no entry.
+
 <details>
 <summary>Project structure</summary>
 
@@ -312,7 +316,9 @@ The Python tests need no graphics card or ComfyUI, but `test_relay_canvas.py` ne
 │   ├── studio-comfy-graph.js      Node Graph editor
 │   ├── studio-comfy-animate.js    Animate / Video
 │   ├── studio-coding.js           Coding tab
-│   └── studio-qol.js              Command palette, styles, templates, shortcuts
+│   ├── studio-qol.js              Command palette, styles, templates, shortcuts
+│   ├── studio-changelog.js        What each update brings, shown in What's new
+│   └── studio-guide.js            What's new window and the tour
 ├── docs/                          Pictures for this README
 └── tests/                         JavaScript and Python tests
 ```

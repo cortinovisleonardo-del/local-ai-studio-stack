@@ -1,0 +1,75 @@
+// SL Multitasker: what each update brings. The "What's new" window reads this list, newest first.
+//
+// For every update that people will notice:
+//   1. Copy the block below to the top of the list and fill it in.
+//   2. Put the same version in webui/index.html, in the sl-ui-version meta tag and in the ?v= of studio-styles.css.
+//   3. Run `npm test`. It fails if the versions differ, a tab name is wrong, or an `at` element doesn't exist.
+//
+//   {
+//     version: "2027-01-05.1",          // date of the update, then a number that goes up within that day
+//     title: "What the update is about",
+//     items: [
+//       {
+//         title: "The change, in a few words",
+//         text: "What people can do now, and where. One or two sentences.",
+//         view: "images",               // chat, characters, libraries, images, coding, models or usage. Leave out for the whole app.
+//         at: "#cm-engine",             // optional: the element that Show me points at. Without it, Show me points at the tab.
+//       },
+//     ],
+//   },
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  if (typeof window !== "undefined") window.SLMultitaskerChangelog = api;
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  "use strict";
+  return [
+    {
+      version: "2026-12-29.2",
+      title: "A guide and a tour",
+      items: [
+        { title: "See what changed", text: "This window opens once after each update. Show me takes you to the change. To read it again, click What's new at the top of the app.", at: "#hud-guide" },
+        { title: "A tour of the app", text: "Twelve short stops through every tab. New users get it the first time they open the app, and you can take it whenever you like.", at: "#views" },
+        { title: "Turn them off", text: "In Prefs, choose whether the guide and the tour open by themselves, stay off until the next update, or stay off until you turn them back on.", at: "#qol-open-prefs" },
+      ],
+    },
+    {
+      version: "2026-12-28.14",
+      title: "A new look",
+      items: [
+        { title: "One colour per tab", text: "A tab that is working fills up in its colour, so you can follow a download or an image from anywhere. If you prefer a single colour, pick one in Prefs.", at: "#views" },
+        { title: "A simpler Images tab", text: "Prompt, checkpoint, shape, size and engine come first. Steps, CFG, seed, sampler and VAE moved to Fine-tuning.", view: "images", at: "#cm-tune" },
+        { title: "Easier to read", text: "Colours are now readable in all 12 styles, and narrow windows no longer cut off controls.", at: "#qol-open-prefs" },
+      ],
+    },
+    {
+      version: "2026-12-28.13",
+      title: "Cloud AIs in Coding, and 66 fixes",
+      items: [
+        { title: "Link ChatGPT, Claude, Gemini, Grok and others", text: "The coding chat can use a cloud AI as well as your local model. Click Link AIs to add one.", view: "coding", at: "#cd-ai-head" },
+        { title: "Better replies in Chat", text: "Tables, lists and headings show properly and code is coloured. Drafts and unfinished replies survive a reload.", view: "chat", at: "#dock-inner" },
+        { title: "Safer files in Coding", text: "Saving keeps line endings and encodings, new files never overwrite old ones, and each command runs in its own terminal tab.", view: "coding", at: "#cd-term" },
+        { title: "Downloads you can trust", text: "A dropped connection is no longer saved as a finished model, and failed Hugging Face downloads can be retried.", view: "models", at: "#hud-dl-btn" },
+        { title: "Complete backups", text: "A workspace backup now includes your characters and libraries. You find it in Prefs.", at: "#qol-open-prefs" },
+      ],
+    },
+    {
+      version: "2026-12-28.12",
+      title: "4K images with Turbo",
+      items: [
+        { title: "Turbo", text: "Draws detailed 4K images in seconds with SDXL-type models. Choose it under Engine. It needs one download of about 400 MB.", view: "images", at: "#cm-engine" },
+        { title: "Make 4K", text: "Enlarges a finished image and adds fine detail. The button is under the image.", view: "images", at: "#cm-preview" },
+        { title: "Fix hands", text: "Finds hands in a Turbo picture and redraws them. It's off by default and needs a hand detector in ComfyUI.", view: "images", at: "#cm-hands-row" },
+      ],
+    },
+    {
+      version: "2026-12-28.7",
+      title: "Faster images, and saving when you choose",
+      items: [
+        { title: "Fast engine", text: "Large pictures in less time on cards with little memory. It also does image to image and inpainting.", view: "images", at: "#cm-engine" },
+        { title: "Images are temporary until you save them", text: "Click Save to keep one. ComfyUI deletes the rest when it restarts.", view: "images", at: "#cm-gallery" },
+        { title: "Cleaner inpainting", text: "Everything outside your mask now stays exactly as it was.", view: "images", at: "#cm-i2i-details" },
+      ],
+    },
+  ];
+});

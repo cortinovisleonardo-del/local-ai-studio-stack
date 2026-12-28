@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-28.2" />
+  <meta name="sl-ui-version" content="2026-12-28.3" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -750,8 +750,13 @@
     #cm-preview img, #cm-preview video { max-width: 100%; max-height: calc(100% - 62px); min-height: 0; margin: auto 0; object-fit: contain; border-radius: 8px; display: block; background: #07090c; }
     .cm-prev-actions { flex: none; margin-top: auto; display: flex; flex-direction: column; align-items: stretch; gap: 6px; width: 100%; padding-top: 8px; border-top: 1px solid var(--line); font-size: 11.5px; }
     .cm-prev-meta { font: 500 11px var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
-    .cm-prev-btns { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; width: 100%; overflow-x: auto; }
-    .cm-prev-btns button { flex: 1 0 auto; font-size: 11px; padding: 4px 6px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); color: var(--text); white-space: nowrap; text-align: center; }
+    .cm-prev-btns { display: flex; flex-wrap: nowrap; align-items: center; gap: 3px; width: 100%; overflow-x: auto; }
+    .cm-prev-btns button { flex: 1 0 auto; font-size: 11px; padding: 4px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); color: var(--text); white-space: nowrap; text-align: center; }
+    .cm-save-btn, .cm-prev-btns button.cm-save-btn { background: var(--mint); border-color: var(--mint); color: var(--mint-ink); font-weight: 600; }
+    .cm-prev-btns button.cm-save-btn:hover:not(:disabled) { background: var(--mint); color: var(--mint-ink); filter: brightness(1.08); }
+    .cm-media-gone { display: grid; place-items: center; padding: 14px; text-align: center; font-size: 12px; line-height: 1.45; color: var(--muted); background: var(--bg); }
+    .cm-card .cm-media-gone { aspect-ratio: 4 / 5; }
+    #cm-preview .cm-media-gone { flex: 1; width: 100%; border-radius: 8px; }
     .cm-prev-btns button:hover:not(:disabled) { border-color: #2ee59d66; color: var(--mint); background: #2ee59d12; }
     #cm-queue-panel { flex: none; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; display: flex; flex-direction: column; gap: 5px; }
     #cm-queue-body { display: flex; flex-direction: column; gap: 4px; max-height: 110px; overflow-y: auto; }
@@ -1304,7 +1309,7 @@
     .cm-gal-selects { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
     .cm-gal-selects select { min-width: 0; width: 100%; padding: 4px 6px; font-size: 11.5px; }
     #cm-gal-fav-btn[aria-pressed=true] { background: var(--mint-soft); border-color: var(--mint-ring); color: var(--mint); font-weight: 600; }
-    #cm-gallery { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 8px; align-content: start; padding-right: 2px; }
+    #cm-gallery { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); grid-auto-rows: max-content; gap: 8px; align-content: start; padding-right: 2px; }
     #cm-gallery .cm-card { position: relative; overflow: hidden; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; transition: border-color .16s ease; }
     #cm-gallery .cm-card:hover { border-color: #3b4453; }
     #cm-gallery .cm-card img, #cm-gallery .cm-card video { width: 100%; aspect-ratio: 4 / 5; height: auto; object-fit: cover; display: block; cursor: zoom-in; background: var(--bg); }
@@ -1622,7 +1627,7 @@
               <div class="cm-sec-body">
                 <div class="cm-dock-checks">
                   <label class="cm-check"><input id="cm-up-enable" type="checkbox">Enable upscale</label>
-                  <label class="cm-check" style="font-size:11.5px;color:var(--muted)"><input id="cm-up-save-base" type="checkbox">Also save base</label>
+                  <label class="cm-check" style="font-size:11.5px;color:var(--muted)"><input id="cm-up-save-base" type="checkbox">Also show base</label>
                 </div>
                 <label>Mode
                   <select id="cm-up-mode">
@@ -1880,6 +1885,7 @@
             <div id="cm-gal-presets" class="cm-gal-presets" hidden aria-label="Saved gallery filter presets"></div>
             <div id="cm-gal-bulk" class="cm-gal-bulk" hidden role="region" aria-label="Bulk gallery actions">
               <span id="cm-bulk-cnt" class="mono">0 selected</span>
+              <button type="button" id="cm-bulk-save" class="quiet" title="Save selected results to ComfyUI's output folder">Save</button>
               <button type="button" id="cm-bulk-fav" class="quiet">Favorite</button>
               <select id="cm-bulk-album-sel" aria-label="Move selected to album"><option value="">Add to album…</option></select>
               <button type="button" id="cm-bulk-del" class="quiet danger">Delete</button>
@@ -2552,7 +2558,7 @@
       if (m.comfyImage) {
         if (m.comfyImage.pending) return "";
         if (m.comfyImage.error) return `<div class="tools"><button class="quiet" data-do="img-regen">Try again</button></div>`;
-        return `<div class="tools"><button class="quiet" data-do="img-dl">Download</button><button class="quiet" data-do="img-regen">Regenerate</button><button class="quiet" data-do="img-open">Open in Images</button></div>`;
+        return `<div class="tools">${window.SLMultitaskerComfy?.isUnsaved?.(m.comfyImage) ? `<button class="quiet" data-do="img-save" title="Keep this in ComfyUI's output folder. Unsaved results are cleared when ComfyUI restarts.">Save</button>` : ""}<button class="quiet" data-do="img-dl">Download</button><button class="quiet" data-do="img-regen">Regenerate</button><button class="quiet" data-do="img-open">Open in Images</button></div>`;
       }
       const n = m.alts?.length || 0, swipe = n > 1 && last ? `<button class="quiet" data-do="prev" aria-label="Previous version" ${m.alt ? "" : "disabled"}>‹</button>${m.alt + 1} of ${n}<button class="quiet" data-do="next" aria-label="Next version" ${m.alt < n - 1 ? "" : "disabled"}>›</button>` : "";
       const bn = m.branches?.length || 0, bIdx = Number(m.branchIdx) || 0;
@@ -2805,6 +2811,14 @@
       }
       return true;
     }
+    // A saved result has a new file name, so point chat messages at the saved copy
+    window.addEventListener("sl-comfy-saved", e => {
+      const { from, item } = e.detail;
+      for (const c of chats) for (const msg of c.messages || []) {
+        if (msg.comfyImage?.filename === from.filename && msg.comfyImage.type === from.type) Object.assign(msg.comfyImage, item);
+      }
+      saveChats();
+    });
     function say(text) {
       const imgCmd = window.SLMultitaskerComfy?.parseImagineCommand?.(text);
       if (imgCmd) {
@@ -2837,6 +2851,12 @@
       const box = b.closest(".msg"); if (!box) return;
       const i = +box.dataset.i, m = chat.messages[i];
       if (d.do === "copy") navigator.clipboard?.writeText(m.content).then(() => SLMultitasker.toast("Copied")).catch(() => {});
+      else if (d.do === "img-save" && m.comfyImage) {
+        b.disabled = true;
+        window.SLMultitaskerComfy?.saveToOutputs?.(m.comfyImage)
+          .then(im => { renderMessages(); SLMultitasker.toast(`Saved to ComfyUI's output folder as ${im.filename}`); })
+          .catch(err => { b.disabled = false; SLMultitasker.toast(err.message); });
+      }
       else if (d.do === "img-dl" && m.comfyImage) window.SLMultitaskerComfy?.downloadImage?.(m.comfyImage).catch(err => SLMultitasker.toast(err.message));
       else if (d.do === "img-regen" && m.comfyImage) runInlineImage(m.comfyImage.prompt, m.comfyImage.width ? { width: m.comfyImage.width, height: m.comfyImage.height } : null, m);
       else if (d.do === "img-open" && m.comfyImage) window.SLMultitaskerComfy?.openInImages?.(m.comfyImage);
@@ -3298,6 +3318,7 @@
           <label class="gal-prompt-box" id="cm-lb-neg-wrap" hidden>Negative prompt<textarea id="cm-lb-neg" readonly rows="3"></textarea></label>
           <div id="cm-lb-params" class="gal-params" hidden></div>
           <div class="cm-lb-acts">
+            <button type="button" id="cm-lb-save" class="span2 cm-save-btn" hidden>Save to output folder</button>
             <button type="button" id="cm-lb-copy-prompt">Copy prompt</button>
             <button type="button" id="cm-lb-copy-seed">Copy seed</button>
             <button type="button" id="cm-lb-reuse">Reuse settings</button>

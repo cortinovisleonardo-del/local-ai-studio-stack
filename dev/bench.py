@@ -19,7 +19,16 @@ SETS = {
  "krea": dict(unet="krea2_turbo_nvfp4.safetensors", te="qwen3vl_4b_fp8_scaled.safetensors", type="krea2", vae="qwen_image_vae.safetensors", cfg=1.0, steps=8),
  "moss": dict(ckpt="MiaoMiao RealSkin MOSS SFT 1.0 INT8.safetensors", te="qwen3.5_9b_w4a8_gptq.safetensors", type="moss_image", vae="flux2-vae_small.safetensors"),
 }
+Q = "masterpiece, best quality, "
 PROMPTS = {
+ "dance": Q + "1girl, solo, full body, ballet dancer mid leap on a stage, white tutu, long legs, arms spread, spotlight, dust in the light",
+ "sit": Q + "1girl, solo, full body, sitting on a windowsill reading a book, knees up, barefoot, both hands on the book, oversized sweater, long brown hair, morning light, potted plants",
+ "duo": Q + "1boy, 1girl, couple walking hand in hand on a beach at sunset, full body, wind in hair, summer clothes, footprints in the sand",
+ "knight": Q + "1boy, solo, full body, knight in ornate silver armor holding a longsword with both hands, castle courtyard, banners, overcast sky",
+ "hands": Q + "1girl, solo, upper body, playing the violin, fingers on the strings, elegant black dress, concert hall, warm light",
+ "wave": Q + "1girl, solo, smiling, waving at viewer with open palm, short black hair, denim jacket, busy city street, daytime",
+ "tiger": Q + "a tiger walking through shallow water toward the viewer, jungle, reflections, detailed fur, splashes",
+ "castle": Q + "scenery, no humans, a huge gothic castle on a cliff above the sea, waterfalls, birds, dramatic clouds, sunset, intricate architecture",
  "autumn": "masterpiece, best quality, 1girl, solo, red hair, green eyes, ornate autumn coat with embroidered patterns, holding a glowing lantern, forest path at sunset, falling orange leaves, detailed background, looking at viewer",
  "roses": "masterpiece, best quality, 1girl, solo, silver hair, blue eyes, ornate winter coat with embroidered patterns, holding a bouquet of red roses, snowy village street at night, detailed background, looking at viewer",
  "girl": "masterpiece, best quality, 1girl, solo, silver hair, blue eyes, ornate winter coat with embroidered patterns, holding a glowing lantern, snowy village street at night, detailed background, looking at viewer",

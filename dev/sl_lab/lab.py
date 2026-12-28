@@ -1,5 +1,5 @@
 """Dev only: runs an experimental multi-stage plan and logs what every part costs."""
-import contextlib, json, logging, math, os, time
+import contextlib, cProfile, io, json, logging, math, os, pstats, time
 import folder_paths
 import torch
 import comfy.sample, comfy.samplers, comfy.utils, comfy.model_management as mm
@@ -208,6 +208,42 @@ def kv_patch(cur):
     return run
 
 
+class Hold:
+    """Pins the weights that are already on the card and lets every layer use them directly.
+
+    ComfyUI's dynamic loading looks up, checks and releases every weight again in every step. On a small canvas
+    that costs more time than the picture itself.
+    """
+    def __init__(s): s.held = []
+
+    def take(s, net):
+        import comfy_aimdo.model_vbar as vb
+        F = torch.nn.functional; n = 0
+        for m in net.modules():
+            v, w = getattr(m, "_v", None), getattr(m, "_v_weight", None)
+            if v is None or w is None or m._v_signature is None or "forward" in m.__dict__: continue
+            if getattr(m, "weight_function", []) or getattr(m, "bias_function", []) or getattr(m, "_combined_linear", None) is not None: continue
+            b = m._v_bias
+            if isinstance(m, torch.nn.Linear): fn = lambda x, w=w, b=b: F.linear(x, w, b)
+            elif isinstance(m, torch.nn.Conv2d): fn = lambda x, m=m, w=w, b=b: m._conv_forward(x, w, b)
+            elif isinstance(m, torch.nn.GroupNorm): fn = lambda x, m=m, w=w, b=b: F.group_norm(x, m.num_groups, w, b, m.eps)
+            elif isinstance(m, torch.nn.LayerNorm): fn = lambda x, m=m, w=w, b=b: F.layer_norm(x, m.normalized_shape, w, b, m.eps)
+            else: continue
+            sig = vb.vbar_fault(v)
+            if sig is None: continue
+            if not vb.vbar_signature_compare(sig, m._v_signature): vb.vbar_unpin(v); continue
+            slow = m.forward
+            m.forward = lambda x, *a, fn=fn, slow=slow, t=w.dtype, **k: fn(x) if x.dtype == t and not a and not k else slow(x, *a, **k)
+            s.held.append((m, v)); n += 1
+        return n
+
+    def drop(s):
+        import comfy_aimdo.model_vbar as vb
+        if s.held: mm.synchronize() if hasattr(mm, "synchronize") else torch.cuda.synchronize()
+        for m, v in s.held: del m.forward; vb.vbar_unpin(v)
+        s.held = []
+
+
 class Probe:
     """Counts the weights that had to be fetched from RAM in every step."""
     def __enter__(s):
@@ -222,7 +258,7 @@ class Probe:
     def take(s): r = [s.n[0], s.n[1] >> 20, s.n[2]]; s.n[:] = [0, 0, 0]; return r + [mm.get_free_memory(mm.get_torch_device()) >> 20]
 
 
-def write_png(path, img, text=None, level=1, parts=8):
+def write_png(path, img, text=None, level=1, parts=16):
     """PNG with its strips packed in parallel. img: H x W x 3 uint8."""
     import struct, zlib, numpy as np
     from concurrent.futures import ThreadPoolExecutor
@@ -250,21 +286,25 @@ class Tiny:
         import nodes
         s.net = nodes.VAELoader().load_vae(name)[0].first_stage_model.to(dev, torch.float16); s.dev = dev; s.log = log
 
-    def tiles(s, fn, x, tile, lap, up):
-        """Exact tiles: the network sees less than `lap` cells around each one."""
-        H, W = x.shape[-2:]; out = None
-        for y in range(0, H, tile):
-            for w in range(0, W, tile):
+    def tiles(s, fn, x, area, lap, up):
+        """Exact tiles: the network sees less than `lap` cells around each one. Cuts the long side first."""
+        H, W = x.shape[-2:]; out = None; ny = nx = 1; q = max(1, round(1 / up))
+        while (th := -(-H // ny)) * (tw := -(-W // nx)) > area:
+            if th > tw: ny += 1
+            else: nx += 1
+        th, tw = -(-th // q) * q, -(-tw // q) * q
+        for y in range(0, H, th):
+            for w in range(0, W, tw):
                 y0, x0 = max(0, y - lap), max(0, w - lap)
-                d = fn(x[..., y0:min(H, y + tile + lap), x0:min(W, w + tile + lap)])
+                d = fn(x[..., y0:min(H, y + th + lap), x0:min(W, w + tw + lap)])
                 if out is None: out = torch.empty((d.shape[0], d.shape[1], round(H * up), round(W * up)), device=d.device, dtype=d.dtype)
-                a, b, h, v = round(y * up), round(w * up), round(min(tile, H - y) * up), round(min(tile, W - w) * up)
+                a, b, h, v = round(y * up), round(w * up), round(min(th, H - y) * up), round(min(tw, W - w) * up)
                 t, l = round((y - y0) * up), round((w - x0) * up)
                 out[..., a:a + h, b:b + v] = d[..., t:t + h, l:l + v]
         return out
 
-    def decode(s, z): return s.tiles(s.net.decode, z.to(s.dev, torch.float16), 128, 16, 8)
-    def encode(s, px): return s.tiles(s.net.encode, px.to(s.dev, torch.float16), 1024, 128, 1 / 8)
+    def decode(s, z): return s.tiles(s.net.decode, z.to(s.dev, torch.float16), 136 * 240, 16, 8)
+    def encode(s, px): return s.tiles(s.net.encode, px.to(s.dev, torch.float16), 1088 * 1920, 96, 1 / 8)
 
 
 def turbo(self, model, positive, negative, vae, p):
@@ -311,8 +351,17 @@ def turbo(self, model, positive, negative, vae, p):
                     if keep and n: e = math.sqrt(1 - keep * keep) * e + keep * (xt - x0) / last
                     xt = x0.to(x) + e * sg
                 guider.cfg = cf[min(n, len(cf) - 1)]
-                x0 = net(xt, torch.full((1,), sg, device=x.device, dtype=x.dtype), **extra_args); last = sg
-                marks.append(sync())
+                mm.throw_exception_if_processing_interrupted()
+                if hold and i == 0 and n < 2: t = sync(); notes["held"] = notes.get("held", 0) + hold.take(m.model.diffusion_model); notes["hold_s"] = round(notes.get("hold_s", 0) + sync() - t, 3)
+                ask = lambda: net(xt, torch.full((1,), sg, device=x.device, dtype=x.dtype), **extra_args)
+                prof = cProfile.Profile() if p.get("prof") == [i, n] else None
+                try: x0 = prof.runcall(ask) if prof else ask()
+                except torch.OutOfMemoryError:
+                    if not hold or not hold.held: raise
+                    hold.drop(); mm.soft_empty_cache(); notes["oom"] = [i, n]; x0 = ask()
+                last = sg; marks.append(sync())
+                if prof:
+                    o = io.StringIO(); pstats.Stats(prof, stream=o).sort_stats("tottime").print_stats(30); logging.info("SLPROF %s", o.getvalue())
                 if probe: seen.append(probe.take())
             log.append(dict(size=[size[1] * r, size[0] * r], total=round(marks[-1] - marks[0], 2), steps=[round(b - a, 2) for a, b in zip(marks, marks[1:])], unet=stats, fetched=seen, peak=torch.cuda.max_memory_allocated() >> 20))
         guider.cfg = base
@@ -332,12 +381,15 @@ def turbo(self, model, positive, negative, vae, p):
         for l in list(mm.current_loaded_models):
             if l.model is not None and l.model.model is not m.model: l.model_unload(); mm.current_loaded_models.remove(l)
         mm.soft_empty_cache()
-    probe = Probe() if p.get("probe") else None
+    probe = Probe() if p.get("probe") else None; hold = Hold() if p.get("hold") else None; notes = {}
     told = p.get("told", [sizes[0][1] * r, sizes[0][0] * r])        # picture size the model is told, a size it was trained on
     say = lambda c: [[a, {**b, "width": told[0], "height": told[1], "target_width": told[0], "target_height": told[1]}] for a, b in c]
     full = torch.zeros((1, fmt.latent_channels) + tuple(sizes[-1]))
-    with probe or contextlib.nullcontext():
-        x = comfy.sample.sample_custom(m, full, 1.0, comfy.samplers.KSAMPLER(sampler), torch.tensor([float(ms.sigma_max), 0.0]), say(positive), say(negative), full, seed=seed, disable_pbar=True)
+    try:
+        with probe or contextlib.nullcontext():
+            x = comfy.sample.sample_custom(m, full, 1.0, comfy.samplers.KSAMPLER(sampler), torch.tensor([float(ms.sigma_max), 0.0]), say(positive), say(negative), full, seed=seed, disable_pbar=True)
+    finally:
+        if hold: hold.drop()
     t0 = sync(); info = {}
     if p.get("out") == "tiny":
         img = (tiny.decode(x).movedim(1, -1).float() / 2 + 0.5).clamp(0, 1)
@@ -347,7 +399,7 @@ def turbo(self, model, positive, negative, vae, p):
         folder = os.path.join(folder_paths.get_output_directory(), "sl_scout_dev"); os.makedirs(folder, exist_ok=True)
         write_png(os.path.join(folder, p["name"] + "_00001_.png"), (img[0] * 255).round().to(torch.uint8).cpu().numpy()); info["png"] = round(sync() - t1, 2)
         img = img[:, :64, :64]
-    logging.info("SLLAB %s", json.dumps(dict(name=p.get("name"), total=round(t1 - t_all, 2), decode=round(t1 - t0, 2), **info, vae=p.get("out", str(vae.vae_dtype)), stages=log, peak=torch.cuda.max_memory_allocated() >> 20)))
+    logging.info("SLLAB %s", json.dumps(dict(name=p.get("name"), total=round(t1 - t_all, 2), decode=round(t1 - t0, 2), **info, **notes, vae=p.get("out", str(vae.vae_dtype)), stages=log, peak=torch.cuda.max_memory_allocated() >> 20)))
     return (img.cpu(),)
 
 

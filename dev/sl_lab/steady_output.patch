@@ -1,0 +1,111 @@
+diff --git a/comfy_nodes/sl_relay/turbo.py b/comfy_nodes/sl_relay/turbo.py
+index 3e54fd7..a1c16ac 100644
+--- a/comfy_nodes/sl_relay/turbo.py
++++ b/comfy_nodes/sl_relay/turbo.py
+@@ -105,33 +105,42 @@ def thin_attention(current):
+     return patch
+ 
+ 
++def enlarge(small, size):
++    """What was worked out for every second row and column, for all of them."""
++    h, w = small.shape[-2:]
++    small = F.pad(small, (0, 1, 0, 1), mode="replicate")
++    return F.interpolate(small, (2 * h + 1, 2 * w + 1), mode="bilinear", align_corners=True)[..., :size[0], :size[1]]
++
++
+ class SecondLook:
+     """Keeps bodies and faces right on a canvas larger than the model was trained on.
+ 
+-    The inner layers that recognise things look at the picture on a grid of half the
+-    size first, where a face has a familiar size again. The full canvas then uses
+-    what that look found in two ways:
++    The inner layers that recognise things first look at every second row and column,
++    where a face has a familiar size again. The full canvas then uses what that look
++    found in two ways:
+       * What the attention layers changed there is enlarged and added here as well.
+         They are the costly part, and this way they run once, on a quarter of the cells.
+-      * The middle of the network takes the coarse half of its features from there and
+-        keeps its own fine half, so the layers after it still draw detail for the full canvas.
++      * After the middle of the network, and again after the first output layers, the cells
++        both have in common are set to what the look found, and the cells between them move
++        along. They keep their own differences, so the layers after that still draw detail
++        for the full canvas. Without the second place, a finger can split in two lengthwise.
+     """
+ 
+     def __init__(self, model, current):
+-        self.network, self.sampling = model.model.diffusion_model, model.get_model_object("model_sampling")
+-        self.current, self.args, self.coarse = current, None, None
++        self.network, self.current, self.args, self.seen = model.model.diffusion_model, current, None, {}
+         inner = (*self.network.input_blocks[7:], self.network.middle_block)
+         self.attention = [m for block in inner for m in block.modules() if isinstance(m, SpatialTransformer)]
+         model.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_second_look", self.run)
+         model.set_model_input_block_patch_after_skip(self.first)
+-        model.set_model_middle_block_after_patch(self.steady)
++        model.set_model_middle_block_after_patch(lambda args: {**args, "h": self.steady(args["h"], "middle")})
++        model.set_model_output_block_patch(lambda h, skip, options: (self.steady(h, options["block"]), skip))
+ 
+     def run(self, network, x, timesteps=None, context=None, y=None, control=None, transformer_options={}, **kwargs):
+         self.args = (timesteps, context, y, transformer_options)
+         try:
+             return network(x, timesteps, context, y, control, transformer_options, **kwargs)
+         finally:
+-            self.args = self.coarse = None
++            self.args, self.seen = None, {}
+             self.restore()
+ 
+     def restore(self):
+@@ -152,40 +161,40 @@ class SecondLook:
+             return forward
+ 
+         def reuse(change):
+-            return lambda x, *args, **kwargs: x + F.interpolate(change, x.shape[-2:], mode="bilinear")
++            return lambda x, *args, **kwargs: x + enlarge(change, x.shape[-2:])
+ 
+         for m in self.attention:
+             m.forward = note(m, m.forward)
+-        self.coarse = self.look(F.interpolate(h, [max(2, round(n / 4) * 2) for n in h.shape[-2:]], mode="area"))
++        self.seen = self.look(h[..., ::2, ::2])
+         for m in self.attention:
+             m.forward = reuse(changes[m])
+         return h
+ 
+     def look(self, h):
+         net, (timesteps, context, y, options) = self.network, self.args
+-        # Averaging 2x2 cells halves the noise, so these layers are told the lower level.
+-        sigma = self.sampling.sigma(timesteps.float()) / 2
+-        emb = net.time_embed(timestep_embedding(self.sampling.timestep(sigma).to(timesteps), net.model_channels, repeat_only=False).to(h.dtype))
+-        emb = emb + net.label_emb(y)
++        emb = net.time_embed(timestep_embedding(timesteps, net.model_channels, repeat_only=False).to(h.dtype)) + net.label_emb(y)
+         before = {k: options.get(k) for k in ("block", "transformer_index")}
+         thin, self.current["thin"] = self.current["thin"], None
+         try:
++            skips = [h]
+             for i in range(4, len(net.input_blocks)):
+                 options["block"] = ("input", i)
+                 h = forward_timestep_embed(net.input_blocks[i], h, emb, context, options)
++                skips.append(h)
+             options["block"] = ("middle", 0)
+-            return forward_timestep_embed(net.middle_block, h, emb, context, options)
++            h = middle = forward_timestep_embed(net.middle_block, h, emb, context, options)
++            for i in range(3):
++                options["block"] = ("output", i)
++                h = forward_timestep_embed(net.output_blocks[i], torch.cat([h, skips.pop()], 1), emb, context, options, skips[-1].shape)
++            return {"middle": middle, ("output", 3): h}     # by the place where the full canvas takes it over
+         finally:
+             options.update(before)
+             self.current["thin"] = thin
+ 
+-    def steady(self, args):
+-        if self.coarse is None:
+-            return args
+-        h, coarse = args["h"], self.coarse
+-        own = F.interpolate(h, coarse.shape[-2:], mode="area")
+-        args["h"] = h + F.interpolate(coarse - own, h.shape[-2:], mode="bilinear")
+-        return args
++    def steady(self, h, place):
++        if place not in self.seen:
++            return h
++        return h + enlarge(self.seen.pop(place) - h[..., ::2, ::2], h.shape[-2:])
+ 
+ 
+ class TinyPixels:

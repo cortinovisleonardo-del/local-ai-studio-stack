@@ -3,7 +3,7 @@
 API keys and sign-in tokens stay in this helper: they are encrypted for the Windows user account before they are
 written to studio-config.json, and the page only ever learns whether a provider is linked.
 """
-import base64, ctypes, hashlib, hmac, ipaddress, json, os, queue, re, secrets, socket, threading, time, uuid, webbrowser
+import base64, ctypes, hashlib, hmac, ipaddress, json, queue, re, secrets, socket, threading, time, uuid, webbrowser
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener

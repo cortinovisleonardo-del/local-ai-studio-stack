@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-28.12" />
+  <meta name="sl-ui-version" content="2026-12-28.13" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -64,7 +64,7 @@
       if (p.density) document.documentElement.dataset.density = p.density;
     } catch {}
   </script>
-  <link rel="stylesheet" href="studio-styles.css?v=2026-12-25.3" />
+  <link rel="stylesheet" href="studio-styles.css?v=2026-12-28.13" />
   <style>
     :root { color-scheme: dark; --bg: #0b0d10; --panel: #111419; --raise: #181c24; --line: #222730; --line-strong: #343d4c; --text: #e2e8f0; --muted: #94a3b8; --mint: #2ee59d; --hue: 158;
       --mono: "Cascadia Code", Consolas, ui-monospace, monospace; --display: "Segoe UI Variable Display", "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif; --font-ui: "Segoe UI Variable Text", "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif; }
@@ -173,9 +173,28 @@
     .msg { display: flex; gap: 13px; align-items: flex-start; }
     .msg .body { min-width: 0; max-width: 100%; flex: 1; }
     .msg .name { font-weight: 600; font-size: 13px; color: var(--accent); margin-bottom: 3px; }
-    .msg .text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.62; font-size: 14.5px; }
-    .msg .text em { color: #a7b4c8; }
-    .msg .text .h { font-weight: 650; font-size: 1.1em; }
+    :is(.msg,.cd-msg) .text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.62; font-size: 14.5px; }
+    :is(.msg,.cd-msg) .text em { color: #a7b4c8; }
+    :is(.msg,.cd-msg) .text > :first-child, :is(.msg,.cd-msg) .text blockquote > :first-child { margin-top: 0; }
+    :is(.msg,.cd-msg) .text > :last-child, :is(.msg,.cd-msg) .text blockquote > :last-child { margin-bottom: 0; }
+    :is(.msg,.cd-msg) .text p { margin: 0 0 .8em; }
+    :is(.msg,.cd-msg) .text .h { font-weight: 650; font-size: 1.06em; line-height: 1.35; margin: 1.2em 0 .45em; }
+    :is(.msg,.cd-msg) .text .h1 { font-size: 1.38em; } :is(.msg,.cd-msg) .text .h2 { font-size: 1.24em; } :is(.msg,.cd-msg) .text .h3 { font-size: 1.12em; }
+    :is(.msg,.cd-msg) .text ul, :is(.msg,.cd-msg) .text ol { margin: 0 0 .8em; padding-left: 1.45em; }
+    :is(.msg,.cd-msg) .text li { margin: .22em 0; } :is(.msg,.cd-msg) .text li > ul, :is(.msg,.cd-msg) .text li > ol { margin: .22em 0 .3em; }
+    :is(.msg,.cd-msg) .text li::marker { color: var(--muted); }
+    :is(.msg,.cd-msg) .text li.task { list-style: none; position: relative; }
+    :is(.msg,.cd-msg) .text li.task::before { content: ""; position: absolute; left: -1.4em; top: .42em; width: .8em; height: .8em; border: 1.5px solid var(--muted); border-radius: 3px; }
+    :is(.msg,.cd-msg) .text li.task.done::before { background: var(--mint); border-color: var(--mint); }
+    :is(.msg,.cd-msg) .text blockquote { margin: 0 0 .8em; padding: .1em 0 .1em 1em; border-left: 2px solid var(--line); color: var(--muted); }
+    :is(.msg,.cd-msg) .text hr { border: 0; border-top: 1px solid var(--line); margin: 1.1em 0; }
+    :is(.msg,.cd-msg) .text a { color: var(--mint); text-underline-offset: 3px; text-decoration-thickness: 1px; }
+    :is(.msg,.cd-msg) .text .md-table { overflow-x: auto; margin: 0 0 .9em; border: 1px solid var(--line); border-radius: 8px; }
+    :is(.msg,.cd-msg) .text table { border-collapse: collapse; width: 100%; font-size: .94em; line-height: 1.45; }
+    :is(.msg,.cd-msg) .text th, :is(.msg,.cd-msg) .text td { padding: 7px 12px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); overflow-wrap: normal; }
+    :is(.msg,.cd-msg) .text th { font-weight: 600; background: var(--raise); }
+    :is(.msg,.cd-msg) .text tbody tr:last-child td { border-bottom: 0; }
+    :is(.msg,.cd-msg) .text .mid { text-align: center; } :is(.msg,.cd-msg) .text .end { text-align: right; font-variant-numeric: tabular-nums; }
     .msg.user { justify-content: flex-end; }
     .msg.user .body { flex: none; max-width: 82%; display: flex; flex-direction: column; align-items: flex-end; }
     .msg.user .text { background: var(--raise); border-radius: 18px 18px 5px 18px; padding: 10px 16px; }
@@ -1169,7 +1188,9 @@
     #cd-file-filter { flex: 1; min-width: 0; padding: 4px 8px; font-size: 12px; border-radius: 6px; }
     #cd-rail-tools button { padding: 3px 7px; font-size: 12px; line-height: 1.2; }
     #cd-rail-body { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 0; }
-    .cd-tree-dir { font: 12px var(--mono); color: var(--muted); padding: 4px 8px; user-select: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cd-tree-dir { display: block; width: 100%; text-align: left; background: none; border: 0; border-radius: 6px; font: 12px var(--mono); color: var(--muted); padding: 4px 8px; user-select: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cd-tree-dir::before { content: "›"; display: inline-block; width: 1.1em; transition: transform .12s; }
+    .cd-tree-dir[aria-expanded="true"]::before { transform: rotate(90deg) translate(1px, 2px); }
     .cd-tree-row { display: flex; align-items: center; gap: 3px; padding-right: 6px; }
     .cd-tree-row:hover { background: var(--raise); }
     .cd-tree-row.active { background: #2ee59d18; }
@@ -2499,6 +2520,14 @@
       const parsedChats = JSON.parse(localStorage.getItem("sl_multitasker_chats") || "[]");
       if (Array.isArray(parsedChats)) chats = parsedChats;
     } catch { chats = []; }
+    // A page closed in the middle of a reply or a picture leaves half a message behind: say so instead of waiting forever.
+    for (const c of chats) {
+      if (!Array.isArray(c.messages)) c.messages = [];
+      for (const m of c.messages) {
+        if (m.comfyImage?.pending) m.comfyImage = { error: "This image was interrupted when the page closed.", prompt: m.comfyImage.prompt };
+        else if (m.role === "assistant" && !m.content && !m.comfyImage && !m.note) m.note = "This reply was interrupted when the page closed.";
+      }
+    }
     let activeId = chats[0]?.id || null;
     let activeModel = "";
 
@@ -2506,20 +2535,13 @@
     const currentChat = () => chats.find(c => c.id === activeId);
     const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
     const who = c => SLMultitasker.get(c?.persona || "default");
-    const started = c => c.messages.some(m => m.role === "user");
+    const started = c => c.messages.some(m => m.role === "user" || m.comfyImage);
     const goTo = view => document.querySelector(`#views [data-view=${view}]`).click();
 
-    // Small, safe Markdown: everything is escaped first, only these few tags are added.
-    function formatText(text) {
-      const kept = [], keep = h => { kept.push(h); return `\u0001${kept.length - 1}\u0001`; };
-      const raw = esc(String(text ?? "").replace(/\u0001/g, "")
-        .replace(/```[^\n`]*\n([\s\S]*?)(?:```|$)/g, (_, c) => keep(`<pre><button data-do="code">Copy</button><code>${esc(c.replace(/\n$/, ""))}</code></pre>`))
-        .replace(/`([^`\n]+)`/g, (_, c) => keep(`<code>${esc(c)}</code>`)))
-        .replace(/^(\s*)[*-] +/gm, "$1• ").replace(/^#{1,4} +(.+)$/gm, `<span class="h">$1</span>`)
-        .replace(/\*\*(?=\S)(.+?)\*\*/g, "<strong>$1</strong>").replace(/(?<![\w*])\*(?=[^\s*])([^*\n]+?)\*(?![\w*])/g, "<em>$1</em>");
-      const out = window.SLMultitasker?.highlightChatRefs ? window.SLMultitasker.highlightChatRefs(raw, currentChat()) : raw;
-      return out.replace(/\u0001(\d+)\u0001/g, (_, i) => kept[i]);
-    }
+    // Safe Markdown (studio-markdown.js), with links to the library files a message names.
+    const formatText = text => SLMultitaskerMarkdown.toHtml(text, {
+      inline: html => window.SLMultitasker?.highlightChatRefs ? window.SLMultitasker.highlightChatRefs(html, currentChat()) : html
+    });
     function msgHTML(m, live) {
       if (m.comfyImage) {
         if (m.comfyImage.pending) return `<div class="cm-img-bubble"><div class="cm-img-wait">${esc(m.comfyImage.status || "Generating image…")}</div></div>`;
@@ -2616,7 +2638,9 @@
         lookBtn.classList.toggle("has-custom", eff.custom);
       }
       $("profile").hidden = plain;
-      if (!plain) {
+      const lookForm = $("profile").querySelector("[data-rp-look-form]");
+      const lookBusy = lookForm?.dataset.rpLookForm === p.id && lookForm.querySelector("[data-rp-state].dirty");
+      if (!plain && !lookBusy) {   // unsaved changes to "Your look" stay on screen
         const old = chats.filter(x => x.persona === p.id && x.id !== activeId && started(x)).slice(0, 6);
         const savedLook = isRp && SLMultitasker.getUserLook ? SLMultitasker.getUserLook(p.id) : { name: "", about: "" };
         const globalMe = SLMultitasker.me ? SLMultitasker.me() : { name: "", about: "" };
@@ -2673,11 +2697,17 @@
       document.body.dataset.thinkMode = thinkMode;
       document.querySelectorAll("#think-mode button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === thinkMode)));
     };
+    // A summary covers the first messages of a chat. Once one of those changes, it no longer fits.
+    const dropStaleSummary = (chat, i) => { if ((chat.summaryUpTo || 0) > i) { delete chat.summary; delete chat.summaryUpTo; delete chat.summaryMode; } };
     async function generate(chat, m) {
       writing = m; delete m.stopped; aborter = new AbortController(); render();
       const turnThinkMode = thinkMode;
       $("messages").scrollTop = $("messages").scrollHeight;
-      const paint = () => {
+      let painting = 0;
+      const paint = () => { painting ||= requestAnimationFrame(paintNow); };
+      const paintNow = () => {
+        painting = 0;
+        if (writing !== m) return;
         const box = currentChat() === chat && $("messages").querySelector(`[data-i="${chat.messages.indexOf(m)}"] .text`); if (!box) return;
         const pane = $("messages"), atEnd = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80, open = box.querySelector("details")?.open;
         const liveState = open ? "open" : (!m.content ? (turnThinkMode === "off" ? "collapsed" : true) : false);
@@ -2799,7 +2829,8 @@
       if (m.alts) m.alts[m.alt] = version(m);
       aborter = writing = null; saveChats();
       const pane = $("messages"), atEnd = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80, top = pane.scrollTop;
-      render(); if (!atEnd) pane.scrollTop = top;
+      if (pane.querySelector(".msg .body > textarea")) $("send").textContent = "Send";
+      else { render(); if (!atEnd) pane.scrollTop = top; }
       SLMultitasker.measureContext?.(currentChat(), parseInt($("max").value), $("prompt").value);
       if (!loopStopped && !thinkCapStopped && !m.stopped) SLMultitasker.saveSlot?.(chat);
     }
@@ -2813,6 +2844,7 @@
       if (!window.SLMultitaskerComfy) { SLMultitasker.toast("ComfyUI module is still loading."); return false; }
       if (!currentChat()) newChat();
       const chat = currentChat();
+      if (!started(chat) && (!chat.title || chat.title === "New chat")) chat.title = promptText.slice(0, 60);
       const msg = existingMsg || { role: "assistant", content: "", comfyImage: { pending: true, prompt: promptText, status: "Preparing ComfyUI…" } };
       if (!existingMsg) {
         if (insertAfter >= 0) chat.messages.splice(insertAfter + 1, 0, msg);
@@ -2820,22 +2852,37 @@
       } else {
         msg.comfyImage = { pending: true, prompt: promptText, status: "Preparing ComfyUI…" };
       }
-      renderMessages();
+      render(); saveChats();
+      // Only this message changes while the picture is made, so the scroll position and anything being typed stay put.
+      const show = status => {
+        if (!msg.comfyImage?.pending || !status) return;
+        msg.comfyImage.status = status;
+        const line = currentChat() === chat && $("messages").querySelector(`[data-i="${chat.messages.indexOf(msg)}"] .cm-img-wait`);
+        if (line) line.textContent = status;
+      };
       try {
-        const im = await window.SLMultitaskerComfy.runImageJob({
+        msg.comfyImage = await window.SLMultitaskerComfy.runImageJob({
           prompt: promptText,
           size: sizeObj,
-          onStatus: st => { if (msg.comfyImage?.pending && st) { msg.comfyImage.status = st; renderMessages(); } },
-          onTick: (s, summary) => { if (msg.comfyImage?.pending) { msg.comfyImage.status = summary || `Generating image… ${s}s`; renderMessages(); } },
+          onStatus: show,
+          onTick: (s, summary) => show(summary || `Generating image… ${s}s`),
         });
-        msg.comfyImage = im;
-        saveChats(); renderMessages();
       } catch (err) {
         msg.comfyImage = { error: err.message, prompt: promptText, width: sizeObj?.width, height: sizeObj?.height };
-        saveChats(); renderMessages();
+      }
+      saveChats();
+      const i = chat.messages.indexOf(msg), old = currentChat() === chat && $("messages").querySelector(`[data-i="${i}"]`);
+      if (old) {
+        const pane = $("messages"), atEnd = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80;
+        old.outerHTML = bubble(chat, msg, i);
+        if (atEnd) {
+          pane.scrollTop = pane.scrollHeight;
+          pane.querySelector(`[data-i="${i}"] img[data-do]`)?.addEventListener("load", () => { pane.scrollTop = pane.scrollHeight; }, { once: true });
+        }
       }
       return true;
     }
+    window.addEventListener("pagehide", () => { if (writing) saveChats(); });
     // A saved result has a new file name, so point chat messages at the saved copy
     window.addEventListener("sl-comfy-saved", e => {
       const { from, item } = e.detail;
@@ -2848,6 +2895,7 @@
       const imgCmd = window.SLMultitaskerComfy?.parseImagineCommand?.(text);
       if (imgCmd) {
         if (!imgCmd.prompt) { window.SLMultitaskerComfy.openChatModal(""); return true; }
+        if (writing) return false;
         runInlineImage(imgCmd.prompt);
         return true;
       }
@@ -2858,7 +2906,9 @@
       chats = [chat, ...chats.filter(c => c !== chat)]; // latest chat first
       chat.messages.push({ role: "user", content: text }, m); saveChats(); generate(chat, m); return true;
     }
-    function send() { if (writing) return aborter.abort(); if (say($("prompt").value.trim())) { $("prompt").value = ""; if (typeof updateChatDraftUi === "function") updateChatDraftUi(); } }
+    // Everything that follows the message box (token count, @file overlay, Clear) listens to its input event.
+    function setPrompt(text) { $("prompt").value = text; $("prompt").dispatchEvent(new Event("input", { bubbles: true })); }
+    function send() { if (writing) return aborter.abort(); if (say($("prompt").value.trim())) setPrompt(""); }
     function pick(m, i) { m.alt = i; delete m.reasoning; delete m.note; Object.assign(m, m.alts[i]); saveChats(); renderMessages(); }
 
     $("messages").onclick = e => {
@@ -2902,6 +2952,7 @@
         m.content = target.content;
         m.branchIdx = nextIdx;
         chat.messages = [...chat.messages.slice(0, i + 1), ...JSON.parse(JSON.stringify(target.tail || []))];
+        dropStaleSummary(chat, i);
         saveChats(); render();
         return;
       }
@@ -2921,6 +2972,7 @@
         const newIdx = existingBranches.push({ content: text, tail: [] }) - 1;
         const nextUserMsg = { role: "user", content: text, branches: existingBranches, branchIdx: newIdx };
         chat.messages = [...chat.messages.slice(0, i), nextUserMsg];
+        dropStaleSummary(chat, i);
         const reply = { role: "assistant", content: "" };
         chat.messages.push(reply);
         saveChats();
@@ -2988,7 +3040,7 @@
       }
     };
     $("chat-list").addEventListener("contextmenu", e => {
-      const row = e.target.closest(".chat-row");
+      const row = e.target.closest(".chat-item");
       const openBtn = row?.querySelector("button[data-id]");
       if (!openBtn || !window.SLMultitaskerQoL?.openContextMenu) return;
       const c = chats.find(x => x.id === openBtn.dataset.id);
@@ -3132,6 +3184,7 @@
       chat.messages.push({ role: "user", content: d.prompt });
       chat.messages.push({ role: "assistant", content: d.reply, arenaLabel: d.label || `Arena ${d.side}` });
       if (!chat.title || chat.title === "New chat") chat.title = d.prompt.slice(0, 48);
+      chats = [chat, ...chats.filter(c => c !== chat)];
       saveChats();
       render();
     });
@@ -3175,7 +3228,7 @@
       $("stop-confirm").textContent = "Shut down";
       const cacheToggle = $("stop-save-cache");
       if (cacheToggle) { cacheToggle.disabled = false; cacheToggle.checked = true; }
-      const comfySt = window.SLComfy?.getState?.()?.status || null;
+      const comfySt = window.SLMultitaskerComfy?.getState?.()?.status || null;
       const dlJobs = window.SLMultitaskerModels?.getJobs?.() || [];
       const gpuStat = window.SLMultitaskerQoL?.getLastStats?.()?.gpu || null;
       const baseSnap = {
@@ -3269,15 +3322,13 @@
     };
     const scheduleMeasure = () => { updateChatDraftUi(); clearTimeout(measureTimer); measureTimer = setTimeout(() => window.SLMultitasker?.measureContext?.(currentChat(), parseInt($("max").value), $("prompt").value), 120); };
     $("prompt").addEventListener("input", scheduleMeasure);
-    $("chat-clear-prompt")?.addEventListener("click", () => { $("prompt").value = ""; updateChatDraftUi(); $("prompt").focus(); scheduleMeasure(); });
+    $("chat-clear-prompt")?.addEventListener("click", () => { setPrompt(""); $("prompt").focus(); });
     $("messages")?.addEventListener("click", e => {
       const hs = e.target.closest?.("button[data-home-say]");
       if (!hs) return;
-      $("prompt").value = hs.dataset.homeSay;
-      updateChatDraftUi();
+      setPrompt(hs.dataset.homeSay);
       $("prompt").focus();
       $("prompt").setSelectionRange($("prompt").value.length, $("prompt").value.length);
-      scheduleMeasure();
     });
     window.addEventListener("sl-model", scheduleMeasure);
     $("prompt").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!writing) send(); } };
@@ -3290,7 +3341,7 @@
         if (window.caches?.keys) await Promise.all((await caches.keys()).map(k => caches.delete(k))).catch(() => {});
         if (navigator.serviceWorker?.getRegistrations) await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.unregister())).catch(() => {});
         try { sessionStorage.removeItem("sl_multitasker_ui_reloaded"); } catch {}
-        await Promise.all(["index.html", "studio-styles.css", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
+        await Promise.all(["index.html", "studio-styles.css", "studio-markdown.js", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
       } finally {
         const u = new URL(location.href);
         u.searchParams.set("v", String(Date.now()));
@@ -4207,7 +4258,7 @@
   </div>
 
   <script>
-    for (const file of ["studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js"]) {
+    for (const file of ["studio-markdown.js", "studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js"]) {
       const ext = document.createElement("script");
       ext.src = file + "?t=" + Date.now();
       ext.async = false; // keep this order

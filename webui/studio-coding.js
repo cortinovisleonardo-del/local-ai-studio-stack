@@ -127,6 +127,10 @@
       if (!cur) continue;
       if (line.startsWith("\\ No newline")) continue;
       const inHunk = cur.oldRem > 0 || cur.newRem > 0;
+      if (line === "" && cur.oldRem > 0 && cur.newRem > 0) { // models drop the space of an empty context line
+        cur.lines.push(" "); cur.oldRem--; cur.newRem--;
+        continue;
+      }
       if (!inHunk && (line.startsWith("diff ") || line.startsWith("--- ") || line.startsWith("+++ "))) {
         hunks.push(cur); cur = null; continue;
       }
@@ -204,7 +208,7 @@
   };
 
   // Splits a reply stream (server-sent events, OpenAI style) into text, notes and errors.
-  function createStreamParser({ onText, onNote = () => {}, onError = () => {} }) {
+  function createStreamParser({ onText, onThinking = () => {}, onNote = () => {}, onError = () => {}, onEnd = () => {} }) {
     let buf = "";
     return chunk => {
       buf += chunk;
@@ -219,8 +223,10 @@
         try { j = JSON.parse(payload); } catch { continue; }
         if (j.error) onError(String(j.error.message || j.error));
         if (j.note) onNote(String(j.note));
-        const delta = j.choices?.[0]?.delta?.content;
-        if (delta) onText(delta);
+        const choice = j.choices?.[0];
+        if (choice?.delta?.reasoning_content) onThinking(choice.delta.reasoning_content);
+        if (choice?.delta?.content) onText(choice.delta.content);
+        if (choice?.finish_reason) onEnd(choice.finish_reason);
       }
     };
   }
@@ -509,6 +515,7 @@
   const state = {
     workspace: { root: "", name: "", recent: [], scripts: {}, isGit: false, unsupported: false },
     tree: [],
+    shut: new Set(),      // folders closed in the file list
     railTab: "files",     // files | search | git
     centerTab: "code",    // code | diff | preview
     tabs: [],             // [{ path, content, original, dirty, lang, scratch }]
@@ -522,8 +529,7 @@
     ai: { providers: [], provider: "", models: [], picked: {}, loading: false, error: "" }, // provider "" = local model
     cmdHistory: [],
     cmdIdx: -1,
-    execJobId: "",
-    execTimer: 0,
+
     previewMobile: false,
     helperOnline: true,
     pendingDiff: null,    // { path, oldText, newText, hunks, selected:Set, onApply }
@@ -551,6 +557,10 @@
   const saveCmdHist = () => { try { localStorage.setItem("sl_multitasker_code_cmd_hist", JSON.stringify(state.cmdHistory.slice(0, 40))); } catch {} };
   const saveSplitRatio = () => { try { localStorage.setItem(SPLIT_STORE_KEY, String(Math.round(state.splitRatio))); } catch {} };
 
+  const termBusy = t => Boolean(t?.jobId || t?.starting);
+  const newTermTab = n => ({ id: "t_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: `Shell ${n}`, output: "", exitCode: "", badgeColor: "", lastCmd: "", updatedAt: Date.now() });
+  let termLoadedFor = null;
+
   function termWsKey() {
     return (state.workspace?.root || "__scratch__").replace(/\\/g, "/").toLowerCase();
   }
@@ -566,6 +576,9 @@
     return t;
   }
   function loadTermTabsForWorkspace() {
+    // Only another folder needs other tabs. Reloading them here would cut off a running command.
+    if (termLoadedFor === termWsKey()) { renderTermTabs(); renderTermOutput(); return; }
+    termLoadedFor = termWsKey();
     let store = {};
     try { store = JSON.parse(localStorage.getItem(TERM_STORE_KEY) || "{}") || {}; } catch {}
     const saved = store[termWsKey()];
@@ -574,14 +587,14 @@
         id: String(t.id || `t${i + 1}`),
         name: String(t.name || `Shell ${i + 1}`).slice(0, 28),
         output: String(t.output || "").slice(-24000),
-        exitCode: String(t.exitCode || ""),
-        badgeColor: String(t.badgeColor || ""),
+        exitCode: t.exitCode === "Running…" ? "Interrupted" : String(t.exitCode || ""),
+        badgeColor: t.exitCode === "Running…" ? "var(--warn, #fbbf24)" : String(t.badgeColor || ""),
         lastCmd: String(t.lastCmd || ""),
         updatedAt: Number(t.updatedAt) || Date.now(),
       }));
       state.activeTermId = saved.activeTabId && state.termTabs.some(x => x.id === saved.activeTabId) ? saved.activeTabId : state.termTabs[0].id;
     } else {
-      state.termTabs = [{ id: "t_" + Date.now().toString(36), name: "Shell 1", output: "", exitCode: "", badgeColor: "", lastCmd: "", updatedAt: Date.now() }];
+      state.termTabs = [newTermTab(1)];
       state.activeTermId = state.termTabs[0].id;
     }
     renderTermTabs();
@@ -607,7 +620,7 @@
   function renderTermTabs() {
     const bar = $("cd-term-tabs");
     if (!bar) return;
-    bar.innerHTML = state.termTabs.map(t => `<span class="cd-ttab${t.id === state.activeTermId ? " active" : ""}">` +
+    bar.innerHTML = state.termTabs.map(t => `<span class="cd-ttab${t.id === state.activeTermId ? " active" : ""}${termBusy(t) ? " is-running" : ""}">` +
       `<button type="button" class="cd-ttab-sel" data-term-sel="${esc(t.id)}">${esc(t.name)}</button>` +
       (state.termTabs.length > 1 ? `<button type="button" class="cd-ttab-x" data-term-close="${esc(t.id)}" aria-label="Close terminal tab">×</button>` : "") +
     `</span>`).join("") + (state.termTabs.length < 8 ? `<button type="button" id="cd-term-add" class="quiet cd-ttab-add" title="New terminal tab">+</button>` : "");
@@ -626,6 +639,7 @@
       badge.textContent = t.exitCode || "";
       badge.style.color = t.badgeColor || "";
     }
+    if ($("cd-term-stop")) $("cd-term-stop").hidden = !termBusy(t);
   }
 
   function ensureScratchpad() {
@@ -676,11 +690,29 @@
     renderAll();
   }
 
+  // Files that changed on disk (a branch switch, a formatter) replace open tabs without unsaved edits.
+  async function reloadCleanTabs() {
+    for (const t of state.tabs.filter(x => !x.scratch && !x.dirty)) {
+      try {
+        const fresh = await helper(`/code/file?path=${encodeURIComponent(t.path)}`);
+        if (!t.dirty && fresh.content !== t.original) t.content = t.original = fresh.content;
+      } catch {} // deleted, or not readable any more: keep what is on screen
+    }
+    renderEditor();
+  }
+
+  const unsavedTabs = () => state.tabs.filter(t => t.dirty && !t.scratch);
+
+  let treeRoot = null;
   async function refreshTree() {
     if (!state.workspace.root || !state.helperOnline) return;
     try {
       const r = await helper("/code/tree");
       state.tree = r.entries || [];
+      if (treeRoot !== state.workspace.root) { // a big project opens with its folders closed
+        treeRoot = state.workspace.root;
+        state.shut = new Set(state.tree.length > 150 ? state.tree.filter(e => e.type === "dir").map(e => e.path) : []);
+      }
     } catch { state.tree = []; }
     renderRail();
   }
@@ -796,16 +828,16 @@
     $("cd-cmd-box").showModal();
   }
 
-  let execStartAt = 0, execCmdLabel = "";
   function syncCodingTask(outcome) {
     if (!window.SLMultitaskerTasks) return;
-    if (state.execJobId) {
-      const s = execStartAt ? Math.max(0, Math.floor((Date.now() - execStartAt) / 1000)) : 0;
+    const running = state.termTabs.filter(termBusy).at(-1);
+    if (running) {
+      const s = Math.max(0, Math.floor((Date.now() - running.startedAt) / 1000));
       window.SLMultitaskerTasks.set("coding", {
         active: true,
         indet: true,
         label: `${s}s`,
-        detail: `Running "${execCmdLabel}" (${s}s)`,
+        detail: `Running "${running.lastCmd.length > 36 ? running.lastCmd.slice(0, 35) + "…" : running.lastCmd}" (${s}s)`,
       });
       return;
     }
@@ -829,61 +861,57 @@
     state.cmdHistory = [cmd, ...state.cmdHistory.filter(x => x !== cmd)].slice(0, 40);
     saveCmdHist();
     state.cmdIdx = -1;
-    const stopBtn = $("cd-term-stop");
-    const termTab = activeTermTab();
-    termTab.lastCmd = cmd;
-    termTab.output = `$ ${cmd}\n`;
-    termTab.exitCode = "Running…";
-    termTab.badgeColor = "#38bdf8";
-    termTab.updatedAt = Date.now();
-    renderTermOutput();
-    saveTermTabsForWorkspace();
-    stopBtn.hidden = false;
-    execCmdLabel = cmd.length > 36 ? cmd.slice(0, 35) + "…" : cmd;
-    execStartAt = Date.now();
+    // A dev server keeps its tab: the next command runs beside it.
+    let termTab = activeTermTab();
+    if (termBusy(termTab)) {
+      termTab = state.termTabs.find(t => !termBusy(t));
+      if (!termTab && state.termTabs.length < 8) state.termTabs.push(termTab = newTermTab(state.termTabs.length + 1));
+      if (!termTab) { toast("Eight commands are already running. Stop one first."); return; }
+      state.activeTermId = termTab.id;
+    }
+    const home = termLoadedFor;
+    const show = () => { if (state.activeTermId === termTab.id && termLoadedFor === home) renderTermOutput(); };
+    const save = () => { if (termLoadedFor === home) saveTermTabsForWorkspace(); };
+    const finish = (label, color, outcome) => {
+      termTab.jobId = "";
+      termTab.starting = false;
+      termTab.exitCode = label;
+      termTab.badgeColor = color;
+      show(); save();
+      if (termLoadedFor === home) renderTermTabs();
+      syncCodingTask(outcome);
+    };
+    Object.assign(termTab, { lastCmd: cmd, output: `$ ${cmd}\n`, exitCode: "Running…", badgeColor: "var(--info, #38bdf8)", updatedAt: Date.now(), startedAt: Date.now(), starting: true, jobId: "" });
+    renderTermTabs(); renderTermOutput(); save();
+    if ($("cd-term-cmd")?.value === cmd) $("cd-term-cmd").value = "";
     try {
-      const res = await helper("/code/exec/start", { command: cmd });
-      state.execJobId = res.id;
-      syncCodingTask();
-      clearInterval(state.execTimer);
-      state.execTimer = setInterval(async () => {
-        try {
-          const poll = await helper(`/code/exec/poll?id=${encodeURIComponent(state.execJobId)}`);
-          termTab.output = `$ ${cmd}\n${poll.output || ""}`.slice(-24000);
-          termTab.updatedAt = Date.now();
-          if (state.activeTermId === termTab.id) renderTermOutput();
-          if (poll.state !== "running") {
-            clearInterval(state.execTimer);
-            state.execJobId = "";
-            stopBtn.hidden = true;
-            const ok = poll.state === "done" && poll.exitCode === 0;
-            termTab.exitCode = poll.state === "stopped" ? "Stopped" : `Exit ${poll.exitCode ?? "?"}`;
-            termTab.badgeColor = ok ? "#2ee59d" : poll.state === "stopped" ? "#fbbf24" : "#f87171";
-            if (state.activeTermId === termTab.id) renderTermOutput();
-            saveTermTabsForWorkspace();
-            syncCodingTask(poll.state === "stopped" ? "clear" : ok ? "done" : "error");
-            refreshTree();
-            refreshGit();
-          } else {
-            syncCodingTask();
-          }
-        } catch {
-          clearInterval(state.execTimer);
-          state.execJobId = "";
-          stopBtn.hidden = true;
-          saveTermTabsForWorkspace();
-          syncCodingTask("error");
-        }
-      }, 350);
+      termTab.jobId = (await helper("/code/exec/start", { command: cmd })).id;
+      termTab.starting = false;
     } catch (err) {
       termTab.output += `[error] ${err.message}\n`;
-      termTab.exitCode = "Failed";
-      termTab.badgeColor = "#f87171";
-      renderTermOutput();
-      saveTermTabsForWorkspace();
-      stopBtn.hidden = true;
-      state.execJobId = "";
-      syncCodingTask("error");
+      finish("Failed", "var(--bad, #f87171)", "error");
+      return;
+    }
+    syncCodingTask();
+    for (let misses = 0; ;) {
+      await new Promise(r => setTimeout(r, 350));
+      let poll;
+      try {
+        poll = await helper(`/code/exec/poll?id=${encodeURIComponent(termTab.jobId)}`);
+        misses = 0;
+      } catch (err) {
+        if (++misses < 6) continue;
+        termTab.output += `\n[lost touch with the command: ${err.message}]\n`;
+        finish("Unknown", "var(--warn, #fbbf24)", "error");
+        return;
+      }
+      const text = `$ ${cmd}\n${poll.output || ""}`.slice(-24000);
+      if (text !== termTab.output) { termTab.output = text; termTab.updatedAt = Date.now(); show(); }
+      if (poll.state === "running") { syncCodingTask(); continue; }
+      const ok = poll.state === "done" && poll.exitCode === 0;
+      finish(poll.state === "stopped" ? "Stopped" : `Exit ${poll.exitCode ?? "?"}`, ok ? "var(--good, #2ee59d)" : poll.state === "stopped" ? "var(--warn, #fbbf24)" : "var(--bad, #f87171)", poll.state === "stopped" ? "clear" : ok ? "done" : "error");
+      refreshTree(); refreshGit(); reloadCleanTabs();
+      return;
     }
   }
 
@@ -917,12 +945,14 @@
         return;
       }
       const gitMap = new Map((state.git.files || []).map(f => [f.path, f.code.trim() || "M"]));
-      const list = state.tree.filter(e => !filter || e.path.toLowerCase().includes(filter));
+      const inShut = p => [...state.shut].some(d => p.startsWith(d + "/"));
+      const list = state.tree.filter(e => filter ? e.path.toLowerCase().includes(filter) : !inShut(e.path));
       body.innerHTML = list.length ? list.map(e => {
         const depth = Math.max(0, e.path.split("/").length - 1);
         const name = e.path.split("/").pop();
         if (e.type === "dir") {
-          return `<div class="cd-tree-dir" style="padding-left:${8 + depth * 12}px">▸ ${esc(name)}</div>`;
+          const shut = !filter && state.shut.has(e.path);
+          return `<button type="button" class="cd-tree-dir" data-dir="${esc(e.path)}" aria-expanded="${!shut}" style="padding-left:${8 + depth * 12}px">${esc(name)}</button>`;
         }
         const st = gitMap.get(e.path) || "";
         const isAct = e.path === state.activePath;
@@ -965,7 +995,7 @@
       return;
     }
     const staged = state.git.files.filter(f => f.staged);
-    const changed = state.git.files.filter(f => !f.staged);
+    const changed = state.git.files.filter(f => f.unstaged || !f.staged); // a file can be in both lists
     const branchOpts = (state.git.branches || []).map(b => `<option value="${esc(b)}" ${b === state.git.branch ? "selected" : ""}>${esc(b)}</option>`).join("");
     const fileItem = (f, isStaged) => `<div class="cd-git-row">
       <button type="button" class="cd-git-path" data-git-diff="${esc(f.path)}" data-git-staged="${isStaged ? "1" : "0"}" title="View diff">${esc(f.path)}</button>
@@ -1113,9 +1143,17 @@
     box.innerHTML = `${parts.join("")}<span class="dim" style="font-size:11px;margin-left:auto">~${estTok("x".repeat(totalChars))} tok</span>`;
   }
 
-  function renderChat() {
+  // Prose between the code blocks, in the order the model wrote them.
+  const prose = t => window.SLMultitaskerMarkdown ? window.SLMultitaskerMarkdown.toHtml(t) : esc(t);
+  let chatFrame = 0;
+  function renderChat(now = !state.chatWriting) {
+    if (now) { cancelAnimationFrame(chatFrame); chatFrame = 0; drawChat(); }
+    else chatFrame ||= requestAnimationFrame(() => { chatFrame = 0; drawChat(); });
+  }
+  function drawChat() {
     const box = $("cd-ai-log");
     if (!box) return;
+    const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
     if (!state.chat.length) {
       box.innerHTML = `<div class="dim" style="font-size:12.5px;padding:10px">Ask about the open file, ask for a bug fix, or click a quick action. Suggested diffs get a <b>Preview Diff → Apply</b> button.</div>`;
       return;
@@ -1125,22 +1163,23 @@
         return `<div class="cd-msg user"><div class="cd-msg-text">${esc(m.content)}</div></div>`;
       }
       const blocks = parseCodeBlocks(m.content || "");
-      const blocksHtml = blocks.map((b, bi) => `
+      const between = String(m.content || "").split(/```[^\n`]*\n[\s\S]*?```/);
+      const text = t => t?.trim() ? `<div class="cd-msg-text text">${prose(t.trim())}</div>` : "";
+      const blocksHtml = text(between[0]) + blocks.map((b, bi) => `
         <div class="cd-code-card">
           <div class="row">
             <span class="mono dim grow" style="font-size:11px">${esc(b.isDiff ? "DIFF" : b.lang.toUpperCase())}${b.hintPath ? " · " + esc(b.hintPath) : ""}</span>
             <button type="button" class="quiet" data-copy-blk="${mi}:${bi}">Copy</button>
             <button type="button" class="quiet" data-apply-blk="${mi}:${bi}">${b.isDiff ? "Preview & Apply Patch" : "Preview & Apply"}</button>
           </div>
-          <pre class="mono">${esc(b.code)}</pre>
-        </div>`).join("");
-      const plainText = String(m.content || "").replace(/```[\s\S]*?```/g, "").trim();
-      const waiting = state.chatWriting && mi === state.chat.length - 1 && !m.content ? `<div class="dim">Waiting for ${esc(m.from || "the model")}…</div>` : "";
+          <pre class="mono">${window.SLMultitaskerMarkdown ? window.SLMultitaskerMarkdown.highlight(b.code, b.isDiff ? "diff" : b.lang) : esc(b.code)}</pre>
+        </div>${text(between[bi + 1])}`).join("");
+      const waiting = state.chatWriting && mi === state.chat.length - 1 && !m.content ? `<div class="dim">${m.thinking ? `Thinking… ~${Math.ceil(m.thinking / 4)} tokens` : `Waiting for ${esc(m.from || "the model")}…`}</div>` : "";
       const by = m.from ? `<div class="cd-msg-by">${esc(m.from)}</div>` : "";
       const note = m.note ? `<div class="note-warn" role="alert">${esc(m.note)}</div>` : "";
-      return `<div class="cd-msg assistant">${by}${waiting}${plainText ? `<div class="cd-msg-text">${esc(plainText)}</div>` : ""}${blocksHtml}${note}</div>`;
+      return `<div class="cd-msg assistant">${by}${waiting}${blocksHtml}${note}</div>`;
     }).join("");
-    box.scrollTop = box.scrollHeight;
+    if (atEnd) box.scrollTop = box.scrollHeight;
   }
 
   // ---------- which AI answers: the local model, or a linked cloud provider ----------
@@ -1342,17 +1381,19 @@
         if (p === tab?.path) continue;
         const open = state.tabs.find(t => t.path === p);
         if (open) extraFiles.push({ path: open.path, content: open.content });
-        else try { extraFiles.push(await helper(`/code/file?path=${encodeURIComponent(p)}`)); } catch {}
+        else try { extraFiles.push(await helper(`/code/file?path=${encodeURIComponent(p)}`)); } catch (err) { toast(`${p} wasn't sent: ${err.message}`); }
       }
       let gitDiff = "";
       if (action === "review" && state.git?.isGit) {
-        try { gitDiff = (await helper("/code/git/diff")).diff || ""; } catch {}
+        try { gitDiff = [(await helper("/code/git/diff?staged=1")).diff, (await helper("/code/git/diff")).diff].filter(Boolean).join("\n"); } catch {}
       }
       const messages = buildCodingMessages({ question: q, history, activeFile: tab, selection, extraFiles, gitDiff, limits: cloud ? CONTEXT_LIMITS.cloud : CONTEXT_LIMITS.local });
       const url = cloud ? `${window.SLMultitaskerModels.HELPER}/code/ai/chat` : window.SLMultitaskerModels.apiUrl("/v1/chat/completions");
+      const think = cloud ? null : window.SLMultitasker?.applyThinkingMode?.(messages, document.body.dataset.thinkMode || "compact");
       const body = cloud ? { provider: cloud.id, model, messages } : {
         model,
-        messages,
+        messages: think?.messages || messages,
+        ...(think?.extraBody || {}),
         stream: true,
         temperature: Number.isFinite(Number($("temp")?.value)) ? Number($("temp").value) : 0.3,
         max_tokens: Number($("max")?.value) || 2048,
@@ -1370,6 +1411,8 @@
           const now = Date.now();
           if (now - lastProgPush > 350) { lastProgPush = now; syncCodingTask(); }
         },
+        onThinking: t => { reply.thinking = (reply.thinking || 0) + t.length; renderChat(); },
+        onEnd: why => { if (why === "length" && !reply.note) reply.note = "Reached the max reply limit. Raise Max reply in Chat if you want longer answers."; },
         onNote: t => { reply.note = t; },
         onError: t => { streamError = t; },
       });
@@ -1424,6 +1467,8 @@
       e.preventDefault();
       const root = $("cd-ws-input").value.trim();
       if (!root) return;
+      const unsaved = unsavedTabs();
+      if (unsaved.length && !confirm(`Open another folder and lose the unsaved changes in ${unsaved.map(t => t.path).join(", ")}?`)) return;
       try {
         await helper("/code/workspace", { root });
         state.tabs = [];
@@ -1461,13 +1506,14 @@
       const name = prompt("New file path (relative to project folder):");
       if (!name?.trim()) return;
       const rel = name.trim().replace(/^\/+/, "");
+      if (state.tree.some(e => e.path.toLowerCase() === rel.toLowerCase())) { toast(`${rel} already exists.`); return openFile(state.tree.find(e => e.path.toLowerCase() === rel.toLowerCase()).path); }
       askConfirmDiff({
         title: `Create new file: ${rel}`,
         path: rel,
         oldText: "",
         newText: "",
         onApply: async () => {
-          await helper("/code/file", { path: rel, content: "" });
+          await helper("/code/file", { path: rel, content: "", create: true });
           await refreshTree();
           await openFile(rel);
           toast("File created");
@@ -1488,6 +1534,14 @@
       const b = e.target.closest("button"); if (!b) return;
       const d = b.dataset;
       if (d.open) return openFile(d.open);
+      if (d.dir) {
+        if (state.shut.has(d.dir)) state.shut.delete(d.dir); else state.shut.add(d.dir);
+        const top = $("cd-rail-body").scrollTop;
+        renderRail();
+        $("cd-rail-body").scrollTop = top;
+        $("cd-rail-body").querySelector(`[data-dir="${CSS.escape(d.dir)}"]`)?.focus();
+        return;
+      }
       if (d.pin) {
         const p = d.pin;
         state.pinned = state.pinned.includes(p) ? state.pinned.filter(x => x !== p) : [...state.pinned, p];
@@ -1496,6 +1550,8 @@
       }
       if (d.hitPath) return openFile(d.hitPath, +d.hitLine || 1);
       if (d.gitDiff) {
+        const file = state.git.files.find(f => f.path === d.gitDiff);
+        if (file?.code === "??" || (file?.code[0] === "A" && d.gitStaged !== "1")) return openFile(d.gitDiff); // a new file has nothing to compare with
         try {
           const r = await helper(`/code/git/diff?path=${encodeURIComponent(d.gitDiff)}&staged=${d.gitStaged || "0"}`);
           state.diffView = { title: `Git ${d.gitStaged === "1" ? "staged " : ""}diff: ${d.gitDiff}`, diff: r.diff || "" };
@@ -1550,6 +1606,7 @@
           const r = await helper("/code/git/action", { action: "checkout", branch: br, create: false });
           state.git = r.status || state.git;
           await refreshTree();
+          await reloadCleanTabs();
           toast(`Switched to ${br}`);
         } catch (err) { toast(err.message); renderRail(); }
       }
@@ -1585,12 +1642,22 @@
     ta?.addEventListener("click", updateStatusBar);
     ta?.addEventListener("keyup", updateStatusBar);
     ta?.addEventListener("select", updateStatusBar);
+    let tabLeaves = false;
+    ta?.addEventListener("blur", () => { tabLeaves = false; });
+    ta?.addEventListener("input", () => { tabLeaves = false; });
+    // execCommand keeps the browser's own undo working in the editor
+    const insertText = t => { if (!document.execCommand("insertText", false, t)) { ta.setRangeText(t, ta.selectionStart, ta.selectionEnd, "end"); ta.dispatchEvent(new Event("input")); } };
+    window.addEventListener("beforeunload", e => { if (unsavedTabs().length) e.preventDefault(); });
     ta?.addEventListener("keydown", e => {
-      if (e.key === "Tab") {
+      if (e.key === "Escape") { tabLeaves = true; return; } // Escape, then Tab, leaves the editor
+      if (e.key === "Tab" && !tabLeaves) {
         e.preventDefault();
-        const s = ta.selectionStart, end = ta.selectionEnd;
-        ta.setRangeText("  ", s, end, "end");
-        ta.dispatchEvent(new Event("input"));
+        const s = ta.selectionStart, end = ta.selectionEnd, from = ta.value.lastIndexOf("\n", s - 1) + 1;
+        if (e.shiftKey || ta.value.slice(s, end).includes("\n")) {
+          const old = ta.value.slice(from, end), next = e.shiftKey ? old.replace(/^(?: {1,2}|\t)/gm, "") : old.replace(/^(?=.)/gm, "  ");
+          const lead = e.shiftKey ? old.length - old.replace(/^(?: {1,2}|\t)/, "").length : -2;
+          if (next !== old) { ta.setSelectionRange(from, end); insertText(next); ta.setSelectionRange(Math.max(from, s - lead), from + next.length); }
+        } else insertText("  ");
       } else if (e.key === "s" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         $("cd-save-btn")?.click();
@@ -1622,8 +1689,10 @@
           const next = typeof patchedContent === "string" ? patchedContent : tab.content;
           const prev = tab.original;
           await helper("/code/file", { path: tab.path, content: next });
-          tab.content = tab.original = next;
-          tab.dirty = false;
+          // Changes that were left out of this save stay in the editor, still unsaved.
+          tab.original = next;
+          tab.dirty = tab.content !== next;
+          if (tab.dirty) toast("Saved the selected changes. The others are still unsaved in the editor.");
           renderEditor();
           refreshGit();
           if (window.SLMultitaskerQoL?.pushUndo && prev !== next) {
@@ -1712,10 +1781,13 @@
       askConfirmCommand(b.dataset.preset);
     });
     $("cd-term-stop")?.addEventListener("click", async () => {
-      try { await helper("/code/exec/stop", { id: state.execJobId }); toast("Stopping command…"); } catch {}
+      const id = activeTermTab().jobId;
+      if (!id) return;
+      try { await helper("/code/exec/stop", { id }); toast("Stopping command…"); } catch (err) { toast(err.message); }
     });
     $("cd-term-clear")?.addEventListener("click", () => {
       const t = activeTermTab();
+      if (termBusy(t)) { toast("Stop the command first, then clear it."); return; }
       const prevOut = t.output;
       const prevExit = t.exitCode;
       t.output = ""; t.exitCode = ""; t.badgeColor = "";
@@ -1731,8 +1803,7 @@
     $("cd-term-tabs")?.addEventListener("click", e => {
       if (e.target.id === "cd-term-add") {
         if (state.termTabs.length >= 8) { toast("Maximum 8 terminal tabs per workspace."); return; }
-        const n = state.termTabs.length + 1;
-        const tab = { id: "t_" + Date.now().toString(36), name: `Shell ${n}`, output: "", exitCode: "", badgeColor: "", lastCmd: "", updatedAt: Date.now() };
+        const tab = newTermTab(state.termTabs.length + 1);
         state.termTabs.push(tab);
         state.activeTermId = tab.id;
         renderTermTabs(); renderTermOutput(); saveTermTabsForWorkspace();
@@ -1751,6 +1822,7 @@
         const idx = state.termTabs.findIndex(x => x.id === id);
         if (idx < 0) return;
         const removed = state.termTabs[idx];
+        if (termBusy(removed)) { toast("A command is still running there. Stop it first."); return; }
         state.termTabs.splice(idx, 1);
         if (state.activeTermId === id) state.activeTermId = state.termTabs[Math.max(0, idx - 1)].id;
         renderTermTabs(); renderTermOutput(); saveTermTabsForWorkspace();
@@ -1869,6 +1941,7 @@
     });
     $("cd-ai-log")?.addEventListener("click", async e => {
       const b = e.target.closest("button"); if (!b) return;
+      if (b.dataset.do === "code") { navigator.clipboard?.writeText(b.nextElementSibling.textContent).then(() => toast("Copied")).catch(() => {}); return; }
       if (b.dataset.copyBlk) {
         const [mi, bi] = b.dataset.copyBlk.split(":").map(Number);
         const blk = parseCodeBlocks(state.chat[mi]?.content || "")[bi];
@@ -1889,7 +1962,9 @@
         const openTab = state.tabs.find(t => t.path === targetPath);
         if (openTab) baseContent = openTab.content;
         else if (state.helperOnline && state.workspace.root) {
-          try { baseContent = (await helper(`/code/file?path=${encodeURIComponent(targetPath)}`)).content; } catch { baseContent = ""; }
+          // Only a file that isn't there yet starts empty. One that can't be read must not be replaced.
+          try { baseContent = (await helper(`/code/file?path=${encodeURIComponent(targetPath)}`)).content; }
+          catch (err) { if (!/not found/i.test(err.message)) { toast(err.message); return; } }
         }
         let nextContent = blk.code;
         if (blk.isDiff) {

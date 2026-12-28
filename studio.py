@@ -292,7 +292,10 @@ _load_download_jobs()
 def register(path):
     name = re.sub(r"[^A-Za-z0-9._ -]", "-", os.path.basename(path)[:-5])
     with ini_lock:
-        text = open(INI, encoding="utf-8").read() if os.path.exists(INI) else "version = 1\n"
+        text = "version = 1\n"
+        if os.path.exists(INI):
+            with open(INI, encoding="utf-8") as f:
+                text = f.read()
         if f"[{name}]" not in text:
             with open(INI, "w", encoding="utf-8") as f:
                 f.write(f"{text.rstrip()}\n\n[{name}]\nmodel = {path}\n")
@@ -466,6 +469,13 @@ def verify_sha256(job, path, expected, base_done, file_size):
     return h.hexdigest().lower() == expected.lower()
 
 
+def _check_complete(resp, received):
+    """A connection that drops ends the stream like a finished file does, so compare the byte count."""
+    promised = int(resp.headers.get("Content-Length") or 0)
+    if promised and received < promised:
+        raise RuntimeError("The connection dropped before the file was complete. Click Retry to resume.")
+
+
 def download_urllib(job, url, part_path, base_done, fsize):
     """Fallback streaming HTTPS downloader using Windows native socket stack & system proxy."""
     headers = {"User-Agent": "SL-Multitasker/1.0"}
@@ -508,6 +518,7 @@ def download_urllib(job, url, part_path, base_done, fsize):
                     job["done"] = base_done + min(fsize, cur)
                     job["speed"] = f"{mb_s:.1f}MiB/s"
                     job["eta"] = format_eta(rem) if rem >= 1 else ""
+        _check_complete(resp, cur - (existing if mode == "ab" else 0))
     return True
 
 
@@ -1010,20 +1021,31 @@ PICKLE_EXTS = (".ckpt", ".pt", ".pth", ".bin")
 
 
 def _load_config():
-    try:
-        if os.path.isfile(CONFIG_PATH):
-            with open(CONFIG_PATH, encoding="utf-8") as f:
+    for attempt in range(5):
+        try:
+            with open(CONFIG_PATH, encoding="utf-8-sig") as f:  # Notepad may add a byte order mark
                 data = json.load(f)
                 return data if isinstance(data, dict) else {}
-    except Exception:
-        pass
-    return {}
+        except FileNotFoundError:
+            return {}
+        except OSError:  # locked for a moment, for example by an antivirus scan
+            time.sleep(0.05 * (attempt + 1))
+        except ValueError:
+            # The next save would replace this file and the keys in it, so keep a copy to repair.
+            try:
+                shutil.copyfile(CONFIG_PATH, CONFIG_PATH + ".unreadable")
+            except OSError:
+                pass
+            return {}
+    raise RuntimeError("studio-config.json can't be read. Close the program that has it open, then try again.")
 
 
 def _save_config(cfg):
     tmp = CONFIG_PATH + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
     try:
         os.chmod(tmp, 0o600)
     except OSError:
@@ -8508,7 +8530,6 @@ def _civitai_download_url_candidates(url):
     host = (parts.hostname or "").lower()
     if host not in ("civitai.com", "civitai.red"):
         return [url]
-    netloc_base = parts.netloc
     port_suffix = f":{parts.port}" if parts.port else ""
     com_url = urlunsplit((parts.scheme, "civitai.com" + port_suffix, parts.path, parts.query, parts.fragment))
     red_url = urlunsplit((parts.scheme, "civitai.red" + port_suffix, parts.path, parts.query, parts.fragment))
@@ -8831,6 +8852,7 @@ def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, so
                             job["done"] = cur
                             job["speed"] = f"{mb_s:.1f}MiB/s"
                             job["eta"] = format_eta(rem) if rem >= 1 else ""
+                _check_complete(resp, cur - (existing if mode == "ab" else 0))
         if expected_sha:
             ok = verify_sha256(job, part_path, expected_sha, 0, max(1, os.path.getsize(part_path)))
             if job["state"] != "downloading":
@@ -8955,7 +8977,7 @@ def _start_hf_repo_download(body, existing_job=None):
         "kind": "hf-repo",
         "body": {
             "repo": repo,
-            "files": [f["path"] for f in files],
+            "files": [{"path": f["path"], "size": int(f["size"]), "sha": f.get("sha") or ""} for f in files],
         },
     }
     with jobs_lock:
@@ -9150,6 +9172,8 @@ def _retry_download_job(job_id):
     kind = retry_spec.get("kind")
     payload = dict(retry_spec.get("body") or {})
     if kind == "hf-repo":
+        if any(isinstance(f, str) for f in payload.get("files") or []):  # saved by an older version, without sizes
+            raise ValueError("Retry is unsupported for this older entry. Start the download again from Models.")
         return _start_hf_repo_download(payload, existing_job=job)
     return _start_ext_download(payload, existing_job=job)
 
@@ -9478,13 +9502,16 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed() or ctype != "application/json":
             return self.reply(403, {"error": "forbidden"})
         try:
-            max_body = (30 << 20) if route in ("/comfy/upload", "/comfy/tags/save") else (2 << 20)
+            big = ("/comfy/upload", "/comfy/tags/save", "/comfy/generate", "/code/file", "/code/ai/chat")
+            max_body = (30 << 20) if route in big else (2 << 20)
             try:
                 clen = max(0, int(self.headers.get("Content-Length") or 0))
             except ValueError:
                 clen = 0
-            raw_len = min(clen, max_body)
-            body = json.loads((self.rfile.read(raw_len) if raw_len else b"{}") or b"{}")
+            if clen > max_body:
+                self.close_connection = True
+                return self.reply(413, {"error": f"That is too large to send (limit {max_body >> 20} MB)."})
+            body = json.loads((self.rfile.read(clen) if clen else b"{}") or b"{}")
             if route == "/download":
                 job = _start_hf_repo_download(body)
                 return self.reply(200, public(job))
@@ -9703,7 +9730,7 @@ class Handler(BaseHTTPRequestHandler):
             if route == "/code/workspace":
                 return self.reply(200, code_set_workspace(body.get("root", "")))
             if route == "/code/file":
-                return self.reply(200, code_write_file(body.get("path", ""), body.get("content", "")))
+                return self.reply(200, code_write_file(body.get("path", ""), body.get("content", ""), create=body.get("create") is True))
             if route == "/code/file/delete":
                 return self.reply(200, code_delete_file(body.get("path", "")))
             if route == "/code/mkdir":
@@ -9765,7 +9792,7 @@ def _code_resolve(rel_path, allow_root=False):
         raise ValueError("Use a path relative to the workspace folder")
     joined = os.path.normpath(os.path.join(root, raw))
     rp = os.path.realpath(joined)
-    if rp != root and not rp.startswith(root + os.sep):
+    if rp != root and not rp.startswith(root.rstrip(os.sep) + os.sep):  # a drive root already ends in a separator
         raise ValueError("Path escapes the selected project folder")
     if rp == root and not allow_root:
         raise ValueError("Cannot operate directly on the workspace root")
@@ -9791,7 +9818,7 @@ def _code_detect_scripts(root):
             pass
     if os.path.isfile(os.path.join(root, "pytest.ini")) or os.path.isdir(os.path.join(root, "tests")):
         scripts.setdefault("pytest", "Run Python tests")
-    if os.path.isdir(os.path.join(root, ".git")):
+    if os.path.exists(os.path.join(root, ".git")):
         scripts.setdefault("git status -s", "Quick Git status")
     return scripts
 
@@ -9805,7 +9832,7 @@ def code_workspace_info():
         "name": os.path.basename(root) if root else "",
         "recent": recent,
         "scripts": _code_detect_scripts(root),
-        "isGit": bool(root and os.path.isdir(os.path.join(root, ".git"))),
+        "isGit": bool(root and os.path.exists(os.path.join(root, ".git"))),
     }
 
 
@@ -9832,7 +9859,7 @@ def code_tree():
     entries = []
     truncated = False
     for dirpath, dirs, files in os.walk(root):
-        dirs[:] = sorted([d for d in dirs if d not in CODE_SKIP_DIRS and not d.startswith(".git")], key=str.lower)
+        dirs[:] = sorted((d for d in dirs if d not in CODE_SKIP_DIRS), key=str.lower)
         rel_dir = os.path.relpath(dirpath, root).replace("\\", "/")
         if rel_dir != ".":
             entries.append({"path": rel_dir, "type": "dir", "size": 0})
@@ -9893,6 +9920,17 @@ def code_search(query):
     return {"hits": hits, "truncated": truncated}
 
 
+def _code_decode(raw):
+    """Returns the text and how it was stored, so a save writes it back the same way."""
+    try:
+        return raw.decode("utf-8"), "utf-8"
+    except UnicodeDecodeError:
+        try:
+            return raw.decode("cp1252"), "cp1252"
+        except UnicodeDecodeError:
+            return raw.decode("latin-1"), "latin-1"
+
+
 def code_read_file(rel_path):
     fp, rel = _code_resolve(rel_path)
     if not os.path.isfile(fp):
@@ -9904,21 +9942,41 @@ def code_read_file(rel_path):
         raw = f.read()
     if b"\x00" in raw[:4096]:
         raise ValueError("Binary files cannot be edited as text")
-    return {"path": rel, "size": sz, "content": raw.decode("utf-8", errors="replace")}
+    text, encoding = _code_decode(raw)
+    # The editor works with plain line breaks. Saving puts the file's own kind back.
+    return {"path": rel, "size": sz, "encoding": encoding, "eol": "crlf" if "\r\n" in text else "lf", "content": text.replace("\r\n", "\n")}
 
 
-def code_write_file(rel_path, content):
+def code_write_file(rel_path, content, create=False):
     fp, rel = _code_resolve(rel_path)
     if not isinstance(content, str):
         raise ValueError("File content must be text")
-    if len(content.encode("utf-8")) > CODE_MAX_FILE_BYTES * 2:
+    if os.path.isdir(fp):
+        raise ValueError(f"{rel} is a folder")
+    exists = os.path.isfile(fp)
+    if create and exists:
+        raise ValueError(f"{rel} already exists")
+    encoding = "utf-8"
+    if exists and os.path.getsize(fp) <= CODE_MAX_FILE_BYTES * 2:
+        with open(fp, "rb") as f:
+            old = f.read()
+        old_text, encoding = _code_decode(old)
+        if old_text.count("\r\n") * 2 > old_text.count("\n"):
+            content = content.replace("\r\n", "\n").replace("\n", "\r\n")
+    try:
+        data = content.encode(encoding)
+    except UnicodeEncodeError:
+        data = content.encode("utf-8")
+    if len(data) > CODE_MAX_FILE_BYTES * 2:
         raise ValueError("File content exceeds 2 MB write limit")
     os.makedirs(os.path.dirname(fp), exist_ok=True)
     tmp = fp + ".sltmp"
-    with open(tmp, "w", encoding="utf-8", newline="") as f:
-        f.write(content)
+    with open(tmp, "wb") as f:
+        f.write(data)
+    if exists:
+        shutil.copymode(fp, tmp)
     os.replace(tmp, fp)
-    return {"ok": True, "path": rel, "bytes": len(content.encode("utf-8"))}
+    return {"ok": True, "path": rel, "bytes": len(data)}
 
 
 def code_delete_file(rel_path):
@@ -9964,28 +10022,32 @@ def code_git_status():
     root = _code_root()
     if not root:
         return {"isGit": False, "branch": "", "branches": [], "files": []}
-    if not os.path.isdir(os.path.join(root, ".git")):
+    if not os.path.exists(os.path.join(root, ".git")):  # a file in worktrees and submodules
         return {"isGit": False, "branch": "", "branches": [], "files": []}
     try:
-        st = _git_run(root, ["status", "--porcelain=v1", "-uall"])
-        br = _git_run(root, ["rev-parse", "--abbrev-ref", "HEAD"])
+        st = _git_run(root, ["status", "--porcelain=v1", "-z", "-uall"])
+        br = _git_run(root, ["branch", "--show-current"])
         brs = _git_run(root, ["branch", "--format=%(refname:short)"])
     except Exception as e:
         return {"isGit": True, "error": str(e), "branch": "", "branches": [], "files": []}
     files = []
-    for line in (st.stdout or "").splitlines():
+    # With -z the names come unquoted, and a rename is followed by its old name.
+    parts = iter((st.stdout or "").split("\0"))
+    for line in parts:
         if len(line) < 4:
             continue
         code = line[:2]
-        path = line[3:].strip().strip('"')
-        files.append({"code": code, "path": path, "staged": code[0] not in (" ", "?"), "unstaged": code[1] != " "})
+        files.append({"code": code, "path": line[3:], "staged": code[0] not in (" ", "?"), "unstaged": code[1] != " "})
+        if code[0] in "RC":
+            files[-1]["from"] = next(parts, "")
     branches = [b.strip() for b in (brs.stdout or "").splitlines() if b.strip()]
+    branches = [b for b in branches if not b.startswith("(")]
     return {"isGit": True, "branch": (br.stdout or "").strip(), "branches": branches, "files": files}
 
 
 def code_git_diff(rel_path="", staged=False):
     root = _code_root()
-    if not root or not os.path.isdir(os.path.join(root, ".git")):
+    if not root or not os.path.exists(os.path.join(root, ".git")):
         return {"diff": ""}
     args = ["diff"]
     if staged:
@@ -9999,7 +10061,7 @@ def code_git_diff(rel_path="", staged=False):
 
 def code_git_action(body):
     root = _code_root()
-    if not root or not os.path.isdir(os.path.join(root, ".git")):
+    if not root or not os.path.exists(os.path.join(root, ".git")):
         raise ValueError("Selected folder is not a Git repository")
     action = str(body.get("action") or "").strip()
     if action == "stage":
@@ -10044,12 +10106,14 @@ def _code_exec_worker(job, command, root):
             command,
             cwd=root,
             shell=True,
+            stdin=subprocess.DEVNULL,  # there is nowhere to type an answer, so a prompt must not wait for one
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
             encoding="utf-8",
             errors="replace",
             bufsize=1,
+            env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"},
             creationflags=flags,
         )
         with code_lock:
@@ -10059,6 +10123,7 @@ def _code_exec_worker(job, command, root):
                 job["output"] += line
                 if len(job["output"]) > CODE_MAX_OUTPUT_CHARS:
                     job["output"] = "… (earlier output truncated)\n" + job["output"][-CODE_MAX_OUTPUT_CHARS:]
+        p.stdout.close()
         rc = p.wait()
         with code_lock:
             if job["state"] == "running":
@@ -10094,11 +10159,10 @@ def code_exec_start(command):
         "proc": None,
     }
     with code_lock:
-        # Keep only recent 10 exec jobs in memory
-        if len(code_exec_jobs) > 10:
-            oldest = sorted(code_exec_jobs.items(), key=lambda kv: kv[1]["startedAt"])[0][0]
-            if code_exec_jobs[oldest]["state"] != "running":
-                code_exec_jobs.pop(oldest, None)
+        # Keep only the 10 most recent finished jobs in memory
+        finished = sorted((j["startedAt"], k) for k, j in code_exec_jobs.items() if j["state"] != "running")
+        for _at, old in finished[:-10]:
+            code_exec_jobs.pop(old, None)
         code_exec_jobs[jid] = job
     threading.Thread(target=_code_exec_worker, args=(job, cmd, root), daemon=True).start()
     return {"ok": True, "id": jid, "state": "running", "cwd": root}

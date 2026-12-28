@@ -301,8 +301,13 @@ function Select-BestLlamaAssets {
 $s = [char]47
 $repoUrl = "https:" + $s + $s + "github.com" + $s + "cortinovisleonardo-del" + $s + "local-ai-studio-stack.git"
 $tmp = Join-Path $env:TEMP ("sl-multitasker-setup-" + (Get-Random))
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    Write-Host "Git is needed to install SL Multitasker. Get it from https://git-scm.com/download/win, open a new terminal and run this again." -ForegroundColor Red
+    return
+}
 try {
     git clone --depth 1 $repoUrl $tmp
+    if ($LASTEXITCODE -ne 0) { throw "Could not download SL Multitasker from GitHub. Check your internet connection and run this again." }
     Copy-Item "$tmp\*" "$base\" -Recurse -Force
     try {
         $initSha = (& git -C $tmp rev-parse HEAD 2>$null | Select-Object -First 1)

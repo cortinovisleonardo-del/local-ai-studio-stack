@@ -324,15 +324,18 @@
     const safeLen = k => {
       try { const p = JSON.parse(entries[k] || "null"); return Array.isArray(p) ? p.length : 0; } catch { return 0; }
     };
+    const lists = {};
+    for (const k of ["personas", "libraries", "activeLibs"]) if (Array.isArray(data[k])) lists[k] = data[k];
     return {
       ok: true,
       exportedAt: String(data.exportedAt || ""),
       entries,
+      data: lists, // missing in backups made before 2027
       counts: {
         keys: keyCount,
         chats: safeLen("sl_multitasker_chats"),
-        personas: safeLen("sl_multitasker_personas"),
-        libraries: safeLen("sl_multitasker_libraries"),
+        personas: lists.personas?.length ?? safeLen("sl_multitasker_personas"),
+        libraries: lists.libraries?.length ?? safeLen("sl_multitasker_libraries"),
         templates: safeLen("sl_multitasker_templates_v1"),
       },
     };
@@ -979,7 +982,7 @@
 
     // ---------- Workspace Snapshot Backup & Restore ----------
     let pendingSnapshot = null;
-    function exportSnapshot() {
+    async function exportSnapshot() {
       const entries = {};
       try {
         for (let i = 0; i < localStorage.length; i++) {
@@ -987,7 +990,7 @@
           if (k && k.startsWith("sl_multitasker_")) entries[k] = localStorage.getItem(k);
         }
       } catch {}
-      const snap = buildWorkspaceSnapshot(entries);
+      const snap = { ...buildWorkspaceSnapshot(entries), ...(window.SLMultitasker?.exportData?.() || {}) };
       const blob = new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -997,7 +1000,10 @@
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      toast(`Snapshot exported (${Object.keys(snap.entries).length} workspace keys)`);
+      const n = k => (Array.isArray(snap[k]) ? snap[k].length : 0);
+      let chatCount = 0;
+      try { chatCount = JSON.parse(entries.sl_multitasker_chats || "[]").length; } catch {}
+      toast(`Backup saved: ${chatCount} chats, ${n("personas")} characters, ${n("libraries")} libraries and your settings`);
     }
     function openRestoreFilePicker() {
       const inp = $("qol-snap-file");
@@ -1023,10 +1029,21 @@
       }
       if (dlg && !dlg.open) dlg.showModal();
     }
-    function applyPendingSnapshot() {
+    async function applyPendingSnapshot() {
       if (!pendingSnapshot?.entries) return;
-      for (const [k, v] of Object.entries(pendingSnapshot.entries)) {
-        try { localStorage.setItem(k, v); } catch {}
+      const before = {}, entries = { ...pendingSnapshot.entries };
+      // Chats made since the backup stay; the ones in the backup come back as they were.
+      try {
+        const saved = JSON.parse(entries.sl_multitasker_chats || "null"), own = JSON.parse(localStorage.getItem("sl_multitasker_chats") || "[]");
+        if (Array.isArray(saved) && Array.isArray(own)) entries.sl_multitasker_chats = JSON.stringify([...own.filter(c => !saved.some(s => s?.id === c?.id)), ...saved]);
+      } catch {}
+      try {
+        for (const [k, v] of Object.entries(entries)) { before[k] = localStorage.getItem(k); localStorage.setItem(k, v); }
+        await window.SLMultitasker?.restoreData?.(pendingSnapshot.data);
+      } catch (err) {
+        for (const [k, v] of Object.entries(before)) { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch {} }
+        toast(`Nothing was restored: ${/quota/i.test(`${err?.name} ${err?.message}`) ? "the browser's storage is full. Delete some old chats first." : err?.message || "storage error"}`);
+        return;
       }
       pendingSnapshot = null;
       $("qol-restore-box")?.close();
@@ -1226,7 +1243,7 @@
       }
       const chars = window.SLMultitasker?.list?.() || [];
       for (const c of chars.slice(0, 20)) {
-        items.push({ title: c.name, subtitle: c.tagline || c.category || "Character", category: "Character", keywords: "persona chat", run: () => { window.SLMultitaskerModels?.show?.("characters"); window.SLMultitasker?.edit?.(c.id); } });
+        items.push({ title: c.name, subtitle: c.tagline || c.category || "Character", category: "Character", keywords: "persona chat", run: () => window.openChatWith?.(c.id) });
       }
       const gal = window.SLMultitaskerComfy?.getGallery?.() || [];
       for (let i = 0; i < Math.min(12, gal.length); i++) {
@@ -1352,7 +1369,7 @@
       const active = window.SLMultitaskerModels?.getActiveModel?.() || "";
       let list = active ? [active] : [];
       try {
-        const r = await fetch("/v1/models");
+        const r = await fetch(window.SLMultitaskerModels?.apiUrl?.("/v1/models") || "/v1/models");
         if (r.ok) {
           const d = await r.json();
           const ids = (d?.data || []).map(x => x.id).filter(Boolean);
@@ -1405,21 +1422,21 @@
     }
     async function streamArenaSide(cfg, promptText, signal, onUpdate) {
       const start = Date.now();
-      const sysParts = [];
-      if (cfg.person?.system) sysParts.push(cfg.person.system);
-      if (cfg.think === "off") sysParts.push("Respond directly without hidden reasoning steps.");
-      else if (cfg.think === "compact") sysParts.push("Keep reasoning brief and give a clear final answer.");
-      const messages = [];
-      if (sysParts.length) messages.push({ role: "system", content: sysParts.join("\n\n") });
+      const sl = window.SLMultitasker, messages = [];
+      const you = sl?.effectiveUser?.(cfg.person)?.name || "";
+      const instructions = cfg.person?.prompt ? (sl?.fill?.(cfg.person.prompt, cfg.person.name, you) || cfg.person.prompt) : "";
+      if (instructions) messages.push({ role: "system", content: instructions });
       messages.push({ role: "user", content: promptText });
+      const think = sl?.applyThinkingMode?.(messages, cfg.think);
       const body = {
         model: cfg.model || undefined,
         temperature: cfg.temp,
         max_tokens: cfg.maxTokens,
-        messages,
+        messages: think?.messages || messages,
+        ...(think?.extraBody || {}),
         stream: true,
       };
-      const resp = await fetch("/v1/chat/completions", {
+      const resp = await fetch(window.SLMultitaskerModels?.apiUrl?.("/v1/chat/completions") || "/v1/chat/completions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -1430,7 +1447,13 @@
         throw new Error(d?.error?.message || `HTTP ${resp.status}`);
       }
       const ctype = resp.headers.get("content-type") || "";
-      let text = "";
+      let text = "", thought = "";
+      const answer = () => text.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "").trim();
+      const measure = () => {
+        const elapsedMs = Math.max(1, Date.now() - start);
+        const tokens = Math.max(1, Math.round((text.length + thought.length) / 3.8));
+        return { elapsedMs, tokens, tokPerSec: (tokens / (elapsedMs / 1000)).toFixed(1) };
+      };
       if (ctype.includes("text/event-stream") && resp.body) {
         const reader = resp.body.getReader();
         const dec = new TextDecoder();
@@ -1445,25 +1468,23 @@
             if (!line.startsWith("data:")) continue;
             const data = line.slice(5).trim();
             if (!data || data === "[DONE]") continue;
-            try {
-              const j = JSON.parse(data);
-              const delta = j?.choices?.[0]?.delta?.content || "";
-              if (delta) {
-                text += delta;
-                const elapsedMs = Math.max(1, Date.now() - start);
-                const tokens = Math.max(1, Math.round(text.length / 3.8));
-                onUpdate({ running: true, text, elapsedMs, tokens, tokPerSec: (tokens / (elapsedMs / 1000)).toFixed(1) });
-              }
-            } catch {}
+            let j;
+            try { j = JSON.parse(data); } catch { continue; }
+            if (j?.error) throw new Error(j.error.message || String(j.error));
+            const part = j?.choices?.[0]?.delta || {};
+            thought += part.reasoning_content || "";
+            if (part.content) text += part.content;
+            if (part.content || part.reasoning_content) onUpdate({ running: true, ...measure(), text: answer() });
           }
         }
       } else {
         const j = await resp.json().catch(() => ({}));
+        if (j?.error) throw new Error(j.error.message || String(j.error));
         text = j?.choices?.[0]?.message?.content || "";
+        thought = j?.choices?.[0]?.message?.reasoning_content || "";
       }
-      const elapsedMs = Math.max(1, Date.now() - start);
-      const tokens = Math.max(1, Math.round(text.length / 3.8));
-      return { running: false, text, elapsedMs, tokens, tokPerSec: (tokens / (elapsedMs / 1000)).toFixed(1), cfg };
+      if (!answer() && (text || thought)) throw new Error("It used the whole reply limit on thinking. Raise Max tokens or turn thinking off.");
+      return { running: false, ...measure(), text: answer(), cfg };
     }
     async function runArena() {
       const promptText = $("qol-arena-prompt")?.value?.trim() || "";
@@ -1551,6 +1572,8 @@
       let depth = 0;
       const overlay = $("qol-drop-overlay");
       const getView = () => document.querySelector('#views button[aria-selected="true"]')?.dataset?.view || "chat";
+      // A page that takes the drop itself stops the event, so the overlay closes on the way down.
+      window.addEventListener("drop", () => { depth = 0; show(false); }, true);
       const hintFor = v => {
         if (v === "images") return "Drop PNG for metadata (Shift+drop for img2img) · JSON to import workflow";
         if (v === "coding") return "Drop text or code file to open in the editor";
@@ -1631,11 +1654,11 @@
           const text = await f.text();
           const p = $("prompt");
           if (p) {
-            const block = `\n\n--- ${f.name} ---\n${text.slice(0, 12000)}\n`;
+            const block = `\n\n--- ${f.name} ---\n${text.slice(0, 40000)}\n`;
             p.value = (p.value || "") + block;
             p.dispatchEvent(new Event("input", { bubbles: true }));
             p.focus();
-            toast(`Attached ${f.name} to prompt`);
+            toast(text.length > 40000 ? `Attached the first 40,000 characters of ${f.name}. Put it in a library to use all of it.` : `Attached ${f.name} to your message`);
           }
           return;
         }

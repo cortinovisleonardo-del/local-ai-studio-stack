@@ -256,16 +256,18 @@
     },
   ];
 
+  const yourPc = tier => tier.vramLabel === "this PC" ? "On this PC" : `Your ${tier.vramLabel}`;
+
   // Field-level suggestions mapping for Images tab inputs -> ComfyUI pick categories & tips
   const IMAGE_FIELD_GUIDES = {
     checkpoint: {
       category: "checkpoints",
       actionLabel: "Best checkpoints for PC",
       buildTip: tier => tier.tier === "low"
-        ? `Your ${tier.vramLabel}: SD 1.5 or 4-step SDXL Lightning checkpoints stay fast without VRAM spills.`
+        ? `${yourPc(tier)}: SD 1.5 or 4-step SDXL Lightning checkpoints stay fast without VRAM spills.`
         : tier.tier === "mid"
-          ? `Your ${tier.vramLabel}: SDXL / Illustrious / Pony checkpoints are the sweet spot; Flux Q4/FP8 works too.`
-          : `Your ${tier.vramLabel}: All SDXL, Illustrious, and full Flux.1 Dev/FP8 checkpoints run smoothly.`,
+          ? `${yourPc(tier)}: SDXL / Illustrious / Pony checkpoints are the sweet spot; Flux Q4/FP8 works too.`
+          : `${yourPc(tier)}: All SDXL, Illustrious, and full Flux.1 Dev/FP8 checkpoints run smoothly.`,
     },
     vae: {
       category: "vae",
@@ -309,10 +311,10 @@
       category: "diffusion_models",
       actionLabel: "Video model picks",
       buildTip: tier => tier.tier === "low"
-        ? `Your ${tier.vramLabel}: Prefer LTX-Video 2B (fp8) or Wan 2.1 1.3B (or 0-VRAM Instant Camera Motion).`
+        ? `${yourPc(tier)}: Prefer LTX-Video 2B (fp8) or Wan 2.1 1.3B (or 0-VRAM Instant Camera Motion).`
         : tier.tier === "mid"
-          ? `Your ${tier.vramLabel}: LTX-Video 2B fp8 & Wan 2.1 1.3B run fast; Wan 14B Q4 GGUF works at 512–640p with Tiled VAE.`
-          : `Your ${tier.vramLabel}: Wan 2.1/2.2 14B & LTX-Video run with longer single-pass chunks.`,
+          ? `${yourPc(tier)}: LTX-Video 2B fp8 & Wan 2.1 1.3B run fast; Wan 14B Q4 GGUF works at 512–640p with Tiled VAE.`
+          : `${yourPc(tier)}: Wan 2.1/2.2 14B & LTX-Video run with longer single-pass chunks.`,
     },
     video_vae: {
       category: "vae",

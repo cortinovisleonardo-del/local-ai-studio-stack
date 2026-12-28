@@ -1937,3 +1937,14 @@ dialog.qol-keys-wide { width: min(620px, 95vw); }
 @media (prefers-reduced-motion: reduce) {
   #cd-split-handle, .cm-xy-acts { transition: none !important; }
 }
+
+/* ---------- Code colours (chat replies, coding replies) ---------- */
+:root { --good: #4ade80; --warn: #fbbf24; --bad: #f87171; --info: #7dd3fc; }
+.t-c { color: var(--muted); font-style: italic; }
+.t-s, .t-add { color: var(--good); }
+.t-n { color: var(--warn); }
+.t-k { color: var(--mint); }
+.t-f { color: var(--info); }
+.t-del { color: var(--bad); }
+.cd-ttab.is-running::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--mint); margin-right: 6px; flex: none; }
+#cm-aspects [aria-pressed="true"] { border-color: var(--mint); color: var(--text); }

@@ -203,7 +203,7 @@
     const pct = snap?.ctx === eff ? snap.pct : (snap ? Math.min(100, Math.round((snap.totalUsed || 0) / Math.max(1, eff) * 100)) : 0);
     b.textContent = snap ? `Context ${fmtCtx(eff)} · ${pct}%` : `Context ${fmtCtx(eff)}`;
     b.style.setProperty("--ctx-pct", `${pct}%`);
-    b.style.setProperty("--ctx-bar", pct >= 90 ? "#f87171" : pct >= 70 ? "#fbbf24" : "#2ee59d");
+    b.style.setProperty("--ctx-bar", pct >= 90 ? "var(--bad)" : pct >= 70 ? "var(--warn)" : "var(--mint)");
     b.classList.toggle("boost", boosted);
     b.title = ctxOverride ? `Target context: ${ctxOverride.toLocaleString()} tokens (active: ${eff.toLocaleString()})` : `Active context window: ${eff.toLocaleString()} tokens (click to inspect or amplify)`;
   };
@@ -222,6 +222,7 @@
     return d;
   }
   const helper = (path, body) => api(HELPER + path, body);
+  const toast = msg => window.SLMultitasker?.toast?.(msg);
   let hw = null;
   const tele = () => window.slTelemetry || { status: "IDLE", tokPerSec: "0.0" };
   const generating = () => tele().status === "GENERATING";
@@ -243,8 +244,8 @@
   async function refreshLocal() {
     try {
       local = (await api(apiUrl("/v1/models"))).data || [];
-      el("conn-dot").style.color = "#2ee59d";
-    } catch { el("conn-dot").style.color = "#f87171"; state.textContent = "disconnected"; sel.disabled = true; return; }
+      el("conn-dot").style.color = "var(--good)";
+    } catch { el("conn-dot").style.color = "var(--bad)"; state.textContent = "disconnected"; sel.disabled = true; return; }
     router = local.some(m => m.status);
     const on = local.find(m => !router || m.status?.value === "loaded"), loading = local.find(m => m.status?.value === "loading");
     activeModel = on?.id || "";
@@ -294,8 +295,11 @@
   }
   async function until(test) {
     const t0 = Date.now();
+    let misses = 0;
     while (Date.now() - t0 < 600000) {
-      local = (await api(apiUrl("/v1/models"))).data || [];
+      // A server that is busy loading can miss a check or two.
+      try { local = (await api(apiUrl("/v1/models"))).data || []; misses = 0; }
+      catch (err) { if (++misses > 5) throw err; await new Promise(r => setTimeout(r, 1000)); continue; }
       if (test()) return true;
       state.textContent = `${busy} ${Math.round((Date.now() - t0) / 1000)}s`;
       await new Promise(r => setTimeout(r, 400));
@@ -379,10 +383,10 @@
         ["Instructions", s.instructions || 0, "#818cf8"],
         ["Memory summary", s.summary || 0, "#c084fc"],
         ["Library", s.library || 0, "#38bdf8"],
-        ["Chat history", (s.history || 0) + (s.images || 0), "#2ee59d"],
+        ["Chat history", (s.history || 0) + (s.images || 0), "var(--mint)"],
         ["Draft", s.draft || 0, "#f472b6"],
         ["Max reply headroom", s.reserve || 0, "#fbbf24"],
-        ["Free", s.free || 0, "#181c24"]
+        ["Free", s.free || 0, "var(--line)"]
       ];
       bar.innerHTML = parts.filter(([, v]) => v > 0).map(([lbl, v, c]) => `<i style="width:${(v / total * 100).toFixed(2)}%;background:${c}" title="${lbl}: ${v.toLocaleString()} tok"></i>`).join("");
       legend.innerHTML = parts.filter(([lbl, v]) => v > 0 || lbl === "Chat history" || lbl === "Free").map(([lbl, v, c]) => `<span><i style="background:${c}"></i>${lbl}<b>${v.toLocaleString()}</b></span>`).join("");
@@ -583,7 +587,7 @@
   let repos = [], next = "", token = 0, started = false, filter = new Set();
   const trees = new Map(), open = new Set();
   async function openModels() {
-    if (started) return;
+    if (started) { if (!hw) loadInfo(); return; }
     started = true;
     await loadInfo(); pollDownloads(); search(); loadLlmPicks(llmPickCat, false);
   }
@@ -1814,6 +1818,9 @@
     const freshFail = jobs.filter(j => j.state === "error" && !failedSeen.has(j.id));
     if (freshFail.length) freshFail.forEach(j => failedSeen.add(j.id));
     const activeDl = jobs.filter(j => j.state === "downloading");
+    // On the first look after opening the page, older results are not news.
+    const firstLook = !pollDownloads.looked;
+    pollDownloads.looked = true;
     if (window.SLMultitaskerTasks) {
       if (activeDl.length) {
         const sumSize = activeDl.reduce((s, j) => s + (Number(j.size) || 0), 0);
@@ -1827,6 +1834,8 @@
           const detail = `Downloading ${activeDl.length} file${activeDl.length === 1 ? "" : "s"} · ${size(sumDone)}`;
           window.SLMultitaskerTasks.set("models", { active: true, indet: true, label: size(sumDone), detail });
         }
+      } else if (firstLook) {
+        // nothing to announce
       } else if (freshFail.length) {
         window.SLMultitaskerTasks.set("models", { active: false, error: true, label: "Failed", detail: freshFail[0].error || "Download failed" });
       } else if (fresh.length) {
@@ -1957,9 +1966,9 @@
       const lastPt = ptsArr.at(-1);
       const dot = lastPt ? `<circle class="${m.k === "temp" && curVal >= 83 ? "u-dot-hot" : "u-dot"}" cx="${lastPt[0]}" cy="${lastPt[1]}" r="2.1" vector-effect="non-scaling-stroke" style="fill:${strokeCol}"/>` : "";
       tile.querySelector("svg").innerHTML = `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${strokeCol}" stop-opacity="0.28"/><stop offset="100%" stop-color="${strokeCol}" stop-opacity="0.01"/></linearGradient></defs>` +
-        hist.map((s, i) => s.gen ? `<rect x="${i + off - .5}" y="0" width="1.05" height="40" fill="#1b2430"/>` : "").join("") +
-        `<line x1="0" x2="${KEEP}" y1="19" y2="19" stroke="#1b2029" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>` +
-        `<line x1="0" x2="${KEEP}" y1="38.5" y2="38.5" stroke="#222730" vector-effect="non-scaling-stroke"/>` +
+        hist.map((s, i) => s.gen ? `<rect x="${i + off - .5}" y="0" width="1.05" height="40" style="fill:var(--raise)"/>` : "").join("") +
+        `<line x1="0" x2="${KEEP}" y1="19" y2="19" style="stroke:var(--line)" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>` +
+        `<line x1="0" x2="${KEEP}" y1="38.5" y2="38.5" style="stroke:var(--line)" vector-effect="non-scaling-stroke"/>` +
         area + `<polyline points="${pts}" fill="none" stroke="${strokeCol}" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>` + dot +
         (at ? `<line x1="${hover}" x2="${hover}" y1="0" y2="40" stroke="#94a3b8" vector-effect="non-scaling-stroke"/>` : "");
     }
@@ -2013,4 +2022,5 @@
   document.addEventListener("visibilitychange", () => visible("usage") && sampleSoon());
   // The launcher may still be loading the model picked in the terminal.
   (async function boot() { const r = await refreshLocal(); if (!r || r.loading) setTimeout(boot, 1000); else renderInstalled(); })();
+  setTimeout(pollDownloads, 1500); // downloads keep running while the page is closed
 })();

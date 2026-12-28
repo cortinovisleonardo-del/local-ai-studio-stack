@@ -172,7 +172,9 @@
   }
 
   function classifyModelByName(relPath = "") {
-    const s = String(relPath || "").replace(/\\/g, "/").toLowerCase();
+    // Names glue words together ("anima_baseV10", "realismSDXL"), so match the name as written and split into words.
+    const written = String(relPath || "").replace(/\\/g, "/");
+    const s = `${written} ${written.replace(/([a-z])([A-Z])/g, "$1-$2").replace(/_/g, "-")}`.toLowerCase();
     const isVpred = /(^|[^a-z])(v[-_ ]?pred|vpred|v[-_ ]?prediction)([^a-z]|$)/i.test(s);
     const isSchnell = /schnell/i.test(s);
     if (/\bnoob(?:ai)?\b|noob[_-]?ai|noobxl|nai[-_]?xl|rouwei|hassaku.*noob/i.test(s)) {

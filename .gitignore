@@ -16,3 +16,5 @@ code-llm.cmd
 hf-get.*
 studio-config.json
 comfy.log
+node_modules/
+studio-config.json.*

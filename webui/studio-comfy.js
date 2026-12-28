@@ -578,7 +578,8 @@
         `<button type="button" data-dur-sec="${sec}" aria-pressed="${String(Math.abs(durVal - sec) < 0.3)}">${sec}s</button>`
       ).join("");
     }
-    if ($("cm-anim-dur-sec")) $("cm-anim-dur-sec").value = String(durVal);
+    const secBox = $("cm-anim-dur-sec");
+    if (secBox && document.activeElement !== secBox) secBox.value = String(durVal); // don't rewrite it while it's typed in
 
     const plan = currentVideoPlan();
     const meta = $("cm-anim-plan-meta");
@@ -1401,6 +1402,7 @@
   }
 
   function renderPromptLint() {
+    updatePromptTokenCounter();
     const box = $("cm-prompt-lint");
     const f = Fams();
     if (!box || !f) return;
@@ -1925,6 +1927,7 @@
 
   function renderUpSizeInfo() {
     const info = $("cm-up-size-info");
+    syncAspects();
     const hiresRow = $("cm-up-hires-row");
     const modelWrap = $("cm-up-model-wrap");
     const mode = settings.upscaleMode || "model";
@@ -2403,7 +2406,8 @@
   const itemKey = im => String(im?.filename || im?.localClipId || "");
 
   const galFilter = { query: "", favoritesOnly: false, family: "all", orientation: "all", sort: "newest", albumId: "all" };
-  let cmpA = 0, cmpB = 1;
+  // Compare slots hold the images themselves: positions shift whenever a new image arrives.
+  let cmpA = null, cmpB = null;
   let lastPromptBeforeEnhance = "";
 
   function refreshGalleryFamilyOptions() {
@@ -2436,14 +2440,16 @@
     if (selBtn) selBtn.setAttribute("aria-pressed", String(galSelectMode));
   }
 
+  const filteredGallery = () => window.SLMultitaskerQoL?.filterGallery
+    ? window.SLMultitaskerQoL.filterGallery(gallery, { ...galFilter, albumMap: albumState.map })
+    : gallery.map((item, idx) => ({ item, idx }));
+
   function renderGallery() {
     const grid = $("cm-gallery");
     if (!grid) return;
     refreshGalleryFamilyOptions();
     renderAlbumAndPresetUI();
-    const list = window.SLMultitaskerQoL?.filterGallery
-      ? window.SLMultitaskerQoL.filterGallery(gallery, { ...galFilter, albumMap: albumState.map })
-      : gallery.map((item, idx) => ({ item, idx }));
+    const list = filteredGallery();
     const cntEl = $("cm-gal-count");
     if (cntEl) cntEl.textContent = gallery.length ? (list.length === gallery.length ? `${gallery.length}` : `${list.length}/${gallery.length}`) : "";
     if (!lastPreviewItem && gallery.length) renderPreviewMedia(gallery[0]);
@@ -2467,7 +2473,7 @@
     }
     grid.innerHTML = list.map(({ item: im, idx }) => {
       const famLbl = im.family ? (Fams()?.getFamily?.(im.family)?.label || im.family) : "";
-      const cmpTag = idx === cmpA ? "A" : idx === cmpB ? "B" : "";
+      const cmpTag = im === cmpA ? "A" : im === cmpB ? "B" : "";
       const isVid = isVideoItem(im);
       const src = mediaSrc(im);
       const k = itemKey(im);
@@ -2525,6 +2531,9 @@
     if (im.sampler) settings.sampler = im.sampler;
     if (im.scheduler) settings.scheduler = im.scheduler;
     if (im.seed != null && im.seed !== "") settings.seed = im.seed;
+    if (im.clipSkip) settings.clipSkip = im.clipSkip;
+    if (im.vae && (im.vae === "default" || mergedLists().vaes?.includes(im.vae))) settings.vae = im.vae;
+    if (Array.isArray(im.loras)) settings.loras = im.loras.map(l => ({ ...l }));
     if (im.turbo || im.upscaleMode === "Turbo") {
       settings.engine = "turbo";
       if (!canMakeLarge(im)) settings.finalSize = "4k";
@@ -2709,7 +2718,7 @@
 
   function updateCompareView() {
     const imgA = $("cm-cmp-img-a"), imgB = $("cm-cmp-img-b"), cap = $("cm-cmp-cap");
-    const a = gallery[cmpA], b = gallery[cmpB];
+    const a = cmpA, b = cmpB;
     if (imgA && a) imgA.src = viewUrl(a);
     if (imgB && b) imgB.src = viewUrl(b);
     const pct = Number($("cm-cmp-range")?.value ?? 50);
@@ -2733,12 +2742,13 @@
   }
 
   function openCompare() {
-    if (gallery.length < 2) { toast("Generate at least 2 images to compare."); return; }
-    if (cmpA >= gallery.length) cmpA = 0;
-    if (cmpB >= gallery.length || cmpB === cmpA) cmpB = cmpA === 0 ? 1 : 0;
-    const opts = gallery.map((im, i) => `<option value="${i}">#${i + 1} · ${esc((im.prompt || im.filename).slice(0, 44))} (${im.width || "?"}×${im.height || "?"})</option>`).join("");
-    if ($("cm-cmp-a")) { $("cm-cmp-a").innerHTML = opts; $("cm-cmp-a").value = String(cmpA); }
-    if ($("cm-cmp-b")) { $("cm-cmp-b").innerHTML = opts; $("cm-cmp-b").value = String(cmpB); }
+    const stills = gallery.filter(im => !isVideoItem(im));
+    if (stills.length < 2) { toast("Generate at least 2 images to compare."); return; }
+    if (!stills.includes(cmpA)) cmpA = stills.find(im => im !== cmpB);
+    if (!stills.includes(cmpB) || cmpB === cmpA) cmpB = stills.find(im => im !== cmpA);
+    const opts = gallery.map((im, i) => isVideoItem(im) ? "" : `<option value="${i}">#${i + 1} · ${esc((im.prompt || im.filename || "").slice(0, 44))} (${im.width || "?"}×${im.height || "?"})</option>`).join("");
+    if ($("cm-cmp-a")) { $("cm-cmp-a").innerHTML = opts; $("cm-cmp-a").value = String(gallery.indexOf(cmpA)); }
+    if ($("cm-cmp-b")) { $("cm-cmp-b").innerHTML = opts; $("cm-cmp-b").value = String(gallery.indexOf(cmpB)); }
     if ($("cm-cmp-range")) $("cm-cmp-range").value = "50";
     updateCompareView();
     $("cm-compare-box")?.showModal();
@@ -2783,6 +2793,12 @@
     }
   }
 
+  // A thinking model would spend the whole reply budget on its thoughts and return nothing.
+  function noThinking(messages) {
+    const t = window.SLMultitasker?.applyThinkingMode?.(messages, "off");
+    return t ? { messages: t.messages || messages, ...(t.extraBody || {}) } : { messages };
+  }
+
   async function enhancePromptWithLLM() {
     const ta = $("cm-prompt"); if (!ta) return;
     const raw = ta.value.trim();
@@ -2802,11 +2818,11 @@
       const resp = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model, messages, temperature: 0.65, max_tokens: 260 }),
+        body: JSON.stringify({ model, ...noThinking(messages), temperature: 0.65, max_tokens: 320 }),
       });
       const d = await resp.json();
       if (!resp.ok) throw new Error(d.error?.message || `HTTP ${resp.status}`);
-      const next = (d.choices?.[0]?.message?.content || "").trim().replace(/^["'`]+|["'`]+$/g, "");
+      const next = String(d.choices?.[0]?.message?.content || "").replace(/<think>[\s\S]*?(<\/think>|$)/gi, "").trim().replace(/^["'`]+|["'`]+$/g, "");
       if (!next) throw new Error("Model returned an empty prompt.");
       ta.value = next;
       ta.dispatchEvent(new Event("input", { bubbles: true }));
@@ -2912,11 +2928,8 @@
       onStatus?.(`Starting ComfyUI on port ${port}…`, 8);
       toggleLogDrawer(true);
       const startRes = await helper("/comfy/start", { waitSecs: 2, launcherId: lastDisc?.launcherId || "" });
-      if (startRes.started || startRes.alreadyRunning) {
-        st = await helper("/comfy/status");
-      } else {
-        st = await waitForComfyBoot(onStatus, 360000);
-      }
+      st = startRes.started || startRes.alreadyRunning ? await helper("/comfy/status").catch(() => null) : null;
+      if (!st?.reachable) st = await waitForComfyBoot(onStatus, 360000);
       if (st?.reachable) {
         lastStatus = st;
         renderStatusBar();
@@ -3052,7 +3065,9 @@
   async function runImageJob(opts = {}) {
     if (generatingJob) throw new Error("An image is already generating. Click Stop first.");
     const onStatus = opts.onStatus || (() => {});
-    generatingJob = true;
+    const job = {};          // Stop clears generatingJob, and a later job replaces it
+    const checkStopped = () => { if (generatingJob !== job) throw new Error("Cancelled."); };
+    generatingJob = job;
     activePromptId = "";
     jobStart = Date.now();
     const progBar = $("cm-prog-bar");
@@ -3127,16 +3142,13 @@
         await window.SLMultitaskerModels.unloadActiveModel().catch(() => {});
       } else if (hasActiveLlm && window.SLMultitaskerQoL?.guardVramAsync) {
         const proceed = await window.SLMultitaskerQoL.guardVramAsync({ target: "comfy", label: "ComfyUI generation" });
-        if (!proceed) {
-          generatingJob = false;
-          setRunBtn();
-          setStage("Cancelled", 0);
-          return;
-        }
+        if (!proceed) throw new Error("Cancelled.");
       }
+      checkStopped();
       setStage("Checking ComfyUI connection…", 8);
       const st = await ensureComfyReady(wrapStatus);
       lastStatus = st;
+      checkStopped();
       if (!settings.checkpoint && st.checkpoints?.length) {
         settings.checkpoint = st.checkpoints[0];
         populateSelectors();
@@ -3166,9 +3178,15 @@
         await helper("/comfy/free", { unload_models: true, free_memory: true }).catch(() => {});
         loadedComfyPipeline = "";
       }
+      checkStopped();
       setStage("Submitting workflow to ComfyUI queue…", 18);
       const gen = await helper("/comfy/generate", { prompt: workflow });
       if (!gen.promptId) throw new Error("ComfyUI did not return a prompt id.");
+      if (generatingJob !== job) {       // stopped while it was being sent
+        await helper("/comfy/queue/delete", { delete: [gen.promptId] }).catch(() => {});
+        await helper("/comfy/interrupt", {}).catch(() => {});
+        checkStopped();
+      }
       loadedComfyPipeline = targetPipelineKey;
       activePromptId = gen.promptId;
       genPhase = "render";
@@ -3176,22 +3194,28 @@
       setStage("Queued in ComfyUI — waiting to start…", 20);
       refreshQueueLive();
       let useHistoryOnly = false;
-      const deadline = Date.now() + 15 * 60 * 1000;
-      while (Date.now() < deadline && generatingJob) {
+      let misses = 0;
+      const deadline = Date.now() + (opts.workflowOverride ? 90 : 45) * 60 * 1000;
+      while (Date.now() < deadline && generatingJob === job) {
         // While ComfyUI reports its progress by itself, asking the helper costs almost nothing.
         await new Promise(r => setTimeout(r, lastLiveProg?.wsConnected && lastLiveProg.phase !== "queued" ? 150 : 500));
-        if (!generatingJob) break;
+        if (generatingJob !== job) break;
         let h = null;
-        if (!useHistoryOnly) {
-          try {
-            h = await helper(`/comfy/progress?id=${encodeURIComponent(activePromptId)}`);
-          } catch (err) {
-            if (/404|not implemented|unknown/i.test(err?.message || "")) useHistoryOnly = true;
-            else h = await helper(`/comfy/history?id=${encodeURIComponent(activePromptId)}`);
+        try {
+          if (!useHistoryOnly) {
+            try {
+              h = await helper(`/comfy/progress?id=${encodeURIComponent(gen.promptId)}`);
+            } catch (err) {
+              if (/404|not implemented|unknown/i.test(err?.message || "")) useHistoryOnly = true;
+            }
           }
-        }
-        if (!h) {
-          h = await helper(`/comfy/history?id=${encodeURIComponent(activePromptId)}`);
+          if (!h) h = await helper(`/comfy/history?id=${encodeURIComponent(gen.promptId)}`);
+          misses = 0;
+        } catch (err) {
+          // One lost answer must not throw away a picture that is still rendering.
+          if (++misses >= 8) throw err;
+          await new Promise(r => setTimeout(r, 500 * misses));
+          continue;
         }
         if (h.error) throw new Error(h.error);
         if (!h.done) {
@@ -3231,7 +3255,10 @@
             frames: params.frames || null,
             fps: params.fps || null,
             model: params.checkpoint || params.modelName || settings.checkpoint || "",
-            family: params.engine || curMeta.family || "",
+            family: params.family || (opts.workflowOverride ? params.engine : "") || curMeta.family || "",
+            ...(params.clipSkip ? { clipSkip: params.clipSkip } : {}),
+            ...(params.vae ? { vae: params.vae } : {}),
+            ...(Array.isArray(params.loras) ? { loras: params.loras.map(l => ({ ...l })) } : {}),
             turbo: Boolean(params.turbo),
             favorite: false,
             at: Date.now(),
@@ -3247,16 +3274,18 @@
         }
         if (h.done && !h.images?.length) throw new Error("Workflow finished without producing an output.");
       }
-      if (!generatingJob) throw new Error("Cancelled.");
+      checkStopped();
       throw new Error("Timed out waiting for ComfyUI.");
     } catch (err) {
       finishedErr = err?.message || "Generation failed.";
       throw err;
     } finally {
-      generatingJob = false;
-      activePromptId = "";
-      clearInterval(timerTick);
-      setRunBtn();
+      if (generatingJob === job) generatingJob = false;
+      if (!generatingJob) {
+        activePromptId = "";
+        clearInterval(timerTick);
+        setRunBtn();
+      }
       refreshQueueLive();
       // ComfyUI sometimes keeps the finished prompt in /queue for ~300-700ms after /history completes
       setTimeout(() => { if (!generatingJob) refreshQueueLive(); }, 900);
@@ -3575,8 +3604,9 @@
     };
 
     textarea.addEventListener("input", () => {
-      if (!hasActiveTagDatasets(lastDisc)) return;
       clearTimeout(deb);
+      reqSeq++;           // any answer still on its way is for text that has changed
+      if (!hasActiveTagDatasets(lastDisc)) return;
       const tok = window.SLMultitaskerComfyTools.getPromptTokenAtCursor(textarea.value, textarea.selectionStart);
       if (tok.token.length < 2) { close(); return; }
       const qKey = tok.token.trim().toLowerCase().replace(/\s+/g, "_");
@@ -3603,6 +3633,7 @@
 
     textarea.addEventListener("keydown", e => {
       if (popup.hidden || activeTagAc?.textarea !== textarea || !items.length) return;
+      if (e.ctrlKey || e.metaKey) { if (e.key === "Enter") close(); return; }
       if (e.key === "ArrowDown") { e.preventDefault(); activeIdx = (activeIdx + 1) % items.length; render(); }
       else if (e.key === "ArrowUp") { e.preventDefault(); activeIdx = (activeIdx - 1 + items.length) % items.length; render(); }
       else if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); apply(activeIdx); }
@@ -4142,7 +4173,7 @@
       } else {
         const p = res.parsed || {};
         body.innerHTML = `
-          <div class="dim mono" style="font-size:12px">${esc(file.name)} · ${p.checkpoint || "unknown checkpoint"} · ${p.width || "?"}×${p.height || "?"} · steps ${p.steps ?? "?"} · CFG ${p.cfg ?? "?"} · seed ${p.seed ?? "?"}</div>
+          <div class="dim mono" style="font-size:12px">${esc(`${file.name} · ${p.checkpoint || "unknown checkpoint"} · ${p.width || "?"}×${p.height || "?"} · steps ${p.steps ?? "?"} · CFG ${p.cfg ?? "?"} · seed ${p.seed ?? "?"}`)}</div>
           <label class="field">Positive<textarea readonly rows="3">${esc(p.positive || "")}</textarea></label>
           <label class="field">Negative<textarea readonly rows="2">${esc(p.negative || "")}</textarea></label>
           ${res.promptGraph ? `<div class="dim" style="font-size:12px">Embedded ComfyUI API graph detected (${Object.keys(res.promptGraph).length} nodes).</div>` : ""}
@@ -4156,15 +4187,20 @@
     }
   }
 
+  function syncAspects() {
+    document.querySelectorAll("#cm-aspects button").forEach(b =>
+      b.setAttribute("aria-pressed", String(+b.dataset.w === Number(settings.width) && +b.dataset.h === Number(settings.height))));
+  }
+
   function wireUI() {
     if (!$("view-images")) return;
     $("cm-aspects").innerHTML = ASPECT_PRESETS.map(p => `<button type="button" class="chipbtn" data-w="${p.width}" data-h="${p.height}">${p.label}</button>`).join("");
+    const sizeChanged = () => { saveSettings(); renderUpSizeInfo(); syncToolBadges(); renderPromptLint(); };
     $("cm-aspects").onclick = e => {
       const b = e.target.closest("button"); if (!b) return;
       settings.width = +b.dataset.w; settings.height = +b.dataset.h;
       $("cm-width").value = settings.width; $("cm-height").value = settings.height;
-      saveSettings();
-      renderUpSizeInfo();
+      sizeChanged();
     };
     $("cm-swap-wh")?.addEventListener("click", () => {
       const w = Number(settings.width) || 1024;
@@ -4173,8 +4209,7 @@
       settings.height = w;
       if ($("cm-width")) $("cm-width").value = settings.width;
       if ($("cm-height")) $("cm-height").value = settings.height;
-      saveSettings();
-      renderUpSizeInfo();
+      sizeChanged();
     });
     $("cm-prompt-clean")?.addEventListener("click", () => {
       const ta = $("cm-prompt");
@@ -4186,6 +4221,7 @@
         saveSettings();
         renderTriggerChips();
         updatePromptTokenCounter();
+        renderPromptLint();
         toast("Cleaned & deduplicated prompt tags");
       } else {
         toast("Prompt is already clean");
@@ -4857,9 +4893,9 @@
       $("cm-ng-sync")?.addEventListener("click", () => {
         try {
           const prevMode = settings.mode;
+          let workflow;
           settings.mode = "simple";
-          const { workflow } = buildWorkflowFromUI();
-          settings.mode = prevMode;
+          try { ({ workflow } = buildWorkflowFromUI()); } finally { settings.mode = prevMode; }
           graphEditor.loadWorkflow(workflow);
           $("cm-json-text").value = JSON.stringify(workflow, null, 2);
           toast("Node graph synced from Studio");
@@ -4891,11 +4927,7 @@
     });
     renderFieldGuides();
     window.addEventListener("sl-hw-info", renderFieldGuides);
-    viewEl.addEventListener("dragover", e => { if ([...(e.dataTransfer?.types || [])].includes("Files")) e.preventDefault(); });
-    viewEl.addEventListener("drop", e => {
-      const f = [...(e.dataTransfer?.files || [])].find(x => x.type === "image/png" || x.name.toLowerCase().endsWith(".png"));
-      if (f) { e.preventDefault(); e.stopPropagation(); handlePngFile(f); }
-    });
+
     $("cm-meta-close")?.addEventListener("click", () => $("cm-meta-box").close());
     $("cm-meta-load-studio")?.addEventListener("click", () => {
       const p = lastParsedMeta?.parsed; if (!p) return;
@@ -5071,19 +5103,11 @@
         ? Math.floor(Number(settings.animSeed))
         : Math.floor(Math.random() * 2147483647);
 
+      if (generatingJob) throw new Error("A job is already running. Click Stop first.");
       const btn = $("cm-gen"), stop = $("cm-stop-job"), pb = $("cm-prog-bar");
       if (btn) btn.disabled = true;
       if (stop) stop.hidden = false;
-      st.textContent = "Checking ComfyUI capabilities…";
-      const readySt = await ensureComfyReady(msg => { st.textContent = msg; });
-      lastStatus = readySt;
-
       const targetAnimPipeline = `anim:${eng}:${modelName}`;
-      if (loadedComfyPipeline !== targetAnimPipeline) {
-        st.textContent = "Clearing previous model from VRAM for video engine…";
-        await helper("/comfy/free", { unload_models: true, free_memory: true }).catch(() => {});
-        loadedComfyPipeline = "";
-      }
 
       const totalSegs = Math.max(1, plan.segmentCount);
       const segOutputs = [];
@@ -5091,6 +5115,13 @@
       canvasAbort = new AbortController();
 
       try {
+        st.textContent = "Checking ComfyUI capabilities…";
+        lastStatus = await ensureComfyReady(msg => { st.textContent = msg; });
+        if (loadedComfyPipeline !== targetAnimPipeline) {
+          st.textContent = "Clearing previous model from VRAM for video engine…";
+          await helper("/comfy/free", { unload_models: true, free_memory: true }).catch(() => {});
+          loadedComfyPipeline = "";
+        }
         for (let segIdx = 0; segIdx < totalSegs; segIdx++) {
           if (canvasAbort.signal.aborted) throw new Error("Cancelled.");
           const segTask = (segIdx === 0 && task === "t2v") ? "t2v" : "i2v";
@@ -5294,22 +5325,17 @@
         return;
       }
       if (d.cmp != null) {
-        const idx = +d.cmp;
-        if (cmpA !== idx) { cmpB = cmpA; cmpA = idx; }
+        const im = gallery[+d.cmp];
+        if (!im) return;
+        if (cmpA !== im) { cmpB = cmpA; cmpA = im; }
         renderGallery();
-        toast(`Compare slot A: #${cmpA + 1}${gallery[cmpB] ? ` · B: #${cmpB + 1}` : ""}`);
+        toast(`Compare slot A: #${gallery.indexOf(cmpA) + 1}${gallery.includes(cmpB) ? ` · B: #${gallery.indexOf(cmpB) + 1}` : ". Pick one more for slot B."}`);
         return;
       }
       if (d.rerun != null) {
         const im = gallery[+d.rerun];
         if (!im) return;
-        settings.mode = "simple";
-        if (im.prompt) settings.prompt = im.prompt;
-        if (im.negative != null) settings.negative = im.negative;
-        if (im.baseWidth || im.width) settings.width = im.baseWidth || im.width;
-        if (im.baseHeight || im.height) settings.height = im.baseHeight || im.height;
-        if (im.steps) settings.steps = im.steps;
-        if (im.cfg) settings.cfg = im.cfg;
+        reuseGalleryItemSettings(im, "");
         settings.seed = "";
         saveSettings(); syncForm();
         toast("Re-running with a fresh random seed");
@@ -5520,12 +5546,12 @@
     $("cm-cmp-open")?.addEventListener("click", openCompare);
     $("cm-cmp-close")?.addEventListener("click", () => $("cm-compare-box")?.close());
     $("cm-cmp-range")?.addEventListener("input", updateCompareView);
-    $("cm-cmp-a")?.addEventListener("change", e => { cmpA = Number(e.target.value) || 0; updateCompareView(); });
-    $("cm-cmp-b")?.addEventListener("change", e => { cmpB = Number(e.target.value) || 0; updateCompareView(); });
+    $("cm-cmp-a")?.addEventListener("change", e => { cmpA = gallery[Number(e.target.value) || 0]; updateCompareView(); });
+    $("cm-cmp-b")?.addEventListener("change", e => { cmpB = gallery[Number(e.target.value) || 0]; updateCompareView(); });
     $("cm-cmp-swap")?.addEventListener("click", () => {
       const t = cmpA; cmpA = cmpB; cmpB = t;
-      if ($("cm-cmp-a")) $("cm-cmp-a").value = String(cmpA);
-      if ($("cm-cmp-b")) $("cm-cmp-b").value = String(cmpB);
+      if ($("cm-cmp-a")) $("cm-cmp-a").value = String(gallery.indexOf(cmpA));
+      if ($("cm-cmp-b")) $("cm-cmp-b").value = String(gallery.indexOf(cmpB));
       updateCompareView();
     });
 
@@ -5742,9 +5768,10 @@
     $("cm-lb-zoom-out")?.addEventListener("click", () => stepCmLbZoom(-0.5));
     $("cm-lb-zoom-fit")?.addEventListener("click", () => applyCmLbTransform(true));
     const stepLb = (dir) => {
-      const idx = gallery.indexOf(cmLbCurrentItem);
+      const list = filteredGallery().map(x => x.item), shown = list.includes(cmLbCurrentItem) ? list : gallery;
+      const idx = shown.indexOf(cmLbCurrentItem);
       if (idx < 0) return;
-      const next = gallery[idx + dir];
+      const next = shown[idx + dir];
       if (next) openLightbox(next);
     };
     $("cm-lb-prev")?.addEventListener("click", () => stepLb(-1));

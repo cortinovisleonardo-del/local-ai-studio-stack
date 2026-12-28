@@ -246,4 +246,7 @@ assert.throws(() => applyUnifiedPatch("alpha\nbeta\ngamma", "@@ -1,3 +1,3 @@\n a
   assert.deepEqual(msgs.slice(1).map(m => m.content), ["kept", "q"]);
 }
 
+// models often leave out the space that starts an empty context line
+assert.equal(applyUnifiedPatch("a\n\nb\nc", "@@ -1,4 +1,4 @@\n a\n\n-b\n+B\n c"), "a\n\nB\nc");
+
 console.log("coding.test.js passed");

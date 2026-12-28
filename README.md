@@ -297,6 +297,7 @@ The Python tests need no graphics card or ComfyUI, but `test_relay_canvas.py` ne
 ├── webui/
 │   ├── index.html                 App shell and chat
 │   ├── studio-styles.css          Visual styles
+│   ├── studio-markdown.js         Formats replies and colours code
 │   ├── studio-extensions.js       Characters, packs and libraries
 │   ├── studio-models.js           Models, fit tags, downloads and PC usage
 │   ├── studio-picks.js            Recommended models

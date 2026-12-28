@@ -1,0 +1,108 @@
+"""Checks the Coding tab's files, Git and commands on a real folder.
+
+Run: python tests/test_coding_files.py
+"""
+import json, os, subprocess, sys, tempfile, time, unittest
+
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]
+from test_unsaved_outputs import load_studio
+
+studio = load_studio()
+
+
+class CodingFiles(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(os.path.realpath(self.tmp.name), "project")
+        os.makedirs(self.root)
+        studio.CONFIG_PATH = os.path.join(self.tmp.name, "studio-config.json")
+        studio.code_set_workspace(self.root)
+
+    def raw(self, name, data=None):
+        path = os.path.join(self.root, name)
+        if data is None:
+            with open(path, "rb") as f:
+                return f.read()
+        with open(path, "wb") as f:
+            f.write(data)
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=self.root, check=True, capture_output=True)
+
+    def test_saving_keeps_windows_line_breaks(self):
+        self.raw("a.txt", b"one\r\ntwo\r\n")
+        self.assertEqual(studio.code_read_file("a.txt")["content"], "one\ntwo\n")
+        studio.code_write_file("a.txt", "one\n2\n")
+        self.assertEqual(self.raw("a.txt"), b"one\r\n2\r\n")
+        self.raw("b.txt", b"one\ntwo\n")
+        studio.code_write_file("b.txt", "one\n2\n")
+        self.assertEqual(self.raw("b.txt"), b"one\n2\n")
+
+    def test_saving_keeps_an_older_encoding(self):
+        self.raw("a.txt", "café".encode("cp1252"))
+        self.assertEqual(studio.code_read_file("a.txt")["content"], "café")
+        studio.code_write_file("a.txt", "café!")
+        self.assertEqual(self.raw("a.txt"), "café!".encode("cp1252"))
+        studio.code_write_file("a.txt", "日本")  # doesn't fit the old encoding
+        self.assertEqual(self.raw("a.txt"), "日本".encode())
+
+    def test_new_file_never_replaces_one(self):
+        self.raw("a.txt", b"keep")
+        with self.assertRaises(ValueError):
+            studio.code_write_file("a.txt", "", create=True)
+        self.assertEqual(self.raw("a.txt"), b"keep")
+        studio.code_write_file("sub/new.txt", "x", create=True)
+        self.assertEqual(self.raw("sub/new.txt"), b"x")
+
+    def test_paths_stay_in_the_project(self):
+        for bad in ("../x", "/etc/passwd", "C:\\x", "a/../../x", ""):
+            with self.assertRaises(ValueError):
+                studio.code_write_file(bad, "x")
+
+    def test_git_names_renames_and_partly_staged_files(self):
+        self.git("init", "-b", "main")
+        self.raw("old name.txt", b"same text here\n" * 5)
+        self.raw("both.txt", b"1\n")
+        self.git("add", "-A")
+        self.git("commit", "-m", "first")
+        self.git("mv", "old name.txt", "né w.txt")
+        self.raw("both.txt", b"2\n")
+        self.git("add", "both.txt")
+        self.raw("both.txt", b"3\n")
+        self.raw("ñ.txt", b"x")
+        st = studio.code_git_status()
+        files = {f["path"]: f for f in st["files"]}
+        self.assertEqual(st["branch"], "main")
+        self.assertEqual(files["né w.txt"]["from"], "old name.txt")
+        self.assertEqual((files["both.txt"]["staged"], files["both.txt"]["unstaged"]), (True, True))
+        self.assertFalse(files["ñ.txt"]["staged"])
+        self.assertEqual(len(files), 3)
+
+    def test_commands_do_not_wait_for_typing_and_old_ones_are_dropped(self):
+        def run(cmd):
+            jid = studio.code_exec_start(cmd)["id"]
+            for _ in range(200):
+                job = studio.code_exec_poll(jid)
+                if job["state"] != "running":
+                    return job
+                time.sleep(0.02)
+            self.fail(f"{cmd} is still running")
+        self.assertEqual(run(f'"{sys.executable}" -c "import sys; print(repr(sys.stdin.read()))"')["output"].strip(), "''")
+        for _ in range(14):
+            run("echo hi")
+        self.assertLessEqual(len(studio.code_exec_jobs), 11)
+
+    def test_a_damaged_settings_file_is_kept(self):
+        with open(studio.CONFIG_PATH, "w") as f:
+            f.write('{"hfToken": "hf_x",')
+        self.assertEqual(studio._load_config(), {})
+        with open(studio.CONFIG_PATH + ".unreadable") as f:
+            self.assertIn("hf_x", f.read())
+        with open(studio.CONFIG_PATH, "w", encoding="utf-8-sig") as f:
+            json.dump({"hfToken": "hf_x"}, f)
+        self.assertEqual(studio._load_config()["hfToken"], "hf_x")
+
+
+if __name__ == "__main__":
+    unittest.main()

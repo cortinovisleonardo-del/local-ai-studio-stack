@@ -693,7 +693,7 @@
       const img = new Image(); img.src = url; await img.decode();
       const k = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement("canvas");
       c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k)); c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-      return c.toDataURL("image/jpeg", 0.86);
+      return c.toDataURL("image/webp", 0.88); // keeps transparent pictures transparent
     } catch { throw new Error(`${file.name} is not a picture this browser can open`); } finally { URL.revokeObjectURL(url); }
   }
 
@@ -1206,6 +1206,9 @@
       savings: snap.savings
     };
   }
+  // For short helper tasks: a thinking model would spend the whole reply limit before it answers.
+  const answerOnly = messages => { const t = applyThinkingMode(messages, "off"); return { messages: t.messages, ...t.extraBody }; };
+  const stripThinking = text => String(text || "").replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, "").trim();
   async function compactChatWithModel(chat) {
     if (!chat) throw new Error("No active chat.");
     if (!activeModel || telemetry.status === "GENERATING") throw new Error(activeModel ? "Wait for the current reply to finish." : "Load a model first.");
@@ -1219,15 +1222,15 @@
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         model: activeModel, temperature: 0.2, max_tokens: 450,
-        messages: [
+        ...answerOnly([
           { role: "system", content: "Write a dense bulleted memory summary of the conversation below. Keep key facts, names, user preferences, decisions, and unresolved goals. Omit greetings and filler. Max 10 short bullets." },
           { role: "user", content: `${existing}Messages to fold in:\n${transcript}`.slice(0, 12000) }
-        ]
+        ])
       })
     });
     const d = await r.json().catch(() => null);
     if (!r.ok) throw new Error(d?.error?.message || "HTTP " + r.status);
-    const summary = compactFiller(d?.choices?.[0]?.message?.content || "").slice(0, 2000);
+    const summary = compactFiller(stripThinking(d?.choices?.[0]?.message?.content)).slice(0, 2000);
     if (!summary) throw new Error("Model returned an empty summary.");
     chat.summary = summary;
     chat.summaryUpTo = toFold.length;
@@ -1246,7 +1249,20 @@
     get, face, art, fill, prepare, prepareRequest, measureContext, compactChatWithModel,
     rememberModelCtx, clearModelCtx, recordCalibration, resetCalibration, getCalibration,
     saveSlot, restoreSlot, getSlotCacheInfo, clearSlotCache, clearChunkCache, getShutdownStatus, shutdownStudio,
-    thinkCapFor, applyThinkingMode,
+    thinkCapFor, applyThinkingMode, answerOnly, stripThinking,
+    // Characters and libraries live in the browser's database, so a workspace backup asks for them here.
+    exportData: () => ({ personas: people, libraries, activeLibs }),
+    restoreData: async data => {
+      const byId = (own, saved) => [...saved, ...own.filter(x => !saved.some(s => s.id === x.id))];
+      if (Array.isArray(data?.personas)) { people = byId(people, data.personas.filter(p => p && typeof p === "object").map(clean)); await dbPut("characters", people, "studio_personas"); }
+      if (Array.isArray(data?.libraries)) {
+        const safe = data.libraries.filter(l => l && typeof l.id === "string" && typeof l.name === "string" && Array.isArray(l.files))
+          .map(l => ({ id: l.id.slice(0, 60), name: l.name.slice(0, 100), files: l.files.filter(f => typeof f?.name === "string" && (f.isImage ? IMAGE.test(f.dataUrl || "") : typeof f.text === "string")).map(f => f.isImage ? { name: f.name, isImage: true, text: "", dataUrl: f.dataUrl } : { name: f.name, isImage: false, text: f.text }) }));
+        libraries = byId(libraries, safe);
+        await dbPut("libraries", libraries, "studio_libraries");
+      }
+      if (Array.isArray(data?.activeLibs)) { activeLibs = data.activeLibs.filter(x => typeof x === "string"); saveActive(); }
+    },
     isRoleplayCategory, cleanExampleMessages, formatExampleMessages, buildLoreLibrary, computeCharacterTokens,
     resolveUserLook, getUserLook, setUserLook, effectiveUser,
     parseContextError, estimateTokens, compactFiller, isExcludedTurn, detectRepetitionLoop,
@@ -1335,6 +1351,8 @@
   $("me-form").onsubmit = () => { me = { name: $("me-name").value.trim().slice(0, 60), about: $("me-about").value.trim().slice(0, 1000) }; localStorage.setItem("sl_multitasker_me", JSON.stringify(me)); changed(); toast("Saved"); };
 
   // ---------- character editor ----------
+  let asOpened = "";
+  const draftText = () => JSON.stringify(draft);
   let draft = null, writing = null, catIdx = -1, catOpen = false, catFilter = "";
   const F = { name: "e-name", tagline: "e-tagline", greeting: "e-greeting", prompt: "e-prompt", lore: "e-lore", category: "e-category" };
   const fmtTok = (n, suffix = "") => `${n.toLocaleString()} ${n === 1 ? "token" : "tokens"}${suffix}`;
@@ -1460,7 +1478,7 @@
     $("e-libs").innerHTML = libraries.length ? libraries.map(l => `<label class="check"><input type="checkbox" value="${esc(l.id)}" ${draft.libs.includes(l.id) ? "checked" : ""}> ${esc(l.name)}</label>`).join("") : `<span class="dim">No libraries yet. Add one on the Libraries page.</span>`;
     $("e-delete").hidden = !p || p.id === "default"; $("e-copy").hidden = !p; $("e-idea").value = ""; $("e-status").textContent = "";
     closeCatMenu();
-    show(); $("e-box").showModal(); (p ? $("e-name") : $("e-idea")).focus();
+    show(); read(); asOpened = draftText(); $("e-box").showModal(); (p ? $("e-name") : $("e-idea")).focus();
     setTimeout(() => typeof refreshAllRefMirrors === "function" && refreshAllRefMirrors(), 20);
   }
   function show() { // draft to form
@@ -1579,7 +1597,9 @@
     if (isNew) people.push(p); else people[people.findIndex(x => x.id === p.id)] = p;
     savePeople(); $("e-box").close(); changed(); toast(isNew ? `${p.name} is ready to chat` : "Changes saved");
   };
-  $("e-cancel").onclick = () => $("e-box").close();
+  const mayLeave = () => { read(); return draftText() === asOpened || confirm("Close without saving your changes?"); };
+  $("e-cancel").onclick = () => { if (mayLeave()) $("e-box").close(); };
+  $("e-box").addEventListener("cancel", e => { if (e.target === $("e-box") && !mayLeave()) e.preventDefault(); });
   $("e-copy").onclick = () => { read(); draft = { ...clean({ ...draft, id: "", name: draft.name + " copy" }), isNew: true }; $("e-title").textContent = "Create a character"; $("e-delete").hidden = $("e-copy").hidden = true; show(); };
   $("e-delete").onclick = () => { if (!confirm(`Delete ${draft.name}? Your chats with them stay, but the character can't be restored.`)) return; people = people.filter(p => p.id !== draft.id); savePeople(); $("e-box").close(); changed(); };
   $("e-box").addEventListener("close", () => { writing?.abort(); hideRefPopup(); closeCatMenu(); });
@@ -1680,7 +1700,7 @@
     const m = before.match(/(?:^|[\s(\[{,"';:])([@/])("[^"\n]*|[^\s)\]}",;!?]*)$/);
     if (!m) { hideRefPopup(); return; }
     const trigger = m[1], q = m[2];
-    if (trigger === "/" && q.startsWith("/")) { hideRefPopup(); return; }
+    if ((trigger === "/" && q.startsWith("/")) || !getLibsForTarget(ta).length || isCommand(trigger + q)) { hideRefPopup(); return; }
     // Consume the rest of an in-progress token/quoted ref so selecting mid-word leaves no stray characters behind.
     let end = pos;
     const after = ta.value.slice(pos);
@@ -1697,10 +1717,10 @@
     renderRefPopup();
   };
   // Highlight @file, /Lib/file, and {{char}}/{{user}} live inside textareas & sent chat messages.
-  const unescHtml = s => String(s || "").replace(/&quot;/g, '"').replace(/&#39;|&#34;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+  const unescHtml = s => String(s || "").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(n)).replace(/&amp;/g, "&");
   const highlightRefsInEscaped = (escapedHtml, libs) => {
     const s = String(escapedHtml || "");
-    if (!s || (s.indexOf("@") < 0 && s.indexOf("/") < 0)) return s;
+    if (!s || !libs.length || (s.indexOf("@") < 0 && s.indexOf("/") < 0)) return s;
     return s.replace(/(^|[\s(\[{,;:>])([@/])((?:&#34;|&quot;)[^&\n]+?(?:&#34;|&quot;)|[^\s)\]}",;!?<]+)/g, (full, lead, trig, body) => {
       const unq = unescHtml(body);
       const isQuoted = /^(?:&#34;|&quot;)/.test(body);
@@ -1717,6 +1737,7 @@
       return `${lead}<span class="ref-pill${ok ? "" : " miss"}" title="${esc(tip)}">${trig}${core}</span>${trail}`;
     });
   };
+  const isCommand = tok => /^\/imagine$/i.test(tok);
   const renderMirrorHTML = (text, libs) => {
     const raw = String(text || "");
     const re = /(^|[\s(\[{,"';:])((?:[@/](?:"[^"\n]+"|[^\s)\]}",;!?]+))|\{\{(?:char|user)\}\})/gi;
@@ -1734,7 +1755,7 @@
       const trail = trailM ? trailM[1] : "";
       const core = trail ? tok.slice(0, tok.length - trail.length) : tok;
       const trig = core[0], body = core.slice(1).replace(/^"|"$/g, "");
-      if (!body || body === "/" || body === "@" || (trig === "/" && /^\/|[a-z]+:\/\//i.test(body))) {
+      if (!libs.length || !body || body === "/" || body === "@" || isCommand(core) || (trig === "/" && /^\/|[a-z]+:\/\//i.test(body))) {
         out += esc(tok);
       } else {
         const res = resolveLibraryRefs(libs, core);
@@ -1780,7 +1801,7 @@
       const res = resolveLibraryRefs(libs, ta.value);
       const html = [
         ...res.pinned.map(f => `<span class="ref-chip" title="Will be pinned straight into context">● ${esc(f.fileName)} <small>${esc(f.libName)}</small></span>`),
-        ...res.unmatched.map(u => `<span class="ref-chip miss" title="No matching text file in attached libraries">? ${esc(u.raw)} <small>not found</small></span>`)
+        ...res.unmatched.filter(u => libs.length && !isCommand(u.raw)).map(u => `<span class="ref-chip miss" title="No matching text file in attached libraries">? ${esc(u.raw)} <small>not found</small></span>`)
       ].join("");
       chips.innerHTML = html;
     };
@@ -1852,10 +1873,10 @@
     writing = new AbortController(); $("e-write").textContent = "Stop"; $("e-status").textContent = "Your local model is writing. This can take a minute.";
     try {
       const r = await fetch(apiUrl("/v1/chat/completions"), { method: "POST", headers: { "Content-Type": "application/json" }, signal: writing.signal, body: JSON.stringify({ model: activeModel, temperature: 0.9, max_tokens: 3000,
-        messages: [{ role: "user", content: `Create a chat character from this idea, in the same language as the idea:\n${idea}\n\nReturn JSON with: name; tagline (one line, under 90 characters); instructions (addressed to the character as "You are ...": who they are, how they talk, what they want, and to never speak for the user); greeting (their first message, in character, with a short action between asterisks and a question); starters (3 short things the user could reply).` }],
+        ...answerOnly([{ role: "user", content: `Create a chat character from this idea, in the same language as the idea:\n${idea}\n\nReturn JSON with: name; tagline (one line, under 90 characters); instructions (addressed to the character as "You are ...": who they are, how they talk, what they want, and to never speak for the user); greeting (their first message, in character, with a short action between asterisks and a question); starters (3 short things the user could reply).` }]),
         response_format: { type: "json_schema", json_schema: { name: "character", schema: { type: "object", properties: { name: str, tagline: str, instructions: str, greeting: str, starters: { type: "array", items: str, minItems: 3, maxItems: 3 } }, required: ["name", "tagline", "instructions", "greeting", "starters"] } } } }) });
       const d = await r.json(); if (!r.ok) throw new Error(d.error?.message || "HTTP " + r.status);
-      const textRaw = String(d.choices?.[0]?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/gi, ""); let c;
+      const textRaw = stripThinking(d.choices?.[0]?.message?.content); let c;
       try { c = JSON.parse(textRaw.slice(textRaw.indexOf("{"), textRaw.lastIndexOf("}") + 1)); } catch { throw new Error("The model's draft was incomplete. Try again."); }
       if (draft === target) {
         read(); draft = { ...clean({ ...draft, name: c.name, tagline: c.tagline, prompt: c.instructions, greeting: c.greeting, starters: c.starters }), isNew: draft.isNew };

@@ -2045,7 +2045,9 @@
     }
   }
 
+  let searchSeq = 0;
   async function searchExt(more = false) {
+    const mine = ++searchSeq; // a slow answer to an earlier search must not replace the newer one
     if (activeSource === "hf-gguf") return;
     const msg = $("src-msg");
     if (!more) { items = []; nextCursor = ""; opened.clear(); window.SLMultitaskerSafety?.clearSafetyFilter?.(srcSafetyFilter); }
@@ -2081,14 +2083,16 @@
     updateSrcResetVisibility();
     try {
       const res = await helper("/sources/search?" + params.toString());
+      if (mine !== searchSeq) return;
       const norm = (res.items || []).map(x => normalizeSourceResult(x, src));
-      items = more ? [...items, ...norm] : norm;
+      items = more ? [...items, ...norm.filter(n => !items.some(x => x.source === n.source && x.id === n.id))] : norm;
       nextCursor = res.next || "";
       const via = res.apiDomain && res.apiDomain !== "civitai.red" ? ` (via ${res.apiDomain} fallback)` : "";
       msg.textContent = items.length ? `${items.length} results${via}` : "No matching models found.";
       $("src-more").hidden = !nextCursor;
       renderResults();
     } catch (err) {
+      if (mine !== searchSeq) return;
       msg.textContent = "Search failed: " + err.message;
       renderResults();
     }
@@ -2780,6 +2784,7 @@
     const ctx = galState.ctx;
     if (!ctx) return;
     const reqVersionId = galState.versionId;
+    const mine = galState.request = (galState.request || 0) + 1;
     galState.loading = true;
     const statusEl = $("src-gal-status");
     if (statusEl) statusEl.textContent = more ? "Loading more…" : "Fetching gallery…";
@@ -2809,7 +2814,7 @@
     try {
       const res = await helper("/sources/gallery?" + params.toString());
       // Ignore stale response if user switched model or version while fetching
-      if (galState.ctx !== ctx || galState.versionId !== reqVersionId) return;
+      if (galState.request !== mine) return;
 
       const incVers = normalizeVersionList(res.versions);
       if (incVers.length) {
@@ -2878,9 +2883,9 @@
         statusEl.textContent = bits.length ? bits.join(" · ") : "0 images";
       }
     } catch (err) {
-      if (galState.ctx === ctx && statusEl) statusEl.textContent = err.message || "Gallery lookup failed";
+      if (galState.request === mine && statusEl) statusEl.textContent = err.message || "Gallery lookup failed";
     } finally {
-      if (galState.ctx === ctx && galState.versionId === reqVersionId) {
+      if (galState.request === mine) {
         galState.loading = false;
         renderGalleryGrid();
       }
@@ -3108,7 +3113,7 @@
               }
             }
           } catch (err) {
-            details.set(k, { files: [] });
+            opened.delete(k); // closed again, so another click retries
             toast("Could not load files: " + err.message);
           }
           renderResults();
@@ -3658,7 +3663,6 @@
     const comfyDone = doneList.filter(j => j.subfolder && j.subfolder !== "strata");
     if (comfyDone.length) {
       await loadInventory();
-      if (comfyDone.some(j => j.replaced)) window.SLMultitaskerComfy?.refreshDiscovery?.(true);
       if (comfyDone.some(j => !j.metaSaved)) runInventoryLookup(false);
     }
   });

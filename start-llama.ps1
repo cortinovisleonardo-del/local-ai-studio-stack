@@ -1488,6 +1488,12 @@ function Sync-LatestBuild {
             Get-ChildItem -Path $srcDir -Force -ErrorAction SilentlyContinue | Where-Object { $exclude -notcontains $_.Name } | ForEach-Object {
                 Copy-Item -Path $_.FullName -Destination $targetDir -Recurse -Force -ErrorAction SilentlyContinue
             }
+            # Record the new version only if its files really arrived (a locked file keeps its old copy).
+            foreach ($rel in @("start-llama.ps1", "studio.py", "webui\index.html")) {
+                $from = Get-FileHash -Path (Join-Path $srcDir $rel) -ErrorAction Stop
+                $to = Get-FileHash -Path (Join-Path $targetDir $rel) -ErrorAction Stop
+                if ($from.Hash -ne $to.Hash) { return "FAILED:" }
+            }
             $utf8 = New-Object System.Text.UTF8Encoding $false
             [System.IO.File]::WriteAllText((Join-Path $targetDir ".sl-build-sha"), $appliedSha, $utf8)
             return "UPDATED:$appliedSha"

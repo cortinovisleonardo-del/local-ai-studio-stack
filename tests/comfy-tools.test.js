@@ -522,6 +522,15 @@ assert.throws(() => tools.compileStudioWorkflow({}), /checkpoint/i);
     });
   }, /requires a text encoder/i);
 
+  assert.throws(() => {
+    tools.compileStudioWorkflow({
+      checkpoint: "anima-preview2.safetensors",
+      family: "anima",
+      vae: "qwen_image_vae.safetensors",
+      textEncoder: "qwen3vl_4b_fp8_scaled.safetensors",
+    });
+  }, /only works with the Qwen3 0\.6B text encoder \(qwen_3_06b_base\.safetensors\)/);
+
   const animaBuilt = tools.compileStudioWorkflow({
     checkpoint: "anima-preview2.safetensors",
     family: "anima",

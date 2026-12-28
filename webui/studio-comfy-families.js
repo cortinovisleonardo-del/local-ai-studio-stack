@@ -546,6 +546,7 @@
     return bits.join(" · ");
   }
 
+  const QWEN3_06B_RE = /qwen[_-]?3[_-]?0?\.?6b/i;
   const NO_CLIP_SKIP_FAMILIES = new Set(["flux", "moss", "anima", "sd3"]);
 
   function allowsClipSkip(familyId = "") {
@@ -625,14 +626,38 @@
     };
   }
 
+  // Encoders the app can fetch itself when a family needs one exact file.
+  const AUTO_TEXT_ENCODER_SPECS = {
+    anima: {
+      filename: "qwen_3_06b_base.safetensors",
+      repo: "circlestone-labs/Anima",
+      url: "https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/text_encoders/qwen_3_06b_base.safetensors",
+    },
+  };
+
+  function bestTextEncoderSpecForFamily(familyId = "") {
+    return AUTO_TEXT_ENCODER_SPECS[String(familyId || "").trim().toLowerCase()] || null;
+  }
+
+  // True when the filename shows the encoder cannot work with the family. Anima's cross-attention
+  // takes 1024-wide embeddings (Qwen3 0.6B); e.g. a 4B encoder outputs 2560 and ComfyUI fails with
+  // "mat1 and mat2 shapes cannot be multiplied".
+  function isTextEncoderIncompatible(familyId = "", filename = "") {
+    if (String(familyId || "").trim().toLowerCase() !== "anima") return false;
+    const base = String(filename || "").replace(/\\/g, "/").split("/").pop().toLowerCase();
+    if (!base || QWEN3_06B_RE.test(base)) return false;
+    return /qwen.*?(?:vl|image|2[._-]?5|3[._-]5|[1-9]\d*b)/.test(base)
+      || /t5|clip[_-]?[lg](?![a-z])|gemma|llama|mistral|ministral/.test(base);
+  }
+
   function scoreTextEncoderForFamily(familyId = "", filename = "") {
     const fam = String(familyId || "").toLowerCase();
     const s = String(filename || "").replace(/\\/g, "/").toLowerCase();
     if (!s) return -1;
     if (fam === "anima") {
-      if (/qwen[_-]?3[_-]?0?\.?6b|anima/i.test(s)) return 100;
-      if (/qwen[_-]?3|qwen/i.test(s)) return 60;
-      if (/t5|clip_l|clip_g|umt5/i.test(s)) return 5;
+      if (isTextEncoderIncompatible(fam, s)) return 0;
+      if (QWEN3_06B_RE.test(s)) return 100;
+      if (/anima/i.test(s)) return 90;
       return 20;
     }
     if (fam === "moss") {
@@ -662,6 +687,16 @@
     if (!list.length) return { primary: "", secondary: "", matched: false, score: 0 };
 
     const pref = String(preferred || "").trim();
+    if (fam === "anima") {
+      // Only one encoder size works, so never fall back to "closest". A file the user picked is
+      // kept unless its name shows it is the wrong model.
+      const ranked = list
+        .map(name => ({ name, score: scoreTextEncoderForFamily(fam, name) }))
+        .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+      const kept = ranked.find(x => x.name === pref && x.score > 0);
+      const pick = kept || (ranked[0].score >= 50 ? ranked[0] : null);
+      return { primary: pick?.name || "", secondary: "", matched: (pick?.score || 0) >= 50, score: pick?.score || 0 };
+    }
     if (pref && pref !== "builtin" && list.includes(pref)) {
       const prefScore = scoreTextEncoderForFamily(fam, pref);
       const bestScore = Math.max(...list.map(x => scoreTextEncoderForFamily(fam, x)));
@@ -772,6 +807,8 @@
     bestVaeSpecForFamily,
     allowsClipSkip,
     getPipelineProfile,
+    bestTextEncoderSpecForFamily,
+    isTextEncoderIncompatible,
     pickMatchingTextEncoder,
     pickMatchingVae,
     reconcileCheckpointChange,

@@ -193,6 +193,28 @@ assert.equal(mossProf.allowsClipSkip, false);
 const teAnima = fam.pickMatchingTextEncoder("anima", ["t5xxl_fp8.safetensors", "qwen_3_06b_base.safetensors", "qwen_3.5_9b_moss.safetensors"]);
 assert.equal(teAnima.primary, "qwen_3_06b_base.safetensors");
 
+// Anima only works with the Qwen3 0.6B encoder: a 4B one fails with a 2560 vs 1024 shape mismatch.
+const te4b = ["qwen3vl_4b_fp8_scaled.safetensors", "qwen3VL4BAbliteratedComfyui_v10_full_fp8.safetensors"];
+const te06b = "qwen_3_06b_base.safetensors";
+assert.equal(fam.pickMatchingTextEncoder("anima", [...te4b, te06b], te4b[0]).primary, te06b);
+assert.equal(fam.pickMatchingTextEncoder("anima", ["anima\\qwen_3_06b_base.safetensors", ...te4b]).primary, "anima\\qwen_3_06b_base.safetensors");
+const teOnlyWrong = fam.pickMatchingTextEncoder("anima", ["illustriousxlFP32CLIP_clipG.safetensors", ...te4b], te4b[0]);
+assert.equal(teOnlyWrong.primary, "");
+assert.equal(teOnlyWrong.matched, false);
+for (const bad of [...te4b, "anima/qwen_3_4b.safetensors", "qwen_2.5_vl_7b.safetensors", "qwen_3.5_9b_moss.safetensors", "t5xxl_fp8.safetensors", "clip_l.safetensors", "illustriousxlFP32CLIP_clipG.safetensors"]) {
+  assert.equal(fam.isTextEncoderIncompatible("anima", bad), true, bad);
+}
+for (const good of [te06b, "Qwen3-0.6B.safetensors", "qwen3_0.6b_fp8.safetensors", "my_encoder.safetensors"]) {
+  assert.equal(fam.isTextEncoderIncompatible("anima", good), false, good);
+}
+// An unrecognised name is never picked automatically, but the user's own choice is kept.
+assert.equal(fam.pickMatchingTextEncoder("anima", ["my_encoder.safetensors"]).primary, "");
+assert.equal(fam.pickMatchingTextEncoder("anima", ["my_encoder.safetensors", te06b], "my_encoder.safetensors").primary, "my_encoder.safetensors");
+assert.equal(fam.isTextEncoderIncompatible("flux", "qwen_3_4b.safetensors"), false);
+assert.equal(fam.bestTextEncoderSpecForFamily("anima").filename, te06b);
+assert.equal(fam.bestTextEncoderSpecForFamily("illustrious"), null);
+assert.equal(fam.reconcileCheckpointChange({ nextFamily: "anima", currentTextEncoder: te4b[0], textEncoders: te4b }).textEncoder, "");
+
 const teMoss = fam.pickMatchingTextEncoder("moss", ["qwen_3_06b_base.safetensors", "qwen_3.5_9b_moss.safetensors"]);
 assert.equal(teMoss.primary, "qwen_3.5_9b_moss.safetensors");
 

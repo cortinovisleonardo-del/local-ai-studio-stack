@@ -4719,10 +4719,40 @@ def _last_comfy_log_line():
     return ""
 
 
+def _install_comfy_nodes(install_dir):
+    """Copy the app's own ComfyUI nodes in. ComfyUI loads them the next time it starts."""
+    src_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "comfy_nodes")
+    dst_root = os.path.join(install_dir, "custom_nodes")
+    if not os.path.isdir(src_root) or not os.path.isdir(dst_root):
+        return
+    for pack in os.listdir(src_root):
+        src, dst = os.path.join(src_root, pack), os.path.join(dst_root, pack)
+        if not os.path.isdir(src) or os.path.islink(dst):
+            continue
+        os.makedirs(dst, exist_ok=True)
+        for name in os.listdir(src):
+            if not name.endswith(".py"):
+                continue
+            with open(os.path.join(src, name), "rb") as f:
+                data = f.read()
+            path = os.path.join(dst, name)
+            if os.path.isfile(path):
+                with open(path, "rb") as f:
+                    if f.read() == data:
+                        continue
+            with open(path, "wb") as f:
+                f.write(data)
+
+
 def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
     import shlex
     disc = discover_comfyui(force=False)
     port = disc.get("port") or 8188
+    if disc.get("selected"):
+        try:
+            _install_comfy_nodes(disc["selected"]["installDir"])
+        except OSError as e:
+            print(f"Could not add the fast image engine to ComfyUI: {e}", flush=True)
     if _check_comfy_http(port, timeout=1.0) is not None:
         return {"ok": True, "alreadyRunning": True, "startedBySL": bool(comfy_state["started_by_sl"]), "url": _comfy_base_url(port)}
     with comfy_lock:
@@ -4903,6 +4933,7 @@ def comfy_status():
         "samModels": list(ad_scan.get("sams") or []),
         "adetailerOther": list(ad_scan.get("other") or []),
         "detailerNodes": detailer_nodes,
+        "fastEngine": False,
         "samplers": [],
         "schedulers": [],
         "offline": True,
@@ -5003,6 +5034,10 @@ def comfy_status():
         except Exception:
             pass
     try:
+        out["fastEngine"] = "SLRelaySampler" in _comfy_json("GET", "/object_info/SLRelaySampler", timeout=1.5)
+    except Exception:
+        pass
+    try:
         ks = _comfy_json("GET", "/object_info/KSampler", timeout=2.5)
         req_in = ks.get("KSampler", {}).get("input", {}).get("required", {})
         samplers = req_in.get("sampler_name", [[]])[0]
@@ -5039,6 +5074,7 @@ _COMFY_NODE_LABELS = {
     "ControlNetApplyAdvanced": "Applying ControlNet",
     "KSampler": "Sampling",
     "KSamplerAdvanced": "Sampling",
+    "SLRelaySampler": "Sampling (fast)",
     "SamplerCustom": "Sampling",
     "SamplerCustomAdvanced": "Sampling",
     "VAEDecode": "Decoding latent image (VAE)",
@@ -5078,7 +5114,7 @@ _COMFY_NODE_LABELS = {
     "SaveAnimatedPNG": "Encoding animated PNG",
     "VHS_VideoCombine": "Combining frames to video",
 }
-_COMFY_SAMPLER_NODES = ("KSampler", "KSamplerAdvanced", "SamplerCustom", "SamplerCustomAdvanced")
+_COMFY_SAMPLER_NODES = ("KSampler", "KSamplerAdvanced", "SLRelaySampler", "SamplerCustom", "SamplerCustomAdvanced")
 
 
 def _describe_workflow_nodes(workflow):

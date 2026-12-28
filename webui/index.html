@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-28.3" />
+  <meta name="sl-ui-version" content="2026-12-28.4" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -1567,10 +1567,13 @@
                   <input id="cm-seed" type="number" min="0" placeholder="Random">
                 </label>
               </div>
-              <div class="cm-grid2">
+              <div class="cm-grid3">
                 <label>Sampler<select id="cm-sampler"></select></label>
                 <label>Scheduler<select id="cm-scheduler"></select></label>
+                <label>Engine<select id="cm-engine"><option value="fast">Fast</option><option value="all">Fast, also on untested models</option><option value="classic">Classic</option></select></label>
               </div>
+              <label id="cm-final-row">Final size<select id="cm-final-size"><option value="auto">Auto: large, like 1536×1536</option><option value="same">Same as width and height</option><option value="1.5">1.5× width and height</option><option value="2">2× width and height</option></select></label>
+              <div id="cm-engine-hint" class="dim" style="font-size:11px" hidden></div>
               <details id="cm-lora-sec" class="cm-sec">
                 <summary><span>LoRA stack</span><span id="cm-lora-count" class="cm-sec-badge">0 active</span></summary>
                 <div class="cm-sec-body">

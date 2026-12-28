@@ -270,6 +270,8 @@
     cfg: 7,
     sampler: "euler",
     scheduler: "normal",
+    engine: "fast", // fast | all (also untested models) | classic
+    finalSize: "auto", // auto | same | 1.5 | 2 (fast engine only)
     seed: "",
     denoise: 0.72,
     maskGrow: 6,
@@ -503,6 +505,7 @@
     try { lastStatus = await helper("/comfy/status"); } catch { lastStatus = null; }
     renderStatusBar();
     populateSelectors();
+    renderEngineHint();
     renderLoraStack();
     renderAdetailerInventory();
     renderAdetailerPasses();
@@ -1730,7 +1733,33 @@
     }
   }
 
+  function renderEngineHint() {
+    const el = $("cm-engine-hint");
+    if (!el) return;
+    const family = activeCkptMeta()?.family || "other";
+    const fast = settings.engine !== "classic";
+    $("cm-final-row").hidden = !fast;
+    let text = "";
+    if (fast) {
+      const size = window.SLMultitaskerComfyTools.fastFinalSize(settings.width || 1024, settings.height || 1024, settings.finalSize || "auto");
+      const why = window.SLMultitaskerComfyTools.fastEngineBlocker({
+        family,
+        anyModel: settings.engine === "all",
+        steps: settings.steps || 24,
+        ...size,
+        img2img: settings.img2imgEnabled,
+        controlNet: settings.controlNetEnabled,
+      });
+      if (why) text = `${why}, so this image uses Classic.`;
+      else if (lastStatus?.reachable && !lastStatus.fastEngine) text = "Restart ComfyUI once to turn on Fast. Until then, images use Classic.";
+      else text = `Drafts the image small, then finishes it at ${size.width}×${size.height}. It picks its own sampler, and a seed gives a different picture than in Classic.`;
+    }
+    el.textContent = text;
+    el.hidden = !text;
+  }
+
   function syncToolBadges() {
+    renderEngineHint();
     const loraCnt = $("cm-lora-count");
     if (loraCnt) {
       const enabled = (settings.loras || []).filter(l => l.enabled !== false).length;
@@ -2146,6 +2175,8 @@
     $("cm-denoise-val").textContent = Number(settings.denoise ?? 0.72).toFixed(2);
     $("cm-mask-grow").value = settings.maskGrow ?? 6;
     $("cm-seed").value = settings.seed ?? "";
+    $("cm-engine").value = ["all", "classic"].includes(settings.engine) ? settings.engine : "fast";
+    $("cm-final-size").value = settings.finalSize || "auto";
     $("cm-i2i-enable").checked = Boolean(settings.img2imgEnabled);
     $("cm-cn-enable").checked = Boolean(settings.controlNetEnabled);
     $("cm-cn-str").value = settings.controlNetStrength ?? 0.8;
@@ -2747,6 +2778,8 @@
       textEncoder: effectiveTe,
       textEncoderSecondary: effectiveTe2,
       availableClipTypes: lastStatus?.clipTypes || null,
+      fastEngine: settings.engine !== "classic" && lastStatus?.fastEngine ? settings.engine || "fast" : false,
+      finalSize: settings.finalSize || "auto",
       clipSkip: Number(settings.clipSkip) || 1,
       batchSize: ov.batchSize != null ? Number(ov.batchSize) || 1 : (Number(settings.batchSize) || 1),
       loras: baseLoras,
@@ -2794,7 +2827,7 @@
     }
     if (window.SLMultitaskerComfyTools?.compileStudioWorkflow) {
       const compiled = window.SLMultitaskerComfyTools.compileStudioWorkflow(params);
-      return { workflow: compiled.graph, params: { ...params, seed: compiled.seed } };
+      return { workflow: compiled.graph, params: { ...params, seed: compiled.seed, width: compiled.width, height: compiled.height, canvasWidth: width, canvasHeight: height } };
     }
     return { workflow: buildSimpleWorkflow(params), params };
   }
@@ -2974,8 +3007,8 @@
             prompt: params.prompt,
             negative: params.negative,
             seed: params.seed,
-            baseWidth: outInfo.baseWidth,
-            baseHeight: outInfo.baseHeight,
+            baseWidth: params.canvasWidth || outInfo.baseWidth,
+            baseHeight: params.canvasHeight || outInfo.baseHeight,
             width: outInfo.width,
             height: outInfo.height,
             upscaleScale: outInfo.upscaled ? outInfo.scale : 0,
@@ -4222,6 +4255,8 @@
     bindInput("cm-cfg", "cfg", true);
     bindInput("cm-sampler", "sampler");
     bindInput("cm-scheduler", "scheduler");
+    bindInput("cm-engine", "engine");
+    bindInput("cm-final-size", "finalSize");
     bindInput("cm-seed", "seed", true);
     bindInput("cm-denoise", "denoise", true);
     bindInput("cm-mask-grow", "maskGrow", true);
@@ -5034,8 +5069,8 @@
         settings.mode = "simple";
         if (im.prompt) settings.prompt = im.prompt;
         if (im.negative != null) settings.negative = im.negative;
-        if (im.width) settings.width = im.width;
-        if (im.height) settings.height = im.height;
+        if (im.baseWidth || im.width) settings.width = im.baseWidth || im.width;
+        if (im.baseHeight || im.height) settings.height = im.baseHeight || im.height;
         if (im.steps) settings.steps = im.steps;
         if (im.cfg) settings.cfg = im.cfg;
         settings.seed = "";

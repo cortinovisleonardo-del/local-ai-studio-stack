@@ -365,8 +365,8 @@
 "set": "wai",
 "prompt": "girl",
 "fast": true,
-"w": 1440,
-"h": 2176,
+"w": 928,
+"h": 1376,
 "seed": 42,
 "gan": "4xUltrasharp_4xUltrasharpV10.pt",
 "to": [
@@ -379,8 +379,8 @@
 "set": "wai",
 "prompt": "girl",
 "fast": true,
-"w": 1440,
-"h": 2176,
+"w": 1152,
+"h": 1728,
 "seed": 42,
 "gan": "2x-AnimeSharpV4_RCAN.safetensors",
 "to": [
@@ -606,8 +606,8 @@
 "set": "wai",
 "prompt": "fox",
 "fast": true,
-"w": 2400,
-"h": 1344,
+"w": 1536,
+"h": 864,
 "seed": 42,
 "gan": "4xUltrasharp_4xUltrasharpV10.pt",
 "to": [
@@ -620,8 +620,8 @@
 "set": "wai",
 "prompt": "fox",
 "fast": true,
-"w": 2400,
-"h": 1344,
+"w": 1920,
+"h": 1088,
 "seed": 42,
 "gan": "2x-AnimeSharpV4_RCAN.safetensors",
 "to": [

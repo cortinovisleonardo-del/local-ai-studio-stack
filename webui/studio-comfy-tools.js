@@ -235,7 +235,8 @@
   function fastFinalSize(width, height, mode = "auto", { maxArea = FAST_MAX_AREA, snap = 32 } = {}) {
     const w = clampInt(width, 64, 4096, 1024);
     const h = clampInt(height, 64, 4096, 1024);
-    const lift = { auto: FAST_AUTO_AREA, "4k": TURBO_MAX_AREA }[mode];
+    // "draft" is just large enough for the model to draw well: Turbo enlarges it afterwards.
+    const lift = { auto: FAST_AUTO_AREA, "4k": TURBO_MAX_AREA, draft: 1024 * 1024 }[mode];
     const want = mode === "same" ? 1 : lift ? Math.max(1, Math.sqrt(lift / (w * h))) : clampNum(mode, 1, 4, 1);
     const scale = Math.max(1, Math.min(want, Math.sqrt(maxArea / (w * h)), 4096 / Math.max(w, h)));
     if (scale === 1) return { width: w, height: h };

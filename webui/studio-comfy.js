@@ -1765,9 +1765,10 @@
       .sort((a, b) => order.indexOf(ckptFamily(a)) - order.indexOf(ckptFamily(b)));
   }
 
+  // The image's own model, else the chosen one, else the one used last.
   function pickFinisher(own = "") {
     const all = finisherModels();
-    return [own, settings.finisher].find(name => name && all.includes(name)) || all[0] || "";
+    return [own, settings.finisher, ...gallery.map(im => im.model)].find(name => name && all.includes(name)) || all[0] || "";
   }
 
   // Why Turbo can't make the next image itself, or "" when it can.
@@ -1782,7 +1783,8 @@
 
   // Then another engine makes the image, and Turbo redraws it at 4K.
   const wantsTurboPass = () => settings.mode === "simple" && settings.engine === "turbo" && settings.finalSize === "4k"
-    && !(settings.img2imgEnabled && inpaintPad?.hasMask()) && Boolean(turboDirectBlocker());
+    && !(settings.img2imgEnabled && inpaintPad?.hasMask()) && Boolean(turboDirectBlocker())
+    && turboState().ready && Boolean(pickFinisher(settings.checkpoint));
 
   async function downloadTurboFiles() {
     if (turboDownloading) return;
@@ -2572,7 +2574,7 @@
           ${isUnsaved(im) ? `<button type="button" id="cm-prev-save-btn" class="cm-save-btn" title="${esc(SAVE_TITLE)}">Save</button>` : ""}
           ${!isVid ? `<button type="button" id="cm-prev-reuse-btn" title="Restore prompt, model, size, and seed">Reuse</button>` : ""}
           ${!isVid ? `<button type="button" id="cm-prev-i2i-btn" title="Load into Img2Img / Inpaint canvas">Inpaint</button>` : ""}
-          ${!isVid && !im.turbo ? `<button type="button" id="cm-prev-up-btn" title="Enable upscale and re-run with this exact seed">Upscale</button>` : ""}
+          ${!im.turbo && canMakeLarge(im) ? `<button type="button" id="cm-prev-up-btn" title="Enable upscale and re-run with this exact seed">Upscale</button>` : ""}
           ${canMakeLarge(im) ? `<button type="button" id="cm-prev-4k-btn" title="Add detail and enlarge this image to 4K with Turbo">Make 4K</button>` : ""}
           ${!isAnimatedItem(im) ? `<button type="button" id="cm-prev-anim-btn">Animate</button>` : ""}
           <button type="button" id="cm-prev-dl-btn">Download</button>
@@ -2971,7 +2973,7 @@
       fastEngine: settings.engine !== "classic" && lastStatus?.fastEngine ? (settings.engine === "all" ? "all" : "fast") : false,
       // An X/Y plot over these settings needs an engine that uses them.
       turboLora: settings.engine === "turbo" && turboState().ready && !["steps", "cfg", "sampler", "scheduler"].some(k => ov[k] != null) ? turboState().lora : "",
-      finalSize: settings.finalSize || "auto",
+      finalSize: wantsTurboPass() ? "draft" : settings.finalSize || "auto",
       clipSkip: Number(settings.clipSkip) || 1,
       batchSize: ov.batchSize != null ? Number(ov.batchSize) || 1 : (Number(settings.batchSize) || 1),
       loras: baseLoras,
@@ -3259,9 +3261,13 @@
     }
   }
 
+  let queueCheck = 0;
   async function refreshQueueLive() {
+    const mine = ++queueCheck;
     try {
-      lastStatus = await helper("/comfy/status");
+      const st = await helper("/comfy/status");
+      if (mine !== queueCheck) return;      // a newer check is on its way
+      lastStatus = st;
       renderQueuePanel();
     } catch {}
   }

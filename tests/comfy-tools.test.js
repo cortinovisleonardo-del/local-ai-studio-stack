@@ -78,6 +78,10 @@ function makePng(chunks) {
   const inpaint = tools.compileStudioWorkflow({ ...moss, img2img: { ...img2img, hasMask: true } });
   assert.deepStrictEqual([inpaint.width, inpaint.height, pick(inpaint, "ImageScale").length], [640, 960, 0]);
   assert.strictEqual(pick(inpaint, "SLRelaySampler").length, 1);
+  // and the original picture outside the mask
+  const saved = inpaint.graph[pick(inpaint, "SaveImage")[0].inputs.images[0]];
+  assert.strictEqual(saved.class_type, "ImageCompositeMasked");
+  assert.strictEqual(inpaint.graph[saved.inputs.destination[0]].class_type, "LoadImage");
   // The hires pass uses the same engine
   const hires = p => tools.compileStudioWorkflow({ ...moss, upscale: { enabled: true, mode: "latent", scale: 1.5, denoise: 0.4 }, ...p });
   assert.deepStrictEqual(pick(hires({}), "SLRelaySampler").map(n => n.inputs.denoise), [1, 0.4]);

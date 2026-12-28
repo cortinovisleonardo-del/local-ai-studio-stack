@@ -2640,7 +2640,7 @@
       checkpoint,
       family: ckptFamily(checkpoint),
       turboLora: st.lora,
-      handDetector: settings.fixHands ? handDetector() : "",
+      handDetector: settings.engine === "turbo" && settings.fixHands ? handDetector() : "",
       prompt: im.prompt || "",
       seed: im.seed,
       clipSkip: settings.clipSkip,
@@ -2980,7 +2980,7 @@
       fastEngine: settings.engine !== "classic" && lastStatus?.fastEngine ? (settings.engine === "all" ? "all" : "fast") : false,
       // An X/Y plot over these settings needs an engine that uses them.
       turboLora: settings.engine === "turbo" && turboState().ready && !["steps", "cfg", "sampler", "scheduler"].some(k => ov[k] != null) ? turboState().lora : "",
-      handDetector: settings.fixHands ? handDetector() : "",
+      handDetector: settings.engine === "turbo" && settings.fixHands ? handDetector() : "",
       finalSize: wantsTurboPass() ? "draft" : settings.finalSize || "auto",
       clipSkip: Number(settings.clipSkip) || 1,
       batchSize: ov.batchSize != null ? Number(ov.batchSize) || 1 : (Number(settings.batchSize) || 1),

@@ -51,6 +51,8 @@ GROW = 374              # first larger canvas
 FINISH = 249            # next canvas, and the last step of all
 THIN = {2: 2, 4: 2}     # at 4K: width of a token in latent cells -> keep every n-th key
 LOOK_AREA = 1.5 * 1024 * 1024   # larger canvases get a second look
+HANDS = (363, 272, 181, 90)     # redrawing a hand: enough to repair its fingers, too little to change its pose
+HAND_AREA = 768         # pixels a hand's surroundings measure at least; closer up, the model fills them with other things
 
 
 def plan(width, height, cell, change=1.0):
@@ -253,6 +255,36 @@ def _enlarge(pixels, height, width):
     return F.interpolate(pixels, (height, width), mode="bicubic", antialias=pixels.shape[-1] > width).clamp(-1, 1)
 
 
+def find_hands(detector, pixels):
+    """[(box, surroundings)] as (left, top, right, bottom) in pixels, from a detector of the Impact Pack."""
+    height, width = pixels.shape[-2:]
+    shrink = min(1.0, 1400 / max(height, width))
+    small = F.interpolate(pixels, (round(height * shrink), round(width * shrink)), mode="area")
+    found = detector.detect(small.movedim(1, -1).div(2).add(0.5).clamp(0, 1).float().cpu(), 0.4, 10, 2.0, 10)[1]
+    sizes = (width / small.shape[-1], height / small.shape[-2]) * 2
+
+    def widen(a, b, limit):
+        size = min(limit, max(b - a, HAND_AREA))
+        a = min(max(0, (a + b - size) // 2), limit - size)
+        return a, a + size
+
+    hands = []
+    for hand in found:
+        box, area = ([min(limit, max(0, round(float(n) * f))) for n, f, limit in zip(edges, sizes, (width, height) * 2)]
+                     for edges in (hand.bbox, hand.crop_region))
+        (left, right), (top, bottom) = widen(area[0], area[2], width), widen(area[1], area[3], height)
+        hands.append((box, (left, top, right, bottom)))
+    return hands
+
+
+def soft_box(box, area, device):
+    """1 inside the box, fading to 0 around it, on the pixels of the area."""
+    def side(a, b, start, end):
+        at, fade = torch.arange(start, end, device=device) + 0.5, max(1, (b - a) / 10)
+        return ((torch.minimum(at - a, b - at) + fade) / fade).clamp(0, 1)
+    return side(box[1], box[3], area[1], area[3])[None, None, :, None] * side(box[0], box[2], area[0], area[2])
+
+
 class SLRelayTurbo:
     @classmethod
     def INPUT_TYPES(cls):
@@ -266,6 +298,7 @@ class SLRelayTurbo:
         }, "optional": {
             "image": ("IMAGE", {"tooltip": "Redraws this picture at the new size instead of making a new one."}),
             "change": ("FLOAT", {"default": GROW / 1000, "min": 0.1, "max": 1.0, "step": 0.01, "tooltip": "How much of that picture may change."}),
+            "hands": ("BBOX_DETECTOR", {"tooltip": "Finds hands in the finished picture. Each one is then redrawn at a size the model knows, which repairs split fingers."}),
         }}
 
     RETURN_TYPES = ("IMAGE",)
@@ -273,7 +306,7 @@ class SLRelayTurbo:
     CATEGORY = "SL Multitasker"
     DESCRIPTION = "Makes pictures up to 4K in a few steps with an SDXL-type model and the DMD2 speed LoRA. Doesn't use a negative prompt."
 
-    def make(self, model, positive, seed, width, height, batch_size=1, image=None, change=GROW / 1000):
+    def make(self, model, positive, seed, width, height, batch_size=1, image=None, change=GROW / 1000, hands=None):
         fmt = model.get_model_object("latent_format")
         ms = model.get_model_object("model_sampling")
         if not isinstance(fmt, comfy.latent_formats.SDXL) or _flow_kind(ms) is not False:
@@ -302,20 +335,36 @@ class SLRelayTurbo:
         done, results = 0, []
         with TinyPixels(fmt, device) as tiny:
             for i, start in enumerate(started):
-                pixels, done = self._one(model, positive, (seed + i) & 0xffffffffffffffff, stages, tiny, start, current, show, done)
+                pixels, done = self._one(model, positive, (seed + i) & 0xffffffffffffffff, stages, tiny, start, current, show, done, hands)
                 results.append(pixels)
         return (torch.cat(results),)
 
-    def _one(self, model, positive, seed, stages, tiny, start, current, show, done):
+    def _one(self, model, positive, seed, stages, tiny, start, current, show, done, hands=None):
         ms = model.get_model_object("model_sampling")
         cell = tiny.fmt.spacial_downscale_ratio
         resident = Resident(model)
         random = torch.Generator("cpu").manual_seed(seed)
-        times = []
+        times, finished = [], None
 
         def sampler(net, x, sigmas, extra_args=None, callback=None, disable=None):
-            nonlocal done
+            nonlocal done, finished
             guess = None
+
+            def draw(guess, height, width, step):
+                mm.throw_exception_if_processing_interrupted()
+                sigma = float(ms.sigma(torch.tensor([float(step)])))
+                noise = torch.randn((1, x.shape[1], height, width), generator=random).to(x)
+                noisy = noise * math.sqrt(1 + sigma * sigma) if guess is None else guess + noise * sigma
+                at = torch.full((1,), sigma, device=x.device, dtype=x.dtype)
+                try:
+                    return net(noisy, at, **extra_args)
+                except torch.OutOfMemoryError:
+                    if not resident.layers:
+                        raise
+                    resident.release()
+                    mm.soft_empty_cache()
+                    return net(noisy, at, **extra_args)
+
             for n, (height, width, steps, thin) in enumerate(stages):
                 t0 = time.perf_counter()
                 current["thin"], current["look"] = thin, height * width * cell * cell > LOOK_AREA
@@ -326,25 +375,35 @@ class SLRelayTurbo:
                     pixels = start[..., :3].movedim(-1, 1).to(x.device, torch.float32) * 2 - 1
                     guess = tiny.encode(_enlarge(pixels, height * cell, width * cell)).to(x)
                 for k, step in enumerate(steps):
-                    mm.throw_exception_if_processing_interrupted()
                     if n == 0 and k < 2:
                         resident.take()         # the first step brings in what was missing
-                    sigma = float(ms.sigma(torch.tensor([float(step)])))
-                    noise = torch.randn((1, x.shape[1], height, width), generator=random).to(x)
-                    noisy = noise * math.sqrt(1 + sigma * sigma) if guess is None else guess + noise * sigma
-                    at = torch.full((1,), sigma, device=x.device, dtype=x.dtype)
-                    try:
-                        guess = net(noisy, at, **extra_args)
-                    except torch.OutOfMemoryError:
-                        if not resident.layers:
-                            raise
-                        resident.release()
-                        mm.soft_empty_cache()
-                        guess = net(noisy, at, **extra_args)
+                    guess = draw(guess, height, width, step)
                     preview = guess if max(height, width) <= 256 else F.interpolate(guess, scale_factor=0.5, mode="area")
                     show(done, preview, preview, None)
                     done += 1
                 times.append("%dx%d in %.1fs" % (width * cell, height * cell, time.perf_counter() - t0))
+            if hands is None:
+                return guess
+
+            t0 = time.perf_counter()
+            current["thin"], current["look"] = None, False
+            mm.soft_empty_cache()
+            finished = tiny.decode(guess)
+            boxes = find_hands(hands, finished)
+            for box, area in boxes:
+                left, top, right, bottom = area
+                old = finished[..., top:bottom, left:right]
+                grow = math.sqrt(DRAFT_AREA / (old.shape[-1] * old.shape[-2]))
+                height, width = (max(1, round(n * grow / 64)) * 64 // cell for n in old.shape[-2:])
+                around = tiny.encode(_enlarge(old, height * cell, width * cell)).to(x)
+                mask = soft_box(box, area, x.device).to(x)
+                inside = F.interpolate(mask, (height, width), mode="area")
+                hand = around
+                for step in HANDS:      # what surrounds the hand stays, so the new one fits in
+                    hand = around + (draw(hand, height, width, step) - around) * inside
+                new = _enlarge(tiny.decode(hand), *old.shape[-2:])
+                finished[..., top:bottom, left:right] = old + (new - old) * mask.to(old)
+            times.append("%d hands in %.1fs" % (len(boxes), time.perf_counter() - t0))
             return guess
 
         # ComfyUI makes room for the size passed here. The larger sizes fit in what stays free.
@@ -354,7 +413,9 @@ class SLRelayTurbo:
                                                  positive, positive, empty, seed=seed, disable_pbar=True)
             t0 = time.perf_counter()
             mm.soft_empty_cache()
-            pixels = tiny.decode(tiny.fmt.process_in(picture)).movedim(1, -1).div(2).add(0.5).clamp(0, 1).to(mm.intermediate_device())
+            if finished is None:
+                finished = tiny.decode(tiny.fmt.process_in(picture))
+            pixels = finished.movedim(1, -1).div(2).add(0.5).clamp(0, 1).to(mm.intermediate_device())
             mm.soft_empty_cache()
         finally:
             resident.release()

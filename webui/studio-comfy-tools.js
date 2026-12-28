@@ -472,6 +472,9 @@
         inputs.image = [addNode("LoadImage", { image: String(init.imageName).trim() }, "Init Image"), 0];
         inputs.change = clampNum(denoise, 0.1, 1, 0.72);
       }
+      if (params.handDetector) {
+        inputs.hands = [addNode("UltralyticsDetectorProvider", { model_name: params.handDetector }, "Find Hands"), 0];
+      }
       turboId = addNode("SLRelayTurbo", inputs, `Turbo (${width}×${height})`);
     } else if (params.img2img?.enabled && params.img2img.imageName) {
       const imgNodeId = addNode("LoadImage", {

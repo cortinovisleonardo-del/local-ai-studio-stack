@@ -272,6 +272,7 @@
     scheduler: "normal",
     engine: "fast", // turbo | fast | all (also untested models) | classic
     finalSize: "auto", // 4k (turbo only) | auto | same | 1.5 | 2 (not in classic)
+    fixHands: false, // turbo only
     finisher: "", // model that redraws images of other model types at 4K; "" picks one
     seed: "",
     denoise: 0.72,
@@ -1756,6 +1757,9 @@
     };
   }
 
+  // The detector for Fix hands, or "" when ComfyUI can't find hands. Box detectors only.
+  const handDetector = () => (lastStatus?.detailerNodes?.UltralyticsDetectorProvider && mergedLists().adetailerBbox.find(name => /hand/i.test(name))) || "";
+
   const ckptFamily = name => Fams()?.resolveModelMeta("checkpoints", name, modelMetaMap())?.family || "other";
 
   function finisherModels() {
@@ -1853,6 +1857,7 @@
     const turbo = settings.engine === "turbo";
     $("cm-final-row").hidden = !fast;
     $("cm-final-size").querySelector('[value="4k"]').hidden = !turbo;
+    $("cm-hands-row").hidden = !(turbo && turboState().ready && handDetector());
     $("cm-finisher-row").hidden = $("cm-turbo-get").hidden = true;
     $("cm-negative-note").hidden = !(turbo && turboState().ready && !turboDirectBlocker());
     let text = "";
@@ -2297,6 +2302,7 @@
     $("cm-denoise-val").textContent = Number(settings.denoise ?? 0.72).toFixed(2);
     $("cm-mask-grow").value = settings.maskGrow ?? 6;
     $("cm-seed").value = settings.seed ?? "";
+    $("cm-fix-hands").checked = Boolean(settings.fixHands);
     $("cm-engine").value = ["turbo", "all", "classic"].includes(settings.engine) ? settings.engine : "fast";
     $("cm-final-size").value = settings.finalSize || "auto";
     $("cm-i2i-enable").checked = Boolean(settings.img2imgEnabled);
@@ -2634,6 +2640,7 @@
       checkpoint,
       family: ckptFamily(checkpoint),
       turboLora: st.lora,
+      handDetector: settings.fixHands ? handDetector() : "",
       prompt: im.prompt || "",
       seed: im.seed,
       clipSkip: settings.clipSkip,
@@ -2973,6 +2980,7 @@
       fastEngine: settings.engine !== "classic" && lastStatus?.fastEngine ? (settings.engine === "all" ? "all" : "fast") : false,
       // An X/Y plot over these settings needs an engine that uses them.
       turboLora: settings.engine === "turbo" && turboState().ready && !["steps", "cfg", "sampler", "scheduler"].some(k => ov[k] != null) ? turboState().lora : "",
+      handDetector: settings.fixHands ? handDetector() : "",
       finalSize: wantsTurboPass() ? "draft" : settings.finalSize || "auto",
       clipSkip: Number(settings.clipSkip) || 1,
       batchSize: ov.batchSize != null ? Number(ov.batchSize) || 1 : (Number(settings.batchSize) || 1),
@@ -4473,6 +4481,7 @@
       $("cm-final-size").value = settings.finalSize;
       renderEngineHint();
     });
+    bindInput("cm-fix-hands", "fixHands");
     bindInput("cm-finisher", "finisher");
     $("cm-turbo-get")?.addEventListener("click", downloadTurboFiles);
     bindInput("cm-final-size", "finalSize");

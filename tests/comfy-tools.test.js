@@ -124,6 +124,10 @@ function makePng(chunks) {
   const redraw = pick(finish, "SLRelayTurbo")[0].inputs;
   assert.deepStrictEqual([redraw.change, redraw.batch_size, finish.graph[redraw.image[0]].inputs.image], [0.25, 1, "a.png [temp]"]);
   assert.ok(Math.abs(finish.width * finish.height / (3840 * 2160) - 1) < 0.02);
+  // Fix hands gives Turbo a hand detector; without it nothing changes
+  assert.strictEqual(node.inputs.hands, undefined);
+  const hands = tools.compileStudioWorkflow({ ...wai, handDetector: "bbox/hand_yolov8s.pt" });
+  assert.strictEqual(hands.graph[pick(hands, "SLRelayTurbo")[0].inputs.hands[0]].inputs.model_name, "bbox/hand_yolov8s.pt");
   // ADetailer has to use few steps without CFG as well
   const face = pick(tools.compileStudioWorkflow({ ...wai, adetailer: { enabled: true, passes: [{ model: "bbox/face_yolov8m.pt" }] } }), "FaceDetailer")[0].inputs;
   assert.deepStrictEqual([face.steps, face.cfg, face.sampler_name], [4, 1, "lcm"]);

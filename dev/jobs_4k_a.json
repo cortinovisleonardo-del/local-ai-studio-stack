@@ -1,0 +1,632 @@
+[
+{
+"name": "s_warm",
+"set": "wai",
+"prompt": "girl",
+"w": 1344,
+"h": 768,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 1.05,
+"steps": 4
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_cost_plain",
+"set": "wai",
+"prompt": "girl",
+"w": 3840,
+"h": 2160,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 9,
+"steps": 3,
+"guide": 0
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_cost_cfg",
+"set": "wai",
+"prompt": "girl",
+"w": 3840,
+"h": 2160,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 9,
+"steps": 2
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_cost_sh2",
+"set": "wai",
+"prompt": "girl",
+"w": 3840,
+"h": 2160,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 9,
+"steps": 3,
+"guide": 0,
+"shrink": 2
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_cost_sh3",
+"set": "wai",
+"prompt": "girl",
+"w": 3840,
+"h": 2160,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 9,
+"steps": 3,
+"guide": 0,
+"shrink": 3
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_cost_reuse",
+"set": "wai",
+"prompt": "girl",
+"w": 3840,
+"h": 2160,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 9,
+"steps": 4,
+"guide": 0,
+"shrink": 2,
+"reuse": 4
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_tae",
+"set": "wai",
+"prompt": "girl",
+"w": 3840,
+"h": 2160,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 1.05,
+"steps": 10
+},
+{
+"mp": 2.36,
+"from": 0.8,
+"steps": 5,
+"guide": 3
+},
+{
+"mp": 9,
+"from": 0.5,
+"steps": 4,
+"guide": 0,
+"shrink": 2
+}
+],
+"tile": 0,
+"lap": 16
+},
+"vae": "taesdxl"
+},
+{
+"name": "s_girl_ref",
+"set": "wai",
+"prompt": "girl",
+"w": 2304,
+"h": 3456,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 1.05,
+"steps": 10
+},
+{
+"mp": 2.36,
+"from": 0.8,
+"steps": 5,
+"guide": 3
+},
+{
+"mp": 9,
+"from": 0.5,
+"steps": 4,
+"guide": 0,
+"shrink": 1
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_girl_sh2",
+"set": "wai",
+"prompt": "girl",
+"w": 2304,
+"h": 3456,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 1.05,
+"steps": 10
+},
+{
+"mp": 2.36,
+"from": 0.8,
+"steps": 5,
+"guide": 3
+},
+{
+"mp": 9,
+"from": 0.5,
+"steps": 4,
+"guide": 0,
+"shrink": 2
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_girl_sh2_f35",
+"set": "wai",
+"prompt": "girl",
+"w": 2304,
+"h": 3456,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 1.05,
+"steps": 10
+},
+{
+"mp": 2.36,
+"from": 0.8,
+"steps": 5,
+"guide": 3
+},
+{
+"mp": 9,
+"from": 0.35,
+"steps": 4,
+"guide": 0,
+"shrink": 2
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_girl_sh2_f65",
+"set": "wai",
+"prompt": "girl",
+"w": 2304,
+"h": 3456,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 1.05,
+"steps": 10
+},
+{
+"mp": 2.36,
+"from": 0.8,
+"steps": 5,
+"guide": 3
+},
+{
+"mp": 9,
+"from": 0.65,
+"steps": 4,
+"guide": 0,
+"shrink": 2
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_girl_reuse",
+"set": "wai",
+"prompt": "girl",
+"w": 2304,
+"h": 3456,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 1.05,
+"steps": 10
+},
+{
+"mp": 2.36,
+"from": 0.8,
+"steps": 5,
+"guide": 3
+},
+{
+"mp": 9,
+"from": 0.5,
+"steps": 4,
+"guide": 0,
+"shrink": 2,
+"reuse": 4
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_girl_detail",
+"set": "wai",
+"prompt": "girl",
+"w": 2304,
+"h": 3456,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 1.05,
+"steps": 10
+},
+{
+"mp": 2.36,
+"from": 0.8,
+"steps": 5,
+"guide": 3
+},
+{
+"mp": 9,
+"from": 0.5,
+"steps": 4,
+"guide": 0,
+"shrink": 2,
+"detail": 0.06
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_girl_two",
+"set": "wai",
+"prompt": "girl",
+"w": 2304,
+"h": 3456,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 1.05,
+"steps": 10
+},
+{
+"mp": 9,
+"from": 0.8,
+"steps": 6,
+"guide": 2,
+"shrink": 2
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_girl_gan_us",
+"set": "wai",
+"prompt": "girl",
+"fast": true,
+"w": 1440,
+"h": 2176,
+"seed": 42,
+"gan": "4xUltrasharp_4xUltrasharpV10.pt",
+"to": [
+2304,
+3456
+]
+},
+{
+"name": "s_girl_gan_rcan",
+"set": "wai",
+"prompt": "girl",
+"fast": true,
+"w": 1440,
+"h": 2176,
+"seed": 42,
+"gan": "2x-AnimeSharpV4_RCAN.safetensors",
+"to": [
+2304,
+3456
+]
+},
+{
+"name": "s_fox_ref",
+"set": "wai",
+"prompt": "fox",
+"w": 3840,
+"h": 2160,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 1.05,
+"steps": 10
+},
+{
+"mp": 2.36,
+"from": 0.8,
+"steps": 5,
+"guide": 3
+},
+{
+"mp": 9,
+"from": 0.5,
+"steps": 4,
+"guide": 0,
+"shrink": 1
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_fox_sh2",
+"set": "wai",
+"prompt": "fox",
+"w": 3840,
+"h": 2160,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 1.05,
+"steps": 10
+},
+{
+"mp": 2.36,
+"from": 0.8,
+"steps": 5,
+"guide": 3
+},
+{
+"mp": 9,
+"from": 0.5,
+"steps": 4,
+"guide": 0,
+"shrink": 2
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_fox_sh2_f35",
+"set": "wai",
+"prompt": "fox",
+"w": 3840,
+"h": 2160,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 1.05,
+"steps": 10
+},
+{
+"mp": 2.36,
+"from": 0.8,
+"steps": 5,
+"guide": 3
+},
+{
+"mp": 9,
+"from": 0.35,
+"steps": 4,
+"guide": 0,
+"shrink": 2
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_fox_sh2_f65",
+"set": "wai",
+"prompt": "fox",
+"w": 3840,
+"h": 2160,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 1.05,
+"steps": 10
+},
+{
+"mp": 2.36,
+"from": 0.8,
+"steps": 5,
+"guide": 3
+},
+{
+"mp": 9,
+"from": 0.65,
+"steps": 4,
+"guide": 0,
+"shrink": 2
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_fox_reuse",
+"set": "wai",
+"prompt": "fox",
+"w": 3840,
+"h": 2160,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 1.05,
+"steps": 10
+},
+{
+"mp": 2.36,
+"from": 0.8,
+"steps": 5,
+"guide": 3
+},
+{
+"mp": 9,
+"from": 0.5,
+"steps": 4,
+"guide": 0,
+"shrink": 2,
+"reuse": 4
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_fox_detail",
+"set": "wai",
+"prompt": "fox",
+"w": 3840,
+"h": 2160,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 1.05,
+"steps": 10
+},
+{
+"mp": 2.36,
+"from": 0.8,
+"steps": 5,
+"guide": 3
+},
+{
+"mp": 9,
+"from": 0.5,
+"steps": 4,
+"guide": 0,
+"shrink": 2,
+"detail": 0.06
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_fox_two",
+"set": "wai",
+"prompt": "fox",
+"w": 3840,
+"h": 2160,
+"seed": 42,
+"plan": {
+"stages": [
+{
+"mp": 1.05,
+"steps": 10
+},
+{
+"mp": 9,
+"from": 0.8,
+"steps": 6,
+"guide": 2,
+"shrink": 2
+}
+],
+"tile": 128,
+"lap": 16
+}
+},
+{
+"name": "s_fox_gan_us",
+"set": "wai",
+"prompt": "fox",
+"fast": true,
+"w": 2400,
+"h": 1344,
+"seed": 42,
+"gan": "4xUltrasharp_4xUltrasharpV10.pt",
+"to": [
+3840,
+2160
+]
+},
+{
+"name": "s_fox_gan_rcan",
+"set": "wai",
+"prompt": "fox",
+"fast": true,
+"w": 2400,
+"h": 1344,
+"seed": 42,
+"gan": "2x-AnimeSharpV4_RCAN.safetensors",
+"to": [
+3840,
+2160
+]
+}
+]

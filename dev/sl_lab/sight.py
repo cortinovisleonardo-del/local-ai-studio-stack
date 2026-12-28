@@ -1,0 +1,123 @@
+"""Dev only: the Turbo node with ways to stop the 4K step from inventing hands and eyes on a large face.
+
+On a 4K canvas the network sees too little of a face at once to know what it is looking at.
+"global" runs its inner layers a second time on a canvas of half the size, where a face has the size it was
+trained on, and takes the coarse half of the inner features from there.
+"""
+import json, logging, time
+import torch
+import comfy.ldm.modules.diffusionmodules.openaimodel as om
+from comfy.patcher_extension import WrappersMP
+from custom_nodes.sl_relay import turbo as T
+
+F = torch.nn.functional
+
+
+def resize(h, size, method):
+    size = tuple(size)
+    if h.shape[-2:] == size: return h
+    if method == "area": return F.interpolate(h, size, mode="area")
+    if method in ("nearest", "nearest-exact"): return F.interpolate(h, size, mode="nearest-exact")
+    return F.interpolate(h, size, mode=method, align_corners=False)
+
+
+def sight(ms, o):
+    f, points = o.get("f", 2), set(o.get("points", ["mid", "o2", "o5"]))
+    src, only, share = o.get("src", "own-area"), o.get("only", False), o.get("share", 1.0)
+
+    def coarse(h, g):
+        """h with its coarse half taken from g."""
+        g = g.to(h)
+        return h + share * (resize(g, h.shape[-2:], "bilinear") - resize(resize(h, g.shape[-2:], "area"), h.shape[-2:], "bilinear"))
+
+    def run(executor, x, timesteps=None, context=None, y=None, control=None, transformer_options={}, **kw):
+        H, W = x.shape[-2:]
+        if H * W < o.get("above", 60000):
+            return executor(x, timesteps, context, y, control, transformer_options, **kw)
+        net = executor.class_obj; opt = transformer_options; opt["transformer_index"] = 0
+        lab = net.label_emb(y)
+        mk = lambda t: net.time_embed(om.timestep_embedding(t, net.model_channels, repeat_only=False).to(x.dtype)) + lab
+        fte = lambda mod, h, e, shape=None: om.forward_timestep_embed(mod, h, e, context, opt, shape)
+        small = (round(H / f / 4) * 4, round(W / f / 4) * 4)
+        sigma = ms.sigma(timesteps.float())
+
+        def outer(x, e):
+            h, hs = x, []
+            for i in range(4):
+                opt["block"] = ("input", i); h = fte(net.input_blocks[i], h, e); hs.append(h)
+            return h, hs
+
+        def inner(h, hs, e, other=None):
+            keep = {}
+            def note(k, h):
+                keep[k] = h
+                return coarse(h, other[k]) if other and k in points else h
+            for i in range(4, 9):
+                opt["block"] = ("input", i); h = fte(net.input_blocks[i], h, e); hs.append(h)
+            opt["block"] = ("middle", 0); h = note("mid", fte(net.middle_block, h, e))
+            for i in range(6):
+                opt["block"] = ("output", i); h = torch.cat([h, hs.pop()], 1)
+                h = note(f"o{i}", fte(net.output_blocks[i], h, e, hs[-1].shape))
+            return h, keep
+
+        emb = mk(timesteps)
+        opt["original_shape"] = [x.shape[0], x.shape[1], 1, 1]      # no thinning on the small canvas
+        if src.startswith("own"):
+            if src == "own-area":
+                s2 = sigma / f
+                xs = resize(x, small, "area") * ((1 + sigma ** 2) / (1 + s2 ** 2)).sqrt().to(x)[:, None, None, None]
+                e = mk(ms.timestep(s2).to(timesteps))
+            else: xs, e = resize(x, small, "nearest"), emb
+            h, hs = outer(xs, e); g_out, glob = inner(h, hs, e)
+            opt["original_shape"] = list(x.shape); h, hs = outer(x, emb)
+        else:
+            h, hs = outer(x, emb)
+            hx = resize(h, [n // 2 for n in small], src.split("-")[1])
+            e = mk(ms.timestep(sigma / f).to(timesteps)) if src == "in-area" else emb
+            g_out, glob = inner(hx, [torch.empty(1, 1, *small), hx], e)
+            opt["original_shape"] = list(x.shape)
+        if only:
+            h = resize(g_out, x.shape[-2:], "bicubic").to(x); del hs[3:]
+        else:
+            h, _ = inner(h, hs, emb, glob)
+        for i in range(6, 9):
+            opt["block"] = ("output", i); h = fte(net.output_blocks[i], torch.cat([h, hs.pop()], 1), emb)
+        return net.out(h.type(x.dtype))
+    return run
+
+
+def anchor(state, o):
+    """Coarse shapes and colours come from the smaller picture, detail from the 4K step."""
+    k, share, gate = o.get("k", 4), o.get("share", 1.0), o.get("gate", 0)
+    def post(a):
+        d, base = a["denoised"], state.get("base")
+        if base is None or d.shape[-1] * d.shape[-2] < o.get("above", 60000): return d
+        base = base.to(d); size = [n // k for n in d.shape[-2:]]
+        low = lambda v: resize(resize(v, size, "area"), v.shape[-2:], "bicubic")
+        lb, ld = low(base), low(d); diff = lb - ld
+        if gate:
+            off = (diff.square().mean(1, keepdim=True) / base.var()).sqrt()     # how far the shapes moved
+            m = ((off / gate - 1)).clamp(0, 1); m = F.avg_pool2d(F.max_pool2d(m, 4 * k + 1, 1, 2 * k), 4 * k + 1, 1, 2 * k, count_include_pad=False)
+            logging.info("SLGATE mean %.4f p50 %.4f p99 %.4f held %.3f", off.mean(), off.flatten()[::97].quantile(.5), off.flatten()[::97].quantile(.99), m.mean())
+            return d + m * (base - d)
+        return d + share * diff
+    return post
+
+
+class SLSight(T.SLRelayTurbo):
+    @classmethod
+    def INPUT_TYPES(cls):
+        t = T.SLRelayTurbo.INPUT_TYPES(); t["required"]["options"] = ("STRING", {"multiline": True, "default": "{}"}); return t
+    CATEGORY = "SL Lab"
+
+    def make(self, model, options="{}", **kw):
+        o = json.loads(options); state = {}; m = model.clone(); ms = m.get_model_object("model_sampling")
+        if o.get("global"): m.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_sight", sight(ms, o["global"]))
+        if o.get("anchor"): m.set_model_sampler_post_cfg_function(anchor(state, o["anchor"]))
+        old = dict(FINISH=T.FINISH, GROW=T.GROW, THIN=T.THIN, enc=T.TinyPixels.encode)
+        def encode(s, px): state["base"] = old["enc"](s, px); return state["base"]
+        T.TinyPixels.encode = encode
+        T.FINISH, T.GROW = o.get("finish", T.FINISH), o.get("grow", T.GROW)
+        if "thin" in o: T.THIN = {int(a): b for a, b in o["thin"].items()}
+        try: return super().make(m, **kw)
+        finally: T.TinyPixels.encode = old["enc"]; T.FINISH, T.GROW, T.THIN = old["FINISH"], old["GROW"], old["THIN"]

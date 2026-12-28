@@ -114,9 +114,32 @@ def wide(net, o):
     return switch
 
 
+def half_deep(net, o):
+    """The transformers of the inner level work on a grid of half the size, and only what they change is enlarged."""
+    from comfy.ldm.modules.attention import SpatialTransformer
+    blocks = {"in2": net.input_blocks[7:9], "mid": [net.middle_block], "out2": net.output_blocks[0:3], "in1": net.input_blocks[4:6], "out1": net.output_blocks[3:6]}
+    layers = [m for k in o.get("blocks", ["in2", "mid", "out2"]) for b in blocks[k] for m in b.modules() if isinstance(m, SpatialTransformer)]
+    down, up, f, skip = o.get("down", "area"), o.get("up", "bilinear"), o.get("f", 2), o.get("skip", 0)
+    def wrap(m):
+        full = m.forward
+        def run(x, context=None, transformer_options={}):
+            if x.shape[-1] * x.shape[-2] < o.get("cells", 5000): return full(x, context, transformer_options)
+            small = resize(x, [round(n / f) for n in x.shape[-2:]], down)
+            return x + resize(full(small, context, transformer_options) - small, x.shape[-2:], up)
+        return run
+    def switch(on):
+        for m in layers:
+            if on: m.forward = wrap(m)
+            else: m.__dict__.pop("forward", None)
+    return switch
+
+
 def last_step(ms, net, o, state):
     """Changes only the 4K step: wide convolutions, and the picture size the model is told."""
-    switch = wide(net, o["wide"]) if o.get("wide") else None; told = o.get("told"); hp = o.get("hp")
+    switches = [f(net, o[k]) for k, f in (("wide", wide), ("half", half_deep)) if k in o]
+    def switch(on):
+        for f in switches: f(on)
+    told = o.get("told"); hp = o.get("hp")
     def run(executor, x, timesteps=None, context=None, y=None, *a, **k):
         if x.shape[-1] * x.shape[-2] < o.get("above", 60000): return executor(x, timesteps, context, y, *a, **k)
         if told:
@@ -128,10 +151,10 @@ def last_step(ms, net, o, state):
             n = (x / c - base) / sg; n = n - o.get("hp_share", 1.0) * resize(resize(n, [v // hp for v in n.shape[-2:]], "area"), n.shape[-2:], "bicubic")
             x = (base + sg * n / (n.std() if o.get("hp_norm") else 1)) * c
         try:
-            if switch: switch(True)
+            switch(True)
             return executor(x, timesteps, context, y, *a, **k)
         finally:
-            if switch: switch(False)
+            switch(False)
     return run
 
 
@@ -168,11 +191,12 @@ class SLSight(T.SLRelayTurbo):
 
     def make(self, model, options="{}", **kw):
         o = json.loads(options); state = {}; m = model.clone(); ms = m.get_model_object("model_sampling")
+        T.LOOK_AREA = 1e12 if o.get("nolook") else 1.5 * 1024 * 1024
         if "global" in o: m.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_sight", sight(ms, o["global"]))
         if o.get("sharp"):       # attention that picks fewer places, as on a small canvas
             def focus(n, c, v, opt): return (n * o["sharp"] if opt["original_shape"][-1] * opt["original_shape"][-2] >= o.get("above", 60000) else n), c, v
             m.set_model_attn1_patch(focus)
-        if o.get("wide") or o.get("told") or o.get("hp"): m.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_last", last_step(ms, m.model.diffusion_model, o, state))
+        if "wide" in o or "half" in o or o.get("told") or o.get("hp"): m.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_last", last_step(ms, m.model.diffusion_model, o, state))
         if o.get("anchor"): m.set_model_sampler_post_cfg_function(anchor(state, o["anchor"]))
         old = dict(FINISH=T.FINISH, GROW=T.GROW, THIN=T.THIN, enc=T.TinyPixels.encode, dec=T.TinyPixels.decode, plan=T.plan); seen = []
         def decode(s, z): seen.append(old["dec"](s, z)); return seen[-1]

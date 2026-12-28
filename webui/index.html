@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-28.14" />
+  <meta name="sl-ui-version" content="2026-12-29.1" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -65,7 +65,7 @@
       if (p.density) document.documentElement.dataset.density = p.density;
     } catch {}
   </script>
-  <link rel="stylesheet" href="studio-styles.css?v=2026-12-28.14" />
+  <link rel="stylesheet" href="studio-styles.css?v=2026-12-29.1" />
   <style>
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215; }
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito-ext.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+1E00-1E9F, U+1EF2-1EFF; }
@@ -3410,14 +3410,17 @@
       }
     };
     $("comfy-chat-btn")?.addEventListener("click", () => window.SLMultitaskerComfy?.openChatModal?.(""));
-    $("cm-chat-form")?.addEventListener("submit", e => {
-      e.preventDefault();
-      const promptText = $("cm-chat-prompt").value.trim();
-      const [w, h] = ($("cm-chat-size").value || "1024x1024").split("x").map(Number);
-      $("cm-chat-box").close();
-      if (promptText) runInlineImage(promptText, { width: w || 1024, height: h || 1024 });
+    // This window comes later in the page than this script, so its buttons are connected once the page is complete.
+    document.addEventListener("DOMContentLoaded", () => {
+      $("cm-chat-form").addEventListener("submit", e => {
+        e.preventDefault();
+        const promptText = $("cm-chat-prompt").value.trim();
+        const [w, h] = ($("cm-chat-size").value || "1024x1024").split("x").map(Number);
+        $("cm-chat-box").close();
+        if (promptText) runInlineImage(promptText, { width: w || 1024, height: h || 1024 });
+      });
+      $("cm-chat-cancel").addEventListener("click", () => $("cm-chat-box").close());
     });
-    $("cm-chat-cancel")?.addEventListener("click", () => $("cm-chat-box").close());
     // Characters were loaded or changed: draw the page again, but leave an open message editor alone.
     window.addEventListener("sl-characters", () => { if (!currentChat()) newChat(); else if (!$("messages").querySelector("textarea")) render(); });
     window.addEventListener("sl-people", () => { if (!$("messages").querySelector("textarea")) render(); });

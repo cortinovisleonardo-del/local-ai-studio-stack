@@ -165,7 +165,7 @@ The code is in [`comfy_nodes/sl_relay`](comfy_nodes/sl_relay): `relay.py` is Fas
 
 ## Coding
 
-Open a project folder to get a file tree, a tabbed editor, text search, a live HTML/CSS/JS preview, Git (stage, commit, branch, discard), and an AI chat whose changes you can apply with one click. The terminal offers your project's npm scripts and `pytest` as one-click commands.
+Open a project folder to get a file tree, a tabbed editor, text search, a live HTML/CSS/JS preview, Git (stage, commit, branch, discard), and an AI chat whose changes you can apply with one click. **Test**, **Lint**, **Build** and **Dev** buttons appear when your project has npm scripts with those names, and the terminal offers its other scripts and `pytest` as one-click commands.
 
 You see a diff before a file is saved, and terminal commands ask before they run. The editor can only reach files inside the folder you opened. Terminal commands start in that folder but run with your normal Windows permissions, so read them before you confirm.
 

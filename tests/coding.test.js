@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const {
   detectLanguage,
+  quickRunCommands,
   isRiskyCommand,
   computeUnifiedDiff,
   applyUnifiedPatch,
@@ -21,6 +22,13 @@ assert.equal(detectLanguage("webui/index.html"), "html");
 assert.equal(detectLanguage("start-llama.ps1"), "powershell");
 assert.equal(detectLanguage("README"), "text");
 assert.equal(detectLanguage("notes.unknownext"), "text");
+
+// quickRunCommands: the helper's keys are commands, its values only descriptions
+assert.deepEqual(
+  quickRunCommands({ "npm run dev": "vite", "npm run test": "vitest", "npm run deploy": "x", pytest: "Run Python tests" }),
+  [{ label: "Test", command: "npm run test" }, { label: "Dev", command: "npm run dev" }],
+);
+assert.deepEqual(quickRunCommands(), []);
 
 // isRiskyCommand
 assert.equal(isRiskyCommand("npm test").risky, false);

@@ -24,6 +24,14 @@
     return LANG_MAP[fn.slice(dot + 1)] || "text";
   }
 
+  // Commands for the Test/Lint/Build/Dev buttons. The helper lists scripts as { command: description },
+  // so the key ("npm run test") is what runs.
+  function quickRunCommands(scripts = {}) {
+    return ["test", "lint", "build", "dev"]
+      .map(name => ({ label: name[0].toUpperCase() + name.slice(1), command: `npm run ${name}` }))
+      .filter(x => Object.hasOwn(scripts || {}, x.command));
+  }
+
   function isRiskyCommand(cmd = "") {
     const s = String(cmd || "").trim();
     const patterns = [
@@ -433,6 +441,7 @@
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
       detectLanguage,
+      quickRunCommands,
       isRiskyCommand,
       computeUnifiedDiff,
       applyUnifiedPatch,
@@ -841,9 +850,7 @@
     }
     const qrun = $("cd-quick-run");
     if (qrun) {
-      const scripts = state.workspace.scripts || {};
-      const preferred = ["test", "lint", "build", "dev"].filter(k => scripts[k]);
-      qrun.innerHTML = preferred.map(k => `<button type="button" class="quiet" data-qrun="${esc(k)}" title="Run ${esc(k)} (confirm first)">${esc(k[0].toUpperCase() + k.slice(1))}</button>`).join("");
+      qrun.innerHTML = quickRunCommands(state.workspace.scripts).map(x => `<button type="button" class="quiet" data-qrun="${esc(x.command)}" title="Run ${esc(x.command)} (confirm first)">${esc(x.label)}</button>`).join("");
     }
   }
 
@@ -1685,11 +1692,7 @@
     });
     $("cd-quick-run")?.addEventListener("click", e => {
       const b = e.target.closest("button[data-qrun]"); if (!b) return;
-      const name = b.dataset.qrun;
-      const cmd = state.workspace.scripts?.[name];
-      if (!cmd) return;
-      if ($("cd-term-cmd")) $("cd-term-cmd").value = cmd;
-      askConfirmCommand(cmd);
+      runScript(b.dataset.qrun);
     });
     renderAll();
   }
@@ -1725,9 +1728,8 @@
     renderEditor();
   }
 
-  function runScript(name) {
-    const cmd = state.workspace.scripts?.[name];
-    if (!cmd) return;
+  function runScript(cmd) {
+    if (!Object.hasOwn(state.workspace.scripts || {}, cmd)) return;
     if ($("cd-term-cmd")) $("cd-term-cmd").value = cmd;
     askConfirmCommand(cmd);
   }

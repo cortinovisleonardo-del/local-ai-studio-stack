@@ -108,3 +108,25 @@ class Residual:
         t0, v0 = self.points[0]
         k = (t - t1) / (t1 - t0) if abs(t1 - t0) > 1e-6 else 0.0
         return v1 + (v1 - v0) * (self.trend * min(max(k, 0.0), 1.5))
+
+
+def grow_noisy(x, sigma, canvas, flow, noise):
+    """Move a half-finished latent from the small canvas to the full one.
+
+    The picture so far fills the low frequencies and fresh noise at the matching
+    level fills the rest. Returns (full-size latent, its sigma)."""
+    a, b = canvas._mats(x)
+    r = canvas.gain
+    big_sigma = grown_sigma(sigma, r, flow)
+    norm = (1.0 - big_sigma) * r + big_sigma if flow else r
+    noise = noise.to(x).float()
+    low = a.T @ (a @ noise @ b.T) @ b
+    return ((a.T @ (x.float() * norm) @ b) + big_sigma * (noise - low)).to(x.dtype), big_sigma
+
+
+def grown_sigma(sigma, gain, flow):
+    return gain * sigma / (1.0 + (gain - 1.0) * sigma) if flow else gain * sigma
+
+
+def shrunk_sigma(sigma, gain, flow):
+    return sigma / ((1.0 - sigma) * gain + sigma) if flow else sigma / gain

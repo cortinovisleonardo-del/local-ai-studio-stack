@@ -41,6 +41,14 @@ def graph(j):
         g["15"] = {"class_type": "SLScoutRecord", "inputs": {"model": m, "name": j["name"], "scales": j["record"]}}; m = ["15", 0]
     g["8"] = {"class_type": "KSampler", "inputs": {"model": m, "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["6", 0], "seed": j.get("seed", 42),
               "steps": j.get("steps", 20), "cfg": j.get("cfg", 4.0), "sampler_name": j.get("sampler", "euler"), "scheduler": j.get("sched", "simple"), "denoise": 1.0}}
+    if j.get("relay"):
+        r = dict(j["relay"]); lora = r.pop("lora", None); shift = r.pop("shift", None); k = g["8"]["inputs"]; k.pop("denoise")
+        base = k["model"]
+        if lora:
+            g["16"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": base, "lora_name": lora, "strength_model": 1.0}}; k["finish_model"] = ["16", 0]
+            if shift:
+                g["17"] = {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": ["16", 0], "shift": shift}}; k["finish_model"] = ["17", 0]
+        k.update(r); g["8"]["class_type"] = "SLRelaySampler"
     return g
 def run(j):
     t = time.time(); r = call("/prompt", {"prompt": graph(j), "client_id": uuid.uuid4().hex}); pid = r["prompt_id"]

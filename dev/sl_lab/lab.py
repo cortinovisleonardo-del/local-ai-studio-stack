@@ -1,5 +1,6 @@
 """Dev only: runs an experimental multi-stage plan and logs what every part costs."""
-import json, logging, math, time
+import json, logging, math, os, time
+import folder_paths
 import torch
 import comfy.sample, comfy.samplers, comfy.utils, comfy.model_management as mm
 import comfy.ldm.modules.diffusionmodules.openaimodel as om
@@ -20,46 +21,79 @@ def pair(big, small, packed):
     return c
 
 
-def shrink_patch(model, factor, block, method="bicubic"):
-    def down(h, opt):
-        if opt["block"][1] == block:
-            h = comfy.utils.common_upscale(h, max(8, round(h.shape[-1] / factor)), max(8, round(h.shape[-2] / factor)), method, "disabled")
-        return h
-    def up(h, hsp, opt):
-        if h.shape[2:] != hsp.shape[2:]:
-            h = comfy.utils.common_upscale(h, hsp.shape[-1], hsp.shape[-2], method, "disabled")
-        return h, hsp
-    model.set_model_input_block_patch_after_skip(down)
-    model.set_model_output_block_patch(up)
+def resize(h, size, method):
+    return h if h.shape[-2:] == tuple(size) else comfy.utils.common_upscale(h, size[1], size[0], method, "disabled")
 
 
-def reuse_wrapper(model, every, stats):
-    """Every `every`-th call runs the whole UNet, the others only its outer layers."""
+def deep_forward(model, ms, stage, stats):
+    """SDXL UNet whose inner layers run on a smaller grid and can be reused.
+
+    shrink  side factor of the grid from input block 3 (or 6 with level=2) on
+    down    how features go down: "nearest-exact" keeps their noise level, "area" and "bicubic" average it
+    shift   tell the inner layers the noise level that is left after averaging
+    reuse   run the inner layers only on every n-th call, and in between take their last result
+    """
+    f, down, up = stage.get("shrink", 1), stage.get("down", "bicubic"), stage.get("up", "bicubic")
+    every, shift = stage.get("reuse", 1), stage.get("shift", 0)
     state = {"n": 0, "deep": {}}
+    enter = 3 if stage.get("level", 1) == 1 else 6
     def run(executor, x, timesteps=None, context=None, y=None, control=None, transformer_options={}, **kw):
         net = executor.class_obj
-        key = tuple(transformer_options.get("cond_or_uncond", [0]))
+        opt = transformer_options; opt["original_shape"] = list(x.shape); opt["transformer_index"] = 0
+        key = tuple(opt.get("cond_or_uncond", [0])) + tuple(x.shape)
         n = state["n"]; state["n"] += 1
-        if n % every == 0 or key not in state["deep"]:
-            opts = dict(transformer_options); patches = dict(opts.get("patches", {}))
-            def grab(h, hsp, opt):
-                if opt["block"][1] == 6:
-                    state["deep"][key] = h
-                return h, hsp
-            patches["output_block_patch"] = list(patches.get("output_block_patch", [])) + [grab]
-            opts["patches"] = patches
-            stats["full"] = stats.get("full", 0) + 1
-            return executor(x, timesteps, context, y, control, opts, **kw)
-        stats["outer"] = stats.get("outer", 0) + 1
-        emb = net.time_embed(om.timestep_embedding(timesteps, net.model_channels, repeat_only=False).to(x.dtype)) + net.label_emb(y)
+        lab = net.label_emb(y)
+        mk = lambda t: net.time_embed(om.timestep_embedding(t, net.model_channels, repeat_only=False).to(x.dtype)) + lab
+        emb = mk(timesteps); inner = emb
+        if shift and f > 1:
+            sg = ms.sigma(timesteps.float()) / (f ** shift)
+            inner = mk(ms.timestep(sg).to(timesteps))
+        fte = lambda mod, h, e, shape=None: om.forward_timestep_embed(mod, h, e, context, opt, shape)
         h, hs = x, []
         for i in range(3):
-            h = om.forward_timestep_embed(net.input_blocks[i], h, emb, context, transformer_options); hs.append(h)
-        h = state["deep"][key].to(h)
+            opt["block"] = ("input", i); h = fte(net.input_blocks[i], h, emb); hs.append(h)
+        if n % every == 0 or key not in state["deep"]:
+            stats["full"] = stats.get("full", 0) + 1
+            small = lambda h: resize(h, (max(8, round(h.shape[-2] / f)), max(8, round(h.shape[-1] / f))), down) if f > 1 else h
+            for i in range(3, 9):
+                opt["block"] = ("input", i); h = fte(net.input_blocks[i], h, inner if i > enter else emb); hs.append(h)
+                if i == enter: h = small(h)
+            opt["block"] = ("middle", 0); h = fte(net.middle_block, h, inner)
+            for i in range(0, 6):
+                opt["block"] = ("output", i); hsp = hs.pop(); h = resize(h, hsp.shape[-2:], up)
+                h = fte(net.output_blocks[i], torch.cat([h, hsp], 1), emb if (enter == 3 and i == 5) or (enter == 6 and i >= 2) else inner, hs[-1].shape)
+            state["deep"][key] = h
+        else:
+            stats["outer"] = stats.get("outer", 0) + 1
+            h = state["deep"][key]
         for i in range(6, 9):
-            h = om.forward_timestep_embed(net.output_blocks[i], torch.cat([h, hs.pop()], 1), emb, context, transformer_options)
+            opt["block"] = ("output", i); h = fte(net.output_blocks[i], torch.cat([h, hs.pop()], 1), emb)
         return net.out(h.type(x.dtype))
     model.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_lab", run)
+
+
+def cuts(n, tile, off):
+    """Cut points 0..n every `tile`, moved by `off`, without slivers at the ends."""
+    c = [v for v in range(off, n, tile) if tile // 2 <= v <= n - tile // 2]
+    return [0] + c + [n]
+
+
+def window_forward(model, tile, stats):
+    """The whole network on tiles without overlap. The cuts move between steps, so no seam stays."""
+    state = {"t": None, "k": -1}
+    def run(executor, x, timesteps=None, *a, **kw):
+        t = float(timesteps[0])
+        if t != state["t"]: state["t"] = t; state["k"] += 1
+        k = state["k"]; H, W = x.shape[-2:]
+        off = [(tile * j // 4) // 2 * 2 for j in (0, 2, 1, 3)][k % 4]
+        ys, xs = cuts(H, tile, off or tile), cuts(W, tile, off or tile)
+        out = torch.empty_like(x)
+        for y0, y1 in zip(ys, ys[1:]):
+            for x0, x1 in zip(xs, xs[1:]):
+                stats["tiles"] = stats.get("tiles", 0) + 1
+                out[..., y0:y1, x0:x1] = executor(x[..., y0:y1, x0:x1], timesteps, *a, **kw)
+        return out
+    model.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_win", run)
 
 
 def guide_first(model, steps):
@@ -88,21 +122,38 @@ def detail_sampler(name, amount):
     return comfy.samplers.KSAMPLER(run, base.extra_options, base.inpaint_options)
 
 
-def tiles(n, size, lap):
-    if n <= size: return [(0, n)]
-    k = math.ceil((n - lap) / (size - lap)); step = (n - size) / (k - 1)
-    return [(round(i * step), round(i * step) + size) for i in range(k)]
+def split(n, k, lap):
+    """k equal spans of n with `lap` shared between neighbours."""
+    size = math.ceil((n + (k - 1) * lap) / k)
+    return [(round(i * (n - size) / max(1, k - 1)), round(i * (n - size) / max(1, k - 1)) + size) for i in range(k)]
 
 
-def decode_once(vae, z, tile, lap):
+def layout(H, W, area, lap):
+    """Fewest latent cells to decode, with every tile at most `area` cells."""
+    best = None
+    for ny in range(1, 17):
+        for nx in range(1, 17):
+            th, tw = math.ceil((H + (ny - 1) * lap) / ny), math.ceil((W + (nx - 1) * lap) / nx)
+            if th * tw <= area and max(th, tw) <= 3 * min(th, tw):
+                cost = th * tw * nx * ny
+                if best is None or cost < best[0]: best = (cost, ny, nx)
+    return best
+
+
+def decode_once(vae, z, tile, lap, cl=False, log=None):
     """One pass of large feathered tiles."""
     H, W = z.shape[-2:]
-    if tile <= 0 or (H <= tile and W <= tile):
-        return vae.decode(z)
+    if cl: vae.first_stage_model.to(memory_format=torch.channels_last)
+    if tile <= 0 or H * W <= tile * tile:
+        return vae.decode(z.contiguous(memory_format=torch.channels_last) if cl and z.ndim == 4 else z)
+    _, ny, nx = layout(H, W, tile * tile, lap)
+    ys, xs = split(H, ny, lap), split(W, nx, lap)
+    if log is not None: log["tiles"] = [ny, nx, ys[0][1], xs[0][1]]
     out = weight = None
-    for y0, y1 in tiles(H, tile, lap):
-        for x0, x1 in tiles(W, tile, lap):
-            d = vae.decode(z[..., y0:y1, x0:x1])
+    for y0, y1 in ys:
+        for x0, x1 in xs:
+            c = z[..., y0:y1, x0:x1]
+            d = vae.decode(c.contiguous(memory_format=torch.channels_last) if cl and c.ndim == 4 else c)
             if d.ndim == 5: d = d[:, 0]
             r = d.shape[1] // (y1 - y0)
             if out is None:
@@ -140,7 +191,13 @@ class SLLab:
             f = min(1.0, math.sqrt(s["mp"] * 1048576 / (W * H)))
             sizes.append((max(q, round(H * f / r / q) * q), max(q, round(W * f / r / q) * q)) if f < 1 else (H // r, W // r))
         x = None; start = float(dense[0]); t_all = sync(); torch.cuda.reset_peak_memory_stats()
+        store = comfy.__dict__.setdefault("_sl_lab_store", {})      # finished stages, so variants of the last one start there
+        ident = json.dumps([W, H, seed, p.get("cfg"), p.get("sched"), str(type(model.model)), model.cached_patcher_init[1] if getattr(model, "cached_patcher_init", None) else 0], default=str) + "%.6f" % float(positive[0][0].float().abs().sum())
         for i, s in enumerate(p["stages"]):
+            nxt = p["stages"][i + 1]["from"] if i + 1 < len(p["stages"]) else 0
+            ident += json.dumps([s, nxt], sort_keys=True)
+            if nxt and ident in store and not p.get("fresh"):
+                x, low = store[ident]; log.append("stored"); continue
             size = sizes[i]; last = i == len(p["stages"]) - 1
             noise = comfy.sample.prepare_noise(torch.zeros(shape(*size)), (seed + i) & 0xffffffffffffffff)
             if x is None:
@@ -153,12 +210,12 @@ class SLLab:
             else:
                 end = low = pair(sizes[i + 1], size, packed).shrunk_sigma(lv(p["stages"][i + 1]["from"]), flow)
             m = model.clone(); stats = {}
-            if s.get("shrink", 1) > 1: shrink_patch(m, s["shrink"], s.get("block", 3))
-            if s.get("reuse", 1) > 1: reuse_wrapper(m, s["reuse"], stats)
+            if s.get("shrink", 1) > 1 or s.get("reuse", 1) > 1: deep_forward(m, ms, s, stats)
+            if s.get("window"): window_forward(m, s["window"], stats)
             if s.get("pag"):
                 import comfy_extras.nodes_pag as pag
                 m = pag.PerturbedAttentionGuidance.execute(m, s["pag"])[0]
-            cfg = p.get("cfg", 5.5); g = s.get("guide", s["steps"])
+            cfg = s.get("cfg", p.get("cfg", 5.5)); g = s.get("guide", s["steps"])
             if g == 0: cfg = 1.0
             elif g < s["steps"]: guide_first(m, g)
             sig = cut_schedule(dense, start, end, s["steps"])
@@ -167,12 +224,14 @@ class SLLab:
             x = comfy.sample.sample_custom(m, eps, cfg, detail_sampler(s.get("sampler", "dpmpp_2m"), s.get("detail", 0)), sig, positive, negative, zero,
                                            seed=seed, disable_pbar=True, callback=lambda *a: marks.append(sync()))
             x = m.model.process_latent_in(x.float()) * (1.0 - end if flow and not last else 1.0)
+            if not last: store.clear() if len(store) > 8 else None; store[ident] = (x, low)
             t1 = sync(); d = [round(b - a, 2) for a, b in zip(marks, marks[1:])]
             log.append(dict(size=[size[1] * r, size[0] * r], sig=[round(float(v), 2) for v in sig], total=round(t1 - marks[0], 2), steps=d, unet=stats, peak=torch.cuda.max_memory_allocated() >> 20))
         z = model.model.process_latent_out(x.float())
+        torch.save(z, os.path.join(folder_paths.get_temp_directory(), "sl_lab_last.pt")) if p.get("keep") else None
         t0 = sync()
-        img = decode_once(vae, z, p.get("tile", 0), p.get("lap", 16))
+        info = {}; img = decode_once(vae, z, p.get("tile", 0), p.get("lap", 10), p.get("cl"), info)
         if img.ndim == 5: img = img[:, 0]
         t1 = sync()
-        logging.info("SLLAB %s", json.dumps(dict(name=p.get("name"), total=round(t1 - t_all, 2), decode=round(t1 - t0, 2), stages=log, peak=torch.cuda.max_memory_allocated() >> 20)))
+        logging.info("SLLAB %s", json.dumps(dict(name=p.get("name"), total=round(t1 - t_all, 2), decode=round(t1 - t0, 2), **info, vae=str(vae.vae_dtype), stages=log, peak=torch.cuda.max_memory_allocated() >> 20)))
         return (img.cpu(),)

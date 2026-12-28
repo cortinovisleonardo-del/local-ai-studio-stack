@@ -208,13 +208,16 @@ def kv_patch(cur):
     return run
 
 
+PAGE = 32 << 20         # size of the pieces in which ComfyUI's dynamic loading moves weights
+
+
 class Hold:
     """Pins the weights that are already on the card and lets every layer use them directly.
 
     ComfyUI's dynamic loading looks up, checks and releases every weight again in every step. On a small canvas
     that costs more time than the picture itself.
     """
-    def __init__(s): s.held = []; s.level = {}
+    def __init__(s): s.held, s.pins, s.pages, s.level = [], [], set(), {}
 
     def take(s, net):
         import comfy_aimdo.model_vbar as vb
@@ -232,10 +235,14 @@ class Hold:
             sig = vb.vbar_fault(v)
             if sig is None: continue
             if not vb.vbar_signature_compare(sig, m._v_signature): vb.vbar_unpin(v); continue
-            if isinstance(v, tuple) and v[0] not in s.level: s.level[v[0]] = v[0].get_watermark()
+            bar, at, size = v; at -= bar.base_addr
+            pages = {(id(bar), k) for k in range(at // PAGE, (at + size - 1) // PAGE + 1)}
+            if pages <= s.pages: vb.vbar_unpin(v)       # another layer already holds these pages
+            else: s.pages |= pages; s.pins.append(v)
+            if bar not in s.level: s.level[bar] = bar.get_watermark()
             slow = m.forward
             m.forward = lambda x, *a, fn=fn, slow=slow, t=w.dtype, **k: fn(x) if x.dtype == t and not a and not k else slow(x, *a, **k)
-            s.held.append((m, v)); n += 1
+            s.held.append(m); n += 1
         return n
 
     def drop(s):
@@ -244,10 +251,11 @@ class Hold:
         # A request for memory lowers the line above which weights are thrown out, even while they are pinned.
         # Put it back first, or the whole model leaves the card the moment the pins go.
         note = {}
-        for bar, level in s.level.items(): note = dict(level=[level, bar.get_watermark()]); bar.set_watermark(level * (32 << 20))
-        for m, v in s.held: del m.forward; vb.vbar_unpin(v)
+        for bar, level in s.level.items(): note = dict(level=[level, bar.get_watermark()]); bar.set_watermark(level * PAGE)
+        for m in s.held: del m.forward
+        for v in s.pins: vb.vbar_unpin(v)
         for bar in s.level: note["loaded"] = bar.loaded_size() >> 20
-        s.held = []; s.level = {}; return note
+        note["pins"] = len(s.pins); s.__init__(); return note
 
 
 class Probe:
@@ -345,6 +353,7 @@ def turbo(self, model, positive, negative, vae, p):
     def sampler(net, x, sigmas, extra_args=None, callback=None, disable=None):
         guider = net.inner_model; base = guider.cfg; x0 = None; gen = torch.Generator("cpu").manual_seed(seed)
         for i, (s, size) in enumerate(zip(p["stages"], sizes)):
+            if i and p.get("lean"): mm.soft_empty_cache()
             stats, marks = {}, [sync()]; cur["kv"] = s.get("kv"); seen = []
             cur["run"] = deep_run(ms, s, stats) if s.get("shrink", 1) > 1 or s.get("reuse", 1) > 1 else None
             cur["tiles"] = blend_run(s["blend"], s.get("lap", 16), stats) if s.get("blend") else window_run(s["window"], stats) if s.get("window") else None
@@ -398,20 +407,24 @@ def turbo(self, model, positive, negative, vae, p):
     told = p.get("told", [sizes[0][1] * r, sizes[0][0] * r])        # picture size the model is told, a size it was trained on
     say = lambda c: [[a, {**b, "width": told[0], "height": told[1], "target_width": told[0], "target_height": told[1]}] for a, b in c]
     full = torch.zeros((1, fmt.latent_channels) + tuple(sizes[-1]))
+    t0 = 0; info = {}
+    first = torch.zeros((1, fmt.latent_channels) + tuple(sizes[0])) if p.get("lean") else full     # size ComfyUI makes room for
     try:
         with probe or contextlib.nullcontext():
-            x = comfy.sample.sample_custom(m, full, 1.0, comfy.samplers.KSAMPLER(sampler), torch.tensor([float(ms.sigma_max), 0.0]), say(positive), say(negative), full, seed=seed, disable_pbar=True)
+            x = comfy.sample.sample_custom(m, first, 1.0, comfy.samplers.KSAMPLER(sampler), torch.tensor([float(ms.sigma_max), 0.0]), say(positive), say(negative), first, seed=seed, disable_pbar=True)
+        if p.get("lean"): mm.soft_empty_cache()
+        t0 = sync()
+        if p.get("out") == "tiny":
+            img = (tiny.decode(x).movedim(1, -1).float() / 2 + 0.5).clamp(0, 1)
+        else: img = decode_once(vae, x.float(), p.get("tile", 128), p.get("lap", 10), p.get("cl"), info)
+        if p.get("lean"): img = img.cpu() if not p.get("png") else (img[0] * 255).round().to(torch.uint8).cpu()[None]; mm.soft_empty_cache()
     finally:
         if hold and hold.held: notes["drop"] = hold.drop()
-    t0 = sync(); info = {}
-    if p.get("out") == "tiny":
-        img = (tiny.decode(x).movedim(1, -1).float() / 2 + 0.5).clamp(0, 1)
-    else: img = decode_once(vae, x.float(), p.get("tile", 128), p.get("lap", 10), p.get("cl"), info)
     t1 = sync()
     if p.get("png"):
         folder = os.path.join(folder_paths.get_output_directory(), "sl_scout_dev"); os.makedirs(folder, exist_ok=True)
-        write_png(os.path.join(folder, p["name"] + "_00001_.png"), (img[0] * 255).round().to(torch.uint8).cpu().numpy()); info["png"] = round(sync() - t1, 2)
-        img = img[:, :64, :64]
+        write_png(os.path.join(folder, p["name"] + "_00001_.png"), (img[0] if img.dtype == torch.uint8 else (img[0] * 255).round().to(torch.uint8).cpu()).numpy()); info["png"] = round(sync() - t1, 2)
+        img = img[:, :64, :64].float()
     logging.info("SLLAB %s", json.dumps(dict(name=p.get("name"), total=round(t1 - t_all, 2), decode=round(t1 - t0, 2), **info, **notes, vae=p.get("out", str(vae.vae_dtype)), stages=log, peak=torch.cuda.max_memory_allocated() >> 20)))
     return (img.cpu(),)
 

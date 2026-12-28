@@ -42,9 +42,12 @@ FINISH = 249            # next canvas, and the last step of all
 THIN = {2: 2, 4: 2}     # at 4K: width of a token in latent cells -> keep every n-th key
 
 
-def plan(width, height, cell, has_image=False):
-    """[(height, width in latent cells, timesteps, thinned attention)] from the draft to the full canvas."""
-    area = width * height
+def plan(width, height, cell, change=1.0):
+    """[(height, width in latent cells, timesteps, thinned attention)] from the first canvas to the full one.
+
+    change: 1 for a new picture. Below that, how much of an existing picture may turn into something else.
+    """
+    area, start = width * height, 1000 * change
     snap = 64 // cell
 
     def size(target):
@@ -53,14 +56,25 @@ def plan(width, height, cell, has_image=False):
             return height // cell, width // cell
         return tuple(max(snap, round(n * f / cell / snap) * snap) for n in (height, width))
 
-    stages = [] if has_image else [(size(DRAFT_AREA), DRAFT)]
+    def steps(*times):
+        """The steps that still lie ahead. A start between two of them gets its own step."""
+        ahead = [t for t in times if t <= start]
+        gap = start - (ahead[0] if ahead else 0)
+        return tuple(([round(start)] if start < 999 and gap > 90 else []) + ahead)
+
+    drafting = start > (DRAFT[-1] + GROW) / 2
+    full = size(area)
     if area <= DRAFT_AREA * 1.2:
-        return [(*size(area), DRAFT + (FINISH,) if not has_image else (FINISH,), None)]
-    if area <= MIDDLE_AREA * 1.2:
-        stages.append((size(area), (GROW, FINISH)))
+        stages = [(full, steps(*DRAFT, FINISH))]
     else:
-        stages += [(size(MIDDLE_AREA), (GROW,)), (size(area), (FINISH,))]
-    return [(*s, t, THIN if s[0] * s[1] * cell * cell > MIDDLE_AREA * 1.5 else None) for s, t in stages]
+        stages = [(size(DRAFT_AREA), steps(*DRAFT))] if drafting else []
+        if drafting:
+            start = 999     # the canvases after the draft run all of their steps
+        if area <= MIDDLE_AREA * 1.2:
+            stages.append((full, steps(GROW, FINISH)))
+        else:
+            stages += [(size(MIDDLE_AREA), steps(GROW)), (full, (min(FINISH, round(start)),))]
+    return [(*s, t, THIN if s[0] * s[1] * cell * cell > MIDDLE_AREA * 1.5 else None) for s, t in stages if t]
 
 
 def thin_attention(current):
@@ -157,6 +171,7 @@ class SLRelayTurbo:
             "batch_size": ("INT", {"default": 1, "min": 1, "max": 16}),
         }, "optional": {
             "image": ("IMAGE", {"tooltip": "Redraws this picture at the new size instead of making a new one."}),
+            "change": ("FLOAT", {"default": GROW / 1000, "min": 0.1, "max": 1.0, "step": 0.01, "tooltip": "How much of that picture may change."}),
         }}
 
     RETURN_TYPES = ("IMAGE",)
@@ -164,7 +179,7 @@ class SLRelayTurbo:
     CATEGORY = "SL Multitasker"
     DESCRIPTION = "Makes pictures up to 4K in a few steps with an SDXL-type model and the DMD2 speed LoRA. Doesn't use a negative prompt."
 
-    def make(self, model, positive, seed, width, height, batch_size=1, image=None):
+    def make(self, model, positive, seed, width, height, batch_size=1, image=None, change=GROW / 1000):
         fmt = model.get_model_object("latent_format")
         ms = model.get_model_object("model_sampling")
         if not isinstance(fmt, comfy.latent_formats.SDXL) or _flow_kind(ms) is not False:
@@ -172,7 +187,7 @@ class SLRelayTurbo:
         cell = fmt.spacial_downscale_ratio
         shrink = min(1.0, math.sqrt(MAX_AREA / (width * height)))
         width, height = (round(n * shrink / cell) * cell for n in (width, height))
-        stages = plan(width, height, cell, image is not None)
+        stages = plan(width, height, cell, change if image is not None else 1.0)
         started = [image[i:i + 1] for i in range(len(image))] if image is not None else [None] * batch_size
 
         # Tell the model a picture size it was trained on, whatever the canvas is.

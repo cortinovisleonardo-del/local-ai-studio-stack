@@ -26,6 +26,10 @@ def resize(h, size, method):
 
 
 def deep_forward(model, ms, stage, stats):
+    model.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_lab", deep_run(ms, stage, stats))
+
+
+def deep_run(ms, stage, stats):
     """SDXL UNet whose inner layers run on a smaller grid and can be reused.
 
     shrink  side factor of the grid from input block 3 (or 6 with level=2) on
@@ -69,7 +73,7 @@ def deep_forward(model, ms, stage, stats):
         for i in range(6, 9):
             opt["block"] = ("output", i); h = fte(net.output_blocks[i], torch.cat([h, hs.pop()], 1), emb)
         return net.out(h.type(x.dtype))
-    model.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_lab", run)
+    return run
 
 
 def cuts(n, tile, off):
@@ -79,6 +83,10 @@ def cuts(n, tile, off):
 
 
 def window_forward(model, tile, stats):
+    model.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_win", window_run(tile, stats))
+
+
+def window_run(tile, stats):
     """The whole network on tiles without overlap. The cuts move between steps, so no seam stays."""
     state = {"t": None, "k": -1}
     def run(executor, x, timesteps=None, *a, **kw):
@@ -93,7 +101,7 @@ def window_forward(model, tile, stats):
                 stats["tiles"] = stats.get("tiles", 0) + 1
                 out[..., y0:y1, x0:x1] = executor(x[..., y0:y1, x0:x1], timesteps, *a, **kw)
         return out
-    model.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_win", run)
+    return run
 
 
 def guide_first(model, steps):
@@ -120,6 +128,24 @@ def detail_sampler(name, amount):
     def run(model, x, sigmas, extra_args=None, callback=None, disable=None, **k):
         return fn(M(model), x, sigmas, extra_args=extra_args, callback=callback, disable=disable, **k)
     return comfy.samplers.KSAMPLER(run, base.extra_options, base.inpaint_options)
+
+
+def blend_run(tile, lap, stats):
+    """The network on overlapping tiles with feathered edges: for stages with a single step, where cuts cannot move."""
+    def run(executor, x, timesteps=None, *a, **kw):
+        H, W = x.shape[-2:]
+        _, ny, nx = layout(H, W, tile * tile, lap)
+        out = torch.zeros_like(x); weight = torch.zeros((H, W), device=x.device, dtype=x.dtype)
+        ramp = lambda n, a, b, full: torch.minimum(((torch.arange(n, device=x.device) + 1 + (0 if a else lap)) / (lap + 1)).clamp(max=1),
+                                                   ((n - torch.arange(n, device=x.device) + (0 if b < full else lap)) / (lap + 1)).clamp(max=1)).to(x.dtype)
+        for y0, y1 in split(H, ny, lap):
+            for x0, x1 in split(W, nx, lap):
+                y0, x0 = y0 // 2 * 2, x0 // 2 * 2; y1, x1 = min(H, y1 + y1 % 2), min(W, x1 + x1 % 2)
+                stats["tiles"] = stats.get("tiles", 0) + 1
+                w = ramp(y1 - y0, y0, y1, H)[:, None] * ramp(x1 - x0, x0, x1, W)[None]
+                out[..., y0:y1, x0:x1] += executor(x[..., y0:y1, x0:x1], timesteps, *a, **kw) * w; weight[y0:y1, x0:x1] += w
+        return out / weight
+    return run
 
 
 def split(n, k, lap):
@@ -168,6 +194,101 @@ def decode_once(vae, z, tile, lap, cl=False, log=None):
     return out / weight
 
 
+class Tiny:
+    """The small preview decoder, kept on the card next to the model."""
+    def __init__(s, name, dev, log):
+        import nodes
+        s.net = nodes.VAELoader().load_vae(name)[0].first_stage_model.to(dev, torch.float16); s.dev = dev; s.log = log
+
+    def tiles(s, fn, x, tile, lap, up):
+        """Exact tiles: the network sees less than `lap` cells around each one."""
+        H, W = x.shape[-2:]; out = None
+        for y in range(0, H, tile):
+            for w in range(0, W, tile):
+                y0, x0 = max(0, y - lap), max(0, w - lap)
+                d = fn(x[..., y0:min(H, y + tile + lap), x0:min(W, w + tile + lap)])
+                if out is None: out = torch.empty((d.shape[0], d.shape[1], round(H * up), round(W * up)), device=d.device, dtype=d.dtype)
+                a, b, h, v = round(y * up), round(w * up), round(min(tile, H - y) * up), round(min(tile, W - w) * up)
+                t, l = round((y - y0) * up), round((w - x0) * up)
+                out[..., a:a + h, b:b + v] = d[..., t:t + h, l:l + v]
+        return out
+
+    def decode(s, z): return s.tiles(s.net.decode, z.to(s.dev, torch.float16), 128, 16, 8)
+    def encode(s, px): return s.tiles(s.net.encode, px.to(s.dev, torch.float16), 1024, 128, 1 / 8)
+
+
+def turbo(self, model, positive, negative, vae, p):
+    """Few-step plan for distilled models, all sizes inside one sampling call so the model is moved only once.
+
+    stage: mp, ts (timesteps), cfg (first steps, list or number), grow "latent" or "pixel", sharp (unsharp share in pixels),
+           noise 0..1 (share of fresh noise, the rest keeps the old one), shrink/shift/down, window or blend + lap
+    """
+    ms = model.get_model_object("model_sampling"); fmt = model.get_model_object("latent_format"); r = fmt.spacial_downscale_ratio
+    W, H, seed, q = p["w"], p["h"], p.get("seed", 1), p.get("snap", 64) // r
+    log, sizes, cur = [], [], {}
+    for s in p["stages"]:
+        f = min(1.0, math.sqrt(s["mp"] * 1048576 / (W * H)))
+        sizes.append((max(q, round(H * f / r / q) * q), max(q, round(W * f / r / q) * q)) if f < 1 else (H // r, W // r))
+    dev = mm.get_torch_device(); grow = {s.get("grow", "latent") for s in p["stages"][1:]}
+    tiny = Tiny(p.get("tiny", "taesdxl"), dev, log) if "pixel" in grow or p.get("out") == "tiny" else None
+    t_all = sync(); torch.cuda.reset_peak_memory_stats()
+
+    def grow_x0(x0, size, s):
+        if s.get("grow", "latent") == "latent":
+            return resize(x0, size, s.get("up", "bicubic"))
+        px = tiny.decode(fmt.process_out(x0)).float()
+        big = torch.nn.functional.interpolate(px, (size[0] * r, size[1] * r), mode="bicubic", antialias=False)
+        if s.get("sharp"):
+            k = max(1, round(size[0] * r / px.shape[-2] * s.get("radius", 1.0))) * 2 + 1
+            soft = torch.nn.functional.avg_pool2d(torch.nn.functional.pad(big, (k // 2,) * 4, mode="replicate"), k, 1)
+            big = big + s["sharp"] * (big - soft)
+        return fmt.process_in(tiny.encode(big.clamp(-1, 1)).float())
+
+    def sampler(net, x, sigmas, extra_args=None, callback=None, disable=None):
+        guider = net.inner_model; base = guider.cfg; x0 = None; gen = torch.Generator("cpu").manual_seed(seed)
+        for i, (s, size) in enumerate(zip(p["stages"], sizes)):
+            stats, marks = {}, [sync()]
+            cur["run"] = deep_run(ms, s, stats) if s.get("shrink", 1) > 1 or s.get("reuse", 1) > 1 else None
+            cur["tiles"] = blend_run(s["blend"], s.get("lap", 16), stats) if s.get("blend") else window_run(s["window"], stats) if s.get("window") else None
+            if x0 is not None: x0 = grow_x0(x0.float(), size, s); marks.append(sync())
+            cf = s.get("cfg", 1.0); cf = cf if isinstance(cf, list) else [cf] * len(s["ts"])
+            for n, t in enumerate(s["ts"]):
+                sg = float(ms.sigma(torch.tensor([float(t)])))
+                e = torch.randn((1, fmt.latent_channels) + tuple(size), generator=gen).to(x)
+                if x0 is None: xt = e * math.sqrt(1 + sg * sg)
+                else:
+                    keep = s.get("keep", 0.0)       # part of the noise the model predicted itself, as in DDIM
+                    if keep and n: e = math.sqrt(1 - keep * keep) * e + keep * (xt - x0) / last
+                    xt = x0.to(x) + e * sg
+                guider.cfg = cf[min(n, len(cf) - 1)]
+                x0 = net(xt, torch.full((1,), sg, device=x.device, dtype=x.dtype), **extra_args); last = sg
+                marks.append(sync())
+            log.append(dict(size=[size[1] * r, size[0] * r], total=round(marks[-1] - marks[0], 2), steps=[round(b - a, 2) for a, b in zip(marks, marks[1:])], unet=stats, peak=torch.cuda.max_memory_allocated() >> 20))
+        guider.cfg = base
+        return x0
+
+    m = model.clone()
+    def dispatch(executor, *a, **k):
+        inner, tiles = cur.get("run"), cur.get("tiles")
+        if not inner: return tiles(executor, *a, **k) if tiles else executor(*a, **k)
+        class Net:
+            class_obj = executor.class_obj
+            def __call__(s, *b, **c): return inner(executor, *b, **c)
+        return tiles(Net(), *a, **k) if tiles else inner(executor, *a, **k)
+    m.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_turbo", dispatch)
+    told = p.get("told", [sizes[0][1] * r, sizes[0][0] * r])        # picture size the model is told, a size it was trained on
+    say = lambda c: [[a, {**b, "width": told[0], "height": told[1], "target_width": told[0], "target_height": told[1]}] for a, b in c]
+    full = torch.zeros((1, fmt.latent_channels) + tuple(sizes[-1]))
+    x = comfy.sample.sample_custom(m, full, 1.0, comfy.samplers.KSAMPLER(sampler), torch.tensor([float(ms.sigma_max), 0.0]), say(positive), say(negative), full, seed=seed, disable_pbar=True)
+    t0 = sync(); info = {}
+    if p.get("out") == "tiny":
+        img = (tiny.decode(x).movedim(1, -1).float() / 2 + 0.5).clamp(0, 1)
+    else: img = decode_once(vae, x.float(), p.get("tile", 128), p.get("lap", 10), p.get("cl"), info)
+    t1 = sync()
+    logging.info("SLLAB %s", json.dumps(dict(name=p.get("name"), total=round(t1 - t_all, 2), decode=round(t1 - t0, 2), **info, vae=p.get("out", str(vae.vae_dtype)), stages=log, peak=torch.cuda.max_memory_allocated() >> 20)))
+    return (img.cpu(),)
+
+
 class SLLab:
     @classmethod
     def INPUT_TYPES(cls):
@@ -179,6 +300,7 @@ class SLLab:
 
     def go(self, model, positive, negative, vae, plan):
         p = json.loads(plan); log = []
+        if p.get("turbo"): return turbo(self, model, positive, negative, vae, p)
         ms = model.get_model_object("model_sampling"); fmt = model.get_model_object("latent_format")
         flow = _flow_kind(ms); packed = _model_kind(fmt, flow) == "packed"
         r = fmt.spacial_downscale_ratio; q = p.get("snap", 64) // r

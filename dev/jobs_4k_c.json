@@ -1,0 +1,905 @@
+[
+{
+"name": "u_girl_d4",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 832,
+"h": 1216,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+}
+]
+}
+},
+{
+"name": "u_girl_d4_07",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+0.7
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 832,
+"h": 1216,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+}
+]
+}
+},
+{
+"name": "u_girl_d4_cfg",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+0.7
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 832,
+"h": 1216,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+],
+"cfg": [
+3.0,
+1.5,
+1.0
+]
+}
+]
+}
+},
+{
+"name": "u_girl_d8_07",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+0.7
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 832,
+"h": 1216,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+874,
+749,
+624,
+499,
+374,
+249,
+124
+],
+"cfg": 1.5
+}
+]
+}
+},
+{
+"name": "u_fox_d4",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "fox",
+"seed": 42,
+"w": 1344,
+"h": 768,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+}
+]
+}
+},
+{
+"name": "u_fox_d4_07",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+0.7
+]
+],
+"prompt": "fox",
+"seed": 42,
+"w": 1344,
+"h": 768,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+}
+]
+}
+},
+{
+"name": "u_fox_d4_cfg",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+0.7
+]
+],
+"prompt": "fox",
+"seed": 42,
+"w": 1344,
+"h": 768,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+],
+"cfg": [
+3.0,
+1.5,
+1.0
+]
+}
+]
+}
+},
+{
+"name": "u_fox_d8_07",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+0.7
+]
+],
+"prompt": "fox",
+"seed": 42,
+"w": 1344,
+"h": 768,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+874,
+749,
+624,
+499,
+374,
+249,
+124
+],
+"cfg": 1.5
+}
+]
+}
+},
+{
+"name": "v_girl_lat249",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2304,
+"h": 3456,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+},
+{
+"mp": 9,
+"ts": [
+249
+]
+}
+]
+}
+},
+{
+"name": "v_girl_px249",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2304,
+"h": 3456,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel"
+}
+]
+}
+},
+{
+"name": "v_girl_px399",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2304,
+"h": 3456,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+},
+{
+"mp": 9,
+"ts": [
+399
+],
+"grow": "pixel"
+}
+]
+}
+},
+{
+"name": "v_girl_px499_249",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2304,
+"h": 3456,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+},
+{
+"mp": 9,
+"ts": [
+499,
+249
+],
+"grow": "pixel"
+}
+]
+}
+},
+{
+"name": "v_girl_mid",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2304,
+"h": 3456,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+},
+{
+"mp": 2.6,
+"ts": [
+499,
+249
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel"
+}
+]
+}
+},
+{
+"name": "v_girl_mid_deep",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2304,
+"h": 3456,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+},
+{
+"mp": 2.6,
+"ts": [
+499,
+249
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel",
+"shrink": 2,
+"down": "nearest-exact"
+}
+]
+}
+},
+{
+"name": "v_girl_mid_sharp",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2304,
+"h": 3456,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+},
+{
+"mp": 2.6,
+"ts": [
+499,
+249
+],
+"grow": "pixel",
+"sharp": 0.6
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel",
+"sharp": 0.6
+}
+]
+}
+},
+{
+"name": "v_fox_lat249",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "fox",
+"seed": 42,
+"w": 3840,
+"h": 2160,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+},
+{
+"mp": 9,
+"ts": [
+249
+]
+}
+]
+}
+},
+{
+"name": "v_fox_px249",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "fox",
+"seed": 42,
+"w": 3840,
+"h": 2160,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel"
+}
+]
+}
+},
+{
+"name": "v_fox_px399",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "fox",
+"seed": 42,
+"w": 3840,
+"h": 2160,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+},
+{
+"mp": 9,
+"ts": [
+399
+],
+"grow": "pixel"
+}
+]
+}
+},
+{
+"name": "v_fox_px499_249",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "fox",
+"seed": 42,
+"w": 3840,
+"h": 2160,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+},
+{
+"mp": 9,
+"ts": [
+499,
+249
+],
+"grow": "pixel"
+}
+]
+}
+},
+{
+"name": "v_fox_mid",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "fox",
+"seed": 42,
+"w": 3840,
+"h": 2160,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+},
+{
+"mp": 2.6,
+"ts": [
+499,
+249
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel"
+}
+]
+}
+},
+{
+"name": "v_fox_mid_deep",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "fox",
+"seed": 42,
+"w": 3840,
+"h": 2160,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+},
+{
+"mp": 2.6,
+"ts": [
+499,
+249
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel",
+"shrink": 2,
+"down": "nearest-exact"
+}
+]
+}
+},
+{
+"name": "v_fox_mid_sharp",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "fox",
+"seed": 42,
+"w": 3840,
+"h": 2160,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+},
+{
+"mp": 2.6,
+"ts": [
+499,
+249
+],
+"grow": "pixel",
+"sharp": 0.6
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel",
+"sharp": 0.6
+}
+]
+}
+},
+{
+"name": "v_fox_mid_blend",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "fox",
+"seed": 42,
+"w": 3840,
+"h": 2160,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+},
+{
+"mp": 2.6,
+"ts": [
+499,
+249
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel",
+"blend": 128,
+"lap": 16
+}
+]
+}
+},
+{
+"name": "v_fox_mid_tiny",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "fox",
+"seed": 42,
+"w": 3840,
+"h": 2160,
+"plan": {
+"turbo": 1,
+"cl": 1,
+"stages": [
+{
+"mp": 1,
+"ts": [
+999,
+749,
+499,
+249
+]
+},
+{
+"mp": 2.6,
+"ts": [
+499,
+249
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel"
+}
+],
+"out": "tiny"
+}
+}
+]

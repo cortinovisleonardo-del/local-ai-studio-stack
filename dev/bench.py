@@ -35,7 +35,9 @@ def graph(j):
     g = {"1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": s.get("ckpt")}}}
     if s.get("unet"):
         g["1"] = {"class_type": "UNETLoader", "inputs": {"unet_name": s["unet"], "weight_dtype": "default"}}
-    clip, vae = ["1", 1], ["1", 2]
+    clip, vae, net = ["1", 1], ["1", 2], ["1", 0]
+    for i, (name, strength) in enumerate(j.get("lora", [])):
+        g["4%d" % i] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": net, "lora_name": name, "strength_model": strength}}; net = ["4%d" % i, 0]
     if not s.get("builtin"):
         g["2"] = {"class_type": "CLIPLoader", "inputs": {"clip_name": s["te"], "type": s["type"]}}; clip = ["2", 0]
         g["3"] = {"class_type": "VAELoader", "inputs": {"vae_name": s["vae"]}}; vae = ["3", 0]
@@ -59,7 +61,7 @@ def graph(j):
                 g["25"] = {"class_type": "VAEEncode", "inputs": {"pixels": px, "vae": vae}}
                 g["6"] = {"class_type": "SetLatentNoiseMask", "inputs": {"samples": ["25", 0], "mask": ["24", 0]}}
     v = lambda k, d: j.get(k, s.get(k, d))
-    k = {"model": ["1", 0], "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["6", 0], "seed": j.get("seed", 42),
+    k = {"model": net, "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["6", 0], "seed": j.get("seed", 42),
          "steps": v("steps", 28), "cfg": v("cfg", 4.0), "sampler_name": v("sampler", "euler"), "scheduler": v("sched", "simple")}
     k["denoise"] = j.get("denoise", 1.0)
     if j.get("fast"):
@@ -71,7 +73,7 @@ def graph(j):
     g["9"] = {"class_type": "VAEDecode", "inputs": {"samples": ["8", 0], "vae": vae}}
     if j.get("plan"):
         plan = {"name": j["name"], "w": j.get("w", 3840), "h": j.get("h", 2160), "seed": j.get("seed", 42), "cfg": v("cfg", 4.0), "sched": v("sched", "simple"), **j["plan"]}
-        g["9"] = {"class_type": "SLLab", "inputs": {"model": ["1", 0], "positive": ["4", 0], "negative": ["5", 0], "vae": vae, "plan": json.dumps(plan)}}
+        g["9"] = {"class_type": "SLLab", "inputs": {"model": net, "positive": ["4", 0], "negative": ["5", 0], "vae": vae, "plan": json.dumps(plan)}}
         del g["8"], g["6"]
     img = ["9", 0]
     if j.get("gan"):

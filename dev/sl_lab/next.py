@@ -299,6 +299,7 @@ class SLRelayTurbo:
     DESCRIPTION = "Makes pictures up to 4K in a few steps with an SDXL-type model and the DMD2 speed LoRA. Doesn't use a negative prompt."
 
     def make(self, model, positive, seed, width, height, batch_size=1, image=None, change=GROW / 1000):
+        options(dict(OPTIONS))
         fmt = model.get_model_object("latent_format")
         ms = model.get_model_object("model_sampling")
         if not isinstance(fmt, comfy.latent_formats.SDXL) or _flow_kind(ms) is not False:

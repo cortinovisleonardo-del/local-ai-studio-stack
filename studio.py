@@ -4939,6 +4939,7 @@ def comfy_status():
         "adetailerOther": list(ad_scan.get("other") or []),
         "detailerNodes": detailer_nodes,
         "fastEngine": False,
+        "turbo": False,
         "samplers": [],
         "schedulers": [],
         "offline": True,
@@ -5040,6 +5041,7 @@ def comfy_status():
             pass
     try:
         out["fastEngine"] = "SLRelaySampler" in _comfy_json("GET", "/object_info/SLRelaySampler", timeout=1.5)
+        out["turbo"] = "SLRelayTurbo" in _comfy_json("GET", "/object_info/SLRelayTurbo", timeout=1.5)
     except Exception:
         pass
     try:
@@ -5080,6 +5082,8 @@ _COMFY_NODE_LABELS = {
     "KSampler": "Sampling",
     "KSamplerAdvanced": "Sampling",
     "SLRelaySampler": "Sampling (fast)",
+    "SLRelayTurbo": "Drawing (Turbo)",
+    "SLQuickPreview": "Preparing preview",
     "SamplerCustom": "Sampling",
     "SamplerCustomAdvanced": "Sampling",
     "VAEDecode": "Decoding latent image (VAE)",
@@ -5119,7 +5123,7 @@ _COMFY_NODE_LABELS = {
     "SaveAnimatedPNG": "Encoding animated PNG",
     "VHS_VideoCombine": "Combining frames to video",
 }
-_COMFY_SAMPLER_NODES = ("KSampler", "KSamplerAdvanced", "SLRelaySampler", "SamplerCustom", "SamplerCustomAdvanced")
+_COMFY_SAMPLER_NODES = ("KSampler", "KSamplerAdvanced", "SLRelaySampler", "SLRelayTurbo", "SamplerCustom", "SamplerCustomAdvanced")
 
 
 def _describe_workflow_nodes(workflow):
@@ -5405,7 +5409,7 @@ _HELD_NAME_RE = re.compile(r"slm_unsaved_[0-9a-f]{12}_[^/\\]*")
 _comfy_file_lock = threading.Lock()
 
 
-def _make_outputs_temporary(workflow):
+def _make_outputs_temporary(workflow, preview="PreviewImage"):
     """Return (graph, has_held_files) where media nodes no longer keep files in ComfyUI's output folder."""
     linked = {
         str(v[0]) for node in workflow.values() if isinstance(node, dict) and isinstance(node.get("inputs"), dict)
@@ -5427,7 +5431,7 @@ def _make_outputs_temporary(workflow):
             # Custom-node image savers, e.g. "Image Saver", "Image Save", "LayerUtility: SaveImagePlus"
             or (re.search(r"image\s*save|save\s*image", cls, re.IGNORECASE) and "websocket" not in cls.lower() and str(nid) not in linked)
         ):
-            out[nid] = {**node, "class_type": "PreviewImage", "inputs": {"images": inputs["images"]}}
+            out[nid] = {**node, "class_type": preview, "inputs": {"images": inputs["images"]}}
     return out, held
 
 
@@ -5551,7 +5555,12 @@ def comfy_generate(body):
     workflow = body.get("prompt")
     if not isinstance(workflow, dict) or not workflow:
         raise ValueError("Missing ComfyUI workflow graph")
-    workflow, holds_files = _make_outputs_temporary(workflow)
+    try:
+        # Our own preview node writes large PNGs much faster.
+        quick = "SLQuickPreview" in _comfy_json("GET", "/object_info/SLQuickPreview", timeout=1.5)
+    except Exception:
+        quick = False
+    workflow, holds_files = _make_outputs_temporary(workflow, "SLQuickPreview" if quick else "PreviewImage")
     if holds_files:
         _sweep_held_files()
     port = _effective_comfy_port()
@@ -8417,7 +8426,7 @@ def _resolve_ext_target(subfolder, filename):
     if sf == "strata" or (not sf and ext == ".gguf"):
         os.makedirs(MODELS, exist_ok=True)
         return MODELS, clean_name, "strata"
-    if sf not in COMFY_SUBFOLDERS:
+    if sf not in COMFY_SUBFOLDERS and sf != "vae_approx":   # the small decoders for Turbo; not shown under Models
         raise ValueError(f"Invalid target subfolder: {sf}")
     disc = discover_comfyui(force=False)
     base_models = disc.get("modelsDir") or ""

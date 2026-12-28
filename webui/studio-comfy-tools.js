@@ -228,17 +228,42 @@
   const FAST_ENGINE_FAMILIES = ["illustrious", "noobai", "pony", "sdxl", "anima", "moss", "krea2"];
   const FAST_AUTO_AREA = 1536 * 1536;
   const FAST_MAX_AREA = 2048 * 2048;
+  const TURBO_MAX_AREA = 3840 * 2160;
 
   // Size the fast engine renders at. It drafts small anyway, so a small canvas
   // can come out large: "auto" lifts it to the area of 1536x1536.
-  function fastFinalSize(width, height, mode = "auto") {
+  function fastFinalSize(width, height, mode = "auto", { maxArea = FAST_MAX_AREA, snap = 32 } = {}) {
     const w = clampInt(width, 64, 4096, 1024);
     const h = clampInt(height, 64, 4096, 1024);
-    const want = mode === "same" ? 1 : mode === "auto" ? Math.max(1, Math.sqrt(FAST_AUTO_AREA / (w * h))) : clampNum(mode, 1, 4, 1);
-    const scale = Math.max(1, Math.min(want, Math.sqrt(FAST_MAX_AREA / (w * h)), 4096 / Math.max(w, h)));
+    const lift = { auto: FAST_AUTO_AREA, "4k": TURBO_MAX_AREA }[mode];
+    const want = mode === "same" ? 1 : lift ? Math.max(1, Math.sqrt(lift / (w * h))) : clampNum(mode, 1, 4, 1);
+    const scale = Math.max(1, Math.min(want, Math.sqrt(maxArea / (w * h)), 4096 / Math.max(w, h)));
     if (scale === 1) return { width: w, height: h };
-    const snap = n => Math.round((n * scale) / 32) * 32;
-    return { width: snap(w), height: snap(h) };
+    const fit = n => Math.round((n * scale) / snap) * snap;
+    return { width: fit(w), height: fit(h) };
+  }
+
+  // Turbo (SLRelayTurbo in comfy_nodes/sl_relay): pictures up to 4K in five steps,
+  // for models of the SDXL type with the DMD2 speed LoRA.
+  const TURBO_FAMILIES = ["illustrious", "noobai", "pony", "sdxl"];
+  const TURBO_LORA = /dmd2.*sdxl|sdxl.*dmd2/i;
+
+  function turboFinalSize(width, height, mode = "4k") {
+    return fastFinalSize(width, height, mode, { maxArea: TURBO_MAX_AREA, snap: 16 });
+  }
+
+  function findTurboLora(loras = []) {
+    const found = loras.filter(name => TURBO_LORA.test(name));
+    return found.find(name => /4step/i.test(name)) || found[0] || "";
+  }
+
+  // Why Turbo can't make this image directly, or "" when it can.
+  function turboBlocker({ family = "", checkpoint = "", controlNet = false, mask = false } = {}) {
+    if (!TURBO_FAMILIES.includes(family)) return "Turbo only draws with SDXL-type models, like Illustrious, NoobAI and Pony";
+    if (/lightning|hyper|turbo|(^|[^a-z])lcm([^a-z]|$)/i.test(checkpoint)) return "This model already has another speed-up built in";
+    if (mask) return "Turbo doesn't inpaint";
+    if (controlNet) return "Turbo doesn't use ControlNet";
+    return "";
   }
 
   function fastEngineBlocker({ family = "", anyModel = false, steps = 24, cfg = 0, width = 1024, height = 1024, img2img = false, controlNet = false } = {}) {
@@ -295,14 +320,20 @@
       width = clampInt(init.width, 16, 8192, width);
       height = clampInt(init.height, 16, 8192, height);
     }
-    const finalSize = init && (init.hasMask || !initSize) ? { width, height } : fastFinalSize(width, height, params.finalSize);
-    const useFast = Boolean(params.fastEngine) && !fastEngineBlocker({
+    const useControlNet = Boolean(params.controlNet?.enabled && params.controlNet.model && params.controlNet.imageName);
+    const turboLora = String(params.turboLora || "").trim();
+    const useTurbo = Boolean(turboLora) && !turboBlocker({ family: profile.family, checkpoint, controlNet: useControlNet, mask: Boolean(init?.hasMask) });
+    const sizeFor = () => useTurbo
+      ? turboFinalSize(width, height, params.finalSize)
+      : fastFinalSize(width, height, params.finalSize === "4k" ? "auto" : params.finalSize);
+    const finalSize = init && (init.hasMask || !initSize) ? { width, height } : sizeFor();
+    const useFast = !useTurbo && Boolean(params.fastEngine) && !fastEngineBlocker({
       family: profile.family, anyModel: params.fastEngine === "all", steps, cfg, ...finalSize,
       img2img: Boolean(init),
-      controlNet: Boolean(params.controlNet?.enabled && params.controlNet.model && params.controlNet.imageName),
+      controlNet: useControlNet,
     });
     const enlargeInit = Boolean(init) && useFast && finalSize.width > width;
-    if (useFast) ({ width, height } = finalSize);
+    if (useFast || useTurbo) ({ width, height } = finalSize);
     const split = SPLIT_FAMILIES[profile.family];
 
     if (textEncoder && getCompilerFamiliesApi()?.isTextEncoderIncompatible?.(profile.family, textEncoder)) {
@@ -366,7 +397,9 @@
       vaeRef = [vaeId, 0];
     }
 
-    const loras = Array.isArray(params.loras) ? params.loras.filter(l => l && l.enabled !== false && String(l.name || "").trim()) : [];
+    const loras = Array.isArray(params.loras)
+      ? params.loras.filter(l => l && l.enabled !== false && String(l.name || "").trim() && !(useTurbo && l.name === turboLora))
+      : [];
     for (const l of loras) {
       if (clipRef) {
         const loraId = addNode("LoraLoader", {
@@ -388,6 +421,11 @@
       }
     }
 
+    if (useTurbo && !/dmd/i.test(checkpoint)) {     // some models have it built in
+      const speedId = addNode("LoraLoaderModelOnly", { lora_name: turboLora, strength_model: 1, model: modelRef }, "Turbo Speed LoRA");
+      modelRef = [speedId, 0];
+    }
+
     if (clipSkip > 1 && profile.allowsClipSkip && clipRef) {
       const csId = addNode("CLIPSetLastLayer", {
         stop_at_clip_layer: -clipSkip,
@@ -401,7 +439,7 @@
     let posRef = [posId, 0];
     let negRef = [negId, 0];
 
-    if (params.controlNet?.enabled && params.controlNet.model && params.controlNet.imageName) {
+    if (useControlNet && !useTurbo) {
       const cnLoadId = addNode("ControlNetLoader", {
         control_net_name: String(params.controlNet.model).trim(),
       }, "Load ControlNet");
@@ -423,10 +461,18 @@
     }
 
     let latentRef;
+    let turboId = "";
     let inpaintImgId = "";
     const maskGrow = clampInt(params.img2img?.maskGrow, 0, 64, 6);
     let effectiveDenoise = 1;
-    if (params.img2img?.enabled && params.img2img.imageName) {
+    if (useTurbo) {
+      const inputs = { model: modelRef, positive: posRef, seed, width, height, batch_size: init ? 1 : batchSize };
+      if (init) {
+        inputs.image = [addNode("LoadImage", { image: String(init.imageName).trim() }, "Init Image"), 0];
+        inputs.change = clampNum(denoise, 0.1, 1, 0.72);
+      }
+      turboId = addNode("SLRelayTurbo", inputs, `Turbo (${width}×${height})`);
+    } else if (params.img2img?.enabled && params.img2img.imageName) {
       const imgNodeId = addNode("LoadImage", {
         image: String(params.img2img.imageName).trim(),
       }, params.img2img.hasMask ? "Inpaint Image" : "Init Image");
@@ -460,24 +506,27 @@
     }
 
     const addSampler = (inputs, title) => addNode(useFast ? "SLRelaySampler" : "KSampler", inputs, useFast ? `Fast ${title}` : title);
-    const ksId = addSampler({
-      seed,
-      steps,
-      cfg,
-      sampler_name: sampler,
-      scheduler,
-      model: modelRef,
-      positive: posRef,
-      negative: negRef,
-      latent_image: latentRef,
-      denoise: effectiveDenoise,
-    }, "KSampler");
-
-    const decId = addNode("VAEDecode", {
-      samples: [ksId, 0],
-      vae: vaeRef,
-    }, "VAE Decode");
-    let imgOutRef = [decId, 0];
+    let ksId = "";
+    let imgOutRef = [turboId, 0];
+    if (!useTurbo) {
+      ksId = addSampler({
+        seed,
+        steps,
+        cfg,
+        sampler_name: sampler,
+        scheduler,
+        model: modelRef,
+        positive: posRef,
+        negative: negRef,
+        latent_image: latentRef,
+        denoise: effectiveDenoise,
+      }, "KSampler");
+      const decId = addNode("VAEDecode", {
+        samples: [ksId, 0],
+        vae: vaeRef,
+      }, "VAE Decode");
+      imgOutRef = [decId, 0];
+    }
 
     if (inpaintImgId) {
       // Decoding shifts every pixel a little, so put the original back outside the mask.
@@ -554,6 +603,10 @@
           wildcard: String(p.wildcard || ""),
           cycle: clampInt(p.cycle, 1, 10, 1),
         };
+        if (useTurbo) {
+          // The speed LoRA only knows few steps without CFG. Faces larger than the guide size already have their detail.
+          Object.assign(inputs, { steps: 4, cfg: 1, sampler_name: "lcm", scheduler: "sgm_uniform", force_inpaint: false });
+        }
         if (info.kind === "segm") {
           inputs.segm_detector_opt = [detId, 1];
         }
@@ -575,7 +628,7 @@
     const adOrder = params.adetailer?.order === "before_upscale" ? "before_upscale" : "after_upscale";
     if (adOrder === "before_upscale") runAdetailerPasses();
 
-    if (params.upscale?.enabled) {
+    if (params.upscale?.enabled && !useTurbo) {
       const upMode = ["model", "hires", "latent"].includes(params.upscale.mode) ? params.upscale.mode : "model";
       const upModel = String(params.upscale.model || "").trim();
       const upScaleReq = Number(params.upscale.scale);
@@ -675,7 +728,7 @@
       images: imgOutRef,
     }, "Save Image");
 
-    return { graph, seed, width, height };
+    return { graph, seed, width, height, turbo: useTurbo };
   }
 
   // ---------- pure binary PNG metadata parser (no eval, no HTML injection) ----------
@@ -1372,6 +1425,10 @@
     module.exports = {
       compileStudioWorkflow,
       fastEngineBlocker,
+      TURBO_FAMILIES,
+      turboFinalSize,
+      findTurboLora,
+      turboBlocker,
       pointOnImage,
       fastFinalSize,
       detectUpscaleNativeScale,
@@ -1414,6 +1471,10 @@
   window.SLMultitaskerComfyTools = {
     compileStudioWorkflow,
     fastEngineBlocker,
+    TURBO_FAMILIES,
+    turboFinalSize,
+    findTurboLora,
+    turboBlocker,
     pointOnImage,
     fastFinalSize,
     detectUpscaleNativeScale,

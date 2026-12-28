@@ -12,7 +12,10 @@ an extra eye there. `SecondLook` prevents that.
 
 What makes it fast on a small card:
   * all sizes run inside one sampling call, so the model is set up only once
-  * its weights stay pinned until the picture is decoded (see resident.py)
+  * its weights stay pinned until the picture is decoded, and its setup stays for
+    the next picture (see resident.py)
+  * on large canvases, the attention layers of the inner input and middle blocks
+    run on a quarter of the cells (see SecondLook)
   * at 4K, self-attention looks at every second row and column; each pixel still
     asks, but it asks fewer places
   * a tiny decoder turns the picture into pixels and back between the sizes
@@ -29,12 +32,14 @@ import comfy.latent_formats
 import comfy.model_management as mm
 import comfy.sample
 import comfy.samplers
+from comfy.ldm.modules.attention import SpatialTransformer
 from comfy.ldm.modules.diffusionmodules.openaimodel import forward_timestep_embed, timestep_embedding
+from comfy.patcher_extension import WrappersMP
 import folder_paths
 import latent_preview
 
 from .relay import _flow_kind
-from .resident import Resident
+from .resident import Resident, keep_setup
 
 DRAFT_AREA = 1024 * 1024
 MIDDLE_AREA = 2.6 * 1024 * 1024
@@ -103,43 +108,65 @@ def thin_attention(current):
 class SecondLook:
     """Keeps bodies and faces right on a canvas larger than the model was trained on.
 
-    The inner layers that recognise things run a second time on a grid of half the
-    size, where a face has a familiar size again. The middle of the network takes the
-    coarse half of its features from there and keeps its own fine half, so the
-    layers after it still draw detail for the full canvas. This costs a few tenths
-    of a second per step.
+    The inner layers that recognise things look at the picture on a grid of half the
+    size first, where a face has a familiar size again. The full canvas then uses
+    what that look found in two ways:
+      * What the attention layers changed there is enlarged and added here as well.
+        They are the costly part, and this way they run once, on a quarter of the cells.
+      * The middle of the network takes the coarse half of its features from there and
+        keeps its own fine half, so the layers after it still draw detail for the full canvas.
     """
 
     def __init__(self, model, current):
         self.network, self.sampling = model.model.diffusion_model, model.get_model_object("model_sampling")
-        self.current, self.entry = current, None
-        model.set_model_input_block_patch_after_skip(self.remember)
+        self.current, self.args, self.coarse = current, None, None
+        inner = (*self.network.input_blocks[7:], self.network.middle_block)
+        self.attention = [m for block in inner for m in block.modules() if isinstance(m, SpatialTransformer)]
+        model.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_second_look", self.run)
+        model.set_model_input_block_patch_after_skip(self.first)
         model.set_model_middle_block_after_patch(self.steady)
 
-    def remember(self, h, options):
-        """What goes into the inner layers: the output of the first downsampling."""
-        if self.current["look"] and options["block"] == ("input", 3):
-            self.entry = h
+    def run(self, network, x, timesteps=None, context=None, y=None, control=None, transformer_options={}, **kwargs):
+        self.args = (timesteps, context, y, transformer_options)
+        try:
+            return network(x, timesteps, context, y, control, transformer_options, **kwargs)
+        finally:
+            self.args = self.coarse = None
+            self.restore()
+
+    def restore(self):
+        for m in self.attention:
+            m.__dict__.pop("forward", None)
+
+    def first(self, h, options):
+        """Called with what goes into the inner layers: the output of the first downsampling."""
+        if not self.current["look"] or options["block"] != ("input", 3):
+            return h
+        changes = {}
+
+        def note(m, usual):
+            def forward(x, *args, **kwargs):
+                out = usual(x, *args, **kwargs)
+                changes[m] = out - x
+                return out
+            return forward
+
+        def reuse(change):
+            return lambda x, *args, **kwargs: x + F.interpolate(change, x.shape[-2:], mode="bilinear")
+
+        for m in self.attention:
+            m.forward = note(m, m.forward)
+        self.coarse = self.look(F.interpolate(h, [max(2, round(n / 4) * 2) for n in h.shape[-2:]], mode="area"))
+        for m in self.attention:
+            m.forward = reuse(changes[m])
         return h
 
-    def steady(self, args):
-        h, entry = args["h"], self.entry
-        if entry is None:
-            return args
-        self.entry = None
-        fine = h.shape[-2:]
-        small = F.interpolate(entry, [max(2, round(n / 4) * 2) for n in entry.shape[-2:]], mode="area")
-        coarse = self.look(small, args)
-        own = F.interpolate(F.interpolate(h, coarse.shape[-2:], mode="area"), fine, mode="bilinear")
-        args["h"] = h - own + F.interpolate(coarse, fine, mode="bilinear")
-        return args
-
-    def look(self, h, args):
-        net, options, context = self.network, args["transformer_options"], args["context"]
+    def look(self, h):
+        net, (timesteps, context, y, options) = self.network, self.args
         # Averaging 2x2 cells halves the noise, so these layers are told the lower level.
-        sigma = self.sampling.sigma(args["timesteps"].float()) / 2
-        emb = net.time_embed(timestep_embedding(self.sampling.timestep(sigma).to(args["timesteps"]), net.model_channels, repeat_only=False).to(h.dtype))
-        emb = emb + net.label_emb(args["y"])
+        sigma = self.sampling.sigma(timesteps.float()) / 2
+        emb = net.time_embed(timestep_embedding(self.sampling.timestep(sigma).to(timesteps), net.model_channels, repeat_only=False).to(h.dtype))
+        emb = emb + net.label_emb(y)
         before = {k: options.get(k) for k in ("block", "transformer_index")}
         thin, self.current["thin"] = self.current["thin"], None
         try:
@@ -151,6 +178,14 @@ class SecondLook:
         finally:
             options.update(before)
             self.current["thin"] = thin
+
+    def steady(self, args):
+        if self.coarse is None:
+            return args
+        h, coarse = args["h"], self.coarse
+        own = F.interpolate(h, coarse.shape[-2:], mode="area")
+        args["h"] = h + F.interpolate(coarse - own, h.shape[-2:], mode="bilinear")
+        return args
 
 
 class TinyPixels:
@@ -257,6 +292,7 @@ class SLRelayTurbo:
 
         current = {"thin": None, "look": False}
         model = model.clone()
+        keep_setup(model)
         if any(s[0] * s[1] * cell * cell > LOOK_AREA for s in stages) and hasattr(model, "set_model_middle_block_after_patch"):
             SecondLook(model, current)
         if any(s[3] for s in stages):

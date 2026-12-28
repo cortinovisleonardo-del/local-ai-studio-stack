@@ -1746,10 +1746,11 @@
   function turboState() {
     const lists = mergedLists();
     const lora = window.SLMultitaskerComfyTools.findTurboLora(lists.loras);
+    const known = Boolean(lastStatus?.reachable || lastDisc?.installed);
     const tiny = !lastStatus?.reachable || lists.vaes.includes("taesdxl");    // ComfyUI lists it when both halves are there
     return {
       lora,
-      missing: TURBO_FILES.filter(f => (f.subfolder === "loras" ? !lora : !tiny)),
+      missing: known ? TURBO_FILES.filter(f => (f.subfolder === "loras" ? !lora : !tiny)) : [],
       needsRestart: Boolean(lastStatus?.reachable && !lastStatus.turbo),
       ready: Boolean(lora && tiny && lastStatus?.turbo),
     };

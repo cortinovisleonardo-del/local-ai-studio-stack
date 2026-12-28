@@ -166,12 +166,63 @@ class SLSight(T.SLRelayTurbo):
         T.FINISH, T.GROW = o.get("finish", T.FINISH), o.get("grow", T.GROW)
         if "thin" in o: T.THIN = {int(a): b for a, b in o["thin"].items()}
         try:
-            t = time.perf_counter(); prof = cProfile.Profile() if o.get("prof") else None
-            out = prof.runcall(super().make, m, **kw)[0] if prof else super().make(m, **kw)[0]
-            if prof:
-                b = io.StringIO(); st = pstats.Stats(prof, stream=b); st.sort_stats("cumtime").print_stats(45); st.sort_stats("tottime").print_stats(25)
-                logging.info("SLPROF %.2f s\n%s", time.perf_counter() - t, b.getvalue())
+            out = (profiled(super().make, m, lines=50, **kw) if o.get("prof") else super().make(m, **kw))[0]
             if o.get("stages"):     # the picture after every size, enlarged to the last one
                 out = torch.cat([out] + [resize(v, out.shape[1:3], "bicubic").movedim(1, -1).div(2).add(.5).clamp(0, 1).to(out) for v in seen[:-1]])
             return (out,)
         finally: T.TinyPixels.encode, T.TinyPixels.decode, T.plan = old["enc"], old["dec"], old["plan"]; T.FINISH, T.GROW, T.THIN = old["FINISH"], old["GROW"], old["THIN"]
+
+
+class FlatText:
+    """The text encoders' weights as one block in RAM. They reach the card in one copy, are used once and leave again."""
+    def __init__(s, clip):
+        s.net = clip.cond_stage_model; s.items, size = [], 0
+        for m in s.net.modules():
+            if not isinstance(m, (torch.nn.Linear, torch.nn.LayerNorm, torch.nn.Embedding)): continue
+            for k in ("weight", "bias"):
+                p = getattr(m, k, None)
+                if p is None: continue
+                n = p.numel() * p.element_size(); s.items.append((m, k, p.dtype, p.shape, size, n)); size += -(-n // 64) * 64
+        s.ram = torch.empty(size, dtype=torch.uint8)
+        for m, k, d, shape, at, n in s.items: s.ram[at:at + n].view(d).view(shape).copy_(getattr(m, k))
+        logging.info("SLFLAT %d MB in %d pieces, types %s", size >> 20, len(s.items), {str(i[2]) for i in s.items})
+
+    def encode(s, clip, text):
+        dev = clip.patcher.load_device; t = [time.perf_counter()]
+        tokens = clip.tokenize(text); t.append(time.perf_counter())
+        block = s.ram.to(dev); torch.cuda.synchronize(); t.append(time.perf_counter())
+        have = {}
+        for m, k, d, shape, at, n in s.items: have.setdefault(m, {})[k] = (block if not isinstance(m, torch.nn.Embedding) else s.ram)[at:at + n].view(d).view(shape)
+        def linear(w, b): return lambda x: F.linear(x, w.to(x.dtype), None if b is None else b.to(x.dtype))
+        def norm(m, w, b): return lambda x: F.layer_norm(x, m.normalized_shape, w.to(x.dtype), None if b is None else b.to(x.dtype), m.eps)
+        def table(w): return lambda i, out_dtype=None: F.embedding(i.cpu(), w).to(i.device, out_dtype or w.dtype)
+        try:
+            for m, p in have.items():
+                w, b = p["weight"], p.get("bias")
+                m.forward = table(w) if isinstance(m, torch.nn.Embedding) else norm(m, w, b) if isinstance(m, torch.nn.LayerNorm) else linear(w, b)
+            clip.load_model = lambda *a, **k: clip.patcher
+            out = clip.encode_from_tokens_scheduled(tokens); torch.cuda.synchronize(); t.append(time.perf_counter())
+        finally:
+            clip.__dict__.pop("load_model", None)
+            for m in have: m.__dict__.pop("forward", None)
+        del block, have
+        logging.info("SLFLAT tokens %.3f copy %.3f encode %.3f", *[b - a for a, b in zip(t, t[1:])])
+        return out
+
+
+def profiled(fn, *a, lines=40, **k):
+    prof = cProfile.Profile(); t = time.perf_counter(); out = prof.runcall(fn, *a, **k); t = time.perf_counter() - t
+    b = io.StringIO(); st = pstats.Stats(prof, stream=b); st.sort_stats("cumtime").print_stats(lines); st.sort_stats("tottime").print_stats(lines // 2)
+    logging.info("SLPROF %.2f s\n%s", t, b.getvalue()); return out
+
+
+def bench(clip, text, options):
+    o = json.loads(options); store = __import__("comfy").__dict__.setdefault("_sl_lab_store", {})
+    if not o.get("flat"): return profiled(lambda: clip.encode_from_tokens_scheduled(clip.tokenize(text)))
+    key = ("flat", id(clip.cond_stage_model))
+    if key not in store: t = time.perf_counter(); store.clear(); store[key] = FlatText(clip); logging.info("SLFLAT built in %.2f s", time.perf_counter() - t)
+    out = store[key].encode(clip, text)
+    if o.get("check"):
+        ref = clip.encode_from_tokens_scheduled(clip.tokenize(text))
+        logging.info("SLFLAT difference %.6f of %.3f, pooled %.6f", (ref[0][0] - out[0][0]).abs().max(), ref[0][0].abs().max(), (ref[0][1]["pooled_output"] - out[0][1]["pooled_output"]).abs().max())
+    return out

@@ -93,6 +93,13 @@ function makePng(chunks) {
   assert.strictEqual(pick(kreaBuilt, "SLRelaySampler").length, 1);
 }
 
+// The mask brush follows the pointer when the image is shown with bars at the sides
+{
+  const rect = { left: 10, top: 20, width: 352, height: 240 };
+  assert.deepStrictEqual(tools.pointOnImage(rect, 1024, 1024, 10 + 176, 20 + 120), { x: 512, y: 512 });
+  assert.deepStrictEqual(tools.pointOnImage(rect, 1024, 1024, 10 + 56, 20), { x: 0, y: 0 });
+}
+
 // 1. compileStudioWorkflow — missing checkpoint throws
 assert.throws(() => tools.compileStudioWorkflow({}), /checkpoint/i);
 

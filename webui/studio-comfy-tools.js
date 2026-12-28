@@ -252,6 +252,15 @@
     return "";
   }
 
+  // Position on a w x h image that is shown centred inside `rect` (object-fit: contain).
+  function pointOnImage(rect, w, h, clientX, clientY) {
+    const scale = Math.min(rect.width / w, rect.height / h) || 1;
+    return {
+      x: (clientX - rect.left - (rect.width - w * scale) / 2) / scale,
+      y: (clientY - rect.top - (rect.height - h * scale) / 2) / scale,
+    };
+  }
+
   function compileStudioWorkflow(params = {}) {
     const checkpoint = String(params.checkpoint || "").trim();
     if (!checkpoint) throw new Error("Choose a checkpoint model first.");
@@ -1348,6 +1357,7 @@
     module.exports = {
       compileStudioWorkflow,
       fastEngineBlocker,
+      pointOnImage,
       fastFinalSize,
       detectUpscaleNativeScale,
       ADETAILER_TARGETS,
@@ -1389,6 +1399,7 @@
   window.SLMultitaskerComfyTools = {
     compileStudioWorkflow,
     fastEngineBlocker,
+    pointOnImage,
     fastFinalSize,
     detectUpscaleNativeScale,
     ADETAILER_TARGETS,
@@ -1430,6 +1441,7 @@
       const maskCtx = maskCanvas.getContext("2d");
       let baseImg = null;
       let drawing = false;
+      let lastPoint = null;
       let mode = "draw"; // draw | erase
       let hasMask = false;
       let fileName = "";
@@ -1471,10 +1483,10 @@
         img.onload = () => {
           baseImg = img;
           fileName = name;
-          const maxSide = 1024;
           let w = img.naturalWidth, h = img.naturalHeight;
-          if (w > maxSide || h > maxSide) {
-            const s = maxSide / Math.max(w, h);
+          // Pictures made here fit as they are; larger ones are scaled down to that area.
+          if (w * h > FAST_AUTO_AREA * 1.05) {
+            const s = Math.sqrt(FAST_AUTO_AREA / (w * h));
             w = Math.round(w * s);
             h = Math.round(h * s);
           }
@@ -1492,23 +1504,27 @@
 
       const paintAt = e => {
         if (!baseImg) return;
-        const rect = canvas.getBoundingClientRect();
-        const x = ((e.clientX - rect.left) / rect.width) * canvas.width;
-        const y = ((e.clientY - rect.top) / rect.height) * canvas.height;
-        const r = Number(brushInput?.value || 28);
+        const { x, y } = pointOnImage(canvas.getBoundingClientRect(), canvas.width, canvas.height, e.clientX, e.clientY);
+        const r = Number(brushInput?.value || 28) * Math.max(canvas.width, canvas.height) / 1024;
         maskCtx.save();
         maskCtx.globalCompositeOperation = mode === "erase" ? "destination-out" : "source-over";
-        maskCtx.fillStyle = "#2ee59d";
+        // Join the points, or quick strokes leave gaps
+        maskCtx.strokeStyle = "#2ee59d";
+        maskCtx.lineCap = maskCtx.lineJoin = "round";
+        maskCtx.lineWidth = r * 2;
         maskCtx.beginPath();
-        maskCtx.arc(x, y, r, 0, Math.PI * 2);
-        maskCtx.fill();
+        maskCtx.moveTo(lastPoint?.x ?? x, lastPoint?.y ?? y);
+        maskCtx.lineTo(x, y);
+        maskCtx.stroke();
         maskCtx.restore();
+        lastPoint = { x, y };
         render();
       };
 
       canvas.addEventListener("pointerdown", e => {
         if (!baseImg) return;
         drawing = true;
+        lastPoint = null;
         canvas.setPointerCapture(e.pointerId);
         paintAt(e);
       });

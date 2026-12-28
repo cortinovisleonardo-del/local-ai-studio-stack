@@ -108,24 +108,24 @@ def thin_attention(current):
 OPTIONS = {}
 
 
-def aligned(small, height, width):
-    """Features of the half-size look, read at the places the full canvas has its cells.
+def options(o):
+    global FINISH, GROW, THIN, MIDDLE_AREA
+    OPTIONS.clear(); OPTIONS.update(o)
+    FINISH, GROW, MIDDLE_AREA = o.get("finish", FINISH), o.get("grow", GROW), o.get("middle", 2.6) * 1024 * 1024
+    if "thin" in o: THIN = {int(k): v for k, v in o["thin"].items()}
 
-    Both grids come from convolutions that take every second cell, starting at the first. The look's cells
-    are averages of two, half a cell further on. So cell i of the full grid lies at i/2 - 1/8 of the small one.
+
+
+def aligned(small, height, width, f=2):
+    """Features of the smaller look, read at the places the full canvas has its cells.
+
+    Both grids come from convolutions that take every second cell, starting at the first. The look's cells are
+    averages of f cells, (f - 1) / 2 further on. So cell i of the full grid lies at i/f - (f - 1)/4f of the small one.
     """
-    if OPTIONS.get("old"):
-        return F.interpolate(small, (height, width), mode="bilinear")
     h, w = small.shape[-2:]
-    y, x = ((torch.arange(n, device=small.device) / 2 - OPTIONS.get("shift", 0.125)) * 2 / max(1, m - 1) - 1 for n, m in ((height, h), (width, w)))
+    y, x = ((torch.arange(n, device=small.device) / f - (f - 1) / (4 * f)) * 2 / max(1, m - 1) - 1 for n, m in ((height, h), (width, w)))
     grid = torch.stack(torch.meshgrid(y, x, indexing="ij")[::-1], -1).to(small.dtype)
     return F.grid_sample(small, grid[None].expand(len(small), -1, -1, -1), OPTIONS.get("mode", "bilinear"), "border", align_corners=True)
-
-
-def half(h):
-    if OPTIONS.get("old"):
-        return F.interpolate(h, [max(2, round(n / 4) * 2) for n in h.shape[-2:]], mode="area")
-    return F.avg_pool2d(h, 2, ceil_mode=True)
 
 
 class SecondLook:
@@ -175,11 +175,12 @@ class SecondLook:
             return forward
 
         def reuse(change):
-            return lambda x, *args, **kwargs: x + aligned(change, *x.shape[-2:])
+            return lambda x, *args, **kwargs: x + aligned(change, *x.shape[-2:], self.f)
 
         for m in self.attention:
             m.forward = note(m, m.forward)
-        self.coarse = self.look(half(h))
+        f = self.f = OPTIONS.get("f", 2) if h.shape[-1] * h.shape[-2] > OPTIONS.get("above", 20000) else 2
+        self.coarse = self.look(F.avg_pool2d(h, f, ceil_mode=True))
         for m in self.attention:
             m.forward = reuse(changes[m])
         return h
@@ -187,7 +188,7 @@ class SecondLook:
     def look(self, h):
         net, (timesteps, context, y, options) = self.network, self.args
         # Averaging 2x2 cells halves the noise, so these layers are told the lower level.
-        sigma = self.sampling.sigma(timesteps.float()) / 2
+        sigma = self.sampling.sigma(timesteps.float()) / self.f
         emb = net.time_embed(timestep_embedding(self.sampling.timestep(sigma).to(timesteps), net.model_channels, repeat_only=False).to(h.dtype))
         emb = emb + net.label_emb(y)
         before = {k: options.get(k) for k in ("block", "transformer_index")}
@@ -208,7 +209,7 @@ class SecondLook:
         h, coarse = args["h"], self.coarse
         fine = h.shape[-2:]
         own = F.interpolate(F.interpolate(h, coarse.shape[-2:], mode="area"), fine, mode="bilinear")
-        args["h"] = h - own + aligned(coarse, *fine)
+        args["h"] = h - own + aligned(coarse, *fine, self.f)
         return args
 
 

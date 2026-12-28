@@ -9,8 +9,8 @@ class SLNext(nxt.SLRelayTurbo):
         t = nxt.SLRelayTurbo.INPUT_TYPES(); t["required"]["options"] = ("STRING", {"multiline": True, "default": "{}"}); return t
     CATEGORY = "SL Lab"
 
-    def make(self, options="{}", **k):
-        n = importlib.reload(nxt); n.OPTIONS = json.loads(options); return n.SLRelayTurbo().make(**k)
+    def make(self, model, options="{}", **k):
+        n = importlib.reload(nxt); n.options(json.loads(options)); return n.SLRelayTurbo().make(model, **k)
 
 
 NODE_CLASS_MAPPINGS = {"SLNext": SLNext}

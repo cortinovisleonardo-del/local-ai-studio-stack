@@ -2,8 +2,8 @@
 
 # SL Multitasker
 
-**Your unified local AI studio for Windows.**  
-Chat with local LLMs, generate images with ComfyUI (Studio UI + visual node graph), code inside local project folders, discover models across Hugging Face, Civitai, and GitHub, and monitor your GPU live — all in one zero-build browser workspace.
+**A local AI studio for Windows.**  
+Chat with language models, make images and video with ComfyUI, and work on code, all in one window on your own PC.
 
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-38bdf8?style=flat-square)
 ![Engine](https://img.shields.io/badge/engine-llama.cpp-2ee59d?style=flat-square)
@@ -11,41 +11,43 @@ Chat with local LLMs, generate images with ComfyUI (Studio UI + visual node grap
 ![API](https://img.shields.io/badge/API-OpenAI%20compatible-a78bfa?style=flat-square)
 [![License](https://img.shields.io/badge/license-MIT-94a3b8?style=flat-square)](LICENSE)
 
-[Features](#features) · [Install](#install) · [Quick start](#quick-start) · [Images & ComfyUI](#images--comfyui-studio) · [Coding](#coding-workspace) · [Fit tags](#fit-tags) · [Commands](#commands) · [Shortcuts](#keyboard-shortcuts)
+[Features](#features) · [Install](#install) · [Quick start](#quick-start) · [Images](#images) · [Coding](#coding) · [Commands](#commands) · [Privacy](#privacy-and-data) · [Troubleshooting](#troubleshooting)
 
 <br>
 
-<img src="docs/sl-multitasker-hero.jpg" alt="SL Multitasker — unified local AI studio workspace" width="880">
+<img src="docs/sl-multitasker-hero.jpg" alt="Illustration of the SL Multitasker workspace" width="880">
 
 </div>
 
 ---
 
-SL Multitasker puts a fast, dark utilitarian browser interface and Windows launcher on top of [llama.cpp](https://github.com/ggml-org/llama.cpp) and [ComfyUI](https://github.com/comfyanonymous/ComfyUI). Everything listens locally on `127.0.0.1`, and your chats, characters, libraries, preferences, and templates stay in your browser.
+SL Multitasker is a launcher and a browser interface for [llama.cpp](https://github.com/ggml-org/llama.cpp), which runs language models, and [ComfyUI](https://github.com/comfyanonymous/ComfyUI), which makes images. It finds the models you already have, tells you which new ones fit your PC, and runs them locally.
 
 <div align="center">
-  <img src="docs/sl-multitasker-pipeline.jpg" alt="SL Multitasker local pipeline: LLM engine, ComfyUI node workflow, coding workspace, and live hardware telemetry" width="840">
+  <img src="docs/screenshot.jpg" alt="The Characters tab of SL Multitasker, with tabs for Chat, Libraries, Images, Coding, Models and PC usage" width="840">
 </div>
 
 ## Features
 
-| Area | What you get |
+| Tab | What you can do |
 | :--- | :--- |
-| **Chat & Characters** | Fast streaming chat, reasoning/thinking mode toggle, reply regeneration, version switching, built-in & custom characters, SillyTavern V1/V2/V3 card import (`.png`/`.json`), and shareable **character packs**. |
-| **Knowledge Libraries** | Attach text and code files per character or globally across every chat, with automatic relevance lookup and token counts. |
-| **Images (ComfyUI)** | **Studio UI**, interactive **visual Node Graph**, and raw **Workflow JSON** mode. Offline disk model scanning, launcher picker (`run_nvidia_gpu.bat` default), LoRA stack, VAE, CLIP skip, batch count, img2img & inpaint mask brush, ControlNet, upscale, Danbooru tag autocomplete, PNG metadata reload, **prompt enhancer** (via local LLM), **masonry gallery** with search/favorites/filters, **A/B compare wipe slider**, and **workflow bundle export/import**. |
-| **Base-Model Intelligence** | Automatic 3-layer classification (**Illustrious XL**, **NoobAI XL** ε/V-Pred, **Pony XL**, **SDXL**, **Flux** Dev/Schnell, **SD 3.5**, **SD 1.5**) via filename rules, safetensors headers, and optional Civitai hash lookup — with grouped dropdowns, base-model filter chips, prompting guide cards, one-click recommended settings & tag presets, and live prompt-style mismatch warnings. |
-| **Coding Workspace** | Pick a local folder via the helper proxy with file tree, editor, unified diff view, **AI coding chat** with apply-patch buttons, **confirm-first terminal** with output log, live sandboxed HTML/CSS/JS preview, **Git** status/diff/stage/commit/branch tools, **workspace text search**, and one-click quick actions (`Test`, `Lint`, `Build`, `Dev`). |
-| **Models & Multi-Source Search** | Search **Hugging Face** (LLMs & Image), **civitai.red**, and **GitHub** with PC-fit tags, resumable downloads, integrity verification, and instant model switching. |
-| **Live Progress Everywhere** | Background tab progress bars and clickable top-bar HUD status track downloads (exact bytes), ComfyUI generation (step-estimated %), Coding runs (elapsed seconds/tokens), and Chat replies when you switch tabs. |
-| **PC Usage Sparklines** | Live CPU, RAM, GPU, VRAM, GPU temperature, power, disk read, and `tok/s` SVG area sparklines with peak indicators, hover inspection, and generation history. |
-| **QoL & Customization** | **`Ctrl+K` Command Palette**, accent themes (**Mint**, **Sky**, **Amber**, **Violet**), **Comfortable / Compact** density toggle, **desktop notifications** & synthesized **Web Audio completion chime**, **drag-and-drop** routing across tabs, reusable **prompt templates**, **Free VRAM** button, and **idle LLM auto-unload**. |
+| **Chat** | Stream replies, set how much the model thinks, regenerate and switch between versions, and compare two setups side by side in the **Arena**. |
+| **Characters** | Use the built-in characters or write your own. Import SillyTavern cards (`.png` or `.json`) and share character packs. |
+| **Libraries** | Attach text and code files to one character or to every chat. The app looks up the relevant parts for each message. |
+| **Images** | Generate, edit and enlarge images with ComfyUI, up to 4K, and animate them. See [Images](#images). |
+| **Coding** | Open a project folder with an editor, AI chat, terminal, preview and Git. See [Coding](#coding). |
+| **Models** | Search Hugging Face, Civitai and GitHub. Every result shows whether it [fits your PC](#fit-tags). Downloads can resume and are checked. |
+| **PC usage** | Watch CPU, RAM, GPU, VRAM, temperature, power, disk and tokens per second live. |
+
+Across all tabs you also get a command palette (`Ctrl+K`), prompt templates, drag and drop, 12 visual styles, a **Free VRAM** button, and progress for downloads and running jobs in the top bar.
 
 ## Install
 
-**Requirements:** Windows 10 or 11, [Git](https://git-scm.com/download/win), and [Python 3](https://www.python.org/downloads/) (used by the local helper for Models, ComfyUI, Coding, and PC usage).
+**Requirements:** Windows 10 or 11, [Git](https://git-scm.com/download/win), and [Python 3](https://www.python.org/downloads/) (for Models, Images, Coding and PC usage).
 
-Run in PowerShell or Command Prompt:
+**For images:** a ComfyUI installation, such as the portable Windows version. The app finds it but doesn't install it. A graphics card isn't required for chat, but it makes everything much faster.
+
+Run this in PowerShell or Command Prompt:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/cortinovisleonardo-del/local-ai-studio-stack/main/install.ps1 | iex"
@@ -68,34 +70,104 @@ Re-run the installer anytime to update (or pass `-Backend vulkan` / `-ForceReins
 
 ## Quick start
 
-1. Launch the studio:
+1. Start the app:
 
    ```powershell
    code-llm -chat
    ```
 
-2. Pick a local model, or press **Enter** to choose one in the browser.
+2. Pick a local model, or press **Enter** to choose one in the app.
 3. No models yet? Open **Models**, search, and download one tagged `FULL GPU`.
-4. Press **`Ctrl+K`** anytime to jump between tabs, run scripts, insert prompt templates, switch themes, or free VRAM.
+4. For images, open **Images**. The app looks for ComfyUI on your PC and lists the image models it finds. If it finds nothing, click **Rescan PC**.
 
-SL Multitasker automatically detects GGUF models in Ollama, your Downloads folder, and `C:\Tools\llama-cpp\models`.
+The app opens in its own Edge, Chrome or Brave window. Add `-systemBrowser` to use your default browser instead.
 
-## Images & ComfyUI Studio
+GGUF models in Ollama, your Downloads folder and `C:\Tools\llama-cpp\models` are found automatically.
 
-- **Offline discovery & quick launch**: Detects `ComfyUI_windows_portable` installations (including `python_embedded` and OneDrive/localized Desktop paths), scans checkpoints, LoRAs, VAEs, ControlNets, and upscalers **before starting ComfyUI**, and lets you pick your launcher script (defaulting to `run_nvidia_gpu.bat`) with a live startup log drawer.
-- **Three workflow modes**: Switch seamlessly between **Studio UI**, an interactive **Node Graph** editor, and raw **Workflow JSON** (with `{{prompt}}`, `{{seed}}`, `{{width}}`, `{{height}}`, `{{steps}}`, `{{cfg}}` placeholders).
-- **Base-model prompting intelligence**: Checkpoints and LoRAs are grouped and filterable by base family (**Illustrious XL**, **NoobAI XL**, **Pony XL**, **SDXL**, **Flux**, **SD 3.5**, **SD 1.5**), with a prompting guide card, one-click recommended CFG/steps/size/CLIP skip, quality & negative tag presets, and LoRA compatibility warnings.
-- **Local LLM prompt enhancement & compare**: Click **Enhance prompt** to refine a short idea using your loaded local model in the exact style expected by the selected checkpoint (with one-click **Undo**). Use **Compare A/B** in the masonry gallery to inspect any two images with a draggable wipe slider.
-- **Turbo engine: 4K images in 8 to 10 seconds on 8 GB**: For SDXL-type models (Illustrious, NoobAI, Pony and others). Three steps on a normal canvas settle the picture, then it grows to about 2.6 megapixels and to 4K with one step each, which draws the fine detail. On those large canvases the inner layers look at the picture at half the size first, which keeps faces, hands and legs right, and that result is reused at full size, which saves time. On a laptop RTX 5050 with 8 GB, 3488×2384 images took 8 to 10 s from click to finished, also with a new prompt, about 39 s for the first one after a restart, and about 28 s after adding a LoRA. **Make 4K** under a finished image does the same for pictures from any model, such as Anima, MOSS Image or Krea 2: it keeps the picture and adds detail (choose the SDXL-type model for this under **Engine**). **Fix hands** (off by default) finds each hand in the finished 4K picture and redraws it at a size the model knows. In tests this repaired fingers that the 4K step had split in two and added about 2 to 7 s for one or two hands; it can't remove a sixth finger, and it misses some hands. The switch appears when ComfyUI has the Impact Subpack and a hand detector, such as `hand_yolov8s.pt`. Turbo doesn't use the negative prompt, steps, CFG or sampler, and it can't inpaint or use ControlNet. It needs a one-time download of about 400 MB, offered under **Engine**: the [DMD2](https://github.com/tianweiy/DMD2) speed LoRA, which is licensed for non-commercial use only (CC BY-NC 4.0), and the small [TAESDXL](https://github.com/madebyollin/taesd) decoder. The few-step sampling comes from DMD2; thinning the attention at large sizes is known from HiDiffusion and ToDo; taking coarse shapes from a smaller version of the picture is related to FreeScale and FAM Diffusion. What this app adds is growing the picture between those steps, the second look inside a single step, and keeping the model's weights in place on the card while it draws (`comfy_nodes/sl_relay/turbo.py` and `resident.py`).
-- **Fast engine for low-VRAM cards**: Images are drafted on a small canvas and finished at full size, so a small width and height still gives a large picture (**Final size**). Img2img, inpainting and hires passes use it too: they need few steps, and inpainting keeps the size of your image. On a laptop RTX card with 8 GB, a 1248×1888 image took 23 s instead of 57 s with an Illustrious model, 39 s instead of 140 s with Anima, and 37 s instead of 131 s with MOSS Image (28 steps, model loaded). Img2img at 1024×1024 took about 11 s instead of 25 s with Illustrious, 19 s instead of 59 s with Anima, and 17 s instead of 37 s with Krea 2 Turbo. Tested with Illustrious and other SDXL models, Anima, MOSS Image and Krea 2, but not with ControlNet; **Engine** can also turn it on for untested model types and ControlNet, or back to **Classic**. The app copies its node (`comfy_nodes/sl_relay`) into ComfyUI's `custom_nodes` when it starts ComfyUI.
-- **Nothing saved until you say so**: New images and videos stay in ComfyUI's temporary folder and show a **Save** button. Click it (or **Select** → **Save** for several) to keep them in ComfyUI's `output` folder. ComfyUI clears unsaved results when it restarts.
-- **PNG metadata & bundles**: Drop any ComfyUI PNG onto the Images tab to inspect and reload its prompt, parameters, or workflow (hold **Shift** while dropping to load directly into img2img). Export/import full workflow bundles as JSON.
+## Images
 
-## Coding Workspace
+There are four ways to work: **Studio** (a normal form), **Animate / Video**, **Node Graph**, and **Workflow JSON**.
 
-- **Local folder access**: Open any project folder through the local helper proxy. File reads, writes, Git commands, and terminal runs stay scoped inside that folder.
-- **Safety first**: Edits show a unified diff confirmation modal before writing, and terminal commands always prompt before running (with extra warnings for risky commands).
-- **Built-in tools**: File tree with filter & Git status badges, **workspace text search** (`Ctrl+Shift+F`), tabbed editor with line gutter, live **HTML/CSS/JS preview sandbox** (desktop/mobile toggle), **Git** stage/unstage/discard/branch/commit controls, **AI coding chat** with one-click patch apply, and auto-detected quick actions (`Test`, `Lint`, `Build`, `Dev`).
+- **Create and edit:** text to image, image to image, inpainting with a mask brush, LoRAs, ControlNet, upscaling, and ADetailer passes for faces and hands. ADetailer needs the ComfyUI Impact Pack and Impact Subpack.
+- **Help with prompts:** tag autocomplete once you add a tag list, a prompting guide and recommended settings for each model type, and **Enhance prompt**, which rewrites a short idea with your local language model.
+- **Compare and reuse:** a searchable gallery, a side-by-side slider, X/Y plots, and settings read back from ComfyUI images. Drop a PNG on the tab to load its settings, or hold **Shift** to use it as the starting image.
+- **Animate / Video:** simple camera motion in the browser, which needs no video model, or AI video with LTX-Video, Wan, Stable Video Diffusion or AnimateDiff.
+
+The app recognises Illustrious, NoobAI, Pony, SDXL, Anima, MOSS Image, Krea 2, Flux, SD 3.5 and SD 1.5 models. Anima, MOSS Image and Krea 2 each need one specific text encoder. The app picks the matching file and won't use a wrong one.
+
+> [!IMPORTANT]
+> New images and videos are temporary until you click **Save**. ComfyUI deletes unsaved ones when it restarts. Saved files go to ComfyUI's `output` folder. To save several at once, use **Select**.
+
+### Engines
+
+**Engine** in the Images tab decides how an image is drawn.
+
+| Engine | Best for | Works with |
+| :--- | :--- | :--- |
+| **Turbo (4K)** | Large, detailed images in seconds | Illustrious, NoobAI, Pony and other SDXL models |
+| **Fast** (default) | Everyday use, image to image and inpainting | The same models, plus Anima, MOSS Image and Krea 2 |
+| **Classic** | Everything else, including ControlNet | Every supported model |
+
+If an engine can't handle a job, the app uses the next one down and says so under **Engine**. Flux, SD 3.5, SD 1.5 and ControlNet are untested with Fast, so they use Classic. You can try Fast on them with **Fast, also on untested models and ControlNet**.
+
+The engines are a small ComfyUI node that the app copies into `custom_nodes` when it starts ComfyUI. If the app asks for a restart of ComfyUI, do it once.
+
+### Turbo, Make 4K and Fix hands
+
+**Turbo** settles the picture in three steps at normal size, then enlarges it twice and adds detail with one step each time. It ignores the negative prompt, steps, CFG and sampler, and it can't inpaint or use ControlNet.
+
+It needs one download of about 400 MB, offered under **Engine**: the [DMD2](https://github.com/tianweiy/DMD2) speed LoRA and the small [TAESDXL](https://github.com/madebyollin/taesd) decoder. **DMD2 is licensed for non-commercial use only (CC BY-NC 4.0).**
+
+**Make 4K**, under a finished image, enlarges it and adds fine detail while keeping the picture. It works on images from any model, but an SDXL-type model has to do the 4K pass. Choosing Turbo with a model such as Anima does both in one go: Fast draws the image, then the SDXL-type model takes it to 4K.
+
+**Fix hands** is off by default. It finds hands in the 4K picture and redraws them, which can repair fingers that the 4K step split in two. It has limits:
+
+- It misses some hands and can't remove a sixth finger.
+- It can draw knuckles on a palm, so check the result.
+- It only appears when ComfyUI has the Impact Subpack and a hand detector, such as `hand_yolov8s.pt`.
+
+### Image speed
+
+All times are from one laptop with an RTX 5050 (8 GB). Other cards haven't been measured.
+
+**Turbo**, 3488×2384, from click to finished:
+
+| Situation | Time |
+| :--- | ---: |
+| Normal use, also with a new prompt | 8 to 10 s |
+| First image after a restart | about 39 s |
+| After adding a LoRA | about 28 s |
+| Fix hands, for one or two hands | adds 2 to 7 s |
+
+**Fast** compared with Classic, with the model already loaded:
+
+| Job | Model | Classic | Fast |
+| :--- | :--- | ---: | ---: |
+| New image, 1248×1888, 28 steps | Illustrious | 57 s | **23 s** |
+| | Anima | 140 s | **39 s** |
+| | MOSS Image | 131 s | **37 s** |
+| Image to image, 1024×1024 | Illustrious | 25 s | **11 s** |
+| | Anima | 59 s | **19 s** |
+| | Krea 2 Turbo | 37 s | **17 s** |
+
+<details>
+<summary>How the engines work</summary>
+
+**Fast** drafts the image on a small canvas, where the first steps are cheap, and finishes it at full size in a few steps. That is why a small width and height can still give a large picture (**Final size**). Inpainting keeps the size of your image and leaves everything outside the mask as it was.
+
+**Turbo** draws on a normal canvas first, then at about 2.6 megapixels, then at 4K. On the large canvases, the inner layers look at the picture at half size first. This keeps faces, hands and legs right, and reusing that result saves time.
+
+The few-step sampling comes from DMD2. Thinning the attention at large sizes is known from HiDiffusion and ToDo, and taking coarse shapes from a smaller version of the picture is related to FreeScale and FAM Diffusion. This app adds the growing between steps, the second look inside a single step, and keeping the model's weights on the card while it draws.
+
+The code is in [`comfy_nodes/sl_relay`](comfy_nodes/sl_relay): `relay.py` is Fast, `turbo.py` and `resident.py` are Turbo.
+
+</details>
+
+## Coding
+
+Open a project folder to get a file tree, a tabbed editor, text search, a live HTML/CSS/JS preview, Git (stage, commit, branch, discard), and an AI chat whose changes you can apply with one click. The terminal offers your project's npm scripts and `pytest` as one-click commands.
+
+You see a diff before a file is saved, and terminal commands ask before they run. The editor can only reach files inside the folder you opened. Terminal commands start in that folder but run with your normal Windows permissions, so read them before you confirm.
 
 ## Fit tags
 
@@ -115,9 +187,9 @@ Additional status labels: `INSTALLED`, `DOWNLOADING`, `NO DISK SPACE`, `LOGIN NE
 > [!NOTE]
 > Fit tags are estimates based on file size and an 8k context window. Larger contexts use more memory.
 
-## Performance
+## Chat speed
 
-Measured on a laptop with an RTX 5050 (8 GB), Core 7 240H, and 16 GB RAM (plugged in, 12B model, 6.2 GB IQ4_XS):
+Measured on a laptop with an RTX 5050 (8 GB), Core 7 240H and 16 GB RAM, plugged in, with a 12B model (6.2 GB, IQ4_XS):
 
 | Engine | Writing replies | Reading prompts |
 | :--- | ---: | ---: |
@@ -132,8 +204,8 @@ Run `code-llm -bench` to measure your own PC.
 | Command | Description |
 | :--- | :--- |
 | `code-llm` | Interactive hub launcher (unified Web UI + `/v1` API, model picker, diagnostics, updates) |
-| `code-llm -chat` | Starts/reattaches the unified background studio and opens the browser |
-| `code-llm -code` | Starts/reattaches the same unified server headlessly (no browser tab) |
+| `code-llm -chat` | Starts the app, or reconnects to it, and opens its window |
+| `code-llm -code` | Does the same without opening a window |
 | `code-llm -restart` | Cleanly restarts the background server and local helper |
 | `code-llm -bench` | Benchmarks GPU vs. CPU speed on a local model |
 | `code-llm -status` | Shows framed live status card (model, backend, flags, RAM, KV cache, ComfyUI) |
@@ -142,6 +214,7 @@ Run `code-llm -bench` to measure your own PC.
 | `code-llm -stop` | Saves KV slot cache and shuts down background services |
 | `code-llm -delete` | Deletes a local model after confirmation |
 | `code-llm -moe` | Selects the first local `30b` or `moe` model |
+| `code-llm -systemBrowser` | Opens the app in your default browser |
 | `code-llm -verbose` | Opens server window with full console output |
 | `code-llm -noUpdate` | Skips the automatic GitHub build check on launch |
 | `hf-get <url> [name]` | Downloads a direct `.gguf` link (and adds to Ollama if installed) |
@@ -153,11 +226,17 @@ Run `code-llm -bench` to measure your own PC.
 | Shortcut | Action |
 | :--- | :--- |
 | `Ctrl+K` | Open **Command Palette** (tabs, scripts, templates, characters, image history, themes) |
+| `Ctrl+P` | Open a file or symbol in Coding |
 | `Ctrl+Shift+F` | Open **Search in files** in Coding |
 | `Ctrl+Shift+T` | Open **Prompt Templates** |
+| `Ctrl+Shift+A` | Open the **Arena** to compare two chat setups |
+| `Ctrl+Shift+X` | Open the **X/Y plot** for images |
+| `Ctrl+Z` | Undo the last deleted or cleared item |
 | `Ctrl+Enter` | Generate image in Images tab |
 | `Ctrl+S` | Save active file in Coding (opens diff preview) |
 | `?` | Show the in-app shortcuts sheet |
+
+Most of these can be changed in the app: press `?`.
 
 ## Use it in your editor
 
@@ -169,46 +248,57 @@ Start a model with `code-llm -code` and configure any OpenAI-compatible tool (Ze
 | API key | Any text (e.g. `not-needed`) |
 | Model | The name shown by `code-llm -status` |
 
-## Privacy & Data
+## Privacy and data
 
-- All local servers bind strictly to `127.0.0.1` (localhost only).
-- Chats, characters, libraries, gallery favorites, prompt templates, and preferences stay in your browser (`sl_multitasker_*` keys; legacy `strata_*` browser data migrates automatically on first load).
-- Optional API keys (Hugging Face, Civitai, GitHub) are stored locally in `studio-config.json` and never echoed back to the browser.
-- Online model search/identification connects only when you search or click Identify.
+- The app, its helper and ComfyUI (when the app starts it) only accept connections from your own PC (`127.0.0.1`).
+- Chats, characters, libraries and preferences are stored in the browser profile of the app's window. Your default browser has its own separate data.
+- Keys and sign-ins for Hugging Face, Civitai and GitHub are optional. They are stored unencrypted in `studio-config.json` on your PC.
+- The app goes online to check for updates when it starts, and to search, look up and download models. Chats and prompts stay on your PC unless you connect the app to a cloud agent or to a server elsewhere.
 
-## Project structure
+## Development
 
-```text
-├── install.ps1                    Installer and updater
-├── start-llama.ps1                code-llm launcher
-├── studio.py                      Local Python helper (models, ComfyUI, coding, stats)
-├── server.js                      Preview/static server & optional LLM proxy
-├── comfy_nodes/sl_relay/          Fast image engine, a node for ComfyUI
-├── OLLAMA-HF-IMPORTER.bat         Menu-based model importer
-├── webui/
-│   ├── index.html                 App shell, themes, task progress HUD, modals
-│   ├── studio-extensions.js       Characters, packs, libraries, telemetry & SVG logo
-│   ├── studio-models.js           HF/local models, fit tags, downloads & PC sparklines
-│   ├── studio-comfy-families.js   Base-model families & prompting guides
-│   ├── studio-comfy-tools.js      LoRA/ControlNet/inpaint compiler & PNG metadata
-│   ├── studio-comfy-graph.js      Interactive SVG node graph editor
-│   ├── studio-comfy.js            ComfyUI studio, gallery, enhance & A/B compare
-│   ├── studio-sources.js          Civitai, HF Image & GitHub search UI
-│   ├── studio-coding.js           Coding IDE, diff, terminal, Git & quick actions
-│   └── studio-qol.js              Command palette, themes, audio, templates & DnD
-├── docs/
-│   ├── sl-multitasker-hero.jpg    Hero illustration
-│   ├── sl-multitasker-pipeline.jpg Pipeline overview graphic
-│   └── screenshot.jpg             Legacy interface screenshot
-└── tests/                         Unit tests (npm test)
-```
-
-## Development & Tests
+The interface is plain JavaScript with no build step. With Node.js 22 or newer:
 
 ```bash
+npm install
 npm run lint
 npm test
 ```
+
+`npm start` serves the interface on port 3000 without the Windows launcher, for working on its look. Unlike the app itself, this server is reachable from other devices on your network.
+
+The Python tests need no graphics card or ComfyUI, but `test_relay_canvas.py` needs PyTorch. Run one with, for example, `python tests/test_unsaved_outputs.py`.
+
+<details>
+<summary>Project structure</summary>
+
+```text
+├── install.ps1                    Installer and updater
+├── start-llama.ps1                The code-llm launcher
+├── studio.py                      Local helper: models, ComfyUI, coding, PC usage
+├── server.js                      Development server for the interface
+├── OLLAMA-HF-IMPORTER.bat         Menu for importing models
+├── comfy_nodes/sl_relay/          Fast and Turbo engines, a node for ComfyUI
+├── webui/
+│   ├── index.html                 App shell and chat
+│   ├── studio-styles.css          Visual styles
+│   ├── studio-extensions.js       Characters, packs and libraries
+│   ├── studio-models.js           Models, fit tags, downloads and PC usage
+│   ├── studio-picks.js            Recommended models
+│   ├── studio-safety.js           Labels for censored and uncensored models
+│   ├── studio-sources.js          Civitai, Hugging Face and GitHub search
+│   ├── studio-comfy.js            Images tab and gallery
+│   ├── studio-comfy-families.js   Model types and prompting guides
+│   ├── studio-comfy-tools.js      Builds the ComfyUI workflows, reads PNG data
+│   ├── studio-comfy-graph.js      Node Graph editor
+│   ├── studio-comfy-animate.js    Animate / Video
+│   ├── studio-coding.js           Coding tab
+│   └── studio-qol.js              Command palette, styles, templates, shortcuts
+├── docs/                          Pictures for this README
+└── tests/                         JavaScript and Python tests
+```
+
+</details>
 
 ## Troubleshooting
 
@@ -222,7 +312,21 @@ Check that `ggml-cuda.dll` exists in `C:\Tools\llama-cpp` (for NVIDIA). If missi
 <details>
 <summary><b>ComfyUI models don't show up or won't start</b></summary>
 
-Open **Images** → click **Rescan PC** to locate your `ComfyUI_windows_portable` folder and verify the selected launcher (`run_nvidia_gpu.bat` by default). Check the **Console log** drawer if startup fails.
+Open **Images** → click **Rescan PC** to locate your `ComfyUI_windows_portable` folder and verify the selected launcher (`run_nvidia_gpu.bat` by default). If startup fails, open **Startup Log**.
+
+</details>
+
+<details>
+<summary><b>Turbo or Fast isn't used</b></summary>
+
+The line under **Engine** says why. The usual reasons are a model type the engine doesn't support, the missing Turbo download, or a ComfyUI that was started before the engine was installed. For the last one, restart ComfyUI once.
+
+</details>
+
+<details>
+<summary><b>An image has disappeared</b></summary>
+
+Images are temporary until you click **Save**, and ComfyUI deletes unsaved ones when it restarts. They can't be brought back, but you can generate them again with the same settings and seed.
 
 </details>
 
@@ -235,8 +339,8 @@ Click **Hard reload** in the top-right HUD bar to clear cached UI assets without
 
 ## Built with
 
-[llama.cpp](https://github.com/ggml-org/llama.cpp) · [ComfyUI](https://github.com/comfyanonymous/ComfyUI) · [aria2](https://aria2.github.io/) · [Hugging Face](https://huggingface.co/) · [Ollama](https://ollama.com/) (optional)
+[llama.cpp](https://github.com/ggml-org/llama.cpp) · [ComfyUI](https://github.com/comfyanonymous/ComfyUI) · [aria2](https://aria2.github.io/) · [DMD2](https://github.com/tianweiy/DMD2) · [TAESDXL](https://github.com/madebyollin/taesd) · [Hugging Face](https://huggingface.co/) · [Ollama](https://ollama.com/) (optional)
 
 ## License
 
-[MIT](LICENSE). llama.cpp, ComfyUI, aria2, and downloaded models have their own licenses.
+[MIT](LICENSE). llama.cpp, ComfyUI, aria2, DMD2 and downloaded models have their own licenses. DMD2, which Turbo uses, is for non-commercial use only.

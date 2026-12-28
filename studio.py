@@ -5289,6 +5289,9 @@ def _handle_comfy_ws_event(ev):
                     sec_per_step = (now - job["firstStepAt"]) / max(1, val - job["firstStepVal"])
                     job["secPerStep"] = round(sec_per_step, 2)
                     job["etaSec"] = max(0, int(round((mx - val) * sec_per_step)))
+        elif etype == "executed":
+            if isinstance(data.get("output"), dict):
+                job["outputs"][str(data.get("node"))] = data["output"]
         elif etype == "execution_error":
             job["phase"] = "error"
             job["done"] = True
@@ -5457,6 +5460,17 @@ def _make_outputs_temporary(workflow, preview="PreviewImage"):
     return out, held
 
 
+def _preview_ends(workflow):
+    """Our preview nodes, if the graph ends in nothing else. Prompts that nothing uses don't count, ComfyUI skips them."""
+    used = {
+        str(v[0]) for n in workflow.values() if isinstance(n, dict) and isinstance(n.get("inputs"), dict)
+        for v in n["inputs"].values() if isinstance(v, list) and len(v) == 2
+    }
+    ends = {str(nid): str(n.get("class_type") or "") for nid, n in workflow.items() if isinstance(n, dict) and str(nid) not in used}
+    ends = {nid: cls for nid, cls in ends.items() if cls != "CLIPTextEncode"}
+    return list(ends) if all(cls == "SLQuickPreview" for cls in ends.values()) else []
+
+
 def _comfy_media_dirs():
     """Return ComfyUI's (output, temp) folders, honouring its --*-directory flags, or ("", "") if unknown."""
     stats = _check_comfy_http() or {}
@@ -5601,6 +5615,9 @@ def comfy_generate(body):
                 "promptId": pid,
                 "nodes": nodes_meta,
                 "holdsFiles": holds_files,
+                "lastNodes": [] if holds_files else _preview_ends(workflow),
+                "outputs": {},
+                "historyAt": 0.0,
                 "totalNodes": len(nodes_meta),
                 "executedNodes": [],
                 "cachedNodes": [],
@@ -5642,9 +5659,15 @@ def comfy_history(prompt_id):
     if status.get("status_str") == "error":
         msgs = status.get("messages") or []
         return {"done": True, "images": [], "error": str(msgs[-1] if msgs else "ComfyUI generation failed")[:400]}
+    images = _output_images(entry.get("outputs") or {})
+    return {"done": bool(images or status.get("completed")), "images": images, "error": ""}
+
+
+def _output_images(outputs):
+    """The files in ComfyUI's outputs per node, as the page wants them."""
     images = []
     seen_out = set()
-    for node_out in (entry.get("outputs") or {}).values():
+    for node_out in outputs.values():
         if not isinstance(node_out, dict):
             continue
         for out_key in ("videos", "gifs", "images"):
@@ -5669,7 +5692,7 @@ def comfy_history(prompt_id):
                     else:
                         mtype = "image"
                     images.append({"filename": fn, "subfolder": sf, "type": tp, "mediaType": mtype})
-    return {"done": bool(images or status.get("completed")), "images": images, "error": ""}
+    return images
 
 
 _VIDEO_NODE_PROBE = (
@@ -6080,7 +6103,16 @@ def comfy_progress(prompt_id):
         ws_up = bool(comfy_state.get("ws_connected"))
         raw = comfy_state["jobs"].get(pid)
         snap = dict(raw) if raw else None
-    hist = comfy_history(pid)
+    if snap and snap["lastNodes"] and all(n in snap["outputs"] for n in snap["lastNodes"]):
+        # Every picture is written. ComfyUI lists the job as finished up to a second later.
+        hist = {"done": True, "images": _output_images(snap["outputs"]), "error": ""}
+    elif ws_up and snap and snap["lastNodes"] and snap["startedAt"] and not snap["done"] and time.monotonic() - snap["historyAt"] < 3:
+        hist = {}       # ComfyUI reports the end by itself, so asking it now and then is enough
+    else:
+        if snap:
+            with comfy_lock:
+                raw["historyAt"] = time.monotonic()
+        hist = comfy_history(pid)
     if hist.get("done") or hist.get("error"):
         with comfy_lock:
             if pid in comfy_state["jobs"]:

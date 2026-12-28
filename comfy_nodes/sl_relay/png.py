@@ -8,7 +8,6 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
-import torch
 
 import folder_paths
 from comfy.cli_args import args
@@ -19,11 +18,15 @@ def _chunk(kind, data):
 
 
 def write_png(path, image, text=None, level=1):
-    """image: height x width x 3 bytes. Each strip becomes its own piece of one zlib stream."""
+    """image: height x width x 3 numbers from 0 to 1. Each strip becomes its own piece of one zlib stream."""
     height, width, _ = image.shape
     strips = max(1, min(16, height // 64))
     cut = [height * i // strips for i in range(strips + 1)]
-    rows = image.reshape(height, width * 3)
+    rows = np.empty((height, width * 3), np.uint8)
+
+    def to_bytes(i):
+        part = image[cut[i]:cut[i + 1]].reshape(-1, width * 3) * 255
+        rows[cut[i]:cut[i + 1]] = np.rint(np.clip(part, 0, 255, out=part), out=part)
 
     def pack(i):
         top, bottom = cut[i], cut[i + 1]
@@ -32,10 +35,12 @@ def write_png(path, image, text=None, level=1):
         raw[1:, 1:] = rows[top + 1:bottom] - rows[top:bottom - 1]
         raw[0, 1:] = rows[top] - rows[top - 1] if top else rows[0]
         raw = raw.tobytes()
-        z = zlib.compressobj(level, zlib.DEFLATED, -15)
+        # Looking only for runs of equal bytes is faster here, and packs detailed pictures just as well.
+        z = zlib.compressobj(level, zlib.DEFLATED, -15, 9, zlib.Z_RLE)
         return z.compress(raw) + z.flush(zlib.Z_FINISH if i == strips - 1 else zlib.Z_SYNC_FLUSH), raw
 
     with ThreadPoolExecutor(strips) as pool:
+        list(pool.map(to_bytes, range(strips)))
         packed = list(pool.map(pack, range(strips)))
     check = 1
     for _, raw in packed:
@@ -71,8 +76,7 @@ class SLQuickPreview:
             prefix, folder_paths.get_temp_directory(), images[0].shape[1], images[0].shape[0])
         shown = []
         for i, image in enumerate(images):
-            pixels = (image[..., :3].clamp(0, 1) * 255).round().to(torch.uint8).cpu().contiguous().numpy()
             file = f"{name}_{counter + i:05}_.png"
-            write_png(os.path.join(folder, file), pixels, text)
+            write_png(os.path.join(folder, file), image[..., :3].float().cpu().contiguous().numpy(), text)
             shown.append({"filename": file, "subfolder": subfolder, "type": "temp"})
         return {"ui": {"images": shown}}

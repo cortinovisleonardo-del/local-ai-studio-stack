@@ -5,16 +5,22 @@ every step, so that a model can be larger than the card. For a model that fits,
 that work takes longer than drawing a small picture. `Resident` pins the weights
 once and gives each layer its weight directly until `release`.
 
+Before each picture ComfyUI also goes through all weights and their LoRAs to set
+them up, which takes most of a second. `keep_setup` skips that when the same
+model with the same LoRAs is still set up from the last picture.
+
 It only touches layers whose weights are already in place, and does nothing at
 all when this ComfyUI manages memory in another way.
 """
 
 import logging
+import weakref
 
 import torch
 import torch.nn.functional as F
 
 import comfy.model_management as mm
+from comfy.patcher_extension import CallbacksMP
 
 PAGE = 32 << 20     # dynamic loading moves weights in pieces of this size
 
@@ -104,6 +110,36 @@ class Resident:
             for place in self.pins:
                 self.vbar.vbar_unpin(place)
         self.layers, self.pins, self.pages, self.levels = [], [], set(), {}
+
+
+def keep_setup(patcher):
+    """patcher: ComfyUI's model patcher for this job only, such as a fresh clone"""
+    usual, base = getattr(type(patcher), "load", None), patcher.model
+    if usual is None or not comfy_ready() or not hasattr(base, "dynamic_pins") or not hasattr(patcher, "_vbar_get"):
+        return
+    this = weakref.ref(patcher)     # a patcher that refers to itself would stay in memory
+
+    def state(p):
+        """Changes whenever ComfyUI took the setup down or made another one. None if it can't be reused."""
+        if p.forced_hooks is not None or p.get_all_callbacks(CallbacksMP.ON_LOAD) or not base.model_loaded_weight_memory:
+            return None
+        return p.patches_uuid, base.current_weight_patches_uuid, id(p._vbar_get()), base.model_loaded_weight_memory, len(p.backup)
+
+    def load(device_to=None, *args, dirty=False, **kwargs):
+        p = this()
+        try:
+            now = state(p)
+            if now is not None and not dirty and getattr(base, "_sl_setup", None) == now:
+                base.dynamic_pins[p.load_device].update(failed=False, active=True)
+                p._vbar_get().prioritize()
+                base.device = device_to
+                return
+        except Exception:
+            logging.warning("SL Relay: can't reuse the model's setup.", exc_info=True)
+        usual(p, device_to, *args, dirty=dirty, **kwargs)
+        base._sl_setup = state(p)
+
+    patcher.load = load
 
 
 def comfy_ready():

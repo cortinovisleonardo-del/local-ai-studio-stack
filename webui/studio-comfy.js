@@ -3170,7 +3170,8 @@
       let useHistoryOnly = false;
       const deadline = Date.now() + 15 * 60 * 1000;
       while (Date.now() < deadline && generatingJob) {
-        await new Promise(r => setTimeout(r, 500));
+        // While ComfyUI reports its progress by itself, asking the helper costs almost nothing.
+        await new Promise(r => setTimeout(r, lastLiveProg?.wsConnected && lastLiveProg.phase !== "queued" ? 150 : 500));
         if (!generatingJob) break;
         let h = null;
         if (!useHistoryOnly) {

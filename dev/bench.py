@@ -6,15 +6,15 @@ def call(p, d=None):
     b = urllib.request.urlopen(r, timeout=60).read()
     return json.loads(b) if b else None
 SETS = {
- "anima": dict(ckpt="MiaoMiao Anime reality Ani1.1.safetensors", te="anima_baseV10_txt.safetensors", type="stable_diffusion", vae="qwen_image_vae.safetensors"),
+ "anima": dict(ckpt="MiaoMiao Anime reality Ani1.1.safetensors", te="anima_baseV10_txt.safetensors", type="stable_diffusion", vae="qwen_image_vae.safetensors", cfg=4.5, sched="normal", steps=28),
  "wai": dict(ckpt="WAI-SemiRealAnime-IL-v1.safetensors", builtin=True, cfg=5.5, steps=28, sampler="euler_ancestral", sched="karras", skip=2),
  "real": dict(ckpt="miaomiaoRealskin_epsV14.safetensors", builtin=True, cfg=5.5, steps=28, sampler="euler_ancestral", sched="karras", skip=2),
  "pixelv": dict(ckpt="MiaoMiao Pixel_V-Pred_1.1_FP16.safetensors", builtin=True, cfg=5.5, steps=28, sampler="euler_ancestral", sched="karras", skip=2),
- "pall": dict(ckpt="palladium_v4.safetensors", builtin=True, cfg=5.5, steps=28, sampler="euler_ancestral", sched="karras", skip=2),
+ "pall": dict(ckpt="palladium_v4.safetensors", te="anima_baseV10_txt.safetensors", type="stable_diffusion", vae="qwen_image_vae.safetensors", cfg=4.5, sched="normal", steps=28),
  "delu": dict(ckpt="delustious_v40.safetensors", builtin=True, cfg=5.5, steps=28, sampler="euler_ancestral", sched="karras", skip=2),
  "dream": dict(ckpt="3D Dreams V1.safetensors", builtin=True, cfg=5.5, steps=28, sampler="euler_ancestral", sched="karras", skip=2),
- "color": dict(ckpt="MiaoMiao Harem _Anime_Coloring_2.0.safetensors", builtin=True, cfg=5.5, steps=28, sampler="euler_ancestral", sched="karras", skip=2),
- "t25": dict(ckpt="25th Test.safetensors_00001_.safetensors", builtin=True, cfg=5.5, steps=28, sampler="euler_ancestral", sched="karras", skip=2),
+ "color": dict(ckpt="MiaoMiao Harem _Anime_Coloring_2.0.safetensors", te="anima_baseV10_txt.safetensors", type="stable_diffusion", vae="qwen_image_vae.safetensors", cfg=4.5, sched="normal", steps=28),
+ "t25": dict(ckpt="25th Test.safetensors_00001_.safetensors", te="anima_baseV10_txt.safetensors", type="stable_diffusion", vae="qwen_image_vae.safetensors", cfg=4.5, sched="normal", steps=28),
  "anim8": dict(ckpt="anim8Draw_v70f.fp16.safetensors", builtin=True, cfg=5.5, steps=28, sampler="euler_ancestral", sched="karras", skip=2),
  "moss": dict(ckpt="MiaoMiao RealSkin MOSS SFT 1.0 INT8.safetensors", te="qwen3.5_9b_w4a8_gptq.safetensors", type="moss_image", vae="flux2-vae_small.safetensors"),
 }

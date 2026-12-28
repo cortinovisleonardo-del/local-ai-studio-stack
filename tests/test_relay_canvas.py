@@ -36,15 +36,12 @@ class CanvasTest(unittest.TestCase):
         self.assertEqual(min(c.small), 64)
         self.assertEqual(relay.Canvas(64, 64, 0.5, min_side=64).area, 1.0)
 
-    def test_schedules(self):
-        flat = lambda n: torch.linspace(1, 0, n + 1)
-        first = relay.draft_sigmas(flat(10), 0.62)
-        self.assertAlmostEqual(float(first[-1]), 0.62, places=5)
-        self.assertTrue((first[1:] < first[:-1]).all())
-        last = relay.finish_sigmas(flat, 0.8, 6)
-        self.assertEqual(len(last), 7)
-        self.assertEqual(float(last[-1]), 0.0)
-        self.assertTrue((last[1:] < last[:-1]).all())
+    def test_steps_follow_the_schedule(self):
+        dense = torch.linspace(1, 0, 1001) ** 2
+        s = relay.cut_schedule(dense, 0.81, 0.0, 6)
+        want = torch.linspace(0.9, 0, 7) ** 2
+        self.assertLess((s - want).abs().max().item(), 1e-3)
+        self.assertEqual(float(relay.cut_schedule(dense, 1.0, 0.3, 5)[-1]), torch.tensor(0.3).item())
 
 
 if __name__ == "__main__":

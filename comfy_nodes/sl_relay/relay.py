@@ -22,7 +22,7 @@ import latent_preview
 import nodes
 from comfy.patcher_extension import WrappersMP
 
-from .canvas import Canvas, draft_sigmas, finish_sigmas
+from .canvas import Canvas, cut_schedule
 
 SCALE = 0.5             # side length of the draft canvas
 MAX_AREA = 0.8          # above this the draft saves too little
@@ -142,9 +142,9 @@ class SLRelaySampler:
 
         sampler = comfy.samplers.sampler_object(t["sampler"])
         switch = t["switch"] if flow else t["switch"] / (1.0 - t["switch"])
-        schedule = lambda n: comfy.samplers.calculate_sigmas(ms, t.get("schedule") or scheduler, n)
-        first = draft_sigmas(schedule(max(4, round(steps * t["draft"]))), canvas.shrunk_sigma(switch, flow))
-        n1, n2 = len(first) - 1, max(4, round(steps * t["finish"]))
+        dense = comfy.samplers.calculate_sigmas(ms, t.get("schedule") or scheduler, 1000)
+        n1, n2 = max(4, round(steps * t["draft"])), max(4, round(steps * t["finish"]))
+        first = cut_schedule(dense, float(dense[0]), canvas.shrunk_sigma(switch, flow), n1)
         quiet = not comfy.utils.PROGRESS_BAR_ENABLED
         show = latent_preview.prepare_callback(model, n1 + n2)
         noise = comfy.sample.prepare_noise
@@ -162,8 +162,9 @@ class SLRelaySampler:
         x, start = canvas.grow_noisy(x, end, flow, noise(latent, (seed + 1) & 0xffffffffffffffff))
         x = model.model.process_latent_out(x / (1.0 - start) if flow else x)
 
+        second = cut_schedule(dense, start, 0.0, n2)
         finisher = model if math.isclose(cfg, 1.0) else _guide_sometimes(model, t["guide_every"], t.get("lead", 0))
-        x = comfy.sample.sample_custom(finisher, torch.zeros_like(x), cfg, sampler, finish_sigmas(schedule, start, n2), positive, negative, x,
+        x = comfy.sample.sample_custom(finisher, torch.zeros_like(x), cfg, sampler, second, positive, negative, x,
                                        disable_pbar=quiet, seed=seed, callback=lambda step, x0, x, _: show(n1 + step, x0, x, n1 + n2))
         logging.info("SL Relay: %d draft steps at %dx%d in %.1fs, %d full steps at %dx%d in %.1fs.",
                      n1, *canvas.small, t1 - t0, n2, *canvas.big, time.perf_counter() - t1)

@@ -80,17 +80,25 @@ class Canvas:
         return (self.enlarge(x.float() * norm) + big * fine).to(x.dtype), big
 
 
-def draft_sigmas(sigmas, stop):
-    """The part of a schedule above `stop`, ending exactly there."""
-    kept = [float(s) for s in sigmas if float(s) > stop * 1.02]
-    return torch.tensor((kept or [float(sigmas[0])]) + [stop])
+def cut_schedule(dense, start, stop, steps):
+    """`steps` steps from `start` to `stop`, spaced the way the finely sampled
+    schedule `dense` spaces them.
 
+    Cutting a coarse schedule instead would leave one tiny step next to a normal
+    one, and multistep samplers then overshoot and burn the picture."""
+    index = torch.arange(len(dense), dtype=torch.float64)
+    falling = dense.double().flip(0)
+    keep = torch.ones_like(falling, dtype=torch.bool)
+    keep[1:] = falling[1:] > falling[:-1]
+    level, index = falling[keep], index.flip(0)[keep]
 
-def finish_sigmas(schedule, start, steps):
-    """`steps` steps from `start` to zero, spaced the way `schedule` spaces them."""
-    tail = []
-    for total in range(steps, steps * 40 + 2):
-        tail = [float(s) for s in schedule(total) if 0 < float(s) < start * 0.98]
-        if len(tail) >= steps - 1:
-            break
-    return torch.tensor([start] + (tail[-(steps - 1):] if steps > 1 else []) + [0.0])
+    def interp(x, xs, ys):
+        k = torch.searchsorted(xs, x).clamp(1, len(xs) - 1)
+        w = ((x - xs[k - 1]) / (xs[k] - xs[k - 1])).clamp(0, 1)
+        return ys[k - 1] + w * (ys[k] - ys[k - 1])
+
+    ends = interp(torch.tensor([start, stop], dtype=torch.float64), level, index)
+    at = torch.linspace(float(ends[0]), float(ends[1]), steps + 1, dtype=torch.float64)
+    out = interp(at, index.flip(0), level.flip(0)).float()
+    out[0], out[-1] = start, stop
+    return out

@@ -35,6 +35,16 @@ FULL = "full"        # full canvas for both prompts, refreshes every residual
 _BASIS = {}
 
 
+def unpack(x):
+    """FLUX.2-style latents (also MOSS Image) store each 2x2 block of pixels as
+    four times the channels. Spread them out, or resizing doubles the edges."""
+    return torch.nn.functional.pixel_shuffle(x, 2)
+
+
+def repack(x):
+    return torch.nn.functional.pixel_unshuffle(x, 2)
+
+
 def _dct(n, device):
     k = torch.arange(n, device=device, dtype=torch.float64)[:, None]
     i = torch.arange(n, device=device, dtype=torch.float64)[None, :]
@@ -58,33 +68,43 @@ def _shrink_matrix(small, big, device):
 class Canvas:
     """Moves latents between the full canvas and the small one."""
 
-    def __init__(self, height, width, scale, multiple=2, min_side=0):
+    def __init__(self, height, width, scale, multiple=2, min_side=0, packed=False):
         scale = max(scale, min(1.0, min_side / max(1, min(height, width))))
         self.big = (height, width)
         self.small = tuple(min(n, max(multiple, round(n * scale / multiple) * multiple)) for n in (height, width))
+        self.packed = packed
         self.gain = math.sqrt((height * width) / (self.small[0] * self.small[1]))
 
     @property
     def area(self):
         return 1.0 / (self.gain * self.gain)
 
-    def _mats(self, x):
-        return (_shrink_matrix(self.small[0], self.big[0], x.device),
-                _shrink_matrix(self.small[1], self.big[1], x.device))
+    def _down(self, x):
+        k = 2 if self.packed else 1
+        a = _shrink_matrix(self.small[0] * k, self.big[0] * k, x.device)
+        b = _shrink_matrix(self.small[1] * k, self.big[1] * k, x.device)
+        x = unpack(x.float()) if self.packed else x.float()
+        x = a @ x @ b.T
+        return repack(x) if self.packed else x
+
+    def _up(self, y):
+        k = 2 if self.packed else 1
+        a = _shrink_matrix(self.small[0] * k, self.big[0] * k, y.device)
+        b = _shrink_matrix(self.small[1] * k, self.big[1] * k, y.device)
+        y = unpack(y.float()) if self.packed else y.float()
+        y = a.T @ y @ b
+        return repack(y) if self.packed else y
 
     def enlarge(self, y):
-        a, b = self._mats(y)
-        return ((a.T @ y.float() @ b) * self.gain).to(y.dtype)
+        return (self._up(y) * self.gain).to(y.dtype)
 
     def shrink_clean(self, x):
-        a, b = self._mats(x)
-        return ((a @ x.float() @ b.T) / self.gain).to(x.dtype)
+        return (self._down(x) / self.gain).to(x.dtype)
 
     def shrink_noisy(self, x, sigma, flow):
         """Shrink a noisy latent. Shrinking averages noise away, so the small
         canvas sits at a lower noise level; returns (small latent, its sigma)."""
-        a, b = self._mats(x)
-        y = a @ x.float() @ b.T                      # signal * gain, noise unchanged
+        y = self._down(x)                            # signal * gain, noise unchanged
         norm = (1.0 - sigma) * self.gain + sigma if flow else self.gain
         return (y / norm).to(x.dtype), sigma / norm
 
@@ -115,13 +135,12 @@ def grow_noisy(x, sigma, canvas, flow, noise):
 
     The picture so far fills the low frequencies and fresh noise at the matching
     level fills the rest. Returns (full-size latent, its sigma)."""
-    a, b = canvas._mats(x)
     r = canvas.gain
     big_sigma = grown_sigma(sigma, r, flow)
     norm = (1.0 - big_sigma) * r + big_sigma if flow else r
     noise = noise.to(x).float()
-    low = a.T @ (a @ noise @ b.T) @ b
-    return ((a.T @ (x.float() * norm) @ b) + big_sigma * (noise - low)).to(x.dtype), big_sigma
+    low = canvas._up(canvas._down(noise))
+    return (canvas._up(x.float() * norm) + big_sigma * (noise - low)).to(x.dtype), big_sigma
 
 
 def grown_sigma(sigma, gain, flow):

@@ -1,0 +1,319 @@
+[
+ {
+  "name": "warm3",
+  "set": "anima",
+  "prompt": "girl",
+  "steps": 2,
+  "w": 512,
+  "h": 512
+ },
+ {
+  "name": "a3_girl_r10_6",
+  "set": "anima",
+  "prompt": "girl",
+  "steps": 10,
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "a3_girl_r10_6res",
+  "set": "anima",
+  "prompt": "girl",
+  "steps": 10,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "a3_girl_r10_5g5",
+  "set": "anima",
+  "prompt": "girl",
+  "steps": 10,
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 5,
+   "finish_cfg": 4.0,
+   "guide_every": 5
+  }
+ },
+ {
+  "name": "a3_city_r10_6",
+  "set": "anima",
+  "prompt": "city",
+  "steps": 10,
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "a3_city_r10_6res",
+  "set": "anima",
+  "prompt": "city",
+  "steps": 10,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "a3_city_r10_5g5",
+  "set": "anima",
+  "prompt": "city",
+  "steps": 10,
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 5,
+   "finish_cfg": 4.0,
+   "guide_every": 5
+  }
+ },
+ {
+  "name": "a3_sign_r10_6",
+  "set": "anima",
+  "prompt": "sign",
+  "steps": 10,
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "a3_sign_r10_6res",
+  "set": "anima",
+  "prompt": "sign",
+  "steps": 10,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "a3_sign_r10_5g5",
+  "set": "anima",
+  "prompt": "sign",
+  "steps": 10,
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 5,
+   "finish_cfg": 4.0,
+   "guide_every": 5
+  }
+ },
+ {
+  "name": "a3_fox_base20",
+  "set": "anima",
+  "prompt": "fox"
+ },
+ {
+  "name": "a3_fox_base10",
+  "set": "anima",
+  "prompt": "fox",
+  "steps": 10
+ },
+ {
+  "name": "a3_fox_r10_6",
+  "set": "anima",
+  "prompt": "fox",
+  "steps": 10,
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "a3_fox_r10_6res",
+  "set": "anima",
+  "prompt": "fox",
+  "steps": 10,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "a3_fox_r10_5g5",
+  "set": "anima",
+  "prompt": "fox",
+  "steps": 10,
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 5,
+   "finish_cfg": 4.0,
+   "guide_every": 5
+  }
+ },
+ {
+  "name": "m3_city_r20_8",
+  "set": "moss",
+  "prompt": "city",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 8,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "m3_city_r12_6",
+  "set": "moss",
+  "prompt": "city",
+  "steps": 12,
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "m3_city_r12_6res",
+  "set": "moss",
+  "prompt": "city",
+  "steps": 12,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "m3_portrait_r20_8",
+  "set": "moss",
+  "prompt": "portrait",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 8,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "m3_portrait_r12_6",
+  "set": "moss",
+  "prompt": "portrait",
+  "steps": 12,
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "m3_portrait_r12_6res",
+  "set": "moss",
+  "prompt": "portrait",
+  "steps": 12,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "m3_sign_r20_8",
+  "set": "moss",
+  "prompt": "sign",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 8,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "m3_sign_r12_6",
+  "set": "moss",
+  "prompt": "sign",
+  "steps": 12,
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "m3_sign_r12_6res",
+  "set": "moss",
+  "prompt": "sign",
+  "steps": 12,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "x3_moss_sign_base20",
+  "w": 1536,
+  "h": 1536,
+  "set": "moss",
+  "prompt": "sign"
+ },
+ {
+  "name": "x3_moss_sign_r12_6",
+  "w": 1536,
+  "h": 1536,
+  "set": "moss",
+  "prompt": "sign",
+  "steps": 12,
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "x3_anima_girl_base20",
+  "w": 1536,
+  "h": 1536,
+  "set": "anima",
+  "prompt": "girl"
+ },
+ {
+  "name": "x3_anima_girl_r10_6",
+  "w": 1536,
+  "h": 1536,
+  "set": "anima",
+  "prompt": "girl",
+  "steps": 10,
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ }
+]

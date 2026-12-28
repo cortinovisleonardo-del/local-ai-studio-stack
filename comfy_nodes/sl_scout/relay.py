@@ -5,6 +5,7 @@ import time
 
 import torch
 
+import comfy.latent_formats
 import comfy.sample
 import comfy.samplers
 import comfy.utils
@@ -13,6 +14,11 @@ from comfy.patcher_extension import WrappersMP
 
 from .engine import Canvas, grow_noisy, shrunk_sigma
 from .nodes import _flow_kind
+
+
+def _is_packed(model):
+    fmt = model.get_model_object("latent_format")
+    return isinstance(fmt, comfy.latent_formats.Flux2) and fmt.latent_channels == 128
 
 
 def draft_sigmas(sigmas, stop):
@@ -101,7 +107,8 @@ class SLRelaySampler:
         ms = model.get_model_object("model_sampling")
         flow = _flow_kind(ms)
         ratio = model.get_model_object("latent_format").spacial_downscale_ratio
-        canvas = Canvas(latent.shape[-2], latent.shape[-1], scale, min_side=min_side / ratio)
+        canvas = Canvas(latent.shape[-2], latent.shape[-1], scale, min_side=min_side / ratio,
+                        packed=_is_packed(model))
         sampler = comfy.samplers.sampler_object(sampler_name)
         quiet = not comfy.utils.PROGRESS_BAR_ENABLED
         t0 = time.perf_counter()

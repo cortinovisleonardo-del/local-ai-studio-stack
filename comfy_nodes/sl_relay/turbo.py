@@ -53,6 +53,7 @@ THIN = {2: 2, 4: 2}     # at 4K: width of a token in latent cells -> keep every 
 LOOK_AREA = 1.5 * 1024 * 1024   # larger canvases get a second look
 HANDS = (363, 272, 181, 90)     # redrawing a hand: enough to repair its fingers, too little to change its pose
 HAND_AREA = 768         # pixels a hand's surroundings measure at least; closer up, the model fills them with other things
+LARGE_HAND = 2.5 * 1024 * 1024  # with surroundings this large, a hand was already drawn well before the last step
 
 
 def plan(width, height, cell, change=1.0):
@@ -396,7 +397,7 @@ class SLRelayTurbo:
                 old = finished[..., top:bottom, left:right]
                 mask = soft_box(box, area, x.device).to(old)
                 grow = math.sqrt(DRAFT_AREA / (old.shape[-1] * old.shape[-2]))
-                if grow < 1 and before is not None:
+                if before is not None and old.shape[-1] * old.shape[-2] > LARGE_HAND:
                     # Only the last step splits the fingers of a large hand, so take the hand from before it.
                     # A redraw would give a palm the knuckles of the back of a hand.
                     finished[..., top:bottom, left:right] = old + (before[..., top:bottom, left:right].to(old) - old) * mask

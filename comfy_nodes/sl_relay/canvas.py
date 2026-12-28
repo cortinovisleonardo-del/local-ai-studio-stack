@@ -80,25 +80,37 @@ class Canvas:
         return (self.enlarge(x.float() * norm) + big * fine).to(x.dtype), big
 
 
+def _interp(x, xs, ys):
+    k = torch.searchsorted(xs, x).clamp(1, len(xs) - 1)
+    w = ((x - xs[k - 1]) / (xs[k] - xs[k - 1])).clamp(0, 1)
+    return ys[k - 1] + w * (ys[k] - ys[k - 1])
+
+
+def _rising(dense):
+    """The schedule as (noise level, step number), lowest noise first."""
+    level = dense.double().flip(0)
+    index = torch.arange(len(dense), dtype=torch.float64).flip(0)
+    keep = torch.ones_like(level, dtype=torch.bool)
+    keep[1:] = level[1:] > level[:-1]
+    return level[keep], index[keep]
+
+
+def schedule_share(dense, start, stop):
+    """How much of the way from the top of the schedule to `stop` lies after `start`."""
+    level, index = _rising(dense)
+    a, b = _interp(torch.tensor([start, stop], dtype=torch.float64), level, index)
+    return float((b - a) / b)
+
+
 def cut_schedule(dense, start, stop, steps):
     """`steps` steps from `start` to `stop`, spaced the way the finely sampled
     schedule `dense` spaces them.
 
     Cutting a coarse schedule instead would leave one tiny step next to a normal
     one, and multistep samplers then overshoot and burn the picture."""
-    index = torch.arange(len(dense), dtype=torch.float64)
-    falling = dense.double().flip(0)
-    keep = torch.ones_like(falling, dtype=torch.bool)
-    keep[1:] = falling[1:] > falling[:-1]
-    level, index = falling[keep], index.flip(0)[keep]
-
-    def interp(x, xs, ys):
-        k = torch.searchsorted(xs, x).clamp(1, len(xs) - 1)
-        w = ((x - xs[k - 1]) / (xs[k] - xs[k - 1])).clamp(0, 1)
-        return ys[k - 1] + w * (ys[k] - ys[k - 1])
-
-    ends = interp(torch.tensor([start, stop], dtype=torch.float64), level, index)
+    level, index = _rising(dense)
+    ends = _interp(torch.tensor([start, stop], dtype=torch.float64), level, index)
     at = torch.linspace(float(ends[0]), float(ends[1]), steps + 1, dtype=torch.float64)
-    out = interp(at, index.flip(0), level.flip(0)).float()
+    out = _interp(at, index.flip(0), level.flip(0)).float()
     out[0], out[-1] = start, stop
     return out

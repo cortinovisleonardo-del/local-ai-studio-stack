@@ -1,0 +1,76 @@
+[
+{
+"name": "j_moss_src",
+"set": "moss",
+"prompt": "girl",
+"seed": 11
+},
+{
+"name": "j_moss_i60_norm",
+"set": "moss",
+"fast": false,
+"src": "j_moss_src",
+"seed": 77,
+"prompt": "autumn",
+"denoise": 0.6
+},
+{
+"name": "j_moss_i60_fast",
+"set": "moss",
+"fast": true,
+"src": "j_moss_src",
+"seed": 77,
+"prompt": "autumn",
+"denoise": 0.6
+},
+{
+"name": "j_moss_i80_norm",
+"set": "moss",
+"fast": false,
+"src": "j_moss_src",
+"seed": 77,
+"prompt": "autumn",
+"denoise": 0.8
+},
+{
+"name": "j_moss_i80_fast",
+"set": "moss",
+"fast": true,
+"src": "j_moss_src",
+"seed": 77,
+"prompt": "autumn",
+"denoise": 0.8
+},
+{
+"name": "j_moss_m100_norm",
+"set": "moss",
+"fast": false,
+"src": "j_moss_src",
+"seed": 77,
+"prompt": "roses",
+"denoise": 1.0,
+"mask": [
+300,
+520,
+440,
+420
+],
+"keep": 0
+},
+{
+"name": "j_moss_m100_fast",
+"set": "moss",
+"fast": true,
+"src": "j_moss_src",
+"seed": 77,
+"prompt": "roses",
+"denoise": 1.0,
+"mask": [
+300,
+520,
+440,
+420
+],
+"keep": 0
+}
+]

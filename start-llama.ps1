@@ -40,25 +40,50 @@ $script:RESET = "$($script:ESC)[0m"
 $script:BOLD = "$($script:ESC)[1m"
 
 $script:G = @{
-    TL    = "+"; TR = "+"; BL = "+"; BR = "+"; H = "-"; V = "|"; ML = "+"; MR = "+"
-    DotOn = "*"; DotOff = "o"; Arrow = ">"; Mid = "|"; Dash = "-"; Ok = "v"; Bad = "x"
+    DotOn = "*"; DotOff = "o"; Mid = "-"; Dash = "-"; Ok = "v"; Bad = "x"
+    Logo  = "="; Bar = "="; More = "..."; UpDown = "Up/Down"
     Spin  = @("|", "/", "-", "\")
 }
 
-$script:C = @{
-    Mint    = ""; Cyan    = ""; Amber  = ""; Rose = ""; Violet = ""
-    Dim     = ""; Text    = ""; Bright = ""; BgSel = ""; Reset = ""
+# C holds the text colours, B the same colours as a background. Filled in once the console is known.
+$script:C = @{}
+$script:B = @{}
+$script:ownsScreen = $false
+$script:lastFrameRows = 0
+$script:lastStatus = $null
+$script:live = $null
+$script:probe = $null
+$script:menuIndex = 0
+
+# The app's own palette: one colour per tab, on warm neutrals. Rose is only for errors and Stop.
+$script:Palette = [ordered]@{
+    Coral  = @(255, 148, 113)
+    Pink   = @(255, 138, 184)
+    Gold   = @(243, 192, 78)
+    Lime   = @(200, 222, 94)
+    Cyan   = @(103, 211, 234)
+    Violet = @(187, 166, 255)
+    Mint   = @(120, 219, 160)
+    Rose   = @(255, 107, 125)
+    Bright = @(255, 255, 255)
+    Text   = @(228, 220, 234)
+    Dim    = @(156, 144, 168)
+    Ink    = @(28, 16, 34)
 }
 
 $script:FallbackColor = @{
-    Mint   = "Green"
+    Coral  = "Yellow"
+    Pink   = "Magenta"
+    Gold   = "Yellow"
+    Lime   = "Green"
     Cyan   = "Cyan"
-    Amber  = "Yellow"
-    Rose   = "Red"
     Violet = "Magenta"
-    Dim    = "DarkGray"
-    Text   = "Gray"
+    Mint   = "Green"
+    Rose   = "Red"
     Bright = "White"
+    Text   = "Gray"
+    Dim    = "DarkGray"
+    Ink    = "Black"
 }
 
 function Initialize-ConsoleTheme {
@@ -72,6 +97,7 @@ function Initialize-ConsoleTheme {
     } catch {}
 
     $ansiOk = $false
+    $vtOk = $false
     if (-not $isRedir) {
         if ($env:WT_SESSION -or $env:TERM_PROGRAM -or $env:ANSICON -or $PSVersionTable.PSVersion.Major -ge 7) {
             $ansiOk = $true
@@ -98,13 +124,13 @@ public static class SLConVT {
 }
 "@ -ErrorAction SilentlyContinue | Out-Null
             }
-            if ([SLConVT]::EnableVT()) { $ansiOk = $true }
+            if ([SLConVT]::EnableVT()) { $ansiOk = $true; $vtOk = $true }
         } catch {}
     }
 
     if ($env:NO_COLOR) { $ansiOk = $false }
     $script:useAnsi = $ansiOk
-    $script:useTrueColor = $ansiOk -and ([bool]$env:WT_SESSION -or [bool]$env:COLORTERM -or $PSVersionTable.PSVersion.Major -ge 7)
+    $script:useTrueColor = $ansiOk -and ($vtOk -or [bool]$env:WT_SESSION -or [bool]$env:COLORTERM -or $PSVersionTable.PSVersion.Major -ge 7)
 
     $uniOk = -not $isRedir
     try {
@@ -114,21 +140,16 @@ public static class SLConVT {
 
     if ($script:useUnicode) {
         $script:G = @{
-            TL     = [string][char]0x256D
-            TR     = [string][char]0x256E
-            BL     = [string][char]0x2570
-            BR     = [string][char]0x256F
-            H      = [string][char]0x2500
-            V      = [string][char]0x2502
-            ML     = [string][char]0x251C
-            MR     = [string][char]0x2524
             DotOn  = [string][char]0x25CF
             DotOff = [string][char]0x25CB
-            Arrow  = [string][char]0x25B8
             Mid    = [string][char]0x00B7
             Dash   = [string][char]0x2014
             Ok     = [string][char]0x2713
             Bad    = [string][char]0x00D7
+            Logo   = [string][char]0x2261
+            Bar    = [string][char]0x2501
+            More   = [string][char]0x2026
+            UpDown = [string][char]0x2191 + [string][char]0x2193
             Spin   = @(
                 [string][char]0x280B, [string][char]0x2819, [string][char]0x2839,
                 [string][char]0x2838, [string][char]0x283C, [string][char]0x2834,
@@ -138,86 +159,86 @@ public static class SLConVT {
         }
     }
 
-    if ($script:useAnsi) {
-        $e = $script:ESC
-        if ($script:useTrueColor) {
-            $script:C = @{
-                Mint   = "$e[38;2;46;229;157m"
-                Cyan   = "$e[38;2;56;189;248m"
-                Amber  = "$e[38;2;251;191;36m"
-                Rose   = "$e[38;2;251;113;133m"
-                Violet = "$e[38;2;167;139;250m"
-                Dim    = "$e[38;2;100;116;139m"
-                Text   = "$e[38;2;203;213;225m"
-                Bright = "$e[38;2;248;250;252m"
-                BgSel  = "$e[48;2;22;36;48m"
-                Reset  = "$e[0m"
-            }
+    $ansi16 = @{ Black = 30; DarkGray = 90; Gray = 37; White = 97; Red = 91; Green = 92; Yellow = 93; Magenta = 95; Cyan = 96 }
+    foreach ($tone in $script:Palette.Keys) {
+        if (-not $script:useAnsi) {
+            $script:C[$tone] = ""
+            $script:B[$tone] = ""
+        } elseif ($script:useTrueColor) {
+            $rgb = $script:Palette[$tone] -join ";"
+            $script:C[$tone] = "$($script:ESC)[38;2;${rgb}m"
+            $script:B[$tone] = "$($script:ESC)[48;2;${rgb}m"
         } else {
-            $script:C = @{
-                Mint   = "$e[92m"
-                Cyan   = "$e[96m"
-                Amber  = "$e[93m"
-                Rose   = "$e[91m"
-                Violet = "$e[95m"
-                Dim    = "$e[90m"
-                Text   = "$e[37m"
-                Bright = "$e[97m"
-                BgSel  = "$e[44m"
-                Reset  = "$e[0m"
-            }
+            $n = $ansi16[$script:FallbackColor[$tone]]
+            $script:C[$tone] = "$($script:ESC)[${n}m"
+            $script:B[$tone] = "$($script:ESC)[$($n + 10)m"
         }
     }
 }
 
-function Get-BoxWidth {
-    param([int]$Preferred = 74)
+function Get-UiWidth {
+    param([int]$Preferred = 88)
     $w = $Preferred
     try {
         $win = [Console]::WindowWidth
-        if ($win -gt 0) { $w = [Math]::Min($Preferred, $win - 2) }
+        if ($win -gt 0) { $w = [Math]::Min($Preferred, $win - 1) }
     } catch {}
-    return [Math]::Max(52, $w)
-}
-
-function Remove-Ansi {
-    param([string]$Text)
-    if (-not $Text) { return "" }
-    return [regex]::Replace($Text, "$([char]27)\[[0-9;]*[A-Za-z]", "")
+    return [Math]::Max(30, $w)
 }
 
 function Limit-Text {
     param([string]$Text, [int]$MaxLen)
-    if (-not $Text) { return "" }
-    if ($MaxLen -le 0) { return "" }
+    if (-not $Text -or $MaxLen -le 0) { return "" }
     if ($Text.Length -le $MaxLen) { return $Text }
     if ($MaxLen -le 3) { return $Text.Substring(0, $MaxLen) }
-    return $Text.Substring(0, $MaxLen - 1) + "~"
+    return $Text.Substring(0, $MaxLen - $script:G.More.Length) + $script:G.More
 }
 
+# Splits text into lines of at most $Width characters. Long words (paths) are cut, nothing is dropped.
+function Split-TextLines {
+    param([string]$Text, [int]$Width)
+    $Width = [Math]::Max(8, $Width)
+    $lines = New-Object System.Collections.Generic.List[string]
+    $cur = ""
+    foreach ($word in ($Text -split ' ')) {
+        $w = $word
+        if ($cur -and ($cur.Length + 1 + $w.Length) -le $Width) { $cur += " $w"; continue }
+        if ($cur) { $lines.Add($cur); $cur = "" }
+        while ($w.Length -gt $Width) {
+            $lines.Add($w.Substring(0, $Width))
+            $w = $w.Substring($Width)
+        }
+        $cur = $w
+    }
+    if ($cur -or $lines.Count -eq 0) { $lines.Add($cur) }
+    return ,$lines.ToArray()
+}
+
+# Tone is the text colour, Fill an optional background colour (both are keys of the theme).
 function New-Seg {
-    param([string]$Text, [string]$Tone = "Text", [switch]$Bold)
-    return @{ Text = [string]$Text; Tone = $Tone; Bold = [bool]$Bold }
+    param([string]$Text, [string]$Tone = "Text", [switch]$Bold, [string]$Fill = "")
+    return @{ Text = [string]$Text; Tone = $Tone; Bold = [bool]$Bold; Fill = $Fill }
+}
+
+function Get-SegsLength {
+    param([array]$Segments)
+    $n = 0
+    foreach ($seg in $Segments) { $n += ([string]$seg.Text).Length }
+    return $n
 }
 
 function Format-SegsAnsi {
-    param([array]$Segments, [string]$Bg = "")
+    param([array]$Segments)
     $sb = New-Object System.Text.StringBuilder
-    if ($Bg) { [void]$sb.Append($Bg) }
     foreach ($seg in $Segments) {
         $t = [string]$seg.Text
         if (-not $t) { continue }
-        $tone = if ($seg.Tone) { $seg.Tone } else { "Text" }
-        $col = $script:C[$tone]
+        if ($seg.Fill) { [void]$sb.Append($script:B[$seg.Fill]) }
         if ($seg.Bold) { [void]$sb.Append($script:BOLD) }
-        if ($col) { [void]$sb.Append($col) }
+        [void]$sb.Append($script:C[$seg.Tone])
         [void]$sb.Append($t)
-        if ($seg.Bold -or $col) {
-            [void]$sb.Append($script:RESET)
-            if ($Bg) { [void]$sb.Append($Bg) }
-        }
+        [void]$sb.Append($script:RESET)
     }
-    if ($Bg) { [void]$sb.Append($script:RESET) }
     return $sb.ToString()
 }
 
@@ -227,21 +248,44 @@ function Write-BlankLine {
 }
 
 function Write-Segs {
-    param([array]$Segments, [switch]$NoNewline, [string]$Bg = "")
+    param([array]$Segments, [switch]$NoNewline)
     if ($script:useAnsi) {
-        $line = Format-SegsAnsi -Segments $Segments -Bg $Bg
+        $line = Format-SegsAnsi -Segments $Segments
         if ($NoNewline) { [Console]::Write($line) }
         else { [Console]::WriteLine($line) }
-    } else {
-        foreach ($seg in $Segments) {
-            $t = [string]$seg.Text
-            if (-not $t) { continue }
-            $fc = $script:FallbackColor[$seg.Tone]
-            if (-not $fc) { $fc = "Gray" }
-            Write-Host -NoNewline $t -ForegroundColor $fc
-        }
-        if (-not $NoNewline) { Write-Host "" }
+        return
     }
+    foreach ($seg in $Segments) {
+        $t = [string]$seg.Text
+        if (-not $t) { continue }
+        $fc = $script:FallbackColor[$seg.Tone]
+        if (-not $fc) { $fc = "Gray" }
+        if ($seg.Fill) { Write-Host -NoNewline $t -ForegroundColor $fc -BackgroundColor $script:FallbackColor[$seg.Fill] }
+        else { Write-Host -NoNewline $t -ForegroundColor $fc }
+    }
+    if (-not $NoNewline) { Write-Host "" }
+}
+
+function Get-StatusMark {
+    param([string]$Kind)
+    switch ($Kind) {
+        "OK"    { return (New-Seg $script:G.Ok "Mint" -Bold) }
+        "WARN"  { return (New-Seg "!" "Gold" -Bold) }
+        "ERR"   { return (New-Seg $script:G.Bad "Rose" -Bold) }
+        default { return (New-Seg $script:G.Mid "Dim" -Bold) }
+    }
+}
+
+function Get-StatusLines {
+    param([string]$Kind, [string]$Message)
+    $out = New-Object System.Collections.Generic.List[object]
+    $first = $true
+    foreach ($t in (Split-TextLines $Message ((Get-UiWidth) - 5))) {
+        if ($first) { $out.Add(@((New-Seg "  "), (Get-StatusMark $Kind), (New-Seg " $t"))) }
+        else { $out.Add(@((New-Seg "    $t"))) }
+        $first = $false
+    }
+    return ,$out.ToArray()
 }
 
 function Write-StatusLine {
@@ -250,77 +294,64 @@ function Write-StatusLine {
         [string]$Kind,
         [string]$Message
     )
-    $badge = "[i]"; $tone = "Cyan"
-    switch ($Kind) {
-        "OK"   { $badge = "[$($script:G.Ok)]"; $tone = "Mint" }
-        "INFO" { $badge = "[i]"; $tone = "Cyan" }
-        "WARN" { $badge = "[!]"; $tone = "Amber" }
-        "ERR"  { $badge = "[$($script:G.Bad)]"; $tone = "Rose" }
-    }
-    Write-Segs @(
-        (New-Seg "  $badge " $tone -Bold),
-        (New-Seg $Message "Text")
-    )
+    # The hub redraws the whole window, so it repeats the last message under its menu.
+    $script:lastStatus = @{ Kind = $Kind; Message = $Message }
+    foreach ($line in (Get-StatusLines $Kind $Message)) { Write-Segs $line }
 }
 
-function Write-BoxLine {
-    param(
-        [array]$Segments,
-        [int]$Width,
-        [string]$BorderTone = "Cyan",
-        [int]$PadLeft = 2
-    )
-    $inner = $Width - 2
-    $plainLen = $PadLeft
-    $clipped = New-Object System.Collections.Generic.List[object]
-    $remaining = $inner - $PadLeft - 1
-    foreach ($seg in $Segments) {
-        $txt = [string]$seg.Text
-        if (-not $txt) { continue }
-        if ($remaining -le 0) { break }
-        if ($txt.Length -gt $remaining) {
-            $txt = Limit-Text $txt $remaining
-        }
-        $clipped.Add((New-Seg $txt $seg.Tone -Bold:$seg.Bold))
-        $plainLen += $txt.Length
-        $remaining -= $txt.Length
-    }
-    $padRight = [Math]::Max(0, $inner - $plainLen)
-    $out = New-Object System.Collections.Generic.List[object]
-    $out.Add((New-Seg $script:G.V $BorderTone))
-    if ($PadLeft -gt 0) { $out.Add((New-Seg (" " * $PadLeft) "Text")) }
-    foreach ($c in $clipped) { $out.Add($c) }
-    if ($padRight -gt 0) { $out.Add((New-Seg (" " * $padRight) "Text")) }
-    $out.Add((New-Seg $script:G.V $BorderTone))
-    Write-Segs $out.ToArray()
-}
-
-function Write-BoxTop {
-    param([int]$Width, [string]$BorderTone = "Cyan", [string]$Title = "")
-    $inner = $Width - 2
-    if ($Title) {
-        $t = " $Title "
-        $rest = [Math]::Max(0, $inner - 2 - $t.Length)
-        Write-Segs @(
-            (New-Seg ($script:G.TL + $script:G.H + $script:G.H) $BorderTone),
-            (New-Seg $t "Bright" -Bold),
-            (New-Seg (($script:G.H * $rest) + $script:G.TR) $BorderTone)
-        )
+# A coloured tag in the colour of the menu row that opens the screen, then one plain sentence.
+function Write-ScreenTitle {
+    param([string]$Text, [string]$Tone = "Coral", [string]$Note = "", [string]$NoteTone = "Text")
+    Write-BlankLine
+    $segs = @((New-Seg "  "), (New-Seg " $Text " "Ink" -Bold -Fill $Tone))
+    $room = (Get-UiWidth) - $Text.Length - 6
+    if ($Note -and $Note.Length -le $room) {
+        Write-Segs ($segs + @((New-Seg "  $Note" $NoteTone)))
     } else {
-        Write-Segs @((New-Seg ($script:G.TL + ($script:G.H * $inner) + $script:G.TR) $BorderTone))
+        Write-Segs $segs
+        if ($Note) { foreach ($t in (Split-TextLines $Note ((Get-UiWidth) - 2))) { Write-Segs @((New-Seg "  $t" $NoteTone)) } }
+    }
+    Write-BlankLine
+}
+
+# One "Label  value" row. The value wraps under itself, so long values are never cut off.
+function Write-Field {
+    param(
+        [string]$Label,
+        [string]$Value,
+        [string]$Tone = "Text",
+        [switch]$Bold,
+        [string]$Note = "",
+        [string]$Kind = "",
+        [int]$LabelWidth = 12
+    )
+    $lead = @(if ($Kind) { (New-Seg "  "); (Get-StatusMark $Kind); (New-Seg " ") } else { New-Seg "  " })
+    $indent = (Get-SegsLength $lead) + $LabelWidth
+    $room = (Get-UiWidth) - $indent
+    $parts = Split-TextLines $Value $room
+    for ($i = 0; $i -lt $parts.Count; $i++) {
+        $segs = @(if ($i -eq 0) { $lead; (New-Seg $Label.PadRight($LabelWidth) "Dim") } else { New-Seg (" " * $indent) })
+        $segs += (New-Seg $parts[$i] $Tone -Bold:$Bold)
+        if ($Note -and $i -eq $parts.Count - 1 -and ($parts[$i].Length + 2 + $Note.Length) -le $room) {
+            $segs += (New-Seg "  $Note" "Dim")
+            $Note = ""
+        }
+        Write-Segs $segs
+    }
+    if ($Note) {
+        foreach ($t in (Split-TextLines $Note $room)) { Write-Segs @((New-Seg (" " * $indent)), (New-Seg $t "Dim")) }
     }
 }
 
-function Write-BoxDivider {
-    param([int]$Width, [string]$BorderTone = "Cyan")
-    $inner = $Width - 2
-    Write-Segs @((New-Seg ($script:G.ML + ($script:G.H * $inner) + $script:G.MR) $BorderTone))
-}
-
-function Write-BoxBottom {
-    param([int]$Width, [string]$BorderTone = "Cyan")
-    $inner = $Width - 2
-    Write-Segs @((New-Seg ($script:G.BL + ($script:G.H * $inner) + $script:G.BR) $BorderTone))
+function Write-CommandsField {
+    param([string[]]$Flags, [int]$LabelWidth = 12)
+    $segs = @((New-Seg "  "), (New-Seg "Commands".PadRight($LabelWidth) "Dim"), (New-Seg "code-llm " "Dim"))
+    for ($i = 0; $i -lt $Flags.Count; $i++) {
+        if ($i -gt 0) { $segs += (New-Seg "  $($script:G.Mid)  " "Dim") }
+        $segs += (New-Seg $Flags[$i] "Text")
+    }
+    Write-BlankLine
+    Write-Segs $segs
 }
 
 function Write-SpinnerFrame {
@@ -328,13 +359,12 @@ function Write-SpinnerFrame {
     if (-not $script:canAnimate) { return }
     $frames = $script:G.Spin
     $f = $frames[$Tick % $frames.Count]
-    $maxLen = (Get-BoxWidth 90) - 6
+    $maxLen = (Get-UiWidth) - 6
     $msg = Limit-Text $Message $maxLen
     if ($script:useAnsi) {
-        [Console]::Write("`r$($script:ESC)[2K  $($script:C.Cyan)$f$($script:RESET) $($script:C.Text)$msg$($script:RESET)")
+        [Console]::Write("`r$($script:ESC)[2K" + (Format-SegsAnsi @((New-Seg "  "), (New-Seg $f "Coral" -Bold), (New-Seg " $msg"))))
     } else {
-        $pad = " " * [Math]::Max(0, $maxLen - $msg.Length)
-        [Console]::Write("`r  $f $msg$pad")
+        [Console]::Write("`r  $f " + $msg.PadRight($maxLen))
     }
 }
 
@@ -343,8 +373,7 @@ function Clear-SpinnerLine {
     if ($script:useAnsi) {
         [Console]::Write("`r$($script:ESC)[2K")
     } else {
-        $w = Get-BoxWidth 90
-        [Console]::Write("`r" + (" " * $w) + "`r")
+        [Console]::Write("`r" + (" " * ((Get-UiWidth) - 1)) + "`r")
     }
 }
 
@@ -384,13 +413,202 @@ function Invoke-WithSpinner {
     }
 }
 
+# ============================================================================
+# Full-window drawing: the hub and the pickers redraw in place, so nothing stale stays on screen
+# ============================================================================
+
+function Reset-Screen {
+    if (-not $script:canAnimate) { return }
+    if ($script:useAnsi) {
+        # The first clear scrolls what was there into the history; later ones wipe only our own drawing.
+        if ($script:ownsScreen) { [Console]::Write("$($script:ESC)[H$($script:ESC)[J") }
+        else { [Console]::Write("$($script:ESC)[2J$($script:ESC)[H") }
+    } else {
+        Clear-Host
+    }
+    $script:ownsScreen = $true
+    $script:lastFrameRows = 0
+}
+
+function Write-Frame {
+    param([object[]]$Lines)
+    if ($script:useAnsi) {
+        $e = $script:ESC
+        $buf = New-Object System.Text.StringBuilder
+        [void]$buf.Append("$e[H")
+        for ($i = 0; $i -lt $Lines.Count; $i++) {
+            [void]$buf.Append((Format-SegsAnsi $Lines[$i]))
+            [void]$buf.Append("$e[K")
+            if ($i -lt $Lines.Count - 1) { [void]$buf.Append("`r`n") }
+        }
+        [void]$buf.Append("$e[J")
+        [Console]::Write($buf.ToString())
+        return
+    }
+    try {
+        $top = [Console]::WindowTop
+        $w = [Console]::WindowWidth - 1
+        $rows = [Math]::Max($Lines.Count, $script:lastFrameRows)
+        for ($i = 0; $i -lt $rows; $i++) {
+            [Console]::SetCursorPosition(0, $top + $i)
+            $line = @(if ($i -lt $Lines.Count) { $Lines[$i] })
+            $pad = [Math]::Max(0, $w - (Get-SegsLength $line))
+            Write-Segs ($line + @((New-Seg (" " * $pad)))) -NoNewline
+        }
+        $script:lastFrameRows = $Lines.Count
+    } catch {}
+}
+
+# Checks the ports and the loaded model in the background, so the menu never waits for it.
+function Start-LiveProbe {
+    if (-not $script:probe) {
+        $ps = [powershell]::Create()
+        [void]$ps.AddScript({
+            param($serverPort, $helperPort, $comfyPort)
+            $open = @([System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | ForEach-Object { $_.Port })
+            $state = @{ Server = "off"; Model = ""; Helper = ($open -contains $helperPort); Comfy = ($open -contains $comfyPort) }
+            if ($open -contains $serverPort) {
+                $state.Server = "starting"
+                try {
+                    $info = Invoke-RestMethod -Uri "http://127.0.0.1:$serverPort/v1/models" -TimeoutSec 3 -ErrorAction Stop
+                    $state.Server = "on"
+                    $loaded = @($info.data | Where-Object { -not $_.status -or $_.status.value -eq "loaded" })
+                    if ($loaded.Count) { $state.Model = [string]$loaded[0].id }
+                } catch {}
+            }
+            $state
+        }.ToString())
+        [void]$ps.AddArgument($port).AddArgument($helperPort).AddArgument($script:discoveredComfyPort)
+        $script:probe = @{ Shell = $ps; Handle = $null; NextAt = [DateTime]::MinValue }
+    }
+    if (-not $script:probe.Handle -and [DateTime]::UtcNow -ge $script:probe.NextAt) {
+        try { $script:probe.Handle = $script:probe.Shell.BeginInvoke() } catch {}
+    }
+}
+
+# Returns $true when the state on screen changed.
+function Update-LiveState {
+    if (-not $script:probe -or -not $script:probe.Handle) { Start-LiveProbe; return $false }
+    if (-not $script:probe.Handle.IsCompleted) { return $false }
+    $new = $null
+    try { $new = @($script:probe.Shell.EndInvoke($script:probe.Handle))[0] } catch {}
+    $script:probe.Handle = $null
+    $script:probe.NextAt = [DateTime]::UtcNow.AddSeconds(2)
+    if (-not $new) { return $false }
+    $old = $script:live
+    $script:live = $new
+    return (-not $old -or $old.Server -ne $new.Server -or $old.Model -ne $new.Model -or $old.Comfy -ne $new.Comfy)
+}
+
+# An answer that was on its way while an action ran is out of date, so throw it away.
+function Reset-LiveState {
+    $script:live = $null
+    if ($script:probe) {
+        try { [void]$script:probe.Shell.BeginStop($null, $null) } catch {}
+        $script:probe = $null
+    }
+}
+
+function Get-HeaderLines {
+    param([switch]$ShowState)
+    $w = Get-UiWidth
+    $lines = New-Object System.Collections.Generic.List[object]
+    $lines.Add(@())
+
+    $name = @((New-Seg "  $($script:G.Logo) " "Coral" -Bold), (New-Seg "SL Multitasker" "Bright" -Bold))
+    $state = @()
+    if ($ShowState) {
+        $s = $script:live
+        $room = $w - (Get-SegsLength $name) - 6
+        if (-not $s) { $state = @((New-Seg "Checking$($script:G.More)" "Dim")) }
+        elseif ($s.Server -eq "on") {
+            $what = if ($s.Model) { "Running $($script:G.Mid) $($s.Model)" } else { "Running" }
+            $state = @((New-Seg "$($script:G.DotOn) " "Mint"), (New-Seg (Limit-Text $what $room) "Mint" -Bold))
+        }
+        elseif ($s.Server -eq "starting") { $state = @((New-Seg "$($script:G.DotOn) Starting" "Gold" -Bold)) }
+        else { $state = @((New-Seg "$($script:G.DotOff) Not running" "Dim")) }
+    }
+    $gap = [Math]::Max(2, $w - (Get-SegsLength $name) - (Get-SegsLength $state))
+    if ($state.Count) { $name += @((New-Seg (" " * $gap))) + $state }
+    $lines.Add($name)
+
+    $facts = New-Object System.Collections.Generic.List[string]
+    $facts.Add((Get-BackendLabel))
+    $ramGB = Get-TotalRamGB
+    if ($ramGB -gt 0) { $facts.Add("$ramGB GB RAM") }
+    if ($ShowState -and $script:live -and $script:live.Comfy) { $facts.Add("ComfyUI running") }
+    elseif ($script:discoveredComfyDir) { $facts.Add("ComfyUI found") }
+    elseif ($script:comfyChecked) { $facts.Add("no ComfyUI") }
+    $facts.Add("build $(Get-BuildShortSha)")
+    $lines.Add(@((New-Seg "  $(Limit-Text ($facts -join "  $($script:G.Mid)  ") ($w - 2))" "Dim")))
+
+    # The seven tab colours of the app, in sidebar order.
+    $tabs = @("Coral", "Pink", "Gold", "Lime", "Cyan", "Violet", "Mint")
+    $bar = @((New-Seg "  "))
+    $left = $w - 2
+    for ($i = 0; $i -lt $tabs.Count; $i++) {
+        $n = [int][Math]::Floor($left / ($tabs.Count - $i))
+        $bar += (New-Seg ($script:G.Bar * $n) $tabs[$i])
+        $left -= $n
+    }
+    $lines.Add($bar)
+    return ,$lines.ToArray()
+}
+
+function Show-Banner {
+    foreach ($line in (Get-HeaderLines)) { Write-Segs $line }
+}
+
+function Get-MenuRowSegs {
+    param([hashtable]$Item, [int]$Index, [bool]$IsSel, [int]$Width, [hashtable]$Cols, [string]$Tone, [switch]$TableMode)
+    if ($Item.Tone) { $Tone = $Item.Tone }
+    $fill = if ($IsSel) { $Tone } else { "" }
+    $keyTxt = if ($Index -lt 9) { [string]($Index + 1) } else { " " }
+    $keyTone = if ($IsSel) { "Ink" } else { $Tone }
+    $lblTone = if ($IsSel) { "Ink" } elseif ($Item.Quiet) { "Dim" } else { "Text" }
+    $dimTone = if ($IsSel) { "Ink" } else { "Dim" }
+
+    $segs = @((New-Seg "  "), (New-Seg " $keyTxt  " $keyTone -Bold -Fill $fill))
+    $room = $Width - 6
+
+    if ($TableMode) {
+        $size = ([string]$Item.Size).PadLeft($Cols.Size) + " "
+        $badge = ([string]$Item.Badge).PadRight($Cols.Badge)
+        $nameRoom = $room - $size.Length - $badge.Length - 2
+        $tags = if ($Item.Tags -and $Item.Tags.Count -gt 0) { "  " + ($Item.Tags -join ", ") } else { "" }
+        if ($tags -and ($nameRoom - $tags.Length) -lt [Math]::Min(24, ([string]$Item.Label).Length)) { $tags = "" }
+        $name = Limit-Text ([string]$Item.Label) ($nameRoom - $tags.Length)
+        $pad = " " * [Math]::Max(0, $nameRoom - $name.Length - $tags.Length)
+        $segs += (New-Seg $name $lblTone -Bold:$IsSel -Fill $fill)
+        $segs += (New-Seg "$tags$pad  " $dimTone -Fill $fill)
+        $segs += (New-Seg $badge $dimTone -Fill $fill)
+        $segs += (New-Seg $size $lblTone -Fill $fill)
+        return $segs
+    }
+
+    $label = (Limit-Text ([string]$Item.Label) ([Math]::Min($Cols.Label, $room))).PadRight([Math]::Min($Cols.Label, $room))
+    $segs += (New-Seg $label $lblTone -Bold:$IsSel -Fill $fill)
+    $room -= $label.Length
+    $flag = ""
+    if ($Cols.Flag -gt 0) { $flag = ([string]$Item.Flag).PadLeft($Cols.Flag) + " " }
+    $hintRoom = $room - $flag.Length
+    if ($hintRoom -lt $Cols.Hint) { $flag = ""; $hintRoom = $room }
+    $hint = if ($hintRoom -ge 12) { Limit-Text ([string]$Item.Hint) ($hintRoom - 1) } else { "" }
+    $segs += (New-Seg ($hint.PadRight([Math]::Max(0, $hintRoom)) + $flag) $dimTone -Fill $fill)
+    return $segs
+}
+
 function Read-InteractiveMenu {
     param(
-        [string]$Title,
+        [string]$Title = "",
         [array]$Items,
         [string]$Subtitle = "",
-        [string]$Footer = "",
+        [string]$Tone = "Coral",
+        [string]$EnterWord = "choose",
+        [string]$EscapeWord = "back",
         [int]$DefaultIndex = 0,
+        [scriptblock]$LiveItems = $null,
+        [hashtable]$Notice = $null,
         [switch]$AllowEscape,
         [switch]$TableMode
     )
@@ -428,268 +646,132 @@ function Read-InteractiveMenu {
         return $null
     }
 
-    $winHeight = 28
-    try {
-        $wh = [Console]::WindowHeight
-        if ($wh -gt 0) { $winHeight = $wh }
-    } catch {}
-    $maxVisible = [Math]::Max(5, $winHeight - 10)
-    $viewCount = [Math]::Min($Items.Count, $maxVisible)
-    $hasScroll = ($Items.Count -gt $viewCount)
     $sel = [Math]::Max(0, [Math]::Min($DefaultIndex, $Items.Count - 1))
     $offset = 0
-    if ($sel -ge $viewCount) { $offset = $sel - $viewCount + 1 }
-
-    $width = Get-BoxWidth 78
-    $rowMax = $width - 2
-
-    # Build column widths for clean aligned display
-    $labelCol = 28
-    $badgeCol = 0
-    $sizeCol = 0
-    if ($TableMode) {
-        foreach ($it in $Items) {
-            if ($it.Badge -and $it.Badge.Length -gt $badgeCol) { $badgeCol = $it.Badge.Length }
-            if ($it.Size -and $it.Size.Length -gt $sizeCol) { $sizeCol = $it.Size.Length }
-        }
-        $badgeCol = if ($badgeCol -gt 0) { $badgeCol + 2 } else { 0 }
-        $sizeCol = if ($sizeCol -gt 0) { $sizeCol + 1 } else { 0 }
-        $labelCol = [Math]::Max(20, $rowMax - 8 - $badgeCol - $sizeCol)
-    } else {
-        foreach ($it in $Items) {
-            if ($it.Label -and $it.Label.Length -gt $labelCol) { $labelCol = $it.Label.Length }
-        }
-        $labelCol = [Math]::Min($labelCol + 2, [Math]::Max(24, [int]($rowMax * 0.48)))
-    }
-
-    $buildRowSegs = {
-        param([int]$Idx, [bool]$IsSel)
-        $it = $Items[$Idx]
-        $keyTxt = if ($it.Key) { [string]$it.Key } elseif ($Idx -lt 9) { [string]($Idx + 1) } else { " " }
-        $ptr = if ($IsSel) { $script:G.Arrow } else { " " }
-        $ptrTone = if ($IsSel) { "Mint" } else { "Dim" }
-        $keyTone = if ($IsSel) { "Mint" } else { "Cyan" }
-        $lblTone = if ($IsSel) { "Bright" } else { "Text" }
-        $segs = New-Object System.Collections.Generic.List[object]
-        $used = 0
-
-        if ($TableMode) {
-            $prefix = "  $ptr "
-            $segs.Add((New-Seg $prefix $ptrTone -Bold:$IsSel)); $used += $prefix.Length
-            $kPart = "{0,-2} " -f $keyTxt
-            $segs.Add((New-Seg $kPart $keyTone -Bold:$IsSel)); $used += $kPart.Length
-
-            if ($it.Badge) {
-                $bRaw = "[$($it.Badge)]"
-                $bTone = if ($it.BadgeTone) { $it.BadgeTone } else { "Cyan" }
-                $segs.Add((New-Seg ("{0,-$badgeCol} " -f $bRaw) $bTone -Bold:$IsSel))
-                $used += $badgeCol + 1
-            } elseif ($badgeCol -gt 0) {
-                $segs.Add((New-Seg (" " * ($badgeCol + 1)) "Dim"))
-                $used += $badgeCol + 1
-            }
-
-            $tagStr = ""
-            if ($it.Tags -and $it.Tags.Count -gt 0) {
-                $tagStr = "  " + ($it.Tags -join " ")
-            }
-            $sizeStr = if ($it.Size) { [string]$it.Size } else { "" }
-            $availForName = [Math]::Max(12, $rowMax - $used - $sizeCol - 2)
-            $lblTxt = [string]$it.Label
-            if ($lblTxt.Length + $tagStr.Length -gt $availForName) {
-                if ($tagStr.Length -gt 0 -and ($availForName - $tagStr.Length) -ge 12) {
-                    $lblTxt = Limit-Text $lblTxt ($availForName - $tagStr.Length)
-                } else {
-                    $tagStr = ""
-                    $lblTxt = Limit-Text $lblTxt $availForName
-                }
-            }
-            $segs.Add((New-Seg $lblTxt $lblTone -Bold:$IsSel)); $used += $lblTxt.Length
-            if ($tagStr) {
-                $tTone = if ($it.TagTone) { $it.TagTone } else { "Violet" }
-                $segs.Add((New-Seg $tagStr $tTone)); $used += $tagStr.Length
-            }
-            if ($sizeStr) {
-                $gap = [Math]::Max(1, $rowMax - $used - $sizeStr.Length - 1)
-                $segs.Add((New-Seg (" " * $gap) "Dim")); $used += $gap
-                $szTone = if ($IsSel) { "Mint" } else { "Cyan" }
-                $segs.Add((New-Seg "$sizeStr " $szTone -Bold:$IsSel)); $used += $sizeStr.Length + 1
-            }
-        } else {
-            $prefix = "  $ptr "
-            $segs.Add((New-Seg $prefix $ptrTone -Bold:$IsSel)); $used += $prefix.Length
-            $kPart = "$keyTxt  "
-            $segs.Add((New-Seg $kPart $keyTone -Bold:$IsSel)); $used += $kPart.Length
-            $lbl = Limit-Text ([string]$it.Label) ($labelCol - 1)
-            $lblPadded = $lbl.PadRight($labelCol)
-            $segs.Add((New-Seg $lblPadded $lblTone -Bold:$IsSel)); $used += $lblPadded.Length
-            if ($it.Hint) {
-                $hintMax = [Math]::Max(0, $rowMax - $used - 1)
-                if ($hintMax -gt 4) {
-                    $hintTxt = Limit-Text ([string]$it.Hint) $hintMax
-                    $hintTone = if ($IsSel) { "Cyan" } else { "Dim" }
-                    $segs.Add((New-Seg $hintTxt $hintTone)); $used += $hintTxt.Length
-                }
-            }
-        }
-
-        $tailPad = [Math]::Max(0, $rowMax - $used)
-        if ($tailPad -gt 0) { $segs.Add((New-Seg (" " * $tailPad) "Dim")) }
-        return $segs.ToArray()
-    }
-
-    $writeMenuRow = {
-        param([int]$Idx, [bool]$IsSel)
-        $bg = if ($IsSel -and $script:useAnsi) { $script:C.BgSel } else { "" }
-        Write-Segs (& $buildRowSegs $Idx $IsSel) -Bg $bg
-    }
-
-    $getScrollSegs = {
-        param([int]$Off, [int]$Cnt, [int]$Tot)
-        $from = $Off + 1
-        $to = [Math]::Min($Tot, $Off + $Cnt)
-        return @((New-Seg "  Showing $from-$to of $Tot  (Up/Down or PgUp/PgDn to scroll)" "Dim"))
-    }
-
-    Write-BlankLine
-    if ($Title) {
-        Write-Segs @(
-            (New-Seg "  $($script:G.H)$($script:G.H) " "Cyan"),
-            (New-Seg $Title "Bright" -Bold),
-            (New-Seg (" " + ($script:G.H * [Math]::Max(2, $width - $Title.Length - 6))) "Dim")
-        )
-    }
-    if ($Subtitle) {
-        Write-Segs @((New-Seg "  $(Limit-Text $Subtitle ($width - 4))" "Dim"))
-    }
-
-    $prevVis = $true
+    $page = $Items.Count
     $result = $null
-    $extraScrollLine = if ($hasScroll) { 1 } else { 0 }
-    $footerLines = if ($Footer) { 2 } else { 0 }
-    $jumpBack = $viewCount + $extraScrollLine + $footerLines
+    $interrupted = $false
+    $winW = 0
+    $winH = 0
+    $dirty = $true
+    $prevVis = $true
+    $prevCtrlC = $false
 
+    Reset-Screen
     try {
-        try { $prevVis = [Console]::CursorVisible; [Console]::CursorVisible = $false } catch {}
-        for ($v = 0; $v -lt $viewCount; $v++) {
-            $idx = $offset + $v
-            & $writeMenuRow $idx ($idx -eq $sel)
-        }
-        if ($hasScroll) {
-            Write-Segs (& $getScrollSegs $offset $viewCount $Items.Count)
-        }
-        if ($Footer) {
-            Write-BlankLine
-            Write-Segs @((New-Seg "  $(Limit-Text $Footer ($width - 4))" "Dim"))
-        }
-
-        $legacyEndTop = 0
-        $legacyStartTop = 0
-        if (-not $script:useAnsi) {
-            try {
-                $legacyEndTop = [Console]::CursorTop
-                $legacyStartTop = [Math]::Max(0, $legacyEndTop - $jumpBack)
-            } catch {}
-        }
-
-        $redrawAll = {
-            if ($script:useAnsi) {
-                $e = $script:ESC
-                $buf = New-Object System.Text.StringBuilder
-                [void]$buf.Append("$e[${jumpBack}A`r")
-                for ($v = 0; $v -lt $viewCount; $v++) {
-                    $idx = $offset + $v
-                    $isSel = ($idx -eq $sel)
-                    $bg = if ($isSel) { $script:C.BgSel } else { "" }
-                    [void]$buf.Append("$e[2K")
-                    [void]$buf.Append((Format-SegsAnsi -Segments (& $buildRowSegs $idx $isSel) -Bg $bg))
-                    [void]$buf.Append("`r`n")
-                }
-                if ($hasScroll) {
-                    [void]$buf.Append("$e[2K")
-                    [void]$buf.Append((Format-SegsAnsi -Segments (& $getScrollSegs $offset $viewCount $Items.Count)))
-                    [void]$buf.Append("`r`n")
-                }
-                if ($footerLines -gt 0) {
-                    [void]$buf.Append("$e[${footerLines}B`r")
-                }
-                [Console]::Write($buf.ToString())
-            } else {
-                try {
-                    for ($v = 0; $v -lt $viewCount; $v++) {
-                        $idx = $offset + $v
-                        [Console]::SetCursorPosition(0, $legacyStartTop + $v)
-                        & $writeMenuRow $idx ($idx -eq $sel)
-                    }
-                    if ($hasScroll) {
-                        [Console]::SetCursorPosition(0, $legacyStartTop + $viewCount)
-                        Write-Segs (& $getScrollSegs $offset $viewCount $Items.Count)
-                    }
-                    [Console]::SetCursorPosition(0, $legacyEndTop)
-                } catch {}
-            }
-        }
+        try { $prevVis = [Console]::CursorVisible } catch {}
+        try { [Console]::CursorVisible = $false } catch {}
+        # Ctrl+C arrives as a key here, so the cursor and the window are always put back.
+        try { $prevCtrlC = [Console]::TreatControlCAsInput; [Console]::TreatControlCAsInput = $true } catch {}
 
         while ($true) {
-            $key = [Console]::ReadKey($true)
-            $moved = $false
-            if ($key.Key -eq [ConsoleKey]::UpArrow -or $key.KeyChar -eq 'k' -or $key.KeyChar -eq 'K') {
-                $sel = ($sel - 1 + $Items.Count) % $Items.Count
-                $moved = $true
-            } elseif ($key.Key -eq [ConsoleKey]::DownArrow -or $key.KeyChar -eq 'j' -or $key.KeyChar -eq 'J') {
-                $sel = ($sel + 1) % $Items.Count
-                $moved = $true
-            } elseif ($key.Key -eq [ConsoleKey]::PageUp) {
-                $sel = [Math]::Max(0, $sel - $viewCount)
-                $moved = $true
-            } elseif ($key.Key -eq [ConsoleKey]::PageDown) {
-                $sel = [Math]::Min($Items.Count - 1, $sel + $viewCount)
-                $moved = $true
-            } elseif ($key.Key -eq [ConsoleKey]::Home) {
-                $sel = 0
-                $moved = $true
-            } elseif ($key.Key -eq [ConsoleKey]::End) {
-                $sel = $Items.Count - 1
-                $moved = $true
-            } elseif ($key.Key -eq [ConsoleKey]::Enter) {
-                $result = $Items[$sel].Value
-                break
-            } elseif ($AllowEscape -and ($key.Key -eq [ConsoleKey]::Escape -or $key.KeyChar -eq 'q' -or $key.KeyChar -eq 'Q')) {
-                $result = $null
-                break
-            } else {
-                $ch = [string]$key.KeyChar
-                if ($ch -match '^[1-9]$') {
-                    $idx = [int]$ch - 1
-                    if ($idx -lt $Items.Count) {
-                        $sel = $idx
-                        if ($sel -lt $offset) { $offset = $sel }
-                        elseif ($sel -ge $offset + $viewCount) { $offset = $sel - $viewCount + 1 }
-                        & $redrawAll
-                        $result = $Items[$sel].Value
-                        break
+            if ($LiveItems) {
+                if (Update-LiveState) { $Items = @(& $LiveItems $script:live); $dirty = $true }
+            }
+            if ([Console]::WindowWidth -ne $winW -or [Console]::WindowHeight -ne $winH) {
+                $winW = [Console]::WindowWidth
+                $winH = [Console]::WindowHeight
+                $dirty = $true
+            }
+
+            if ($dirty) {
+                $dirty = $false
+                $w = Get-UiWidth
+                $cols = @{ Label = 0; Hint = 0; Flag = 0; Badge = 0; Size = 0 }
+                foreach ($it in $Items) {
+                    foreach ($c in @("Label", "Hint", "Flag", "Badge", "Size")) {
+                        $len = ([string]$it[$c]).Length
+                        if ($len -gt $cols[$c]) { $cols[$c] = $len }
                     }
                 }
-            }
-            if ($moved) {
+                $cols.Label += 3
+                $cols.Hint += 2
+                $cols.Badge += 2
+
+                $head = New-Object System.Collections.Generic.List[object]
+                foreach ($l in (Get-HeaderLines -ShowState:([bool]$LiveItems))) { $head.Add($l) }
+                $head.Add(@())
+                $short = New-Object System.Collections.Generic.List[object]
+                if ($Title) {
+                    $t = @((New-Seg "  "), (New-Seg " $Title " "Ink" -Bold -Fill $Tone))
+                    if ($Subtitle) { $t += (New-Seg ("  " + (Limit-Text $Subtitle ($w - $Title.Length - 6)))) }
+                    $head.Add($t)
+                    $short.Add($t)
+                    $head.Add(@())
+                }
+                $foot = New-Object System.Collections.Generic.List[object]
+                if ($Notice) {
+                    $foot.Add(@())
+                    foreach ($l in (Get-StatusLines $Notice.Kind $Notice.Message)) { $foot.Add($l) }
+                }
+                $foot.Add(@())
+                $maxKey = [Math]::Min(9, $Items.Count)
+                $keys = @((New-Seg "  "), (New-Seg $script:G.UpDown "Text"), (New-Seg " move    " "Dim"), (New-Seg "Enter" "Text"), (New-Seg " $EnterWord    " "Dim"))
+                if ($w -ge 56) { $keys += @((New-Seg "1-$maxKey" "Text"), (New-Seg " shortcut    " "Dim")) }
+                if ($AllowEscape) { $keys += @((New-Seg "Esc" "Text"), (New-Seg " $EscapeWord" "Dim")) }
+                $foot.Add($keys)
+
+                # Short windows keep only the title of the header, then the list scrolls.
+                $room = $winH - $head.Count - $foot.Count
+                if ($room -lt [Math]::Min(6, $Items.Count)) { $head = $short; $room = $winH - $head.Count - $foot.Count }
+                $gaps = @($Items | Where-Object { $_.Gap }).Count
+                $showGaps = ($room -ge $Items.Count + $gaps)
+                $page = $Items.Count
+                if ($page -gt $room) { $page = [Math]::Max(1, $room - 1) }
                 if ($sel -lt $offset) { $offset = $sel }
-                elseif ($sel -ge $offset + $viewCount) { $offset = $sel - $viewCount + 1 }
-                & $redrawAll
+                if ($sel -ge $offset + $page) { $offset = $sel - $page + 1 }
+                $offset = [Math]::Max(0, [Math]::Min($offset, $Items.Count - $page))
+
+                $lines = New-Object System.Collections.Generic.List[object]
+                foreach ($l in $head) { $lines.Add($l) }
+                for ($i = $offset; $i -lt $offset + $page; $i++) {
+                    if ($showGaps -and $Items[$i].Gap) { $lines.Add(@()) }
+                    $lines.Add(@(Get-MenuRowSegs -Item $Items[$i] -Index $i -IsSel ($i -eq $sel) -Width $w -Cols $cols -Tone $Tone -TableMode:$TableMode))
+                }
+                if ($page -lt $Items.Count) {
+                    $lines.Add(@((New-Seg "      $($offset + 1) to $($offset + $page) of $($Items.Count)" "Dim")))
+                }
+                foreach ($l in $foot) { $lines.Add($l) }
+                Write-Frame $lines.ToArray()
             }
+
+            if (-not [Console]::KeyAvailable) { Start-Sleep -Milliseconds 25; continue }
+            $key = [Console]::ReadKey($true)
+            $ch = [string]$key.KeyChar
+            $isCtrl = [bool]($key.Modifiers -band [ConsoleModifiers]::Control)
+            if ($isCtrl -and $key.Key -eq [ConsoleKey]::C) { $interrupted = $true; break }
+            $dirty = $true
+            if ($key.Key -eq [ConsoleKey]::UpArrow -or $ch -eq 'k') { $sel = ($sel - 1 + $Items.Count) % $Items.Count }
+            elseif ($key.Key -eq [ConsoleKey]::DownArrow -or $ch -eq 'j') { $sel = ($sel + 1) % $Items.Count }
+            elseif ($key.Key -eq [ConsoleKey]::PageUp) { $sel = [Math]::Max(0, $sel - $page) }
+            elseif ($key.Key -eq [ConsoleKey]::PageDown) { $sel = [Math]::Min($Items.Count - 1, $sel + $page) }
+            elseif ($key.Key -eq [ConsoleKey]::Home) { $sel = 0 }
+            elseif ($key.Key -eq [ConsoleKey]::End) { $sel = $Items.Count - 1 }
+            elseif ($key.Key -eq [ConsoleKey]::Enter) { $result = $Items[$sel].Value; break }
+            elseif ($AllowEscape -and ($key.Key -eq [ConsoleKey]::Escape -or $ch -eq 'q')) { break }
+            elseif ($ch -match '^[1-9]$' -and [int]$ch -le $Items.Count) {
+                $sel = [int]$ch - 1
+                $result = $Items[$sel].Value
+                break
+            }
+            else { $dirty = $false }
         }
     } finally {
+        try { [Console]::TreatControlCAsInput = $prevCtrlC } catch {}
         try { [Console]::CursorVisible = $prevVis } catch {}
+        Reset-Screen
     }
+    if ($interrupted) { exit 130 }
+    $script:menuIndex = $sel
     return $result
 }
 
 function Wait-KeyReturn {
-    param([string]$Message = "Press any key to return to the menu...")
     $isRedir = $false
     try { $isRedir = [Console]::IsInputRedirected } catch { $isRedir = $true }
     if ($isRedir) { return }
     Write-BlankLine
-    Write-Segs @((New-Seg "  $Message" "Dim")) -NoNewline
+    Write-Segs @((New-Seg "  Any key" "Text"), (New-Seg " back to the menu" "Dim")) -NoNewline
     try { [void][Console]::ReadKey($true) } catch {}
     Write-BlankLine
 }
@@ -936,6 +1018,12 @@ function Stop-Studio {
     return $found
 }
 
+function Invoke-StopFlow {
+    $stopped = @(Stop-Studio)
+    if ($stopped.Count) { Write-StatusLine -Kind OK -Message "Stopped SL Multitasker. The chat cache was saved if there was one." }
+    else { Write-StatusLine -Kind INFO -Message "SL Multitasker was not running." }
+}
+
 function Find-ChromiumAppBrowser {
     $candidates = New-Object System.Collections.Generic.List[object]
     $pf86 = ${env:ProgramFiles(x86)}
@@ -993,7 +1081,7 @@ function Open-StudioAppWindow {
     param([string]$Url)
     if ($systemBrowser) {
         Start-Process $Url
-        Write-StatusLine -Kind INFO -Message "Opened SL Multitasker in system default browser."
+        Write-StatusLine -Kind INFO -Message "Opened in your default browser."
         return
     }
     $browser = Find-ChromiumAppBrowser
@@ -1019,101 +1107,45 @@ function Open-StudioAppWindow {
         }
         try {
             Start-Process -FilePath $browser.Path -ArgumentList ($bArgs -join " ")
-            Write-StatusLine -Kind OK -Message "Opened dedicated $($browser.Name) App window (isolated profile, GPU compositing disabled to save VRAM)."
+            Write-StatusLine -Kind OK -Message "Opened in its own $($browser.Name) window."
             return
         } catch {}
     }
     Start-Process $Url
-    Write-StatusLine -Kind WARN -Message "Edge/Chrome/Brave not found; opened in default browser."
+    Write-StatusLine -Kind WARN -Message "Edge, Chrome and Brave were not found, so it opened in your default browser."
 }
 
 # ============================================================================
-# Framed Banner, Status Card, Summary Card & Doctor Diagnostics
+# Status, Ready & Doctor screens
 # ============================================================================
 
-function Show-Banner {
-    param([string]$UpdateNote = "")
-    $w = Get-BoxWidth 78
-    $online = Test-ServerOnline
-    $sha = Get-BuildShortSha
-    $backend = Get-BackendLabel
-    $ramGB = Get-TotalRamGB
-    $hwTxt = if ($ramGB -gt 0) { "$backend $($script:G.Mid) $ramGB GB RAM" } else { $backend }
+function Get-LoadedModelName {
+    try {
+        $info = Invoke-RestMethod -Uri "http://127.0.0.1:$port/v1/models" -TimeoutSec 2
+        $active = @($info.data | Where-Object { -not $_.status -or $_.status.value -eq "loaded" })
+        if ($active.Count) { return [string]$active[0].id }
+        return ""
+    } catch { return $null }
+}
 
-    if (-not $script:comfyChecked) { Find-ComfyUI | Out-Null }
-    $comfyUp = Test-ComfyOnline
-    $comfySeg = if ($comfyUp) {
-        New-Seg "ComfyUI :$($script:discoveredComfyPort)" "Mint" -Bold
-    } elseif ($script:discoveredComfyDir) {
-        New-Seg "ComfyUI ready" "Cyan"
-    } else {
-        New-Seg "No ComfyUI" "Dim"
-    }
-
-    $stateSeg = if ($online) {
-        New-Seg "$($script:G.DotOn) ONLINE" "Mint" -Bold
-    } else {
-        New-Seg "$($script:G.DotOff) OFFLINE" "Amber" -Bold
-    }
-
-    $sep = New-Seg "  $($script:G.V)  " "Dim"
-
-    Write-Host ""
-    Write-BoxTop -Width $w -BorderTone "Cyan"
-    Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
-        (New-Seg "SL MULTITASKER" "Mint" -Bold),
-        (New-Seg "  $($script:G.Mid)  " "Dim"),
-        (New-Seg "Local AI Studio & API Hub" "Bright")
-    )
-    Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
-        $stateSeg, $sep,
-        (New-Seg "Build $sha" "Cyan"), $sep,
-        (New-Seg $hwTxt "Text"), $sep,
-        $comfySeg
-    )
-    if ($UpdateNote) {
-        Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
-            (New-Seg $UpdateNote "Dim")
-        )
-    }
-    Write-BoxBottom -Width $w -BorderTone "Cyan"
+function Write-ComfyField {
+    if (Test-ComfyOnline) { Write-Field "ComfyUI" "Running on port $($script:discoveredComfyPort)" "Mint" }
+    elseif ($script:discoveredComfyDir) { Write-Field "ComfyUI" "Found, not running" -Note "start it from the Images tab" }
+    else { Write-Field "ComfyUI" "Not found" "Dim" -Note "only the Images tab needs it" }
 }
 
 function Show-StatusCard {
-    $w = Get-BoxWidth 78
+    param([switch]$InHub)
     $conns = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
     $helperUp = [bool](Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue)
-    $sha = Get-BuildShortSha
     if (-not $script:discoveredComfyDir) { Find-ComfyUI | Out-Null }
-    $comfyUp = Test-ComfyOnline
-    $comfyTxt = if ($comfyUp) { "Running on port $($script:discoveredComfyPort)" }
-                elseif ($script:discoveredComfyDir) { "Ready ($($script:discoveredComfyDir))" }
-                else { "Not detected" }
 
-    Write-Host ""
-    Write-BoxTop -Width $w -BorderTone "Cyan" -Title "Status & Health"
+    if (-not $InHub) { Show-Banner }
     if (-not $conns) {
-        Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
-            (New-Seg "State    : " "Dim"),
-            (New-Seg "$($script:G.DotOff) OFFLINE" "Amber" -Bold),
-            (New-Seg "  (port $port is free)" "Dim")
-        )
-        Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
-            (New-Seg "Build    : " "Dim"), (New-Seg $sha "Cyan"),
-            (New-Seg "   Backend: " "Dim"), (New-Seg (Get-BackendLabel) "Text")
-        )
-        Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
-            (New-Seg "Helper   : " "Dim"),
-            (New-Seg ($(if ($helperUp) { "Online (:$helperPort)" } else { "Stopped" })) ($(if ($helperUp) { "Mint" } else { "Dim" })))
-        )
-        Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
-            (New-Seg "ComfyUI  : " "Dim"), (New-Seg (Limit-Text $comfyTxt ($w - 16)) ($(if ($comfyUp) { "Mint" } else { "Text" })))
-        )
-        Write-BoxDivider -Width $w -BorderTone "Cyan"
-        Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
-            (New-Seg "Run " "Dim"), (New-Seg "code-llm" "Mint" -Bold), (New-Seg " to launch the unified studio (Web UI + /v1 API)." "Dim")
-        )
-        Write-BoxBottom -Width $w -BorderTone "Cyan"
+        Write-ScreenTitle "Status" "Mint" "Not running. Port $port is free." "Text"
+        Write-Field "Helper" ($(if ($helperUp) { "Running on port $helperPort" } else { "Not running" })) ($(if ($helperUp) { "Mint" } else { "Text" }))
+        Write-ComfyField
+        if (-not $InHub) { Write-CommandsField @("-chat to start the app") }
         return
     }
 
@@ -1121,61 +1153,43 @@ function Show-StatusCard {
     $proc = Get-Process -Id $pidVal -ErrorAction SilentlyContinue
     $ramGB = [math]::Round(((@($proc) + @(Get-Process llama-server -ErrorAction SilentlyContinue)) | Sort-Object Id -Unique | Measure-Object WorkingSet64 -Sum).Sum / 1GB, 2)
     $st = Read-DaemonState
-    $mName = "(none loaded)"
-    try {
-        $mInfo = Invoke-RestMethod -Uri "http://127.0.0.1:$port/v1/models" -TimeoutSec 2
-        $active = @($mInfo.data | Where-Object { -not $_.status -or $_.status.value -eq "loaded" })
-        if ($active.Count) { $mName = $active[0].id }
-    } catch { $mName = "Unknown / Starting" }
-    $slotInfo = "off"
+    $mName = Get-LoadedModelName
+    $slots = ""
     try {
         $sc = Invoke-RestMethod -Uri "http://127.0.0.1:$helperPort/slot-cache" -TimeoutSec 2
-        $slotInfo = "$($sc.count) slot(s), $([math]::Round($sc.totalBytes / 1MB, 1)) MB / $([math]::Round($sc.capBytes / 1GB, 1)) GB"
+        $noun = if ($sc.count -eq 1) { "chat" } else { "chats" }
+        $slots = "$($sc.count) saved $noun, $([math]::Round($sc.totalBytes / 1MB, 1)) MB of $([math]::Round($sc.capBytes / 1GB, 1)) GB"
     } catch {}
 
-    Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
-        (New-Seg "State    : " "Dim"),
-        (New-Seg "$($script:G.DotOn) ONLINE" "Mint" -Bold),
-        (New-Seg "  $($script:G.Mid)  Build $sha  $($script:G.Mid)  PID $pidVal ($($proc.ProcessName))" "Dim")
-    )
-    Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
-        (New-Seg "Web UI   : " "Dim"), (New-Seg "http://localhost:$port" "Cyan" -Bold)
-    )
-    Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
-        (New-Seg "API /v1  : " "Dim"), (New-Seg "http://localhost:$port/v1" "Violet" -Bold)
-    )
-    Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
-        (New-Seg "Model    : " "Dim"), (New-Seg (Limit-Text $mName ($w - 16)) "Bright" -Bold)
-    )
-    Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
-        (New-Seg "Memory   : " "Dim"), (New-Seg "$ramGB GB process RAM" "Text"),
-        (New-Seg "   Slots: " "Dim"), (New-Seg $slotInfo "Text")
-    )
-    if ($st -and $st.backend) {
-        $flagTxt = if ($st.flags) { $st.flags } else { "default" }
-        Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
-            (New-Seg "Engine   : " "Dim"), (New-Seg "$($st.backend)  $($script:G.Mid)  $flagTxt" "Text")
-        )
+    if ($null -eq $mName) { Write-ScreenTitle "Status" "Mint" "Starting. The server is not answering yet." "Gold" }
+    else { Write-ScreenTitle "Status" "Mint" "$($script:G.DotOn) Running" "Mint" }
+    Write-Field "App" "http://localhost:$port" "Bright" -Bold
+    Write-Field "API" "http://localhost:$port/v1" "Bright" -Bold
+    if ($null -eq $mName) { Write-Field "Model" "Unknown until the server answers" "Dim" }
+    elseif ($mName) { Write-Field "Model" $mName "Bright" -Bold }
+    else { Write-Field "Model" "None loaded" -Note "pick one in the app" }
+    Write-Field "Memory" "$ramGB GB of RAM"
+    if ($slots) { Write-Field "Chat cache" $slots }
+    if ($st -and $st.backend) { Write-Field "Engine" "$($st.backend)" }
+    if ($st -and $st.flags) { Write-FlagsField $st.flags }
+    if ($helperUp) { Write-Field "Helper" "Running on port $helperPort" "Mint" }
+    else { Write-Field "Helper" "Not running" "Gold" -Note "code-llm -restart brings it back" }
+    Write-ComfyField
+    if ($st -and $st.startedAt) { Write-Field "Started" "$($st.startedAt)" -Note "$($proc.ProcessName), PID $pidVal" }
+    else { Write-Field "Process" "$($proc.ProcessName), PID $pidVal" }
+    if (-not $InHub) { Write-CommandsField @("-doctor", "-restart", "-bench", "-stop") }
+}
+
+# Keeps each flag and its value ("-tb 15") on one line when the list wraps.
+function Write-FlagsField {
+    param([string]$FlagsText)
+    $nb = [string][char]0x00A0
+    $joined = (($FlagsText -split ',\s*') | ForEach-Object { $_ -replace ' ', $nb }) -join ", "
+    $label = "Flags"
+    foreach ($line in (Split-TextLines $joined ((Get-UiWidth) - 14))) {
+        Write-Field $label ($line -replace $nb, ' ')
+        $label = ""
     }
-    if ($st -and $st.startedAt) {
-        Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
-            (New-Seg "Started  : " "Dim"), (New-Seg "$($st.startedAt)" "Text")
-        )
-    }
-    Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
-        (New-Seg "Helper   : " "Dim"),
-        (New-Seg ($(if ($helperUp) { "Online (:$helperPort)" } else { "Stopped" })) ($(if ($helperUp) { "Mint" } else { "Amber" }))),
-        (New-Seg "   ComfyUI: " "Dim"),
-        (New-Seg (Limit-Text $comfyTxt ($w - 40)) ($(if ($comfyUp) { "Mint" } else { "Text" })))
-    )
-    Write-BoxDivider -Width $w -BorderTone "Cyan"
-    Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
-        (New-Seg "code-llm " "Dim"), (New-Seg "-doctor" "Cyan"),
-        (New-Seg "  $($script:G.Mid)  " "Dim"), (New-Seg "-restart" "Cyan"),
-        (New-Seg "  $($script:G.Mid)  " "Dim"), (New-Seg "-bench" "Cyan"),
-        (New-Seg "  $($script:G.Mid)  " "Dim"), (New-Seg "-stop" "Rose")
-    )
-    Write-BoxBottom -Width $w -BorderTone "Cyan"
 }
 
 function Show-LaunchSummary {
@@ -1187,64 +1201,25 @@ function Show-LaunchSummary {
         [bool]$HelperOnline,
         [double]$LoadSecs = 0
     )
-    $w = Get-BoxWidth 78
-    $sha = Get-BuildShortSha
-    $comfyUp = Test-ComfyOnline
-    $comfyLabel = if ($comfyUp) { "Running (:$($script:discoveredComfyPort))" }
-                  elseif ($script:discoveredComfyDir) { "Ready to launch from Web UI" }
-                  else { "Not detected" }
-
-    Write-Host ""
-    Write-BoxTop -Width $w -BorderTone "Mint" -Title "SL Multitasker Ready"
-    Write-BoxLine -Width $w -BorderTone "Mint" -Segments @(
-        (New-Seg "Status   : " "Dim"),
-        (New-Seg "$($script:G.DotOn) ONLINE" "Mint" -Bold),
-        (New-Seg "  (runs in background after closing this window)" "Dim")
-    )
-    Write-BoxLine -Width $w -BorderTone "Mint" -Segments @(
-        (New-Seg "Web UI   : " "Dim"), (New-Seg "http://localhost:$port" "Cyan" -Bold)
-    )
-    Write-BoxLine -Width $w -BorderTone "Mint" -Segments @(
-        (New-Seg "API /v1  : " "Dim"), (New-Seg "http://localhost:$port/v1" "Violet" -Bold),
-        (New-Seg "  (OpenAI-compatible)" "Dim")
-    )
-    $mExtra = if ($LoadSecs -gt 0) { "  (loaded in ${LoadSecs}s)" } else { "" }
-    Write-BoxLine -Width $w -BorderTone "Mint" -Segments @(
-        (New-Seg "Model    : " "Dim"),
-        (New-Seg (Limit-Text $ModelLabel ($w - 28)) "Bright" -Bold),
-        (New-Seg $mExtra "Mint")
-    )
-    $engLine = if ($ContextSize) { "$BackendLabel $($script:G.Mid) $ContextSize ctx" } else { $BackendLabel }
-    if ($FlagsText) { $engLine += " $($script:G.Mid) $FlagsText" }
-    Write-BoxLine -Width $w -BorderTone "Mint" -Segments @(
-        (New-Seg "Engine   : " "Dim"), (New-Seg (Limit-Text $engLine ($w - 16)) "Text")
-    )
-    Write-BoxLine -Width $w -BorderTone "Mint" -Segments @(
-        (New-Seg "Helper   : " "Dim"),
-        (New-Seg ($(if ($HelperOnline) { "Online (:$helperPort)" } else { "Off (Python missing)" })) ($(if ($HelperOnline) { "Mint" } else { "Amber" }))),
-        (New-Seg "   Build: " "Dim"),
-        (New-Seg $sha "Cyan")
-    )
-    Write-BoxLine -Width $w -BorderTone "Mint" -Segments @(
-        (New-Seg "ComfyUI  : " "Dim"),
-        (New-Seg $comfyLabel ($(if ($comfyUp) { "Mint" } elseif ($script:discoveredComfyDir) { "Cyan" } else { "Dim" })))
-    )
-    Write-BoxDivider -Width $w -BorderTone "Mint"
-    Write-BoxLine -Width $w -BorderTone "Mint" -Segments @(
-        (New-Seg "Quick    : " "Dim"),
-        (New-Seg "-status" "Cyan"), (New-Seg "  $($script:G.Mid)  " "Dim"),
-        (New-Seg "-doctor" "Cyan"), (New-Seg "  $($script:G.Mid)  " "Dim"),
-        (New-Seg "-restart" "Cyan"), (New-Seg "  $($script:G.Mid)  " "Dim"),
-        (New-Seg "-stop" "Rose")
-    )
-    Write-BoxBottom -Width $w -BorderTone "Mint"
+    Write-ScreenTitle "Ready" "Mint" "Runs in the background. You can close this window."
+    Write-Field "App" "http://localhost:$port" "Bright" -Bold
+    Write-Field "API" "http://localhost:$port/v1" "Bright" -Bold -Note "for Zed, Cursor and similar tools"
+    if ($ModelLabel) { Write-Field "Model" $ModelLabel "Bright" -Bold -Note ($(if ($LoadSecs -gt 0) { "loaded in $LoadSecs seconds" } else { "" })) }
+    else { Write-Field "Model" "Choose one in the app" }
+    if ($BackendLabel) { Write-Field "Engine" ($(if ($ContextSize) { "$BackendLabel, $ContextSize tokens of context" } else { $BackendLabel })) }
+    if ($FlagsText) { Write-FlagsField $FlagsText }
+    if ($HelperOnline) { Write-Field "Helper" "Running on port $helperPort" "Mint" }
+    else { Write-Field "Helper" "Not running" "Gold" -Note "downloads, fit tags and PC usage are off" }
+    Write-ComfyField
+    Write-CommandsField @("-status", "-doctor", "-restart", "-stop")
+    Write-BlankLine
     if ($LoadSecs -ge 20) {
-        Write-StatusLine -Kind WARN -Message "Slow cold load (${LoadSecs}s). Add $llamaDir\models to Windows Security exclusions to skip antivirus re-scans."
+        Write-StatusLine -Kind WARN -Message "That model took $LoadSecs seconds to load. Adding $llamaDir\models to the Windows Security exclusions skips the antivirus scan."
     }
 }
 
 function Invoke-Doctor {
-    $w = Get-BoxWidth 78
+    param([switch]$InHub)
     $checks = New-Object System.Collections.Generic.List[object]
     $tips = New-Object System.Collections.Generic.List[string]
 
@@ -1361,34 +1336,23 @@ function Invoke-Doctor {
     }
 
     if ($ggufCount -gt 0) {
-        $tips.Add("Tip: Add $llamaDir\models to Windows Security exclusions to speed up cold loads.")
+        $tips.Add("Tip: models load faster when $llamaDir\models is in the Windows Security exclusions.")
     }
 
-    Write-Host ""
-    Write-BoxTop -Width $w -BorderTone "Cyan" -Title "Doctor Diagnostics"
+    $bad = @($checks | Where-Object { $_.Level -eq "ERR" -or $_.Level -eq "WARN" }).Count
+    $note = if ($bad -eq 0) { "Everything works." } elseif ($bad -eq 1) { "1 thing needs a look." } else { "$bad things need a look." }
+    if (-not $InHub) { Show-Banner }
+    Write-ScreenTitle "Doctor" "Cyan" $note ($(if ($bad) { "Gold" } else { "Mint" }))
     foreach ($c in $checks) {
-        $badge = "[i]"; $tone = "Cyan"
-        switch ($c.Level) {
-            "OK"   { $badge = "[$($script:G.Ok)]"; $tone = "Mint" }
-            "WARN" { $badge = "[!]"; $tone = "Amber" }
-            "ERR"  { $badge = "[$($script:G.Bad)]"; $tone = "Rose" }
-            "INFO" { $badge = "[i]"; $tone = "Dim" }
-        }
-        Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
-            (New-Seg "$badge " $tone -Bold),
-            (New-Seg ($c.Name.PadRight(14)) "Bright"),
-            (New-Seg (Limit-Text $c.Detail ($w - 25)) "Text")
-        )
+        $tone = switch ($c.Level) { "WARN" { "Gold" } "ERR" { "Rose" } default { "Text" } }
+        Write-Field $c.Name $c.Detail $tone -Kind $c.Level -LabelWidth 14
     }
     if ($tips.Count -gt 0) {
-        Write-BoxDivider -Width $w -BorderTone "Cyan"
+        Write-BlankLine
         foreach ($tip in ($tips | Select-Object -Unique)) {
-            Write-BoxLine -Width $w -BorderTone "Cyan" -Segments @(
-                (New-Seg (Limit-Text $tip ($w - 5)) "Dim")
-            )
+            foreach ($t in (Split-TextLines $tip ((Get-UiWidth) - 2))) { Write-Segs @((New-Seg "  $t" "Dim")) }
         }
     }
-    Write-BoxBottom -Width $w -BorderTone "Cyan"
 }
 
 # ============================================================================
@@ -1441,12 +1405,12 @@ function Sync-LatestBuild {
 
     if (-not $remoteSha) {
         $curNote = if ($localShort) { " (current: $localShort)" } else { "" }
-        Write-StatusLine -Kind WARN -Message "Update check could not reach GitHub$curNote. Continuing offline."
+        Write-StatusLine -Kind WARN -Message "Could not reach GitHub to check for updates$curNote."
         return $false
     }
     $shortSha = $remoteSha.Substring(0, [Math]::Min(7, $remoteSha.Length))
     if ($localSha -and ($localSha -eq $remoteSha)) {
-        Write-StatusLine -Kind OK -Message "SL Multitasker is up to date ($shortSha)."
+        Write-StatusLine -Kind OK -Message "You have the latest build ($shortSha)."
         return $false
     }
 
@@ -1489,10 +1453,11 @@ function Sync-LatestBuild {
                 Copy-Item -Path $_.FullName -Destination $targetDir -Recurse -Force -ErrorAction SilentlyContinue
             }
             # Record the new version only if its files really arrived (a locked file keeps its old copy).
+            # Get-FileHash is missing when Windows PowerShell is started from PowerShell 7, so compare the bytes.
             foreach ($rel in @("start-llama.ps1", "studio.py", "webui\index.html")) {
-                $from = Get-FileHash -Path (Join-Path $srcDir $rel) -ErrorAction Stop
-                $to = Get-FileHash -Path (Join-Path $targetDir $rel) -ErrorAction Stop
-                if ($from.Hash -ne $to.Hash) { return "FAILED:" }
+                $from = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes((Join-Path $srcDir $rel)))
+                $to = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes((Join-Path $targetDir $rel)))
+                if ($from -cne $to) { return "FAILED:" }
             }
             $utf8 = New-Object System.Text.UTF8Encoding $false
             [System.IO.File]::WriteAllText((Join-Path $targetDir ".sl-build-sha"), $appliedSha, $utf8)
@@ -1510,16 +1475,16 @@ function Sync-LatestBuild {
     if ($dlStr -like "UPTODATE:*") {
         $sShort = ($dlStr -replace '^UPTODATE:', '')
         if ($sShort.Length -ge 7) { $sShort = $sShort.Substring(0, 7) }
-        Write-StatusLine -Kind OK -Message "SL Multitasker is up to date ($sShort)."
+        Write-StatusLine -Kind OK -Message "You have the latest build ($sShort)."
         return $false
     }
     if ($dlStr -like "UPDATED:*") {
         $aShort = ($dlStr -replace '^UPDATED:', '')
         if ($aShort.Length -ge 7) { $aShort = $aShort.Substring(0, 7) }
-        Write-StatusLine -Kind OK -Message "Updated SL Multitasker to $aShort (models & settings preserved)."
+        Write-StatusLine -Kind OK -Message "Updated SL Multitasker to build $aShort. Your models and settings are untouched."
         return $true
     }
-    Write-StatusLine -Kind WARN -Message "Could not download latest build. Continuing with current version."
+    Write-StatusLine -Kind WARN -Message "Could not download the new build, so this one stays."
     return $false
 }
 
@@ -1539,11 +1504,9 @@ function Invoke-SelfReloadAfterUpdate {
         $reexecArgs = @{}
         foreach ($kv in $BoundParams.GetEnumerator()) { $reexecArgs[$kv.Key] = $kv.Value }
         $env:SL_UPDATED_REEXEC = "1"
-        try {
-            & (Join-Path $llamaDir "start-llama.ps1") @reexecArgs
-        } finally {
-            Remove-Item Env:\SL_UPDATED_REEXEC -ErrorAction SilentlyContinue
-        }
+        # No try/finally here: inside a try, any small error in the new run would end it.
+        & (Join-Path $llamaDir "start-llama.ps1") @reexecArgs
+        Remove-Item Env:\SL_UPDATED_REEXEC -ErrorAction SilentlyContinue
         exit $LASTEXITCODE
     }
 }
@@ -1663,60 +1626,54 @@ function Get-DiscoveredModels {
 function Select-ModelInteractive {
     param(
         [array]$Models,
-        [string]$Title = "Available Models & Agents",
+        [string]$Title = "Start with a model",
+        [string]$Tone = "Violet",
         [switch]$AllowBrowserDefault,
         [switch]$ForDelete
     )
     $items = New-Object System.Collections.Generic.List[object]
     if ($AllowBrowserDefault) {
         $items.Add(@{
-            Label     = "Choose in browser (no preload)"
-            Badge     = "WEB"
-            BadgeTone = "Mint"
-            Size      = "DEFAULT"
+            Label     = "Choose in the app"
+            Badge     = ""
+            Size      = ""
             Tags      = @()
             Value     = "__BROWSER__"
         })
     }
     foreach ($m in $Models) {
-        $bTone = switch ($m.Source) {
-            "GGUF"   { "Cyan" }
-            "OLLAMA" { "Amber" }
-            "AGENT"  { "Violet" }
-            default  { "Cyan" }
-        }
-        $sz = if ($m.Type -eq "agent") { "CLOUD" } else { "{0:0.00} GB" -f [double]$m.SizeGB }
+        $sz = if ($m.Type -eq "agent") { "cloud" } else { "{0:0.00} GB" -f [double]$m.SizeGB }
         $items.Add(@{
             Label     = $m.Label
             Badge     = $m.Source
-            BadgeTone = $bTone
             Size      = $sz
             Tags      = $m.Tags
-            TagTone   = if ($ForDelete) { "Rose" } else { "Violet" }
             Value     = $m
         })
     }
-    $footer = "Up/Down: Move  |  Enter or 1-9: Select  |  Esc / Q: Back"
-    $sub = if ($ForDelete) { "Select a local model to delete permanently." } else { "Unified router serves both Web UI and /v1 API." }
-    return Read-InteractiveMenu -Title $Title -Subtitle $sub -Items $items.ToArray() -Footer $footer -AllowEscape -TableMode
+    $sub = if ($ForDelete) { "Pick the one to delete. It asks before deleting." } else { "" }
+    $word = if ($ForDelete) { "delete" } else { "choose" }
+    $picked = Read-InteractiveMenu -Title $Title -Subtitle $sub -Tone $Tone -Items $items.ToArray() -EnterWord $word -AllowEscape -TableMode
+    if ($null -ne $picked -and $script:ownsScreen) { Show-Banner }
+    return $picked
 }
 
 function Invoke-DeleteModelFlow {
     param([array]$Models)
     $deletable = @($Models | Where-Object { $_.Type -eq "local" })
     if ($deletable.Count -eq 0) {
-        Write-StatusLine -Kind WARN -Message "No local models available to delete."
+        Write-StatusLine -Kind WARN -Message "No models on this PC to delete."
         return
     }
-    $target = Select-ModelInteractive -Models $deletable -Title "Delete Local Model" -ForDelete
+    $target = Select-ModelInteractive -Models $deletable -Title "Delete a model" -Tone "Pink" -ForDelete
     if (-not $target) {
-        Write-StatusLine -Kind INFO -Message "Deletion cancelled."
+        Write-StatusLine -Kind INFO -Message "Nothing was deleted."
         return
     }
     Write-Host ""
-    $confirm = Read-Host "  Permanently delete '$($target.Label)' ($($target.SizeGB) GB)? (y/N)"
+    $confirm = Read-Host "  Delete $($target.Label) ($($target.SizeGB) GB) for good? (y/N)"
     if ($confirm -notmatch '^[yY]') {
-        Write-StatusLine -Kind INFO -Message "Deletion cancelled."
+        Write-StatusLine -Kind INFO -Message "Nothing was deleted."
         return
     }
     if ($target.Source -eq "OLLAMA") {
@@ -1728,7 +1685,11 @@ function Invoke-DeleteModelFlow {
         }
     }
     if (Test-Path $target.Path) { Remove-Item $target.Path -Force -ErrorAction SilentlyContinue }
-    Write-StatusLine -Kind OK -Message "Deleted '$($target.Label)' and freed $($target.SizeGB) GB."
+    if (Test-Path $target.Path) {
+        Write-StatusLine -Kind ERR -Message "Could not delete $($target.Label). It may be loaded: stop the app and try again."
+        return
+    }
+    Write-StatusLine -Kind OK -Message "Deleted $($target.Label), $($target.SizeGB) GB freed."
 }
 
 function Invoke-BenchFlow {
@@ -1750,10 +1711,10 @@ function Invoke-BenchFlow {
         }
     } catch {}
     Write-Host ""
-    Write-StatusLine -Kind INFO -Message "Benchmarking [$($Target.Label)] $($script:G.Dash) close other heavy apps first (pp = prompt, tg = generation t/s)."
-    Write-Segs @((New-Seg "`n  GPU (what code-llm uses):" "Mint" -Bold))
+    Write-StatusLine -Kind INFO -Message "Testing $($Target.Label). Close other heavy apps first. In the tables, pp is reading the prompt and tg is writing the answer."
+    Write-Segs @((New-Seg "`n  GPU (what the app uses)" "Mint" -Bold))
     & $benchExe -m $Target.Path -fitt 256 -ctk q8_0 -ctv q8_0 -p 512 -n 64 -r 3
-    Write-Segs @((New-Seg "`n  CPU only:" "Cyan" -Bold))
+    Write-Segs @((New-Seg "`n  CPU only" "Cyan" -Bold))
     & $benchExe -m $Target.Path -dev none -ngl 0 -p 128 -n 32 -r 2
 }
 
@@ -1773,7 +1734,7 @@ function Start-UnifiedStudio {
             Start-HelperDaemon | Out-Null
         }
         $st = Read-DaemonState
-        Show-LaunchSummary -ModelLabel "(already running)" -BackendLabel ($(if ($st -and $st.backend) { $st.backend } else { Get-BackendLabel })) -ContextSize "" -FlagsText ($(if ($st -and $st.flags) { $st.flags } else { "" })) -HelperOnline ([bool](Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue))
+        Show-LaunchSummary -ModelLabel (Get-LoadedModelName) -BackendLabel ($(if ($st -and $st.backend) { $st.backend } else { Get-BackendLabel })) -ContextSize "" -FlagsText ($(if ($st -and $st.flags) { $st.flags } else { "" })) -HelperOnline ([bool](Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue))
         if (-not $NoBrowser) {
             $uiBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
             Open-StudioAppWindow -Url "http://localhost:$port/?v=$uiBust"
@@ -1788,7 +1749,7 @@ function Start-UnifiedStudio {
     $backendName = ""
     $ctxSize = ""
     $activeFlags = @()
-    $cleanName = "Choose in browser"
+    $cleanName = ""
 
     if ($Selected -and $Selected.Type -eq "agent") {
         $agentDir = $Selected.Path
@@ -1958,7 +1919,7 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
 
     $online = $false
     for ($i = 0; $i -lt 45; $i++) {
-        Write-SpinnerFrame -Message "Starting detached SL Multitasker service on port $port..." -Tick $i
+        Write-SpinnerFrame -Message "Starting SL Multitasker on port $port..." -Tick $i
         Start-Sleep -Milliseconds 320
         if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
             $online = $true; break
@@ -1994,7 +1955,7 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
         } -ArgumentList @($port, $cleanName)
         $loadSecs = [math]::Round(((Get-Date) - $loadT0).TotalSeconds, 1)
         if ("$loadRes" -like "ERR:*") {
-            Write-StatusLine -Kind WARN -Message "Could not preload [$cleanName] automatically. You can pick it inside the browser."
+            Write-StatusLine -Kind WARN -Message "Could not preload [$cleanName] automatically. You can pick it in the app."
             $loadSecs = 0
         }
     }
@@ -2025,12 +1986,7 @@ Initialize-ConsoleTheme
 
 # --- Direct Utility Flags (no auto-update needed for quick local queries) ---
 if ($stop) {
-    $stopped = @(Stop-Studio)
-    if ($stopped.Count) {
-        Write-StatusLine -Kind OK -Message "Saved active cache (if any) and stopped SL Multitasker (PID $($stopped -join ', ')) on port $port."
-    } else {
-        Write-StatusLine -Kind WARN -Message "No active server found on port $port."
-    }
+    Invoke-StopFlow
     exit
 }
 
@@ -2040,9 +1996,16 @@ if ($status) {
 }
 
 if ($doctor) {
-    Show-Banner
     Invoke-Doctor
     exit
+}
+
+# With no action flag the hub takes the whole window, starting with the update check.
+$hubMode = -not ($chat -or $code -or $restart -or $moe -or $bench -or $delete -or $update)
+if ($hubMode) {
+    Reset-Screen
+    Show-Banner
+    Write-BlankLine
 }
 
 # --- Auto-update check (skip for -delete and -noUpdate) ---
@@ -2071,10 +2034,10 @@ if ($bench) {
     if (-not $target) {
         $localOnly = @($models | Where-Object { $_.Type -eq "local" })
         if ($localOnly.Count -eq 0) {
-            Write-StatusLine -Kind ERR -Message "No local models found to benchmark."
+            Write-StatusLine -Kind ERR -Message "No models on this PC to test."
             exit 1
         }
-        $target = Select-ModelInteractive -Models $localOnly -Title "Select Model to Benchmark"
+        $target = Select-ModelInteractive -Models $localOnly -Title "Speed test" -Tone "Gold"
     }
     if ($target) { Invoke-BenchFlow -Target $target }
     exit
@@ -2089,7 +2052,7 @@ if ($chat -or $code -or $restart -or $moe) {
         }
         Show-Banner
         $st = Read-DaemonState
-        Show-LaunchSummary -ModelLabel "(already running)" -BackendLabel ($(if ($st -and $st.backend) { $st.backend } else { Get-BackendLabel })) -ContextSize "" -FlagsText ($(if ($st -and $st.flags) { $st.flags } else { "" })) -HelperOnline ([bool](Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue))
+        Show-LaunchSummary -ModelLabel (Get-LoadedModelName) -BackendLabel ($(if ($st -and $st.backend) { $st.backend } else { Get-BackendLabel })) -ContextSize "" -FlagsText ($(if ($st -and $st.flags) { $st.flags } else { "" })) -HelperOnline ([bool](Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue))
         if (-not $headless) {
             $uiBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
             Open-StudioAppWindow -Url "http://localhost:$port/?v=$uiBust"
@@ -2103,7 +2066,7 @@ if ($chat -or $code -or $restart -or $moe) {
     if ($moe) {
         $selected = $models | Where-Object { $_.Name -match "30b|moe" } | Select-Object -First 1
     } elseif ($models.Count -gt 0 -and -not $chat) {
-        $picked = Select-ModelInteractive -Models $models -Title "Available Models & Agents" -AllowBrowserDefault
+        $picked = Select-ModelInteractive -Models $models -AllowBrowserDefault
         if ($null -eq $picked) { exit }
         if ($picked -ne "__BROWSER__") { $selected = $picked }
     }
@@ -2115,99 +2078,114 @@ if ($chat -or $code -or $restart -or $moe) {
 # Interactive Hub Menu (default when running `code-llm` with no flags)
 # ============================================================================
 
-Find-ComfyUI | Out-Null
-$cachedModels = $null
+# Each row keeps its colour; the screen it opens uses the same one.
+$hubItemsFor = {
+    param($state)
+    $running = $state -and $state.Server -ne "off"
+    $open = if ($running) { @{ Label = "Open the app"; Hint = "It is running, this opens its window" } }
+            elseif ($state) { @{ Label = "Start the app"; Hint = "Opens its window and the /v1 API" } }
+            else { @{ Label = "Open the app"; Hint = "Starts it first if needed" } }
+    @{ Label = $open.Label;          Hint = $open.Hint;                               Flag = "-chat";   Tone = "Coral";  Value = "launch" }
+    @{ Label = "Start with a model"; Hint = "Pick one of your models and load it";    Flag = "";        Tone = "Violet"; Value = "pick" }
+    @{ Label = "Status";             Hint = "Model, memory, ports and flags";         Flag = "-status"; Tone = "Mint";   Value = "status"; Gap = $true }
+    @{ Label = "Doctor";             Hint = "Finds what is missing or broken";        Flag = "-doctor"; Tone = "Cyan";   Value = "doctor" }
+    @{ Label = "Speed test";         Hint = "GPU against CPU, in tokens per second";  Flag = "-bench";  Tone = "Gold";   Value = "bench" }
+    @{ Label = "Update";             Hint = "Gets the latest build from GitHub";      Flag = "-update"; Tone = "Lime";   Value = "update"; Gap = $true }
+    @{ Label = "Delete a model";     Hint = "Frees disk space, asks first";           Flag = "-delete"; Tone = "Pink";   Value = "delete" }
+    @{ Label = "Stop the app";       Hint = ($(if ($running -or -not $state) { "Saves the chat cache, then shuts down" } else { "Nothing is running" })); Flag = "-stop"; Tone = "Rose"; Value = "stop"; Quiet = [bool]($state -and -not $running) }
+}
 
+function Open-HubScreen {
+    Reset-Screen
+    Show-Banner
+}
+
+if (-not $script:comfyChecked) {
+    Write-SpinnerFrame -Message "Looking for ComfyUI..." -Tick 0
+    Find-ComfyUI | Out-Null
+    Clear-SpinnerLine
+}
+
+$prevTitle = $null
+try { $prevTitle = [Console]::Title; [Console]::Title = "SL Multitasker" } catch {}
+
+# Not wrapped in try/finally on purpose: inside a try, any small error in a scan would close the hub.
 $keepLooping = $true
 while ($keepLooping) {
-    Show-Banner
-    $isOnline = Test-ServerOnline
-    $launchLabel = if ($isOnline) { "Open SL Multitasker (running)" } else { "Launch SL Multitasker" }
-    $launchHint  = if ($isOnline) { "Reattach & open App window" } else { "Open App window + /v1 API (default)" }
-
-    $hubItems = @(
-        @{ Label = $launchLabel;               Hint = $launchHint;                              Value = "launch" },
-        @{ Label = "Choose model & launch";    Hint = "Pick from aligned GGUF / Ollama list";     Value = "pick" },
-        @{ Label = "Status & health";          Hint = "Live server, model, RAM & slot cache";     Value = "status" },
-        @{ Label = "Doctor diagnostics";       Hint = "Check Git, Python, GPU, ports & files";    Value = "doctor" },
-        @{ Label = "Benchmark GPU vs CPU";     Hint = "Measure prompt & generation t/s";          Value = "bench" },
-        @{ Label = "Check for updates";        Hint = "Verify latest build on GitHub";            Value = "update" },
-        @{ Label = "Delete a local model";     Hint = "Remove GGUF or Ollama weights safely";     Value = "delete" },
-        @{ Label = "Stop background services"; Hint = "Save KV cache & shut down ports";          Value = "stop" }
-    )
-
-    $action = Read-InteractiveMenu -Title "SL Multitasker Hub" -Items $hubItems -Footer "Up/Down: Move  |  Enter or 1-8: Run  |  Q / Esc: Quit" -AllowEscape
-    if ($null -eq $action) { break }
+    $notice = $script:lastStatus
+    $script:lastStatus = $null
+    $action = Read-InteractiveMenu -Items @(& $hubItemsFor $script:live) -LiveItems $hubItemsFor -Notice $notice -DefaultIndex $script:menuIndex -EnterWord "open" -EscapeWord "quit" -AllowEscape
+    if ($null -eq $action) {
+        if ($script:live -and $script:live.Server -ne "off") {
+            Write-StatusLine -Kind INFO -Message "SL Multitasker keeps running in the background. To stop it: code-llm -stop"
+        }
+        break
+    }
+    Open-HubScreen
 
     switch ($action) {
         "launch" {
-            if ($isOnline) {
-                Start-UnifiedStudio -Models @() -Selected $null
-            } else {
-                $cachedModels = Get-DiscoveredModels
-                Start-UnifiedStudio -Models $cachedModels -Selected $null
-            }
+            $models = if (Test-ServerOnline) { @() } else { Get-DiscoveredModels }
+            Start-UnifiedStudio -Models $models -Selected $null
             $keepLooping = $false
         }
         "pick" {
-            $cachedModels = Get-DiscoveredModels
-            if ($cachedModels.Count -eq 0) {
-                Write-StatusLine -Kind WARN -Message "No local models found yet. Launching Web UI so you can download one in Models."
+            $models = Get-DiscoveredModels
+            if ($models.Count -eq 0) {
+                Write-StatusLine -Kind WARN -Message "No models on this PC yet. You can download one in the Models tab."
                 Start-UnifiedStudio -Models @() -Selected $null
                 $keepLooping = $false
             } else {
-                $picked = Select-ModelInteractive -Models $cachedModels -Title "Available Models & Agents" -AllowBrowserDefault
+                $picked = Select-ModelInteractive -Models $models -AllowBrowserDefault
                 if ($null -ne $picked) {
-                    $selModel = if ($picked -eq "__BROWSER__") { $null } else { $picked }
-                    Start-UnifiedStudio -Models $cachedModels -Selected $selModel -ForceRestart:$isOnline
+                    $selModel = if ($picked -is [string]) { $null } else { $picked }
+                    Start-UnifiedStudio -Models $models -Selected $selModel -ForceRestart:(Test-ServerOnline)
                     $keepLooping = $false
                 }
             }
         }
         "status" {
-            Show-StatusCard
+            Show-StatusCard -InHub
             Wait-KeyReturn
         }
         "doctor" {
-            Invoke-Doctor
+            Invoke-Doctor -InHub
             Wait-KeyReturn
         }
         "bench" {
-            $cachedModels = Get-DiscoveredModels
-            $localOnly = @($cachedModels | Where-Object { $_.Type -eq "local" })
+            $localOnly = @(Get-DiscoveredModels | Where-Object { $_.Type -eq "local" })
             if ($localOnly.Count -eq 0) {
-                Write-StatusLine -Kind WARN -Message "No local models found to benchmark."
+                Write-StatusLine -Kind WARN -Message "No models on this PC to test."
             } else {
-                $target = Select-ModelInteractive -Models $localOnly -Title "Select Model to Benchmark"
-                if ($target) { Invoke-BenchFlow -Target $target }
+                $target = Select-ModelInteractive -Models $localOnly -Title "Speed test" -Tone "Gold"
+                if ($target) {
+                    Invoke-BenchFlow -Target $target
+                    $script:lastStatus = $null
+                    Wait-KeyReturn
+                }
             }
-            Wait-KeyReturn
         }
         "update" {
+            Write-BlankLine
             $didUpd = Sync-LatestBuild -Force
             if ($didUpd) {
                 Invoke-SelfReloadAfterUpdate
-                Write-StatusLine -Kind INFO -Message "Restarting hub with the updated build..."
+                Write-StatusLine -Kind INFO -Message "Reopening the menu with the new build..."
                 Start-Sleep -Milliseconds 600
                 $env:SL_UPDATED_REEXEC = "1"
-                try { & (Join-Path $llamaDir "start-llama.ps1") } finally { Remove-Item Env:\SL_UPDATED_REEXEC -ErrorAction SilentlyContinue }
+                & (Join-Path $llamaDir "start-llama.ps1")
+                Remove-Item Env:\SL_UPDATED_REEXEC -ErrorAction SilentlyContinue
                 exit $LASTEXITCODE
             }
-            Wait-KeyReturn
         }
         "delete" {
-            $cachedModels = Get-DiscoveredModels
-            Invoke-DeleteModelFlow -Models $cachedModels
-            Wait-KeyReturn
+            $models = Get-DiscoveredModels
+            Invoke-DeleteModelFlow -Models $models
         }
         "stop" {
-            $stopped = @(Stop-Studio)
-            if ($stopped.Count) {
-                Write-StatusLine -Kind OK -Message "Saved active cache (if any) and stopped SL Multitasker (PID $($stopped -join ', ')) on port $port."
-            } else {
-                Write-StatusLine -Kind INFO -Message "No active server found on port $port."
-            }
-            Wait-KeyReturn
+            Invoke-StopFlow
         }
     }
+    Reset-LiveState
 }
+if ($null -ne $prevTitle) { try { [Console]::Title = $prevTitle } catch {} }

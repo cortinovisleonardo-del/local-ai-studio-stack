@@ -25,6 +25,14 @@
   "use strict";
   return [
     {
+      version: "2026-12-29.3",
+      title: "A new launcher window",
+      items: [
+        { title: "The launcher matches the app", text: "Run code-llm in a terminal. Each row of the menu has its own colour, and the screen it opens uses the same one." },
+        { title: "It always shows what is running", text: "The top line updates by itself and names the loaded model. Long lines wrap, so nothing is cut off." },
+      ],
+    },
+    {
       version: "2026-12-29.2",
       title: "A guide and a tour",
       items: [

@@ -220,12 +220,12 @@ Run `code-llm -bench` to measure your own PC.
 
 | Command | Description |
 | :--- | :--- |
-| `code-llm` | Interactive hub launcher (unified Web UI + `/v1` API, model picker, diagnostics, updates) |
+| `code-llm` | Opens the launcher menu. It shows live whether the app is running and which model is loaded. Use the arrow keys and Enter, or press a row's number |
 | `code-llm -chat` | Starts the app, or reconnects to it, and opens its window |
 | `code-llm -code` | Does the same without opening a window |
 | `code-llm -restart` | Cleanly restarts the background server and local helper |
 | `code-llm -bench` | Benchmarks GPU vs. CPU speed on a local model |
-| `code-llm -status` | Shows framed live status card (model, backend, flags, RAM, KV cache, ComfyUI) |
+| `code-llm -status` | Shows the current status (model, engine, flags, RAM, chat cache, helper, ComfyUI) |
 | `code-llm -doctor` | Runs environment diagnostics (Git, GitHub, Python, GPU DLLs, disk, ports, profile) |
 | `code-llm -update` | Forces an immediate GitHub build check and update |
 | `code-llm -stop` | Saves KV slot cache and shuts down background services |

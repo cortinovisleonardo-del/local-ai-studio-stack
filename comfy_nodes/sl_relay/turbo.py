@@ -52,6 +52,7 @@ FINISH = 249            # next canvas, and the last step of all
 THIN = {2: 2, 4: 2}     # at 4K: width of a token in latent cells -> keep every n-th key
 LOOK_AREA = 1.5 * 1024 * 1024   # larger canvases get a second look
 HANDS = (363, 272, 181, 90)     # redrawing a hand: enough to repair its fingers, too little to change its pose
+HAND_AREA = 768         # pixels a hand's surroundings measure at least; closer up, the model fills them with other things
 
 
 def plan(width, height, cell, change=1.0):
@@ -261,8 +262,19 @@ def find_hands(detector, pixels):
     small = F.interpolate(pixels, (round(height * shrink), round(width * shrink)), mode="area")
     found = detector.detect(small.movedim(1, -1).div(2).add(0.5).clamp(0, 1).float().cpu(), 0.4, 10, 2.0, 10)[1]
     sizes = (width / small.shape[-1], height / small.shape[-2]) * 2
-    return [tuple([min(limit, max(0, round(float(n) * f))) for n, f, limit in zip(box, sizes, (width, height) * 2)]
-                  for box in (hand.bbox, hand.crop_region)) for hand in found]
+
+    def widen(a, b, limit):
+        size = min(limit, max(b - a, HAND_AREA))
+        a = min(max(0, (a + b - size) // 2), limit - size)
+        return a, a + size
+
+    hands = []
+    for hand in found:
+        box, area = ([min(limit, max(0, round(float(n) * f))) for n, f, limit in zip(edges, sizes, (width, height) * 2)]
+                     for edges in (hand.bbox, hand.crop_region))
+        (left, right), (top, bottom) = widen(area[0], area[2], width), widen(area[1], area[3], height)
+        hands.append((box, (left, top, right, bottom)))
+    return hands
 
 
 def soft_box(box, area, device):

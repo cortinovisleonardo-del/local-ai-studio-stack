@@ -134,6 +134,62 @@ def half_deep(net, o):
     return switch
 
 
+class SharedLook(T.SecondLook):
+    """The second look runs first, and what its transformers change is used for the full canvas too (enlarged)."""
+    o = {}
+    def __init__(s, model, current):
+        from comfy.ldm.modules.attention import SpatialTransformer
+        super().__init__(model, current)
+        net = s.network; s.layers = [m for b in (*net.input_blocks[7:9], net.middle_block) for m in b.modules() if isinstance(m, SpatialTransformer)]
+        model.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_shared", s.run)
+    def run(s, executor, x, timesteps=None, context=None, y=None, control=None, transformer_options={}, **k):
+        s.args = dict(timesteps=timesteps, context=context, y=y, transformer_options=transformer_options)
+        try: return executor(x, timesteps, context, y, control, transformer_options, **k)
+        finally: s.back()
+    def back(s):
+        for m in s.layers: m.__dict__.pop("forward", None)
+    def remember(s, h, options):
+        if not (s.current["look"] and options["block"] == ("input", 3)): return h
+        gain, change = s.o.get("gain", 1.0), {}
+        def note(m):
+            full = m.forward
+            def run(x, *a, **k): out = full(x, *a, **k); change[m] = out - x; return out
+            return run
+        for m in s.layers: m.forward = note(m)
+        try: s.coarse = s.look(F.interpolate(h, [max(2, round(n / 4) * 2) for n in h.shape[-2:]], mode="area"), s.args)
+        finally: s.back()
+        for m in s.layers: m.forward = lambda x, *a, d=change[m], **k: x + gain * resize(d, x.shape[-2:], s.o.get("up", "bilinear"))
+        return h
+    def steady(s, args):
+        if not s.current["look"]: return args
+        s.back(); h, c = args["h"], s.coarse; s.coarse = None; fine = h.shape[-2:]
+        args["h"] = h - resize(resize(h, c.shape[-2:], "area"), fine, "bilinear") + resize(c, fine, "bilinear")
+        return args
+
+
+class Ops:
+    """How long each kind of layer maths takes on the card, waiting for the card after every call."""
+    names = ("conv2d", "linear", "group_norm", "layer_norm", "scaled_dot_product_attention", "silu", "gelu", "interpolate")
+    def __enter__(s):
+        s.sum, s.old = {}, {}
+        for k in s.names: s.wrap(F, k)
+        s.wrap(torch, "cat"); s.wrap(torch._C._nn, "gelu"); torch.cuda.synchronize(); s.t0 = time.perf_counter(); return s
+    def wrap(s, o, k):
+        fn = getattr(o, k); s.old[(o, k)] = fn
+        def run(*a, **kw):
+            torch.cuda.synchronize(); t = time.perf_counter(); out = fn(*a, **kw); torch.cuda.synchronize(); t = time.perf_counter() - t
+            x = a[0] if isinstance(a[0], torch.Tensor) else a[0][0]; w = a[1] if len(a) > 1 and isinstance(a[1], torch.Tensor) else None
+            key = (k, tuple(x.shape), tuple(w.shape) if w is not None else ()); n, v = s.sum.get(key, (0, 0.0)); s.sum[key] = (n + 1, v + t); return out
+        setattr(o, k, run)
+    def __exit__(s, *a):
+        torch.cuda.synchronize(); total = time.perf_counter() - s.t0
+        for (o, k), fn in s.old.items(): setattr(o, k, fn)
+        kinds = {}
+        for key, (n, v) in s.sum.items(): c = kinds.setdefault(key[0], [0, 0.0]); c[0] += n; c[1] += v
+        logging.info("SLOPS %.2f s, in ops %.2f s\n%s\n%s", total, sum(v[1] for v in kinds.values()), "\n".join("  %-30s %4d %.3f" % (k, *v) for k, v in sorted(kinds.items(), key=lambda i: -i[1][1])),
+                     "\n".join("  %.3f  %3dx %s %s %s" % (v, n, *key) for key, (n, v) in sorted(s.sum.items(), key=lambda i: -i[1][1])[:28]))
+
+
 def last_step(ms, net, o, state):
     """Changes only the 4K step: wide convolutions, and the picture size the model is told."""
     switches = [f(net, o[k]) for k, f in (("wide", wide), ("half", half_deep)) if k in o]
@@ -152,7 +208,8 @@ def last_step(ms, net, o, state):
             x = (base + sg * n / (n.std() if o.get("hp_norm") else 1)) * c
         try:
             switch(True)
-            return executor(x, timesteps, context, y, *a, **k)
+            with (Ops() if o.get("ops") else contextlib.nullcontext()):
+                return executor(x, timesteps, context, y, *a, **k)
         finally:
             switch(False)
     return run
@@ -191,13 +248,13 @@ class SLSight(T.SLRelayTurbo):
 
     def make(self, model, options="{}", **kw):
         o = json.loads(options); state = {}; m = model.clone(); ms = m.get_model_object("model_sampling")
-        T.LOOK_AREA = 1e12 if o.get("nolook") else 1.5 * 1024 * 1024
         if "global" in o: m.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_sight", sight(ms, o["global"]))
         if o.get("sharp"):       # attention that picks fewer places, as on a small canvas
             def focus(n, c, v, opt): return (n * o["sharp"] if opt["original_shape"][-1] * opt["original_shape"][-2] >= o.get("above", 60000) else n), c, v
             m.set_model_attn1_patch(focus)
-        if "wide" in o or "half" in o or o.get("told") or o.get("hp"): m.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_last", last_step(ms, m.model.diffusion_model, o, state))
+        if "wide" in o or "half" in o or o.get("told") or o.get("hp") or o.get("ops"): m.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_last", last_step(ms, m.model.diffusion_model, o, state))
         if o.get("anchor"): m.set_model_sampler_post_cfg_function(anchor(state, o["anchor"]))
+        T.LOOK_AREA = o.get("look_area", 1.5 * 1024 * 1024)     # a run of an older lab file may have left it changed
         old = dict(FINISH=T.FINISH, GROW=T.GROW, THIN=T.THIN, enc=T.TinyPixels.encode, dec=T.TinyPixels.decode, plan=T.plan); seen = []
         def decode(s, z): seen.append(old["dec"](s, z)); return seen[-1]
         def plan(w, h, cell, change=1.0):
@@ -209,7 +266,9 @@ class SLSight(T.SLRelayTurbo):
                 H, W = (h // cell, w // cell) if f == 1 else (round(n * f / cell / q) * q for n in (h, w))
                 out.append((H, W, tuple(ts), T.THIN if H * W * cell * cell > T.MIDDLE_AREA * 1.5 else None))
             return out
-        T.TinyPixels.decode, T.plan = decode, plan
+        T.TinyPixels.decode, T.plan = decode, plan; look, area = T.SecondLook, 1.5 * 1024 * 1024
+        if o.get("nolook"): T.LOOK_AREA = 1e12
+        if "shared" in o: SharedLook.o = o["shared"]; T.SecondLook = SharedLook
         def encode(s, px): state["base"] = old["enc"](s, px); return state["base"]
         T.TinyPixels.encode = encode
         T.FINISH, T.GROW = o.get("finish", T.FINISH), o.get("grow", T.GROW)
@@ -220,7 +279,7 @@ class SLSight(T.SLRelayTurbo):
             if o.get("stages"):     # the picture after every size, enlarged to the last one
                 out = torch.cat([out] + [resize(v, out.shape[1:3], "bicubic").movedim(1, -1).div(2).add(.5).clamp(0, 1).to(out) for v in seen[:-1]])
             return (out,)
-        finally: T.TinyPixels.encode, T.TinyPixels.decode, T.plan = old["enc"], old["dec"], old["plan"]; T.FINISH, T.GROW, T.THIN = old["FINISH"], old["GROW"], old["THIN"]
+        finally: T.SecondLook, T.LOOK_AREA = look, area; T.TinyPixels.encode, T.TinyPixels.decode, T.plan = old["enc"], old["dec"], old["plan"]; T.FINISH, T.GROW, T.THIN = old["FINISH"], old["GROW"], old["THIN"]
 
 
 class FlatText:

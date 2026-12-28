@@ -214,7 +214,7 @@ class Hold:
     ComfyUI's dynamic loading looks up, checks and releases every weight again in every step. On a small canvas
     that costs more time than the picture itself.
     """
-    def __init__(s): s.held = []
+    def __init__(s): s.held = []; s.level = {}
 
     def take(s, net):
         import comfy_aimdo.model_vbar as vb
@@ -232,6 +232,7 @@ class Hold:
             sig = vb.vbar_fault(v)
             if sig is None: continue
             if not vb.vbar_signature_compare(sig, m._v_signature): vb.vbar_unpin(v); continue
+            if isinstance(v, tuple) and v[0] not in s.level: s.level[v[0]] = v[0].get_watermark()
             slow = m.forward
             m.forward = lambda x, *a, fn=fn, slow=slow, t=w.dtype, **k: fn(x) if x.dtype == t and not a and not k else slow(x, *a, **k)
             s.held.append((m, v)); n += 1
@@ -240,8 +241,13 @@ class Hold:
     def drop(s):
         import comfy_aimdo.model_vbar as vb
         if s.held: mm.synchronize() if hasattr(mm, "synchronize") else torch.cuda.synchronize()
+        # A request for memory lowers the line above which weights are thrown out, even while they are pinned.
+        # Put it back first, or the whole model leaves the card the moment the pins go.
+        note = {}
+        for bar, level in s.level.items(): note = dict(level=[level, bar.get_watermark()]); bar.set_watermark(level * (32 << 20))
         for m, v in s.held: del m.forward; vb.vbar_unpin(v)
-        s.held = []
+        for bar in s.level: note["loaded"] = bar.loaded_size() >> 20
+        s.held = []; s.level = {}; return note
 
 
 class Probe:
@@ -340,6 +346,7 @@ def turbo(self, model, positive, negative, vae, p):
             stats, marks = {}, [sync()]; cur["kv"] = s.get("kv"); seen = []
             cur["run"] = deep_run(ms, s, stats) if s.get("shrink", 1) > 1 or s.get("reuse", 1) > 1 else None
             cur["tiles"] = blend_run(s["blend"], s.get("lap", 16), stats) if s.get("blend") else window_run(s["window"], stats) if s.get("window") else None
+            if hold and hold.held and s is p["stages"][-1] and p["hold"] == "mid": notes["drop"] = hold.drop()
             if x0 is not None: x0 = grow_x0(x0.float(), size, s); marks.append(sync())
             cf = s.get("cfg", 1.0); cf = cf if isinstance(cf, list) else [cf] * len(s["ts"])
             for n, t in enumerate(s["ts"]):
@@ -389,7 +396,7 @@ def turbo(self, model, positive, negative, vae, p):
         with probe or contextlib.nullcontext():
             x = comfy.sample.sample_custom(m, full, 1.0, comfy.samplers.KSAMPLER(sampler), torch.tensor([float(ms.sigma_max), 0.0]), say(positive), say(negative), full, seed=seed, disable_pbar=True)
     finally:
-        if hold: hold.drop()
+        if hold and hold.held: notes["drop"] = hold.drop()
     t0 = sync(); info = {}
     if p.get("out") == "tiny":
         img = (tiny.decode(x).movedim(1, -1).float() / 2 + 0.5).clamp(0, 1)

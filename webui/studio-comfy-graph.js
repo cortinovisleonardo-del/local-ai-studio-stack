@@ -131,6 +131,22 @@
       },
       outputs: [{ name: "LATENT", type: "LATENT" }],
     },
+    SLRelaySampler: {
+      title: "Fast Sampler",
+      category: "Sampling",
+      inputs: {
+        model: { type: "MODEL", linkOnly: true },
+        positive: { type: "CONDITIONING", linkOnly: true },
+        negative: { type: "CONDITIONING", linkOnly: true },
+        latent_image: { type: "LATENT", linkOnly: true },
+        seed: { type: "INT", default: 42, min: 0, max: 2147483647, step: 1 },
+        steps: { type: "INT", default: 24, min: 1, max: 150, step: 1 },
+        cfg: { type: "FLOAT", default: 4, min: 0.1, max: 30, step: 0.5 },
+        sampler_name: { type: "COMBO", modelKey: "samplers", default: "euler" },
+        scheduler: { type: "COMBO", modelKey: "schedulers", default: "simple" },
+      },
+      outputs: [{ name: "LATENT", type: "LATENT" }],
+    },
     VAEDecode: {
       title: "VAE Decode",
       category: "Latent",

@@ -1114,6 +1114,7 @@ app.get("/comfy/status", (_req, res) => {
       LatentUpscaleBy: false,
       installedPacks: [],
     },
+    fastEngine: false,
     samplers: [],
     schedulers: [],
     startedBySL: false,

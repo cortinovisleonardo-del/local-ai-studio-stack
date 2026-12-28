@@ -216,6 +216,18 @@
     };
   }
 
+  // Why the fast engine (comfy_nodes/sl_relay) can't run this job, or "" when it can.
+  // The node makes its own checks too, and runs KSampler when a job doesn't fit.
+  const FAST_ENGINE_FAMILIES = ["anima", "moss"];
+  function fastEngineBlocker({ family = "", steps = 24, width = 1024, height = 1024, img2img = false, controlNet = false } = {}) {
+    if (!FAST_ENGINE_FAMILIES.includes(family)) return "Fast only works with Anima and MOSS Image models";
+    if (img2img) return "Fast doesn't work with img2img or inpaint";
+    if (controlNet) return "Fast doesn't work with ControlNet";
+    if (Number(steps) < 10) return "Fast needs 10 steps or more";
+    if (Math.min(Number(width), Number(height)) < 640) return "Fast needs both sides to be 640 px or more";
+    return "";
+  }
+
   function compileStudioWorkflow(params = {}) {
     const checkpoint = String(params.checkpoint || "").trim();
     if (!checkpoint) throw new Error("Choose a checkpoint model first.");
@@ -392,18 +404,25 @@
       latentRef = [latId, 0];
     }
 
-    const ksId = addNode("KSampler", {
+    const useFast = params.fastEngine && !fastEngineBlocker({
+      family: profile.family, steps, width, height,
+      img2img: Boolean(params.img2img?.enabled && params.img2img.imageName),
+      controlNet: posRef[0] !== posId,
+    });
+    const ksInputs = {
       seed,
       steps,
       cfg,
       sampler_name: sampler,
       scheduler,
-      denoise: effectiveDenoise,
       model: modelRef,
       positive: posRef,
       negative: negRef,
       latent_image: latentRef,
-    }, "KSampler");
+    };
+    const ksId = useFast
+      ? addNode("SLRelaySampler", ksInputs, "Fast Sampler")
+      : addNode("KSampler", { ...ksInputs, denoise: effectiveDenoise }, "KSampler");
 
     const decId = addNode("VAEDecode", {
       samples: [ksId, 0],
@@ -635,7 +654,7 @@
     const nodes = Object.values(promptObj);
     const ck = nodes.find(n => n?.class_type === "CheckpointLoaderSimple");
     if (ck?.inputs?.ckpt_name) out.checkpoint = String(ck.inputs.ckpt_name);
-    const ks = nodes.find(n => n?.class_type === "KSampler" || n?.class_type === "KSamplerAdvanced");
+    const ks = nodes.find(n => ["KSampler", "KSamplerAdvanced", "SLRelaySampler"].includes(n?.class_type));
     if (ks?.inputs) {
       if (Number.isFinite(Number(ks.inputs.steps))) out.steps = Number(ks.inputs.steps);
       if (Number.isFinite(Number(ks.inputs.cfg))) out.cfg = Number(ks.inputs.cfg);
@@ -1291,6 +1310,7 @@
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
       compileStudioWorkflow,
+      fastEngineBlocker,
       detectUpscaleNativeScale,
       ADETAILER_TARGETS,
       ADETAILER_SAM_HINTS,
@@ -1330,6 +1350,7 @@
   // ---------- browser helpers: Inpaint canvas + Tag autocomplete ----------
   window.SLMultitaskerComfyTools = {
     compileStudioWorkflow,
+    fastEngineBlocker,
     detectUpscaleNativeScale,
     ADETAILER_TARGETS,
     ADETAILER_SAM_HINTS,

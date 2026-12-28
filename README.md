@@ -86,6 +86,7 @@ SL Multitasker automatically detects GGUF models in Ollama, your Downloads folde
 - **Three workflow modes**: Switch seamlessly between **Studio UI**, an interactive **Node Graph** editor, and raw **Workflow JSON** (with `{{prompt}}`, `{{seed}}`, `{{width}}`, `{{height}}`, `{{steps}}`, `{{cfg}}` placeholders).
 - **Base-model prompting intelligence**: Checkpoints and LoRAs are grouped and filterable by base family (**Illustrious XL**, **NoobAI XL**, **Pony XL**, **SDXL**, **Flux**, **SD 3.5**, **SD 1.5**), with a prompting guide card, one-click recommended CFG/steps/size/CLIP skip, quality & negative tag presets, and LoRA compatibility warnings.
 - **Local LLM prompt enhancement & compare**: Click **Enhance prompt** to refine a short idea using your loaded local model in the exact style expected by the selected checkpoint (with one-click **Undo**). Use **Compare A/B** in the masonry gallery to inspect any two images with a draggable wipe slider.
+- **Fast engine for 8 GB cards**: Anima and MOSS Image text-to-image jobs are drafted on a small canvas and finished at full size, with the negative prompt only on some of the finishing steps. The app copies its node (`comfy_nodes/sl_relay`) into ComfyUI's `custom_nodes` when it starts ComfyUI. Set **Engine** to **Classic** for the normal sampler; other models always use it.
 - **Nothing saved until you say so**: New images and videos stay in ComfyUI's temporary folder and show a **Save** button. Click it (or **Select** → **Save** for several) to keep them in ComfyUI's `output` folder. ComfyUI clears unsaved results when it restarts.
 - **PNG metadata & bundles**: Drop any ComfyUI PNG onto the Images tab to inspect and reload its prompt, parameters, or workflow (hold **Shift** while dropping to load directly into img2img). Export/import full workflow bundles as JSON.
 
@@ -181,6 +182,7 @@ Start a model with `code-llm -code` and configure any OpenAI-compatible tool (Ze
 ├── start-llama.ps1                code-llm launcher
 ├── studio.py                      Local Python helper (models, ComfyUI, coding, stats)
 ├── server.js                      Preview/static server & optional LLM proxy
+├── comfy_nodes/sl_relay/          Fast image engine, a node for ComfyUI
 ├── OLLAMA-HF-IMPORTER.bat         Menu-based model importer
 ├── webui/
 │   ├── index.html                 App shell, themes, task progress HUD, modals

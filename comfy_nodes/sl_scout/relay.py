@@ -12,7 +12,7 @@ import comfy.utils
 import latent_preview
 from comfy.patcher_extension import WrappersMP
 
-from .engine import Canvas, grow_noisy, shrunk_sigma
+from .engine import Canvas, GuidanceMemory, grow_noisy, grown_sigma, shrunk_sigma
 from .nodes import _flow_kind
 
 
@@ -36,31 +36,9 @@ def finish_sigmas(schedule, start, steps):
     return torch.tensor([start] + (tail[-(steps - 1):] if steps > 1 else []) + [0.0])
 
 
-def _carry_guidance(model, every, start_push):
-    """CFG that runs the negative prompt only every `every` steps and reuses the
-    last push in between. 0 never runs it and relies on the draft's push."""
+def _guided_draft(model, memory, gain, flow):
+    """The normal CFG draft, while the memory watches how the push changes."""
     model = model.clone()
-    state = {"n": 0, "push": start_push}
-
-    def predict(executor, x, timestep, model_options={}, seed=None):
-        g = executor.class_obj
-        due = state["push"] is None or (every > 0 and state["n"] % every == 0)
-        state["n"] += 1
-        pos, neg = g.conds.get("positive"), g.conds.get("negative")
-        if due:
-            c, u = comfy.samplers.calc_cond_batch(g.inner_model, [pos, neg], x, timestep, model_options)
-            state["push"] = c - u
-        else:
-            c = comfy.samplers.calc_cond_batch(g.inner_model, [pos], x, timestep, model_options)[0]
-        return c + (state["scale"] - 1.0) * state["push"].to(c)
-
-    model.add_wrapper_with_key(WrappersMP.PREDICT_NOISE, "sl_carry", predict)
-    return model, state
-
-
-def _record_push(model):
-    model = model.clone()
-    box = {"push": None}
 
     def predict(executor, x, timestep, model_options={}, seed=None):
         g = executor.class_obj
@@ -68,11 +46,39 @@ def _record_push(model):
         if abs(g.cfg - 1.0) < 1e-6:
             return executor(x, timestep, model_options, seed)
         c, u = comfy.samplers.calc_cond_batch(g.inner_model, [pos, neg], x, timestep, model_options)
-        box["push"] = c - u
+        memory.store(c - u, grown_sigma(float(timestep[0]), gain, flow), 1.0 / gain)
         return u + g.cfg * (c - u)
 
     model.add_wrapper_with_key(WrappersMP.PREDICT_NOISE, "sl_push", predict)
-    return model, box
+    return model
+
+
+def _guided_finish(model, memory, every, learned):
+    """CFG that runs the negative prompt only every `every` steps."""
+    model = model.clone()
+    count = [0]
+    if not learned:
+        memory.rate = None
+
+    def predict(executor, x, timestep, model_options={}, seed=None):
+        g = executor.class_obj
+        sigma = float(timestep[0])
+        pos, neg = g.conds.get("positive"), g.conds.get("negative")
+        due = count[0] % every == 0
+        count[0] += 1
+        if due:
+            c, u = comfy.samplers.calc_cond_batch(g.inner_model, [pos, neg], x, timestep, model_options)
+            push = c - u
+            memory.store(push, sigma)
+            if not learned:
+                memory.rate = None
+        else:
+            c = comfy.samplers.calc_cond_batch(g.inner_model, [pos], x, timestep, model_options)[0]
+            push = memory.recall(sigma, c.dtype)
+        return c + (g.cfg - 1.0) * push
+
+    model.add_wrapper_with_key(WrappersMP.PREDICT_NOISE, "sl_carry", predict)
+    return model
 
 
 class SLRelaySampler:
@@ -90,7 +96,8 @@ class SLRelaySampler:
             "finish_cfg": f(1.0, 0.0, 30.0, 0.1),
         }, "optional": {
             "finish_model": ("MODEL",),
-            "guide_every": ("INT", {"default": 1, "min": 0, "max": 50}),
+            "guide_every": ("INT", {"default": 3, "min": 1, "max": 50}),
+            "learned": ("BOOLEAN", {"default": True}),
             "scale": f(0.5, 0.25, 1.0, 0.05),
             "min_side": ("INT", {"default": 512, "min": 128, "max": 2048, "step": 16}),
         }}
@@ -100,7 +107,7 @@ class SLRelaySampler:
     CATEGORY = "SL Multitasker"
 
     def sample(self, model, positive, negative, latent_image, seed, steps, cfg, sampler_name, scheduler, switch,
-               finish_steps, finish_cfg, finish_model=None, guide_every=1, scale=0.5, min_side=512):
+               finish_steps, finish_cfg, finish_model=None, guide_every=3, learned=True, scale=0.5, min_side=512):
         finish_model = finish_model or model
         latent = comfy.sample.fix_empty_latent_channels(model, latent_image["samples"], latent_image.get("downscale_ratio_spacial"),
                                                         latent_image.get("downscale_ratio_temporal"))
@@ -116,7 +123,8 @@ class SLRelaySampler:
         big = switch if flow else switch / (1 - switch)
         small = latent.new_zeros(latent.shape[:-2] + canvas.small)
         sig = draft_sigmas(comfy.samplers.calculate_sigmas(ms, scheduler, steps), shrunk_sigma(big, canvas.gain, flow))
-        drafter, box = _record_push(model)
+        memory = GuidanceMemory(canvas.packed)
+        drafter = _guided_draft(model, memory, canvas.gain, flow)
         out = comfy.sample.sample_custom(drafter, comfy.sample.prepare_noise(small, seed), cfg, sampler, sig, positive, negative, small,
                                          callback=latent_preview.prepare_callback(model, len(sig) - 1), disable_pbar=quiet, seed=seed)
         t1 = time.perf_counter()
@@ -126,16 +134,20 @@ class SLRelaySampler:
         x = inner.process_latent_in(out.float()) * ((1.0 - end) if flow else 1.0)
         x, start = grow_noisy(x, end, canvas, flow, comfy.sample.prepare_noise(latent, seed + 1))
         clean = inner.process_latent_out(x / (1.0 - start) if flow else x)
-        push = canvas.enlarge(box["push"]) if box["push"] is not None else None
+        memory.forget_push()
 
         fms = finish_model.get_model_object("model_sampling")
         fsig = finish_sigmas(lambda n: comfy.samplers.calculate_sigmas(fms, scheduler, n), start, finish_steps)
         run_cfg = finish_cfg
         if abs(finish_cfg - 1.0) > 1e-6 and guide_every != 1:
-            finish_model, state = _carry_guidance(finish_model, guide_every, push if guide_every == 0 else None)
-            state["scale"] = finish_cfg
+            rate = memory.rate
+            finish_model = _guided_finish(finish_model, memory, guide_every, learned)
+            if rate is not None:
+                logging.info("SL Relay: fade rates from the draft %s", [round(v, 2) for v in rate.tolist()])
         out = comfy.sample.sample_custom(finish_model, torch.zeros_like(clean), run_cfg, sampler, fsig, positive, negative, clean,
                                          callback=latent_preview.prepare_callback(finish_model, finish_steps), disable_pbar=quiet, seed=seed)
+        if memory.rate is not None:
+            logging.info("SL Relay: fade rates at the end %s", [round(v, 2) for v in memory.rate.tolist()])
         logging.info("SL Relay: draft %d steps at %sx%s in %.1fs, finish %d steps at %sx%s in %.1fs, sigmas %s | %s",
                      len(sig) - 1, *canvas.small, t1 - t0, finish_steps, *canvas.big, time.perf_counter() - t1,
                      [round(float(s), 3) for s in sig], [round(float(s), 3) for s in fsig])

@@ -149,3 +149,75 @@ def grown_sigma(sigma, gain, flow):
 
 def shrunk_sigma(sigma, gain, flow):
     return sigma / ((1.0 - sigma) * gain + sigma) if flow else sigma / gain
+
+
+class GuidanceMemory:
+    """Remembers the push away from the negative prompt between refreshes.
+
+    An old push is still right for big shapes long after it is wrong for fine
+    detail, and reusing it whole burns edges and colours. So each frequency band
+    fades at its own rate. The rates are measured, not guessed: the draft runs
+    the negative prompt at every step, which shows how fast each band goes out of
+    date, and every refresh on the full canvas corrects them.
+    """
+
+    BANDS = 12
+
+    def __init__(self, packed=False):
+        self.packed = packed
+        self.rate = None        # fade per unit of noise level, one per band
+        self.coef = None        # last push, as DCT coefficients
+        self.sigma = None
+
+    def _dct(self, x):
+        x = unpack(x.float()) if self.packed else x.float()
+        return _dct_matrix(x.shape[-2], x.device) @ x @ _dct_matrix(x.shape[-1], x.device).T
+
+    def _undct(self, c, dtype):
+        x = _dct_matrix(c.shape[-2], c.device).T @ c @ _dct_matrix(c.shape[-1], c.device)
+        return (repack(x) if self.packed else x).to(dtype)
+
+    def _bands(self, c, scale):
+        """Band number of every coefficient. `scale` is this canvas over the full one."""
+        h, w = c.shape[-2:]
+        fy = torch.arange(h, device=c.device)[:, None] / h * scale
+        fx = torch.arange(w, device=c.device)[None, :] / w * scale
+        f = torch.sqrt(fy * fy + fx * fx) / math.sqrt(2.0)
+        return (f * self.BANDS).long().clamp(max=self.BANDS - 1)
+
+    def store(self, push, sigma, scale=1.0):
+        """Keep a fresh push and learn from how far the last one had drifted."""
+        coef = self._dct(push)
+        if self.coef is not None and self.coef.shape == coef.shape and self.sigma - sigma > 1e-4:
+            idx = self._bands(coef, scale).flatten()
+            total = lambda v: torch.zeros(self.BANDS, device=coef.device).index_add_(0, idx, v.sum(dim=tuple(range(v.ndim - 2))).flatten())
+            power = total(self.coef * self.coef)
+            keep = total(self.coef * coef) / power.clamp(min=1e-12)
+            rate = -torch.log(keep.clamp(0.02, 1.0)) / (self.sigma - sigma)
+            seen = torch.bincount(idx, minlength=self.BANDS) > 0
+            if not seen.all():      # bands the small canvas can't show act like its finest one
+                rate[~seen] = rate[seen][-1]
+            self.rate = rate if self.rate is None else 0.5 * self.rate + 0.5 * rate
+        self.coef, self.sigma = coef, sigma
+
+    def forget_push(self):
+        self.coef = self.sigma = None
+
+    def recall(self, sigma, dtype):
+        coef = self.coef
+        if self.rate is not None:
+            keep = torch.exp(-self.rate * max(0.0, self.sigma - sigma))
+            coef = coef * keep[self._bands(coef, 1.0)]
+        return self._undct(coef, dtype)
+
+
+_FULL = {}
+
+
+def _dct_matrix(n, device):
+    m = _FULL.get((n, str(device)))
+    if m is None:
+        if len(_FULL) > 16:
+            _FULL.clear()
+        m = _FULL[(n, str(device))] = _dct(n, device).to(torch.float32)
+    return m

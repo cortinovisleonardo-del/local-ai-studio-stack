@@ -3,6 +3,7 @@
 Listens on 127.0.0.1 and only answers the SL Multitasker page (Host + Origin checks), so other sites can't start downloads.
 """
 import argparse, base64, csv, ctypes, glob, hashlib, hmac, html as html_mod, io, ipaddress, json, os, re, secrets, shutil, socket, struct, subprocess, threading, time, uuid, webbrowser, winreg, zlib
+from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes as W
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
@@ -1567,6 +1568,7 @@ comfy_state = {
     "detected_port": None,
     "last_scan": None,
     "last_scan_at": 0.0,
+    "rescanning": False,
     "tag_cache_path": "",
     "tag_cache_mtime": 0.0,
     "tag_cache_sig": "",
@@ -3246,11 +3248,25 @@ def _candidate_comfy_dirs():
     return out
 
 
+def _rescan_comfyui():
+    try:
+        discover_comfyui(force=True)
+    except Exception as e:
+        print(f"Looking for ComfyUI failed: {e}", flush=True)
+    finally:
+        comfy_state["rescanning"] = False
+
+
 def discover_comfyui(force=False):
-    """Scan PC for ComfyUI installs (cached ~30s unless force=True)."""
+    """Scan PC for ComfyUI installs. A scan takes seconds, so results older than 30s are
+    returned as they are while a new scan runs in the background, unless force=True or a
+    change to the settings or files reset last_scan_at."""
     with comfy_lock:
         now = time.monotonic()
-        if not force and comfy_state["last_scan"] and (now - comfy_state["last_scan_at"] < 30):
+        if not force and comfy_state["last_scan"] and comfy_state["last_scan_at"]:
+            if now - comfy_state["last_scan_at"] >= 30 and not comfy_state["rescanning"]:
+                comfy_state["rescanning"] = True
+                threading.Thread(target=_rescan_comfyui, daemon=True).start()
             cached = dict(comfy_state["last_scan"])
             cfg_live = _load_config()
             cached["running"] = _check_comfy_http(cached.get("port")) is not None
@@ -3260,6 +3276,7 @@ def discover_comfyui(force=False):
             cached["autoStartComfy"] = bool(cfg_live.get("autoStartComfy", False))
             cached["extraArgs"] = str(cfg_live.get("comfyExtraArgs") or "")
             return cached
+        previous_scan_at = comfy_state["last_scan_at"]
 
     installs = []
     seen_real = set()
@@ -3347,8 +3364,9 @@ def discover_comfyui(force=False):
         "autoStartComfy": bool(cfg.get("autoStartComfy", False)),
     }
     with comfy_lock:
+        reset_meanwhile = previous_scan_at and not comfy_state["last_scan_at"]
         comfy_state["last_scan"] = result
-        comfy_state["last_scan_at"] = time.monotonic()
+        comfy_state["last_scan_at"] = 0.0 if reset_meanwhile else time.monotonic()
     return result
 
 
@@ -5002,9 +5020,20 @@ def comfy_status():
         ("UltralyticsDetectorProvider", "model_name", "ultralyticsDetectors"),
         ("SAMLoader", "model_name", "samModels"),
     )
+    probes = ("FaceDetailer", "DetailerForEach", "ImageScale", "ImageScaleBy", "LatentUpscaleBy")
+
+    def object_info(node_cls):
+        try:
+            return _comfy_json("GET", f"/object_info/{node_cls}", timeout=2.5)
+        except Exception:
+            return {}
+
+    wanted = [n[0] for n in node_map] + [*probes, "SLRelaySampler", "SLRelayTurbo", "KSampler"]
+    with ThreadPoolExecutor(8) as pool:
+        info = dict(zip(wanted, pool.map(object_info, wanted)))
     for node_cls, field, key in node_map:
         try:
-            oi = _comfy_json("GET", f"/object_info/{node_cls}", timeout=2.5)
+            oi = info[node_cls]
             node_info = oi.get(node_cls)
             if node_cls in detailer_nodes and isinstance(node_info, dict):
                 detailer_nodes[node_cls] = True
@@ -5032,20 +5061,13 @@ def comfy_status():
                     out[key] = vals
         except Exception:
             pass
-    for probe_cls in ("FaceDetailer", "DetailerForEach", "ImageScale", "ImageScaleBy", "LatentUpscaleBy"):
-        try:
-            oi = _comfy_json("GET", f"/object_info/{probe_cls}", timeout=1.5)
-            if isinstance(oi.get(probe_cls), dict):
-                detailer_nodes[probe_cls] = True
-        except Exception:
-            pass
+    for probe_cls in probes:
+        if isinstance(info[probe_cls].get(probe_cls), dict):
+            detailer_nodes[probe_cls] = True
+    out["fastEngine"] = "SLRelaySampler" in info["SLRelaySampler"]
+    out["turbo"] = "SLRelayTurbo" in info["SLRelayTurbo"]
     try:
-        out["fastEngine"] = "SLRelaySampler" in _comfy_json("GET", "/object_info/SLRelaySampler", timeout=1.5)
-        out["turbo"] = "SLRelayTurbo" in _comfy_json("GET", "/object_info/SLRelayTurbo", timeout=1.5)
-    except Exception:
-        pass
-    try:
-        ks = _comfy_json("GET", "/object_info/KSampler", timeout=2.5)
+        ks = info["KSampler"]
         req_in = ks.get("KSampler", {}).get("input", {}).get("required", {})
         samplers = req_in.get("sampler_name", [[]])[0]
         schedulers = req_in.get("scheduler", [[]])[0]

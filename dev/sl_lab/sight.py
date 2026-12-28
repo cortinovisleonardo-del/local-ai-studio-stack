@@ -104,6 +104,37 @@ def anchor(state, o):
     return post
 
 
+def wide(net, o):
+    """Inner convolutions that look at every second cell, so a large face has the size they were trained on."""
+    blocks = {"in1": net.input_blocks[4:6], "in2": net.input_blocks[7:9], "mid": [net.middle_block], "out2": net.output_blocks[0:3], "out1": net.output_blocks[3:6]}
+    convs = [m for k in o.get("blocks", ["in2", "mid", "out2"]) for b in blocks[k] for r in b.modules() if isinstance(r, om.ResBlock)
+             for m in r.modules() if isinstance(m, torch.nn.Conv2d) and m.kernel_size == (3, 3)]
+    def switch(on):
+        for m in convs: m.dilation = m.padding = (2, 2) if on else (1, 1)
+    return switch
+
+
+def last_step(ms, net, o, state):
+    """Changes only the 4K step: wide convolutions, and the picture size the model is told."""
+    switch = wide(net, o["wide"]) if o.get("wide") else None; told = o.get("told"); hp = o.get("hp")
+    def run(executor, x, timesteps=None, context=None, y=None, *a, **k):
+        if x.shape[-1] * x.shape[-2] < o.get("above", 60000): return executor(x, timesteps, context, y, *a, **k)
+        if told:
+            H, W = (n * 8 for n in x.shape[-2:]); f = told
+            v = torch.tensor([H * f, W * f, 0, 0, H * f, W * f], device=y.device)
+            y = torch.cat([y[:, :-1536], om.timestep_embedding(v, 256).flatten()[None].to(y).expand(len(y), -1)], 1)
+        if hp:      # noise without its coarse part, so the coarse shapes stay visible
+            sg = ms.sigma(timesteps.float()).to(x)[:, None, None, None]; c = 1 / (1 + sg ** 2).sqrt(); base = state["base"].to(x)
+            n = (x / c - base) / sg; n = n - o.get("hp_share", 1.0) * resize(resize(n, [v // hp for v in n.shape[-2:]], "area"), n.shape[-2:], "bicubic")
+            x = (base + sg * n / (n.std() if o.get("hp_norm") else 1)) * c
+        try:
+            if switch: switch(True)
+            return executor(x, timesteps, context, y, *a, **k)
+        finally:
+            if switch: switch(False)
+    return run
+
+
 class SLSight(T.SLRelayTurbo):
     @classmethod
     def INPUT_TYPES(cls):
@@ -112,7 +143,11 @@ class SLSight(T.SLRelayTurbo):
 
     def make(self, model, options="{}", **kw):
         o = json.loads(options); state = {}; m = model.clone(); ms = m.get_model_object("model_sampling")
-        if o.get("global"): m.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_sight", sight(ms, o["global"]))
+        if "global" in o: m.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_sight", sight(ms, o["global"]))
+        if o.get("sharp"):       # attention that picks fewer places, as on a small canvas
+            def focus(n, c, v, opt): return (n * o["sharp"] if opt["original_shape"][-1] * opt["original_shape"][-2] >= o.get("above", 60000) else n), c, v
+            m.set_model_attn1_patch(focus)
+        if o.get("wide") or o.get("told") or o.get("hp"): m.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_last", last_step(ms, m.model.diffusion_model, o, state))
         if o.get("anchor"): m.set_model_sampler_post_cfg_function(anchor(state, o["anchor"]))
         old = dict(FINISH=T.FINISH, GROW=T.GROW, THIN=T.THIN, enc=T.TinyPixels.encode, dec=T.TinyPixels.decode, plan=T.plan); seen = []
         def decode(s, z): seen.append(old["dec"](s, z)); return seen[-1]

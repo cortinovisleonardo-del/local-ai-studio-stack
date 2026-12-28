@@ -6,6 +6,10 @@ gets bodies and hands right. The picture is then enlarged as pixels, gets some
 fresh noise, and one step per size draws the detail that a larger canvas has
 room for. At 4K that is a single step.
 
+On a canvas that large, a face or a leg covers more space than in any picture the
+model learned from. It then takes smooth skin for an empty area and puts a hand or
+an extra eye there. `SecondLook` prevents that.
+
 What makes it fast on a small card:
   * all sizes run inside one sampling call, so the model is set up only once
   * its weights stay pinned until the picture is decoded (see resident.py)
@@ -25,6 +29,7 @@ import comfy.latent_formats
 import comfy.model_management as mm
 import comfy.sample
 import comfy.samplers
+from comfy.ldm.modules.diffusionmodules.openaimodel import forward_timestep_embed, timestep_embedding
 import folder_paths
 import latent_preview
 
@@ -40,6 +45,7 @@ DRAFT = (999, 749, 499)
 GROW = 374              # first larger canvas
 FINISH = 249            # next canvas, and the last step of all
 THIN = {2: 2, 4: 2}     # at 4K: width of a token in latent cells -> keep every n-th key
+LOOK_AREA = 1.5 * 1024 * 1024   # larger canvases get a second look
 
 
 def plan(width, height, cell, change=1.0):
@@ -92,6 +98,59 @@ def thin_attention(current):
                 return n, context, context
         return n, context, value
     return patch
+
+
+class SecondLook:
+    """Keeps bodies and faces right on a canvas larger than the model was trained on.
+
+    The inner layers that recognise things run a second time on a grid of half the
+    size, where a face has a familiar size again. The middle of the network takes the
+    coarse half of its features from there and keeps its own fine half, so the
+    layers after it still draw detail for the full canvas. This costs a few tenths
+    of a second per step.
+    """
+
+    def __init__(self, model, current):
+        self.network, self.sampling = model.model.diffusion_model, model.get_model_object("model_sampling")
+        self.current, self.entry = current, None
+        model.set_model_input_block_patch_after_skip(self.remember)
+        model.set_model_middle_block_after_patch(self.steady)
+
+    def remember(self, h, options):
+        """What goes into the inner layers: the output of the first downsampling."""
+        if self.current["look"] and options["block"] == ("input", 3):
+            self.entry = h
+        return h
+
+    def steady(self, args):
+        h, entry = args["h"], self.entry
+        if entry is None:
+            return args
+        self.entry = None
+        fine = h.shape[-2:]
+        small = F.interpolate(entry, [max(2, round(n / 4) * 2) for n in entry.shape[-2:]], mode="area")
+        coarse = self.look(small, args)
+        own = F.interpolate(F.interpolate(h, coarse.shape[-2:], mode="area"), fine, mode="bilinear")
+        args["h"] = h - own + F.interpolate(coarse, fine, mode="bilinear")
+        return args
+
+    def look(self, h, args):
+        net, options, context = self.network, args["transformer_options"], args["context"]
+        # Averaging 2x2 cells halves the noise, so these layers are told the lower level.
+        sigma = self.sampling.sigma(args["timesteps"].float()) / 2
+        emb = net.time_embed(timestep_embedding(self.sampling.timestep(sigma).to(args["timesteps"]), net.model_channels, repeat_only=False).to(h.dtype))
+        emb = emb + net.label_emb(args["y"])
+        before = {k: options.get(k) for k in ("block", "transformer_index")}
+        thin, self.current["thin"] = self.current["thin"], None
+        try:
+            for i in range(4, len(net.input_blocks)):
+                options["block"] = ("input", i)
+                h = forward_timestep_embed(net.input_blocks[i], h, emb, context, options)
+            options["block"] = ("middle", 0)
+            return forward_timestep_embed(net.middle_block, h, emb, context, options)
+        finally:
+            options.update(before)
+            self.current["thin"] = thin
 
 
 class TinyPixels:
@@ -196,8 +255,10 @@ class SLRelayTurbo:
         told.update(target_height=told["height"], target_width=told["width"])
         positive = [[c, {**extra, **told}] for c, extra in positive]
 
-        current = {"thin": None}
+        current = {"thin": None, "look": False}
         model = model.clone()
+        if any(s[0] * s[1] * cell * cell > LOOK_AREA for s in stages) and hasattr(model, "set_model_middle_block_after_patch"):
+            SecondLook(model, current)
         if any(s[3] for s in stages):
             model.set_model_attn1_patch(thin_attention(current))
         device = mm.get_torch_device()
@@ -221,7 +282,7 @@ class SLRelayTurbo:
             guess = None
             for n, (height, width, steps, thin) in enumerate(stages):
                 t0 = time.perf_counter()
-                current["thin"] = thin
+                current["thin"], current["look"] = thin, height * width * cell * cell > LOOK_AREA
                 if n:
                     mm.soft_empty_cache()       # room for the next size, so no weights have to leave
                     guess = tiny.encode(_enlarge(tiny.decode(guess), height * cell, width * cell)).to(x)
@@ -261,6 +322,6 @@ class SLRelayTurbo:
             mm.soft_empty_cache()
         finally:
             resident.release()
-            current["thin"] = None
+            current["thin"], current["look"] = None, False
         logging.info("SL Relay Turbo: %s, decoded in %.1fs.", ", ".join(times), time.perf_counter() - t0)
         return pixels, done

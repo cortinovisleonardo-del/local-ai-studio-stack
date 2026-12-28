@@ -59,6 +59,8 @@ function makePng(chunks) {
   assert.deepStrictEqual(tools.fastFinalSize(1024, 1024, "1.5"), { width: 1536, height: 1536 });
   assert.deepStrictEqual(tools.fastFinalSize(1600, 1600, "auto"), { width: 1600, height: 1600 });
   assert.deepStrictEqual(tools.fastFinalSize(2048, 2048, "2"), { width: 2048, height: 2048 });
+  assert.deepStrictEqual(tools.fastFinalSize(1024, 1024, "draft"), { width: 1024, height: 1024 });
+  assert.deepStrictEqual(tools.fastFinalSize(512, 512, "draft"), { width: 1024, height: 1024 });
   assert.strictEqual(tools.fastEngineBlocker({ family: "anima" }), "");
   assert.ok(tools.fastEngineBlocker({ family: "anima", controlNet: true }));
   // Turbo models run at CFG 1 with few steps

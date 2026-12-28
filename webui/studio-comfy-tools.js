@@ -219,11 +219,11 @@
   // Why the fast engine (comfy_nodes/sl_relay) can't run this job, or "" when it can.
   // The node makes its own checks too, and runs KSampler when a job doesn't fit.
   const FAST_ENGINE_FAMILIES = ["illustrious", "noobai", "pony", "sdxl", "anima", "moss"];
-  const FAST_AUTO_AREA = 1024 * 1024;
+  const FAST_AUTO_AREA = 1536 * 1536;
   const FAST_MAX_AREA = 2048 * 2048;
 
   // Size the fast engine renders at. It drafts small anyway, so a small canvas
-  // can come out large: "auto" lifts it to about 1 megapixel.
+  // can come out large: "auto" lifts it to the area of 1536x1536.
   function fastFinalSize(width, height, mode = "auto") {
     const w = clampInt(width, 64, 4096, 1024);
     const h = clampInt(height, 64, 4096, 1024);
@@ -234,8 +234,8 @@
     return { width: snap(w), height: snap(h) };
   }
 
-  function fastEngineBlocker({ family = "", steps = 24, width = 1024, height = 1024, img2img = false, controlNet = false } = {}) {
-    if (!FAST_ENGINE_FAMILIES.includes(family)) return "Fast doesn't support this model type yet";
+  function fastEngineBlocker({ family = "", anyModel = false, steps = 24, width = 1024, height = 1024, img2img = false, controlNet = false } = {}) {
+    if (!anyModel && !FAST_ENGINE_FAMILIES.includes(family)) return "Fast hasn't been tested with this model type";
     if (img2img) return "Fast doesn't work with img2img or inpaint";
     if (controlNet) return "Fast doesn't work with ControlNet";
     if (Number(steps) < 10) return "Fast needs 10 steps or more";
@@ -272,7 +272,7 @@
 
     const finalSize = fastFinalSize(width, height, params.finalSize);
     const useFast = Boolean(params.fastEngine) && !fastEngineBlocker({
-      family: profile.family, steps, ...finalSize,
+      family: profile.family, anyModel: params.fastEngine === "all", steps, ...finalSize,
       img2img: Boolean(params.img2img?.enabled && params.img2img.imageName),
       controlNet: Boolean(params.controlNet?.enabled && params.controlNet.model && params.controlNet.imageName),
     });

@@ -29,7 +29,7 @@ function makePng(chunks) {
 {
   const moss = {
     checkpoint: "moss.safetensors", family: "moss", textEncoder: "qwen3.5_9b_w4a8_gptq.safetensors", vae: "flux2-vae_small.safetensors",
-    prompt: "a cat", negative: "blurry", steps: 20, cfg: 4, seed: 7, width: 1024, height: 1024, fastEngine: true,
+    prompt: "a cat", negative: "blurry", steps: 20, cfg: 4, seed: 7, width: 1024, height: 1024, fastEngine: "fast",
   };
   const samplerOf = p => {
     const { graph: g } = tools.compileStudioWorkflow({ ...moss, ...p });
@@ -48,14 +48,15 @@ function makePng(chunks) {
   assert.strictEqual(samplerOf({ controlNet: { enabled: true, model: "c.safetensors", imageName: "a.png" } }).class_type, "KSampler");
   assert.strictEqual(samplerOf({ family: "pony", checkpoint: "pony.safetensors" }).class_type, "SLRelaySampler");
   assert.strictEqual(samplerOf({ family: "sd15", checkpoint: "sd15.safetensors" }).class_type, "KSampler");
+  assert.strictEqual(samplerOf({ family: "sd15", checkpoint: "sd15.safetensors", fastEngine: "all" }).class_type, "SLRelaySampler");
   // A small canvas comes out large, but only from the fast engine
   const small = tools.compileStudioWorkflow({ ...moss, width: 512, height: 768 });
   const latent = Object.values(small.graph).find(n => n.class_type === "EmptyLatentImage").inputs;
   assert.deepStrictEqual([latent.width, latent.height], [small.width, small.height]);
-  assert.ok(small.width * small.height > 1e6);
+  assert.ok(small.width * small.height > 2.2e6);
   assert.strictEqual(tools.compileStudioWorkflow({ ...moss, width: 512, height: 768, fastEngine: false }).width, 512);
   assert.deepStrictEqual(tools.fastFinalSize(1024, 1024, "1.5"), { width: 1536, height: 1536 });
-  assert.deepStrictEqual(tools.fastFinalSize(1000, 1200, "auto"), { width: 1000, height: 1200 });
+  assert.deepStrictEqual(tools.fastFinalSize(1600, 1600, "auto"), { width: 1600, height: 1600 });
   assert.deepStrictEqual(tools.fastFinalSize(2048, 2048, "2"), { width: 2048, height: 2048 });
   assert.strictEqual(tools.fastEngineBlocker({ family: "anima" }), "");
   assert.ok(tools.fastEngineBlocker({ family: "anima", controlNet: true }));

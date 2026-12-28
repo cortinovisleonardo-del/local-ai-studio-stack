@@ -2,11 +2,10 @@
 
 The first, noisiest steps only decide the layout, so they run on a canvas with
 about a quarter of the pixels. The half-finished picture then moves to the full
-canvas, where a few steps draw the detail. Those steps run the negative prompt
-only every third time, because by then it changes little.
+canvas, where a few steps draw the detail. Only the first of those run the
+negative prompt, because later on it changes little.
 """
 
-import json
 import logging
 import math
 import time
@@ -26,18 +25,22 @@ from .canvas import Canvas, cut_schedule
 
 SCALE = 0.5             # side length of the draft canvas
 MAX_AREA = 0.8          # above this the draft saves too little
-MIN_STEPS = 10          # fewer means a turbo model, which is already fast
+MIN_STEPS = 10
+MIN_TURBO_STEPS = 6     # for turbo models, which run without a negative prompt
+
+# Shares of the normal step count: drafting, finishing, and for turbo models both.
+DRAFT, FINISH = 0.36, 0.3
+TURBO_DRAFT, TURBO_FINISH = 0.6, 0.4
+LEAD = 0.4              # share of the finish steps that still run the negative prompt
 
 # Settings per kind of model, picked by comparing images on the same prompts.
-#   draft, finish   steps, as a share of the normal step count
 #   switch          share of noise left when the full canvas takes over
 #   side            shortest side of the draft in pixels; models draw badly below it
-#   lead            share of the finish steps that still run the negative prompt
 TUNING = {
-    "plain": dict(draft=0.5, finish=0.3, switch=0.80, sampler="res_multistep", side=512, lead=0.4),    # Anima
-    "packed": dict(draft=0.6, finish=0.3, switch=0.88, sampler="euler", side=512, lead=0.4),           # MOSS Image
-    "sdxl": dict(draft=0.5, finish=0.3, switch=0.80, sampler="dpmpp_2m", side=768, lead=0.4),          # Illustrious, Pony, NoobAI, SDXL
-    "sd15": dict(draft=0.5, finish=0.3, switch=0.75, sampler="dpmpp_2m", side=512, lead=0.4),
+    "plain": dict(switch=0.80, sampler="res_multistep", side=512),    # Anima, Krea 2
+    "packed": dict(switch=0.88, sampler="euler", side=512),           # MOSS Image
+    "sdxl": dict(switch=0.80, sampler="dpmpp_2m", side=768),          # Illustrious, Pony, NoobAI, SDXL
+    "sd15": dict(switch=0.75, sampler="dpmpp_2m", side=512),
 }
 
 # Conditioning that is tied to the full canvas.
@@ -65,7 +68,7 @@ def _model_kind(fmt, flow):
     return None
 
 
-def _why_not(kind, canvas, latent, latent_image, steps, conds, t):
+def _why_not(kind, canvas, latent, latent_image, steps, turbo, conds):
     """Reason this job has to run the normal way, or None."""
     if kind is None:
         return "this model type isn't supported"
@@ -73,7 +76,7 @@ def _why_not(kind, canvas, latent, latent_image, steps, conds, t):
         return "only still images are supported"
     if latent_image.get("noise_mask") is not None or torch.count_nonzero(latent) > 0:
         return "it starts from an image"
-    if steps < t.get("min", MIN_STEPS):
+    if steps < (MIN_TURBO_STEPS if turbo else MIN_STEPS):
         return "there are already few steps"
     if canvas.area > MAX_AREA:
         return "the image is already small"
@@ -120,32 +123,34 @@ class SLRelaySampler:
             "positive": ("CONDITIONING",),
             "negative": ("CONDITIONING",),
             "latent_image": ("LATENT",),
-        }, "optional": {"tune": ("STRING", {"default": "{}"})}}
+        }}
 
     RETURN_TYPES = ("LATENT",)
     FUNCTION = "sample"
     CATEGORY = "SL Multitasker"
     DESCRIPTION = "Drafts the image on a small canvas and finishes it at full size. Tuned for Illustrious, Pony, NoobAI, SDXL, Anima and MOSS Image."
 
-    def sample(self, model, seed, steps, cfg, sampler_name, scheduler, positive, negative, latent_image, tune="{}"):
+    def sample(self, model, seed, steps, cfg, sampler_name, scheduler, positive, negative, latent_image):
         latent = comfy.sample.fix_empty_latent_channels(model, latent_image["samples"], latent_image.get("downscale_ratio_spacial"),
                                                         latent_image.get("downscale_ratio_temporal"))
         fmt = model.get_model_object("latent_format")
         ms = model.get_model_object("model_sampling")
         flow = _flow_kind(ms)
         kind = _model_kind(fmt, flow)
-        t = {**TUNING[kind or "plain"], **json.loads(tune)}
+        t = TUNING[kind or "plain"]
+        turbo = math.isclose(cfg, 1.0) and steps < MIN_STEPS
         canvas = Canvas(latent.shape[-2], latent.shape[-1], SCALE, t["side"] / fmt.spacial_downscale_ratio, kind == "packed")
 
-        reason = _why_not(kind, canvas, latent, latent_image, steps, (positive, negative), t)
+        reason = _why_not(kind, canvas, latent, latent_image, steps, turbo, (positive, negative))
         if reason:
             logging.info("SL Relay: normal sampling, because %s.", reason)
             return nodes.common_ksampler(model, seed, steps, cfg, sampler_name, scheduler, positive, negative, latent_image)
 
         sampler = comfy.samplers.sampler_object(t["sampler"])
         switch = t["switch"] if flow else t["switch"] / (1.0 - t["switch"])
-        dense = comfy.samplers.calculate_sigmas(ms, t.get("schedule") or scheduler, 1000)
-        n1, n2 = max(4, round(steps * t["draft"])), max(4, round(steps * t["finish"]))
+        dense = comfy.samplers.calculate_sigmas(ms, scheduler, 1000)
+        n1 = max(4, round(steps * (TURBO_DRAFT if turbo else DRAFT)))
+        n2 = max(4, round(steps * (TURBO_FINISH if turbo else FINISH)))
         first = cut_schedule(dense, float(dense[0]), canvas.shrunk_sigma(switch, flow), n1)
         quiet = not comfy.utils.PROGRESS_BAR_ENABLED
         show = latent_preview.prepare_callback(model, n1 + n2)
@@ -165,7 +170,7 @@ class SLRelaySampler:
         x = model.model.process_latent_out(x / (1.0 - start) if flow else x)
 
         second = cut_schedule(dense, start, 0.0, n2)
-        finisher = model if math.isclose(cfg, 1.0) else _guide_early(model, max(1, round(n2 * t["lead"])))
+        finisher = model if math.isclose(cfg, 1.0) else _guide_early(model, max(1, round(n2 * LEAD)))
         x = comfy.sample.sample_custom(finisher, torch.zeros_like(x), cfg, sampler, second, positive, negative, x,
                                        disable_pbar=quiet, seed=seed, callback=lambda step, x0, x, _: show(n1 + step, x0, x, n1 + n2))
         logging.info("SL Relay: %d draft steps at %dx%d in %.1fs, %d full steps at %dx%d in %.1fs.",

@@ -74,6 +74,8 @@ def _guided_finish(model, memory, every, learned):
                 memory.rate = None
         else:
             c = comfy.samplers.calc_cond_batch(g.inner_model, [pos], x, timestep, model_options)[0]
+            if not learned:
+                return c
             push = memory.recall(sigma, c.dtype)
         return c + (g.cfg - 1.0) * push
 

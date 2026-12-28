@@ -1,0 +1,357 @@
+[
+ {
+  "name": "warm5",
+  "set": "anima",
+  "prompt": "girl",
+  "steps": 2,
+  "w": 512,
+  "h": 512
+ },
+ {
+  "name": "a5_girl_skip3",
+  "set": "anima",
+  "prompt": "girl",
+  "steps": 10,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3,
+   "learned": false
+  }
+ },
+ {
+  "name": "a5_girl_skip9",
+  "set": "anima",
+  "prompt": "girl",
+  "steps": 10,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 9,
+   "learned": false
+  }
+ },
+ {
+  "name": "a5_girl_cfg1",
+  "set": "anima",
+  "prompt": "girl",
+  "steps": 10,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 1.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "a5_fox_skip3",
+  "set": "anima",
+  "prompt": "fox",
+  "steps": 10,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3,
+   "learned": false
+  }
+ },
+ {
+  "name": "a5_fox_skip9",
+  "set": "anima",
+  "prompt": "fox",
+  "steps": 10,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 9,
+   "learned": false
+  }
+ },
+ {
+  "name": "a5_fox_cfg1",
+  "set": "anima",
+  "prompt": "fox",
+  "steps": 10,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 1.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "a5_sign_skip3",
+  "set": "anima",
+  "prompt": "sign",
+  "steps": 10,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3,
+   "learned": false
+  }
+ },
+ {
+  "name": "a5_sign_skip9",
+  "set": "anima",
+  "prompt": "sign",
+  "steps": 10,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 9,
+   "learned": false
+  }
+ },
+ {
+  "name": "a5_sign_cfg1",
+  "set": "anima",
+  "prompt": "sign",
+  "steps": 10,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 1.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "a5_portrait_base20",
+  "set": "anima",
+  "prompt": "portrait"
+ },
+ {
+  "name": "a5_portrait_L3",
+  "set": "anima",
+  "prompt": "portrait",
+  "steps": 10,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "a5_portrait_skip3",
+  "set": "anima",
+  "prompt": "portrait",
+  "steps": 10,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3,
+   "learned": false
+  }
+ },
+ {
+  "name": "a5_portrait_skip9",
+  "set": "anima",
+  "prompt": "portrait",
+  "steps": 10,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 9,
+   "learned": false
+  }
+ },
+ {
+  "name": "a5_portrait_cfg1",
+  "set": "anima",
+  "prompt": "portrait",
+  "steps": 10,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.8,
+   "finish_steps": 6,
+   "finish_cfg": 1.0,
+   "guide_every": 3
+  }
+ },
+ {
+  "name": "m5_sign_skip3_s88",
+  "set": "moss",
+  "prompt": "sign",
+  "steps": 12,
+  "relay": {
+   "switch": 0.88,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3,
+   "learned": false
+  }
+ },
+ {
+  "name": "m5_sign_skip3res_s90",
+  "set": "moss",
+  "prompt": "sign",
+  "steps": 12,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.9,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3,
+   "learned": false
+  }
+ },
+ {
+  "name": "m5_sign_skip9_s88",
+  "set": "moss",
+  "prompt": "sign",
+  "steps": 12,
+  "relay": {
+   "switch": 0.88,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 9,
+   "learned": false
+  }
+ },
+ {
+  "name": "m5_portrait_skip3_s88",
+  "set": "moss",
+  "prompt": "portrait",
+  "steps": 12,
+  "relay": {
+   "switch": 0.88,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3,
+   "learned": false
+  }
+ },
+ {
+  "name": "m5_portrait_skip3res_s90",
+  "set": "moss",
+  "prompt": "portrait",
+  "steps": 12,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.9,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3,
+   "learned": false
+  }
+ },
+ {
+  "name": "m5_portrait_skip9_s88",
+  "set": "moss",
+  "prompt": "portrait",
+  "steps": 12,
+  "relay": {
+   "switch": 0.88,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 9,
+   "learned": false
+  }
+ },
+ {
+  "name": "m5_city_skip3_s88",
+  "set": "moss",
+  "prompt": "city",
+  "steps": 12,
+  "relay": {
+   "switch": 0.88,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3,
+   "learned": false
+  }
+ },
+ {
+  "name": "m5_city_skip3res_s90",
+  "set": "moss",
+  "prompt": "city",
+  "steps": 12,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.9,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3,
+   "learned": false
+  }
+ },
+ {
+  "name": "m5_city_skip9_s88",
+  "set": "moss",
+  "prompt": "city",
+  "steps": 12,
+  "relay": {
+   "switch": 0.88,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 9,
+   "learned": false
+  }
+ },
+ {
+  "name": "m5_girl_base20",
+  "set": "moss",
+  "prompt": "girl"
+ },
+ {
+  "name": "m5_girl_skip3_s88",
+  "set": "moss",
+  "prompt": "girl",
+  "steps": 12,
+  "relay": {
+   "switch": 0.88,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3,
+   "learned": false
+  }
+ },
+ {
+  "name": "m5_girl_skip3res_s90",
+  "set": "moss",
+  "prompt": "girl",
+  "steps": 12,
+  "sampler": "res_multistep",
+  "relay": {
+   "switch": 0.9,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 3,
+   "learned": false
+  }
+ },
+ {
+  "name": "m5_girl_skip9_s88",
+  "set": "moss",
+  "prompt": "girl",
+  "steps": 12,
+  "relay": {
+   "switch": 0.88,
+   "finish_steps": 6,
+   "finish_cfg": 4.0,
+   "guide_every": 9,
+   "learned": false
+  }
+ }
+]

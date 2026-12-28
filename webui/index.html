@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-28.8" />
+  <meta name="sl-ui-version" content="2026-12-28.9" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -1528,7 +1528,7 @@
             </div>
             <div id="cm-trig-bar" class="cm-trig-bar" hidden role="group" aria-label="Active model trigger words"></div>
             <div id="cm-prompt-lint" hidden></div>
-            <label><span class="cm-row-val"><span>Negative prompt</span><span id="cm-negative-note" hidden>Not used by Turbo</span></span><textarea id="cm-negative" rows="2" placeholder="Things to avoid…"></textarea></label>
+            <label><span>Negative prompt<span id="cm-negative-note" class="dim" style="font-size:inherit" hidden> (not used by Turbo)</span></span><textarea id="cm-negative" rows="2" placeholder="Things to avoid…"></textarea></label>
             <div id="cm-simple-fields" style="display:flex;flex-direction:column;gap:7px">
               <div id="cm-family-chips" hidden role="group" aria-label="Filter models by base family"></div>
               <label>Checkpoint<select id="cm-ckpt"><option value="">Scanning local models…</option></select></label>

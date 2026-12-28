@@ -114,10 +114,25 @@ class SLSight(T.SLRelayTurbo):
         o = json.loads(options); state = {}; m = model.clone(); ms = m.get_model_object("model_sampling")
         if o.get("global"): m.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_sight", sight(ms, o["global"]))
         if o.get("anchor"): m.set_model_sampler_post_cfg_function(anchor(state, o["anchor"]))
-        old = dict(FINISH=T.FINISH, GROW=T.GROW, THIN=T.THIN, enc=T.TinyPixels.encode)
+        old = dict(FINISH=T.FINISH, GROW=T.GROW, THIN=T.THIN, enc=T.TinyPixels.encode, dec=T.TinyPixels.decode, plan=T.plan); seen = []
+        def decode(s, z): seen.append(old["dec"](s, z)); return seen[-1]
+        def plan(w, h, cell, change=1.0):
+            """o["plan"]: [[megapixels, [timesteps]], ...] in place of the usual sizes and steps"""
+            if not o.get("plan"): return old["plan"](w, h, cell, change)
+            out = []
+            for mp, ts in o["plan"]:
+                f = min(1, (mp * 1048576 / (w * h)) ** .5); q = 64 // cell
+                H, W = (h // cell, w // cell) if f == 1 else (round(n * f / cell / q) * q for n in (h, w))
+                out.append((H, W, tuple(ts), T.THIN if H * W * cell * cell > T.MIDDLE_AREA * 1.5 else None))
+            return out
+        T.TinyPixels.decode, T.plan = decode, plan
         def encode(s, px): state["base"] = old["enc"](s, px); return state["base"]
         T.TinyPixels.encode = encode
         T.FINISH, T.GROW = o.get("finish", T.FINISH), o.get("grow", T.GROW)
         if "thin" in o: T.THIN = {int(a): b for a, b in o["thin"].items()}
-        try: return super().make(m, **kw)
-        finally: T.TinyPixels.encode = old["enc"]; T.FINISH, T.GROW, T.THIN = old["FINISH"], old["GROW"], old["THIN"]
+        try:
+            out = super().make(m, **kw)[0]
+            if o.get("stages"):     # the picture after every size, enlarged to the last one
+                out = torch.cat([out] + [resize(v, out.shape[1:3], "bicubic").movedim(1, -1).div(2).add(.5).clamp(0, 1).to(out) for v in seen[:-1]])
+            return (out,)
+        finally: T.TinyPixels.encode, T.TinyPixels.decode, T.plan = old["enc"], old["dec"], old["plan"]; T.FINISH, T.GROW, T.THIN = old["FINISH"], old["GROW"], old["THIN"]

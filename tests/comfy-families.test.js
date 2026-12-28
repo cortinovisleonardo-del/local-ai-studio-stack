@@ -101,6 +101,13 @@ assert.ok(fam.lintPromptForModel("1girl", "", { family: "sd15" }, { width: 1024,
 assert.equal(fam.classifyModelByName("MiaoMiao RealSkin MOSS SFT 1.0 INT8.safetensors").family, "moss");
 assert.equal(fam.classifyModelByName("anima-base-v1.0.safetensors").family, "anima");
 assert.equal(fam.classifyModelByName("animagineXL_v31.safetensors").family, "sdxl");
+assert.equal(fam.classifyModelByName("krea2_turbo_nvfp4.safetensors").family, "krea2");
+assert.equal(fam.classifyModelByName("Krea-2-Raw.safetensors").variant, "raw");
+assert.equal(fam.classifyModelByName("flux1-krea-dev.safetensors").family, "flux");
+assert.equal(fam.getRecommendedSettings(fam.classifyModelByName("krea2_turbo_fp8_scaled.safetensors")).steps, 8);
+assert.equal(fam.bestVaeSpecForFamily("krea2").filename, "qwen_image_vae.safetensors");
+assert.equal(fam.pickMatchingTextEncoder("krea2", ["qwen_3_4b.safetensors", "qwen_3_06b_base.safetensors", "qwen3VL4BAbliteratedComfyui_v10_full_fp8.safetensors", "qwen3vl_4b_fp8_scaled.safetensors"]).primary, "qwen3vl_4b_fp8_scaled.safetensors");
+assert.equal(fam.pickMatchingTextEncoder("krea2", ["qwen_3_4b.safetensors", "t5xxl_fp8.safetensors"]).primary, "");
 const staleMeta = {
   "checkpoints:MiaoMiao RealSkin MOSS SFT 1.0 INT8.safetensors": { family: "other", source: "civitai", label: "MOSS" },
   "checkpoints:manual_moss.safetensors": { family: "other", source: "manual" },

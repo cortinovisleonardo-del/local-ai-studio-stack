@@ -1,7 +1,7 @@
 // SL Multitasker: ComfyUI base-model families, offline classification fallback,
 // grouped picker builder, prompting guide presets, LoRA compatibility, and live prompt linter.
 (() => {
-  const FAMILY_ORDER = ["illustrious", "noobai", "pony", "sdxl", "flux", "moss", "anima", "sd3", "sd15", "other"];
+  const FAMILY_ORDER = ["illustrious", "noobai", "pony", "sdxl", "flux", "krea2", "moss", "anima", "sd3", "sd15", "other"];
 
   const MODEL_FAMILIES = {
     illustrious: {
@@ -71,6 +71,20 @@
       recommended: { cfg: 3.5, steps: 24, sampler: "euler", scheduler: "simple", clipSkip: 1, width: 1024, height: 1024 },
       schnellRecommended: { cfg: 1.0, steps: 4, sampler: "euler", scheduler: "simple", clipSkip: 1, width: 1024, height: 1024 },
       cfgRange: "3.0 - 4.0 (Dev) / 1.0 (Schnell)",
+    },
+    krea2: {
+      id: "krea2",
+      label: "Krea 2",
+      short: "Krea 2",
+      arch: "krea2",
+      promptStyle: "Natural language sentences",
+      summary: "Describe the scene in full sentences. The Turbo model needs only 8 steps at CFG 1, where a negative prompt does nothing.",
+      qualityPreset: "",
+      negativePreset: "",
+      supportsNegative: false,
+      recommended: { cfg: 1.0, steps: 8, sampler: "euler", scheduler: "simple", clipSkip: 1, width: 1024, height: 1024 },
+      rawRecommended: { cfg: 3.5, steps: 52, sampler: "euler", scheduler: "simple", clipSkip: 1, width: 1024, height: 1024 },
+      cfgRange: "1.0 (Turbo) / 3.5 (Raw)",
     },
     moss: {
       id: "moss",
@@ -151,6 +165,9 @@
     if (fam.id === "flux" && meta?.variant === "schnell" && fam.schnellRecommended) {
       return { ...fam.schnellRecommended };
     }
+    if (fam.id === "krea2" && meta?.variant === "raw") {
+      return { ...fam.rawRecommended };
+    }
     return { ...fam.recommended };
   }
 
@@ -172,6 +189,9 @@
     }
     if (/\banima\b|circlestone.*anima/i.test(s) && !/animagine/i.test(s)) {
       return { family: "anima", prediction: "flow", variant: "", source: "filename", confidence: "high" };
+    }
+    if (/krea[-_ ]?2(?!\d)/i.test(s) && !/flux/i.test(s)) {
+      return { family: "krea2", prediction: "flow", variant: /krea[-_ ]?2[-_ ]?(?:raw|base)/i.test(s) ? "raw" : "turbo", source: "filename", confidence: "high" };
     }
     if (/\bflux\b|flux\.?1|flux1|kontext|chroma/i.test(s)) {
       return { family: "flux", prediction: "flow", variant: isSchnell ? "schnell" : "dev", source: "filename", confidence: "high" };
@@ -216,7 +236,7 @@
       }
       return {
         family: stored.family,
-        prediction: stored.prediction || (stored.family === "flux" || stored.family === "sd3" ? "flow" : ""),
+        prediction: stored.prediction || (["flux", "sd3", "krea2"].includes(stored.family) ? "flow" : ""),
         variant: stored.variant || "",
         source: stored.source || "filename",
         confidence: stored.confidence || "medium",
@@ -348,7 +368,7 @@
 
   const VAE_GROUP_META = {
     moss: { label: "MOSS Image", families: ["moss"] },
-    anima: { label: "Anima / Qwen Image", families: ["anima"] },
+    anima: { label: "Anima / Qwen Image", families: ["anima", "krea2"] },
     flux: { label: "Flux / Z-Image", families: ["flux"] },
     sdxl: { label: "SDXL / Illustrious / Pony", families: ["sdxl", "illustrious", "noobai", "pony"] },
     sd3: { label: "SD 3.5", families: ["sd3"] },
@@ -409,7 +429,7 @@
 
   const AUTO_VAE_SPECS = {
     moss: { group: "moss", filename: "flux2-vae_small.safetensors", repo: "Comfy-Org/MOSS-Image", label: "MOSS Image VAE (flux2-vae_small)" },
-    anima: { group: "anima", filename: "qwen_image_vae.safetensors", repo: "Comfy-Org/Qwen-Image", label: "Anima VAE (qwen_image_vae)" },
+    anima: { group: "anima", filename: "qwen_image_vae.safetensors", repo: "Comfy-Org/Qwen-Image", label: "Qwen Image VAE (qwen_image_vae)" },
     flux: { group: "flux", filename: "ae.safetensors", repo: "Comfy-Org/Z-Image-Turbo", label: "Flux / Z-Image VAE (ae.safetensors)" },
     sdxl: { group: "sdxl", filename: "sdxl_vae.safetensors", repo: "stabilityai/sdxl-vae", label: "SDXL VAE (sdxl_vae)" },
     sd15: { group: "sd15", filename: "vae-ft-mse-840000-ema-pruned.safetensors", repo: "stabilityai/sd-vae-ft-mse-original", label: "SD 1.5 VAE (ft-mse)" },
@@ -548,10 +568,11 @@
 
   // Families that work with one encoder only: `match` is that encoder, `named` a file named after the family.
   const EXACT_TEXT_ENCODERS = {
-    anima: { match: /qwen[_-]?3[_-]?0?\.?6b/i, named: /anima/i, otherFamily: /moss/i },
-    moss: { match: /qwen[_-]?3[._-]?5[_-]?9b/i, named: /moss/i, otherFamily: /anima/i },
+    anima: { match: /qwen[_-]?3[_-]?0?\.?6b/i, named: /anima/i, otherFamily: /moss|krea/i },
+    moss: { match: /qwen[_-]?3[._-]?5[_-]?9b/i, named: /moss/i, otherFamily: /anima|krea/i },
+    krea2: { match: /qwen[_-]?3[_-]?vl[_-]?4b/i, named: /krea[_-]?2/i, otherFamily: /anima|moss/i },
   };
-  const NO_CLIP_SKIP_FAMILIES = new Set(["flux", "moss", "anima", "sd3"]);
+  const NO_CLIP_SKIP_FAMILIES = new Set(["flux", "krea2", "moss", "anima", "sd3"]);
 
   function allowsClipSkip(familyId = "") {
     return !NO_CLIP_SKIP_FAMILIES.has(String(familyId || "").trim().toLowerCase());
@@ -592,6 +613,18 @@
         allowsClipSkip: false,
         recommendedClipLabel: "qwen3.5_9b_w4a8_gptq.safetensors",
         recommendedClipHint: "MOSS Image does not embed CLIP — ComfyUI loads a Qwen3.5 / MOSS encoder via CLIPLoader + flux2-vae.",
+      };
+    }
+    if (fam === "krea2") {
+      return {
+        family: "krea2",
+        requiresExternalClip: true,
+        requiresExternalVae: true,
+        clipType: "krea2",
+        dualClipType: "",
+        allowsClipSkip: false,
+        recommendedClipLabel: "qwen3vl_4b_fp8_scaled.safetensors",
+        recommendedClipHint: "Krea 2 needs the Qwen3-VL 4B text encoder and qwen_image_vae.",
       };
     }
     if (fam === "flux") {
@@ -642,6 +675,11 @@
       filename: "qwen3.5_9b_w4a8_gptq.safetensors",
       repo: "Comfy-Org/MOSS-Image",
       url: "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors",
+    },
+    krea2: {
+      filename: "qwen3vl_4b_fp8_scaled.safetensors",
+      repo: "Comfy-Org/Krea-2",
+      url: "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/text_encoders/qwen3vl_4b_fp8_scaled.safetensors",
     },
   };
 

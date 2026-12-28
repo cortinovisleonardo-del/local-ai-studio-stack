@@ -1,0 +1,365 @@
+[
+ {
+  "name": "warm9a",
+  "set": "wai",
+  "prompt": "girl",
+  "steps": 10,
+  "relay": {}
+ },
+ {
+  "name": "w9_big_girl_d14",
+  "set": "wai",
+  "prompt": "girl",
+  "seed": 101,
+  "w": 1536,
+  "h": 1536,
+  "relay": {}
+ },
+ {
+  "name": "w9_big_portrait_d14",
+  "set": "wai",
+  "prompt": "portrait",
+  "seed": 303,
+  "w": 1536,
+  "h": 1536,
+  "relay": {}
+ },
+ {
+  "name": "w9_big_fox_d14",
+  "set": "wai",
+  "prompt": "fox",
+  "seed": 606,
+  "w": 1536,
+  "h": 1536,
+  "relay": {}
+ },
+ {
+  "name": "w9_big_girl_d10",
+  "set": "wai",
+  "prompt": "girl",
+  "seed": 101,
+  "w": 1536,
+  "h": 1536,
+  "relay": {
+   "draft": 0.36
+  }
+ },
+ {
+  "name": "w9_big_portrait_d10",
+  "set": "wai",
+  "prompt": "portrait",
+  "seed": 303,
+  "w": 1536,
+  "h": 1536,
+  "relay": {
+   "draft": 0.36
+  }
+ },
+ {
+  "name": "w9_big_fox_d10",
+  "set": "wai",
+  "prompt": "fox",
+  "seed": 606,
+  "w": 1536,
+  "h": 1536,
+  "relay": {
+   "draft": 0.36
+  }
+ },
+ {
+  "name": "w9_small_girl_c",
+  "set": "wai",
+  "prompt": "girl",
+  "seed": 505,
+  "w": 512,
+  "h": 768
+ },
+ {
+  "name": "w9_small_girl_f",
+  "set": "wai",
+  "prompt": "girl",
+  "seed": 505,
+  "w": 1248,
+  "h": 1888,
+  "relay": {}
+ },
+ {
+  "name": "w9_small_girl_big_c",
+  "set": "wai",
+  "prompt": "girl",
+  "seed": 505,
+  "w": 1248,
+  "h": 1888
+ },
+ {
+  "name": "w9_small_sign_c",
+  "set": "wai",
+  "prompt": "sign",
+  "seed": 505,
+  "w": 512,
+  "h": 768
+ },
+ {
+  "name": "w9_small_sign_f",
+  "set": "wai",
+  "prompt": "sign",
+  "seed": 505,
+  "w": 1248,
+  "h": 1888,
+  "relay": {}
+ },
+ {
+  "name": "w9_small_sign_big_c",
+  "set": "wai",
+  "prompt": "sign",
+  "seed": 505,
+  "w": 1248,
+  "h": 1888
+ },
+ {
+  "name": "warm9b",
+  "set": "anima",
+  "prompt": "girl",
+  "steps": 10,
+  "relay": {}
+ },
+ {
+  "name": "a9_portrait_d10",
+  "set": "anima",
+  "prompt": "portrait",
+  "seed": 303,
+  "relay": {
+   "draft": 0.36
+  }
+ },
+ {
+  "name": "a9_sign_d10",
+  "set": "anima",
+  "prompt": "sign",
+  "seed": 404,
+  "relay": {
+   "draft": 0.36
+  }
+ },
+ {
+  "name": "a9_small_girl_c",
+  "set": "anima",
+  "prompt": "girl",
+  "seed": 505,
+  "w": 512,
+  "h": 768
+ },
+ {
+  "name": "a9_small_girl_f",
+  "set": "anima",
+  "prompt": "girl",
+  "seed": 505,
+  "w": 1248,
+  "h": 1888,
+  "relay": {}
+ },
+ {
+  "name": "a9_small_girl_d10",
+  "set": "anima",
+  "prompt": "girl",
+  "seed": 505,
+  "w": 1248,
+  "h": 1888,
+  "relay": {
+   "draft": 0.36
+  }
+ },
+ {
+  "name": "a9_small_girl_big_c",
+  "set": "anima",
+  "prompt": "girl",
+  "seed": 505,
+  "w": 1248,
+  "h": 1888
+ },
+ {
+  "name": "a9_big_sign_f",
+  "set": "anima",
+  "prompt": "sign",
+  "seed": 404,
+  "w": 1536,
+  "h": 1536,
+  "relay": {
+   "draft": 0.36
+  }
+ },
+ {
+  "name": "warm9c",
+  "set": "moss",
+  "prompt": "girl",
+  "steps": 10,
+  "relay": {}
+ },
+ {
+  "name": "m9_portrait_d17",
+  "set": "moss",
+  "prompt": "portrait",
+  "seed": 303,
+  "relay": {}
+ },
+ {
+  "name": "m9_portrait_d10",
+  "set": "moss",
+  "prompt": "portrait",
+  "seed": 303,
+  "relay": {
+   "draft": 0.36
+  }
+ },
+ {
+  "name": "m9_sign_d17",
+  "set": "moss",
+  "prompt": "sign",
+  "seed": 404,
+  "relay": {}
+ },
+ {
+  "name": "m9_sign_d10",
+  "set": "moss",
+  "prompt": "sign",
+  "seed": 404,
+  "relay": {
+   "draft": 0.36
+  }
+ },
+ {
+  "name": "m9_city_d17",
+  "set": "moss",
+  "prompt": "city",
+  "seed": 202,
+  "relay": {}
+ },
+ {
+  "name": "m9_city_d10",
+  "set": "moss",
+  "prompt": "city",
+  "seed": 202,
+  "relay": {
+   "draft": 0.36
+  }
+ },
+ {
+  "name": "m9_sign_res",
+  "set": "moss",
+  "prompt": "sign",
+  "seed": 404,
+  "relay": {
+   "draft": 0.36,
+   "sampler": "res_multistep"
+  }
+ },
+ {
+  "name": "m9_small_girl_c",
+  "set": "moss",
+  "prompt": "girl",
+  "seed": 505,
+  "w": 512,
+  "h": 768
+ },
+ {
+  "name": "m9_small_girl_f",
+  "set": "moss",
+  "prompt": "girl",
+  "seed": 505,
+  "w": 1248,
+  "h": 1888,
+  "relay": {}
+ },
+ {
+  "name": "m9_small_girl_d10",
+  "set": "moss",
+  "prompt": "girl",
+  "seed": 505,
+  "w": 1248,
+  "h": 1888,
+  "relay": {
+   "draft": 0.36
+  }
+ },
+ {
+  "name": "m9_small_girl_big_c",
+  "set": "moss",
+  "prompt": "girl",
+  "seed": 505,
+  "w": 1248,
+  "h": 1888
+ },
+ {
+  "name": "x9_pixelv_big",
+  "set": "pixelv",
+  "prompt": "girl",
+  "seed": 101,
+  "w": 1536,
+  "h": 1536,
+  "cfg": 4.0,
+  "relay": {}
+ },
+ {
+  "name": "x9_real_big",
+  "set": "real",
+  "prompt": "girl",
+  "seed": 101,
+  "w": 1536,
+  "h": 1536,
+  "relay": {}
+ },
+ {
+  "name": "warm9k",
+  "set": "krea",
+  "prompt": "sign"
+ },
+ {
+  "name": "k9_c",
+  "set": "krea",
+  "prompt": "sign",
+  "seed": 404
+ },
+ {
+  "name": "k9_f",
+  "set": "krea",
+  "prompt": "sign",
+  "seed": 404,
+  "relay": {
+   "draft": 0.6,
+   "min": 4
+  }
+ },
+ {
+  "name": "k9_big_c",
+  "set": "krea",
+  "prompt": "sign",
+  "seed": 404,
+  "w": 1536,
+  "h": 1536
+ },
+ {
+  "name": "k9_big_f",
+  "set": "krea",
+  "prompt": "sign",
+  "seed": 404,
+  "w": 1536,
+  "h": 1536,
+  "relay": {
+   "draft": 0.6,
+   "min": 4
+  }
+ },
+ {
+  "name": "k9_big_f8",
+  "set": "krea",
+  "prompt": "sign",
+  "seed": 404,
+  "w": 1536,
+  "h": 1536,
+  "relay": {
+   "draft": 1.0,
+   "min": 4,
+   "side": 768
+  }
+ }
+]

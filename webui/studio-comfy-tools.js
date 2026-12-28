@@ -218,9 +218,24 @@
 
   // Why the fast engine (comfy_nodes/sl_relay) can't run this job, or "" when it can.
   // The node makes its own checks too, and runs KSampler when a job doesn't fit.
-  const FAST_ENGINE_FAMILIES = ["anima", "moss"];
+  const FAST_ENGINE_FAMILIES = ["illustrious", "noobai", "pony", "sdxl", "anima", "moss"];
+  const FAST_AUTO_AREA = 1024 * 1024;
+  const FAST_MAX_AREA = 2048 * 2048;
+
+  // Size the fast engine renders at. It drafts small anyway, so a small canvas
+  // can come out large: "auto" lifts it to about 1 megapixel.
+  function fastFinalSize(width, height, mode = "auto") {
+    const w = clampInt(width, 64, 4096, 1024);
+    const h = clampInt(height, 64, 4096, 1024);
+    const want = mode === "same" ? 1 : mode === "auto" ? Math.max(1, Math.sqrt(FAST_AUTO_AREA / (w * h))) : clampNum(mode, 1, 4, 1);
+    const scale = Math.max(1, Math.min(want, Math.sqrt(FAST_MAX_AREA / (w * h)), 4096 / Math.max(w, h)));
+    if (scale === 1) return { width: w, height: h };
+    const snap = n => Math.round((n * scale) / 32) * 32;
+    return { width: snap(w), height: snap(h) };
+  }
+
   function fastEngineBlocker({ family = "", steps = 24, width = 1024, height = 1024, img2img = false, controlNet = false } = {}) {
-    if (!FAST_ENGINE_FAMILIES.includes(family)) return "Fast only works with Anima and MOSS Image models";
+    if (!FAST_ENGINE_FAMILIES.includes(family)) return "Fast doesn't support this model type yet";
     if (img2img) return "Fast doesn't work with img2img or inpaint";
     if (controlNet) return "Fast doesn't work with ControlNet";
     if (Number(steps) < 10) return "Fast needs 10 steps or more";
@@ -231,8 +246,8 @@
   function compileStudioWorkflow(params = {}) {
     const checkpoint = String(params.checkpoint || "").trim();
     if (!checkpoint) throw new Error("Choose a checkpoint model first.");
-    const width = clampInt(params.width, 64, 4096, 1024);
-    const height = clampInt(params.height, 64, 4096, 1024);
+    let width = clampInt(params.width, 64, 4096, 1024);
+    let height = clampInt(params.height, 64, 4096, 1024);
     const steps = clampInt(params.steps, 1, 150, 24);
     const cfg = clampNum(params.cfg, 0.1, 30, 7);
     const batchSize = clampInt(params.batchSize, 1, 16, 1);
@@ -254,6 +269,14 @@
     const textEncoderSecondary = String(params.textEncoderSecondary || "").trim();
     const rawVae = String(params.vae || "").trim();
     const vaeName = rawVae && rawVae !== "default" ? rawVae : "";
+
+    const finalSize = fastFinalSize(width, height, params.finalSize);
+    const useFast = Boolean(params.fastEngine) && !fastEngineBlocker({
+      family: profile.family, steps, ...finalSize,
+      img2img: Boolean(params.img2img?.enabled && params.img2img.imageName),
+      controlNet: Boolean(params.controlNet?.enabled && params.controlNet.model && params.controlNet.imageName),
+    });
+    if (useFast) ({ width, height } = finalSize);
 
     if (textEncoder && getCompilerFamiliesApi()?.isTextEncoderIncompatible?.(profile.family, textEncoder)) {
       const [famName, need] = profile.family === "moss" ? ["MOSS Image", "Qwen3.5 9B"] : ["Anima", "Qwen3 0.6B"];
@@ -404,11 +427,6 @@
       latentRef = [latId, 0];
     }
 
-    const useFast = params.fastEngine && !fastEngineBlocker({
-      family: profile.family, steps, width, height,
-      img2img: Boolean(params.img2img?.enabled && params.img2img.imageName),
-      controlNet: posRef[0] !== posId,
-    });
     const ksInputs = {
       seed,
       steps,
@@ -614,7 +632,7 @@
       images: imgOutRef,
     }, "Save Image");
 
-    return { graph, seed };
+    return { graph, seed, width, height };
   }
 
   // ---------- pure binary PNG metadata parser (no eval, no HTML injection) ----------
@@ -1311,6 +1329,7 @@
     module.exports = {
       compileStudioWorkflow,
       fastEngineBlocker,
+      fastFinalSize,
       detectUpscaleNativeScale,
       ADETAILER_TARGETS,
       ADETAILER_SAM_HINTS,
@@ -1351,6 +1370,7 @@
   window.SLMultitaskerComfyTools = {
     compileStudioWorkflow,
     fastEngineBlocker,
+    fastFinalSize,
     detectUpscaleNativeScale,
     ADETAILER_TARGETS,
     ADETAILER_SAM_HINTS,

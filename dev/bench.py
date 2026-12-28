@@ -16,6 +16,7 @@ SETS = {
  "color": dict(ckpt="MiaoMiao Harem _Anime_Coloring_2.0.safetensors", te="anima_baseV10_txt.safetensors", type="stable_diffusion", vae="qwen_image_vae.safetensors", cfg=4.5, sched="normal", steps=28),
  "t25": dict(ckpt="25th Test.safetensors_00001_.safetensors", te="anima_baseV10_txt.safetensors", type="stable_diffusion", vae="qwen_image_vae.safetensors", cfg=4.5, sched="normal", steps=28),
  "anim8": dict(ckpt="anim8Draw_v70f.fp16.safetensors", builtin=True, cfg=5.5, steps=28, sampler="euler_ancestral", sched="karras", skip=2),
+ "krea": dict(unet="krea2_turbo_nvfp4.safetensors", te="qwen3vl_4b_fp8_scaled.safetensors", type="krea2", vae="qwen_image_vae.safetensors", cfg=1.0, steps=8),
  "moss": dict(ckpt="MiaoMiao RealSkin MOSS SFT 1.0 INT8.safetensors", te="qwen3.5_9b_w4a8_gptq.safetensors", type="moss_image", vae="flux2-vae_small.safetensors"),
 }
 PROMPTS = {
@@ -29,7 +30,9 @@ PROMPTS = {
 NEG = "worst quality, low quality, blurry, bad anatomy, watermark"
 def graph(j):
     s = SETS[j["set"]]
-    g = {"1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": s["ckpt"]}}}
+    g = {"1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": s.get("ckpt")}}}
+    if s.get("unet"):
+        g["1"] = {"class_type": "UNETLoader", "inputs": {"unet_name": s["unet"], "weight_dtype": "default"}}
     clip, vae = ["1", 1], ["1", 2]
     if not s.get("builtin"):
         g["2"] = {"class_type": "CLIPLoader", "inputs": {"clip_name": s["te"], "type": s["type"]}}; clip = ["2", 0]

@@ -43,10 +43,20 @@ function makePng(chunks) {
   assert.ok(!("denoise" in fast.inputs));
   assert.strictEqual(samplerOf({ fastEngine: false }).class_type, "KSampler");
   assert.strictEqual(samplerOf({ steps: 8 }).class_type, "KSampler");
-  assert.strictEqual(samplerOf({ width: 512 }).class_type, "KSampler");
+  assert.strictEqual(samplerOf({ width: 512, height: 512, finalSize: "same" }).class_type, "KSampler");
   assert.strictEqual(samplerOf({ img2img: { enabled: true, imageName: "a.png" } }).class_type, "KSampler");
   assert.strictEqual(samplerOf({ controlNet: { enabled: true, model: "c.safetensors", imageName: "a.png" } }).class_type, "KSampler");
-  assert.strictEqual(samplerOf({ family: "sdxl", checkpoint: "sdxl.safetensors" }).class_type, "KSampler");
+  assert.strictEqual(samplerOf({ family: "pony", checkpoint: "pony.safetensors" }).class_type, "SLRelaySampler");
+  assert.strictEqual(samplerOf({ family: "sd15", checkpoint: "sd15.safetensors" }).class_type, "KSampler");
+  // A small canvas comes out large, but only from the fast engine
+  const small = tools.compileStudioWorkflow({ ...moss, width: 512, height: 768 });
+  const latent = Object.values(small.graph).find(n => n.class_type === "EmptyLatentImage").inputs;
+  assert.deepStrictEqual([latent.width, latent.height], [small.width, small.height]);
+  assert.ok(small.width * small.height > 1e6);
+  assert.strictEqual(tools.compileStudioWorkflow({ ...moss, width: 512, height: 768, fastEngine: false }).width, 512);
+  assert.deepStrictEqual(tools.fastFinalSize(1024, 1024, "1.5"), { width: 1536, height: 1536 });
+  assert.deepStrictEqual(tools.fastFinalSize(1000, 1200, "auto"), { width: 1000, height: 1200 });
+  assert.deepStrictEqual(tools.fastFinalSize(2048, 2048, "2"), { width: 2048, height: 2048 });
   assert.strictEqual(tools.fastEngineBlocker({ family: "anima" }), "");
   assert.ok(tools.fastEngineBlocker({ family: "anima", controlNet: true }));
 }

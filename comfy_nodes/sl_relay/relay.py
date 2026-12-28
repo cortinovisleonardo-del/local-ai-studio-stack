@@ -32,12 +32,12 @@ MIN_STEPS = 10          # fewer means a turbo model, which is already fast
 #   draft, finish   steps, as a share of the normal step count
 #   switch          share of noise left when the full canvas takes over
 #   side            shortest side of the draft in pixels; models draw badly below it
-#   guide_every     finish steps between two runs of the negative prompt
+#   lead            share of the finish steps that still run the negative prompt
 TUNING = {
-    "plain": dict(draft=0.5, finish=0.3, switch=0.80, sampler="res_multistep", side=512, guide_every=3),    # Anima
-    "packed": dict(draft=0.6, finish=0.3, switch=0.88, sampler="euler", side=512, guide_every=3),           # MOSS Image
-    "sdxl": dict(draft=0.5, finish=0.3, switch=0.80, sampler="dpmpp_2m", side=768, guide_every=3),          # Illustrious, Pony, NoobAI, SDXL
-    "sd15": dict(draft=0.5, finish=0.3, switch=0.75, sampler="dpmpp_2m", side=512, guide_every=3),
+    "plain": dict(draft=0.5, finish=0.3, switch=0.80, sampler="res_multistep", side=512, lead=0.4),    # Anima
+    "packed": dict(draft=0.6, finish=0.3, switch=0.88, sampler="euler", side=512, lead=0.4),           # MOSS Image
+    "sdxl": dict(draft=0.5, finish=0.3, switch=0.80, sampler="dpmpp_2m", side=768, lead=0.4),          # Illustrious, Pony, NoobAI, SDXL
+    "sd15": dict(draft=0.5, finish=0.3, switch=0.75, sampler="dpmpp_2m", side=512, lead=0.4),
 }
 
 # Conditioning that is tied to the full canvas.
@@ -65,7 +65,7 @@ def _model_kind(fmt, flow):
     return None
 
 
-def _why_not(kind, canvas, latent, latent_image, steps, conds):
+def _why_not(kind, canvas, latent, latent_image, steps, conds, t):
     """Reason this job has to run the normal way, or None."""
     if kind is None:
         return "this model type isn't supported"
@@ -73,7 +73,7 @@ def _why_not(kind, canvas, latent, latent_image, steps, conds):
         return "only still images are supported"
     if latent_image.get("noise_mask") is not None or torch.count_nonzero(latent) > 0:
         return "it starts from an image"
-    if steps < MIN_STEPS:
+    if steps < t.get("min", MIN_STEPS):
         return "there are already few steps"
     if canvas.area > MAX_AREA:
         return "the image is already small"
@@ -82,16 +82,18 @@ def _why_not(kind, canvas, latent, latent_image, steps, conds):
     return None
 
 
-def _guide_sometimes(model, every, lead=0):
-    """Run the negative prompt only every `every` steps."""
+def _guide_early(model, steps):
+    """Run the negative prompt only in the first `steps` steps. The rest draw fine
+    detail, where it changes little. One change-over instead of several also keeps
+    multistep samplers from mixing guided and unguided results."""
     model = model.clone()
     count = [0]
 
     def predict(executor, *args, **kwargs):
         guider = executor.class_obj
-        cfg, due = guider.cfg, (count[0] < lead if lead else count[0] % every == 0)
+        cfg = guider.cfg
         count[0] += 1
-        if due:
+        if count[0] <= steps:
             return executor(*args, **kwargs)
         guider.cfg = 1.0        # ComfyUI skips the negative prompt at 1.0
         try:
@@ -135,7 +137,7 @@ class SLRelaySampler:
         t = {**TUNING[kind or "plain"], **json.loads(tune)}
         canvas = Canvas(latent.shape[-2], latent.shape[-1], SCALE, t["side"] / fmt.spacial_downscale_ratio, kind == "packed")
 
-        reason = _why_not(kind, canvas, latent, latent_image, steps, (positive, negative))
+        reason = _why_not(kind, canvas, latent, latent_image, steps, (positive, negative), t)
         if reason:
             logging.info("SL Relay: normal sampling, because %s.", reason)
             return nodes.common_ksampler(model, seed, steps, cfg, sampler_name, scheduler, positive, negative, latent_image)
@@ -163,7 +165,7 @@ class SLRelaySampler:
         x = model.model.process_latent_out(x / (1.0 - start) if flow else x)
 
         second = cut_schedule(dense, start, 0.0, n2)
-        finisher = model if math.isclose(cfg, 1.0) else _guide_sometimes(model, t["guide_every"], t.get("lead", 0))
+        finisher = model if math.isclose(cfg, 1.0) else _guide_early(model, max(1, round(n2 * t["lead"])))
         x = comfy.sample.sample_custom(finisher, torch.zeros_like(x), cfg, sampler, second, positive, negative, x,
                                        disable_pbar=quiet, seed=seed, callback=lambda step, x0, x, _: show(n1 + step, x0, x, n1 + n2))
         logging.info("SL Relay: %d draft steps at %dx%d in %.1fs, %d full steps at %dx%d in %.1fs.",

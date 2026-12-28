@@ -24,7 +24,7 @@ Chat with language models, make images and video with ComfyUI, and work on code,
 SL Multitasker is a launcher and a browser interface for [llama.cpp](https://github.com/ggml-org/llama.cpp), which runs language models, and [ComfyUI](https://github.com/comfyanonymous/ComfyUI), which makes images. It finds the models you already have, tells you which new ones fit your PC, and runs them locally.
 
 <div align="center">
-  <img src="docs/screenshot.jpg" alt="The Characters tab of SL Multitasker, with tabs for Chat, Libraries, Images, Coding, Models and PC usage" width="840">
+  <img src="docs/screenshot.jpg" alt="The Images tab of SL Multitasker, with tabs for Chat, Characters, Libraries, Coding, Models and PC usage" width="840">
 </div>
 
 ## Features
@@ -39,7 +39,7 @@ SL Multitasker is a launcher and a browser interface for [llama.cpp](https://git
 | **Models** | Search Hugging Face, Civitai and GitHub. Every result shows whether it [fits your PC](#fit-tags). Downloads can resume and are checked. |
 | **PC usage** | Watch CPU, RAM, GPU, VRAM, temperature, power, disk and tokens per second live. |
 
-Across all tabs you also get a command palette (`Ctrl+K`), prompt templates, drag and drop, 12 visual styles, a **Free VRAM** button, and progress for downloads and running jobs in the top bar.
+Across all tabs you also get a command palette (`Ctrl+K`), prompt templates, drag and drop, 12 visual styles, a **Free VRAM** button, and progress for downloads and running jobs in the top bar. Every tab has its own colour, and a tab that is working fills up in the sidebar, so you can see what is running from anywhere. Prefer one colour for everything? Pick it in **Prefs**.
 
 ## Install
 
@@ -100,7 +100,9 @@ The app recognises Illustrious, NoobAI, Pony, SDXL, Anima, MOSS Image, Krea 2, F
 
 ### Engines
 
-**Engine** in the Images tab decides how an image is drawn.
+The Images tab shows what most pictures need: prompt, checkpoint, shape, final size and engine. Steps, CFG, seed, sampler and VAE are under **Fine-tuning**, and recommended settings are under **Tips and settings for this model**. Starting, stopping and scanning ComfyUI is in the **ComfyUI** menu, and loading or exporting workflows is in **Files**.
+
+**Engine** decides how an image is drawn.
 
 | Engine | Best for | Works with |
 | :--- | :--- | :--- |
@@ -296,6 +298,7 @@ The Python tests need no graphics card or ComfyUI, but `test_relay_canvas.py` ne
 ├── comfy_nodes/sl_relay/          Fast and Turbo engines, a node for ComfyUI
 ├── webui/
 │   ├── index.html                 App shell and chat
+│   ├── fonts/                     Gabarito, the heading typeface (SIL Open Font License)
 │   ├── studio-styles.css          Visual styles
 │   ├── studio-markdown.js         Formats replies and colours code
 │   ├── studio-extensions.js       Characters, packs and libraries

@@ -2,14 +2,14 @@
 (() => {
   const GB = 2 ** 30;
   const TAGS = {
-    FULL_GPU:  { label: "FULL GPU",         color: "#2ee59d", tip: "Fits entirely in your graphics memory. Fastest option." },
-    GPU_RAM:   { label: "GPU + RAM",        color: "#38bdf8", tip: "Split between graphics memory and RAM. Works, but slower than FULL GPU." },
+    FULL_GPU:  { label: "FULL GPU",         color: "var(--good)", tip: "Fits entirely in your graphics memory. Fastest option." },
+    GPU_RAM:   { label: "GPU + RAM",        color: "var(--info)", tip: "Split between graphics memory and RAM. Works, but slower than FULL GPU." },
     GPU_READY: { label: "CPU NOW · GPU-READY", color: "#a3e635", tip: "Runs on your CPU today. Would fit entirely on your GPU with a GPU build of llama.cpp." },
     CPU:       { label: "CPU ONLY",         color: "#a78bfa", tip: "Fits in RAM and runs on the CPU. Expect slow replies with larger files." },
-    TIGHT:     { label: "TIGHT FIT",        color: "#fbbf24", tip: "Barely fits. Close other apps first; it may be slow or fail to load." },
+    TIGHT:     { label: "TIGHT FIT",        color: "var(--warn)", tip: "Barely fits. Close other apps first; it may be slow or fail to load." },
     NEEDS_GPU: { label: "NEEDS GPU BUILD",  color: "#fb923c", tip: "Too big for RAM alone, but it would fit across GPU + RAM with a GPU build of llama.cpp." },
-    TOO_BIG:   { label: "TOO BIG",          color: "#f87171", tip: "Does not fit in this PC's memory." },
-    UNKNOWN:   { label: "SIZE UNKNOWN",     color: "#94a3b8", tip: "No single-file GGUF size was available." }
+    TOO_BIG:   { label: "TOO BIG",          color: "var(--bad)", tip: "Does not fit in this PC's memory." },
+    UNKNOWN:   { label: "SIZE UNKNOWN",     color: "var(--muted)", tip: "No single-file GGUF size was available." }
   };
   const ORDER = Object.keys(TAGS);
 
@@ -214,7 +214,7 @@
   const size = b => b >= GB ? (b / GB).toFixed(1) + " GB" : Math.round(b / 2 ** 20) + " MB";
   const compact = n => Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n || 0);
   const tagHTML = k => `<span class="tag" style="--c:${TAGS[k].color}" title="${esc(TAGS[k].tip)}">${TAGS[k].label}</span>`;
-  const note = (t, color = "#94a3b8") => `<span class="tag plain" style="--c:${color}">${esc(t)}</span>`;
+  const note = (t, color = "var(--muted)") => `<span class="tag plain" style="--c:${color}">${esc(t)}</span>`;
   async function api(url, body) {
     const r = await fetch(url, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : undefined);
     const d = await r.json().catch(() => ({}));
@@ -231,6 +231,7 @@
   function show(view) {
     document.querySelectorAll(".view").forEach(v => v.hidden = v.id !== "view-" + view);
     document.querySelectorAll("#views button").forEach(b => b.setAttribute("aria-selected", b.dataset.view === view));
+    document.documentElement.dataset.view = view;
     if (view === "models") openModels();
     if (view === "usage") { sampleSoon(); drawUsage(); }
     window.dispatchEvent(new CustomEvent("sl-view", { detail: view }));
@@ -382,10 +383,10 @@
       const parts = [
         ["Instructions", s.instructions || 0, "#818cf8"],
         ["Memory summary", s.summary || 0, "#c084fc"],
-        ["Library", s.library || 0, "#38bdf8"],
+        ["Library", s.library || 0, "var(--info)"],
         ["Chat history", (s.history || 0) + (s.images || 0), "var(--mint)"],
         ["Draft", s.draft || 0, "#f472b6"],
-        ["Max reply headroom", s.reserve || 0, "#fbbf24"],
+        ["Max reply headroom", s.reserve || 0, "var(--warn)"],
         ["Free", s.free || 0, "var(--line)"]
       ];
       bar.innerHTML = parts.filter(([, v]) => v > 0).map(([lbl, v, c]) => `<i style="width:${(v / total * 100).toFixed(2)}%;background:${c}" title="${lbl}: ${v.toLocaleString()} tok"></i>`).join("");
@@ -1468,7 +1469,7 @@
     const have = g.files.every(f => hw?.installed.includes(f.path.split("/").pop())), names = g.files.map(f => f.path.split("/").pop());
     const job = jobs.find(j => j.state === "downloading" && names.includes(j.names?.[0])), low = hw && g.size + 2 * GB > hw.diskFree;
     return `<div class="row file"><span class="grow">${label ? `<span class="dim">${label}:</span> ` : ""}${esc(g.quant || g.name)} <span class="dim">${size(g.size)}${g.parts > 1 ? `, ${g.parts} parts` : ""}</span></span>${label ? "" : tagHTML(fitTag(g.size, hw))}` +
-      (have ? note("INSTALLED", "#2ee59d") : job ? note("DOWNLOADING", "#38bdf8") : low ? note("NO DISK SPACE", "#f87171")
+      (have ? note("INSTALLED", "var(--good)") : job ? note("DOWNLOADING", "var(--info)") : low ? note("NO DISK SPACE", "var(--bad)")
         : `<button data-repo="${esc(m.id)}" data-file="${esc(g.files[0].path)}" ${hw ? "" : "disabled"}>Download</button>`) + `</div>`;
   }
   el("m-list").onclick = async e => {
@@ -1689,7 +1690,7 @@
     </div>` : "";
     box.innerHTML = headerHtml + visibleJobs.map(j => {
       const pc = j.size ? Math.min(100, Math.floor(100 * (j.done || 0) / Math.max(1, j.size || 1))) : 0;
-      const badge = j.source ? note(srcLabel(j.source), j.source === "civitai" ? "#f472b6" : j.source === "github" ? "#a78bfa" : "#38bdf8") : "";
+      const badge = j.source ? note(srcLabel(j.source), j.source === "civitai" ? "#f472b6" : j.source === "github" ? "#a78bfa" : "var(--info)") : "";
       const dest = j.subfolder && j.subfolder !== "strata" ? `<span class="dim"> → ${esc(j.subfolder)}</span>` : "";
       const keySrc = j.authSource || j.source || "civitai";
       const isBusyRetry = retryingIds.has(j.id);
@@ -1960,7 +1961,7 @@
       const yNum = v => Number((38 - 34 * Math.min(1, v / top)).toFixed(1));
       const ptsArr = vals.map((v, i) => v == null ? null : [i + off, yNum(v)]).filter(Boolean);
       const pts = ptsArr.map(([x, y]) => `${x},${y}`).join(" ");
-      const strokeCol = (m.k === "temp" && curVal >= 83) ? "#f87171" : (m.k === "gpu" || m.k === "vram" || m.k === "tok" ? "var(--mint)" : "#38bdf8");
+      const strokeCol = (m.k === "temp" && curVal >= 83) ? "var(--bad)" : (m.k === "gpu" || m.k === "vram" || m.k === "tok" ? "var(--mint)" : "var(--info)");
       const gid = `u-grad-${m.k}`;
       const area = ptsArr.length >= 2 ? `<path d="M ${ptsArr[0][0]},38.5 L ${ptsArr.map(p => `${p[0]},${p[1]}`).join(" L ")} L ${ptsArr.at(-1)[0]},38.5 Z" fill="url(#${gid})"/>` : "";
       const lastPt = ptsArr.at(-1);
@@ -1970,7 +1971,7 @@
         `<line x1="0" x2="${KEEP}" y1="19" y2="19" style="stroke:var(--line)" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>` +
         `<line x1="0" x2="${KEEP}" y1="38.5" y2="38.5" style="stroke:var(--line)" vector-effect="non-scaling-stroke"/>` +
         area + `<polyline points="${pts}" fill="none" stroke="${strokeCol}" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>` + dot +
-        (at ? `<line x1="${hover}" x2="${hover}" y1="0" y2="40" stroke="#94a3b8" vector-effect="non-scaling-stroke"/>` : "");
+        (at ? `<line x1="${hover}" x2="${hover}" y1="0" y2="40" style="stroke:var(--muted)" vector-effect="non-scaling-stroke"/>` : "");
     }
     const ix = k => METRICS.findIndex(m => m.k === k), pair = (r, k) => { const i = ix(k), m = METRICS[i]; return !Array.isArray(r.avg) || r.avg[i] == null || !Array.isArray(r.peak) || r.peak[i] == null ? "–" : `${r.avg[i].toFixed(m.d || 0)} / ${r.peak[i].toFixed(m.d || 0)}${m.unit}`; };
     el("u-runs").innerHTML = runs.length ? `<table><thead><tr><th>Reply</th><th>Model</th><th>Speed</th><th>CPU</th><th>RAM</th><th>GPU</th><th>GPU memory</th></tr></thead><tbody>` +

@@ -827,6 +827,26 @@
     }
   }
 
+  function syncTuneBadge() {
+    const b = $("cm-tune-badge");
+    if (b) b.textContent = `${$("cm-steps").value} steps, CFG ${$("cm-cfg").value}`;
+  }
+
+  // The sections a person opened stay open the next time.
+  function keepSectionsOpen() {
+    const KEY = "sl_multitasker_open_sections_v1";
+    let open = {};
+    try { open = JSON.parse(localStorage.getItem(KEY) || "{}") || {}; } catch {}
+    document.querySelectorAll("details[data-keep-open]").forEach(d => {
+      if (open[d.id]) d.open = true;
+      d.addEventListener("toggle", () => {
+        open[d.id] = d.open;
+        try { localStorage.setItem(KEY, JSON.stringify(open)); } catch {}
+      });
+    });
+    $("cm-tune")?.addEventListener("input", syncTuneBadge);
+  }
+
   function renderStatusBar() {
     const bar = $("cm-status-bar");
     if (!bar) return;
@@ -843,32 +863,37 @@
       return;
     }
     bar.dataset.state = info.state;
-    const dotColor = info.state === "online" ? "#2ee59d" : info.state === "starting" ? "#38bdf8" : info.state === "sleeping" ? "#fbbf24" : "#f87171";
+    const dotColor = info.state === "online" ? "var(--good)" : info.state === "starting" ? "var(--info)" : info.state === "sleeping" ? "var(--warn)" : "var(--bad)";
     const installs = lastDisc?.installs || [];
     const installPicker = installs.length > 1
-      ? `<select id="cm-install-pick" aria-label="Select ComfyUI installation">${installs.map(x => `<option value="${esc(x.installDir)}" ${lastDisc?.selected?.installDir === x.installDir ? "selected" : ""}>${esc(x.variant)} · ${esc(x.installDir)}</option>`).join("")}</select>`
+      ? `<label>Installation<select id="cm-install-pick">${installs.map(x => `<option value="${esc(x.installDir)}" ${lastDisc?.selected?.installDir === x.installDir ? "selected" : ""}>${esc(x.variant)} · ${esc(x.installDir)}</option>`).join("")}</select></label>`
       : "";
     const launchers = lastDisc?.launchers || [];
     const launcherPicker = launchers.length
-      ? `<select id="cm-launcher-pick" aria-label="Select ComfyUI launcher">${launchers.map(l => `<option value="${esc(l.id)}" ${lastDisc?.launcherId === l.id ? "selected" : ""}>${esc(l.label)}</option>`).join("")}</select>`
+      ? `<label>Start with<select id="cm-launcher-pick">${launchers.map(l => `<option value="${esc(l.id)}" ${lastDisc?.launcherId === l.id ? "selected" : ""}>${esc(l.label)}</option>`).join("")}</select></label>`
       : "";
+    const menuOpen = Boolean($("cm-comfy-pop")?.open);
     bar.innerHTML = `
       <div class="cm-status-line">
         <span style="color:${dotColor}">●</span>
-        <span id="cm-status-label" class="grow">${esc(labelText)}</span>
-        ${installPicker}
-        ${launcherPicker}
-        ${info.state === "online" ? `<button type="button" id="cm-free" title="Unload ComfyUI models and free GPU memory">Free VRAM</button>` : ""}
-        ${(info.state === "online" || info.state === "starting") && (lastStatus?.startedBySL || bootState?.active) ? `<button type="button" id="cm-stop-srv" class="quiet">Stop ComfyUI</button>` : ""}
+        <span id="cm-status-label" title="${esc(labelText)}">${esc(labelText)}</span>
         ${info.state === "sleeping" ? `<button type="button" id="cm-start-srv" class="main-btn">Start ComfyUI</button>` : ""}
         ${info.state === "starting" ? `<button type="button" id="cm-start-srv" class="main-btn" disabled>Starting…</button>` : ""}
-        <button type="button" id="cm-toggle-log" class="quiet">Startup Log</button>
-        <button type="button" id="cm-rescan" class="quiet" title="Scan PC for ComfyUI installs and models">Rescan PC</button>
-        <button type="button" id="cm-find-models" class="quiet">Find Models</button>
+        ${info.state === "missing" ? `<button type="button" id="cm-rescan-main">Rescan PC</button>` : ""}
+        <details class="pop down" id="cm-comfy-pop" ${menuOpen ? "open" : ""}><summary>ComfyUI</summary><div>
+          ${installPicker}
+          ${launcherPicker}
+          ${info.state === "online" ? `<button type="button" id="cm-free" title="Unload ComfyUI models and free GPU memory">Free VRAM</button>` : ""}
+          <button type="button" id="cm-toggle-log">Startup log</button>
+          <button type="button" id="cm-rescan">Rescan PC for installs and models</button>
+          <button type="button" id="cm-find-models">Find models</button>
+          ${(info.state === "online" || info.state === "starting") && (lastStatus?.startedBySL || bootState?.active) ? `<button type="button" id="cm-stop-srv" class="danger">Stop ComfyUI</button>` : ""}
+        </div></details>
       </div>
       ${info.state === "starting" && !unsupported ? `<progress id="cm-status-prog" class="cm-status-prog" max="100" value="${bootPct}"></progress>` : ""}
-      ${info.state === "missing" && !unsupported ? `<div class="cm-offline-note">Install ComfyUI (Portable, Desktop, Stability Matrix, or Pinokio), or set the folder manually in <b>Models → Sources &amp; Folders</b>, then click <b>Rescan PC</b>.</div>` : ""}
     `;
+    if (info.state === "missing" && !unsupported) $("cm-status-label").textContent = "ComfyUI not found. Install it, or set its folder in Models, Sources & Folders.";
+    $("cm-rescan-main")?.addEventListener("click", () => $("cm-rescan")?.click());
     $("cm-toggle-log")?.addEventListener("click", () => toggleLogDrawer());
     $("cm-rescan")?.addEventListener("click", async () => {
       toast("Scanning PC for ComfyUI and models…");
@@ -2299,6 +2324,7 @@
     $("cm-height").value = settings.height || 1024;
     $("cm-steps").value = settings.steps || 24;
     $("cm-cfg").value = settings.cfg || 7;
+    syncTuneBadge();
     syncClipSkipControlState(modelMetaMap(), Fams());
     $("cm-batch").value = settings.batchSize || 1;
     $("cm-denoise").value = settings.denoise ?? 0.72;
@@ -4505,6 +4531,7 @@
     bindInput("cm-batch", "batchSize", true);
     bindInput("cm-width", "width", true);
     bindInput("cm-height", "height", true);
+    keepSectionsOpen();
     bindInput("cm-steps", "steps", true);
     bindInput("cm-cfg", "cfg", true);
     bindInput("cm-sampler", "sampler");

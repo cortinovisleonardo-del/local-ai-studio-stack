@@ -1315,7 +1315,7 @@
   function bar() {
     const on = telemetry.status === "GENERATING";
     const mark = window.SLMultitaskerQoL?.logoSvg?.(14) || `<svg class="sl-logo" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="4" width="18" height="4.5" rx="1.6" stroke="currentColor" stroke-width="2"/><rect x="3" y="10.25" width="12.5" height="4" rx="1.4" fill="currentColor" opacity=".9"/><rect x="3" y="16" width="18" height="4" rx="1.5" stroke="currentColor" stroke-width="1.8" opacity=".65"/><circle cx="19" cy="12.25" r="2.1" fill="currentColor"/></svg>`;
-    ($("hud-info") || $("hud")).innerHTML = `<b>${mark}<span>SL Multitasker</span></b><span class="${on ? "live" : ""}">● ${on ? "Generating" : "Idle"}</span><span>${esc(telemetry.tokPerSec)} tok/s</span><span>${telemetry.tokens} tokens</span>`;
+    ($("hud-info") || $("hud")).innerHTML = `<b>${mark}<span>SL Multitasker</span></b><span class="${on ? "live" : ""}">${on ? "● Generating" : ""}</span>${telemetry.tokens ? `<span>${esc(telemetry.tokPerSec)} tok/s</span><span>${telemetry.tokens} tokens</span>` : ""}`;
   }
   window.addEventListener("sl-tick", bar); bar();
 

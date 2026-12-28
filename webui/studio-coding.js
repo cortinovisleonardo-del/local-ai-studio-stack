@@ -1494,6 +1494,10 @@
       renderEditor();
     });
     $("cd-toggle-term")?.addEventListener("click", () => { const el = $("cd-term"); el.hidden = !el.hidden; });
+    // In a narrow window the AI chat floats over the editor, so it starts closed there.
+    const narrow = window.matchMedia?.("(max-width: 1120px)");
+    const placeAi = () => { if ($("cd-ai")) $("cd-ai").hidden = narrow.matches; };
+    if (narrow) { placeAi(); narrow.addEventListener("change", placeAi); }
     $("cd-toggle-ai")?.addEventListener("click", () => { const el = $("cd-ai"); el.hidden = !el.hidden; });
     $("cd-preview-reload")?.addEventListener("click", renderPreview);
     $("cd-preview-mob")?.addEventListener("click", e => {

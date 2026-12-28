@@ -16,7 +16,12 @@ assert.strictEqual(qol.normalizePrefs({ style: "yorha", accent: "violet", accent
 assert.strictEqual(qol.normalizePrefs({ style: "yorha" }).accentOverride, false);
 assert.strictEqual(qol.normalizePrefs({ style: "nonexistent-shell" }).style, "studio");
 assert.strictEqual(qol.normalizePrefs({ accent: "violet", density: "compact", idleUnloadMin: 15, notifySound: true }).accent, "violet");
-assert.strictEqual(qol.normalizePrefs({ accent: "neon-pink", idleUnloadMin: 999 }).accent, "mint");
+assert.strictEqual(qol.normalizePrefs({ accent: "neon-pink", idleUnloadMin: 999 }).accent, "tabs");
+// "mint" was the untouched default before accentV 2; a deliberate mint is kept
+assert.strictEqual(qol.normalizePrefs({ accent: "mint" }).accent, "tabs");
+assert.strictEqual(qol.normalizePrefs({ accent: "mint", accentV: 2 }).accent, "mint");
+assert.strictEqual(qol.normalizePrefs({ style: "yorha", accent: "mint", accentOverride: true }).accent, "mint");
+assert.strictEqual(qol.normalizePrefs(qol.normalizePrefs({ accent: "mint", accentV: 2 })).accent, "mint");
 assert.strictEqual(qol.normalizePrefs({ idleUnloadMin: 999 }).idleUnloadMin, 0);
 
 // rankCommands matches style inspiration keywords

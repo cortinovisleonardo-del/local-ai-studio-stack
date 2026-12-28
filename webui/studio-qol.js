@@ -10,10 +10,10 @@
 
   const PREFS_KEY = "sl_multitasker_prefs_v1";
   const TPL_KEY = "sl_multitasker_templates_v1";
-  const ACCENTS = ["mint", "sky", "amber", "violet"];
+  const ACCENTS = ["tabs", "mint", "sky", "amber", "violet"];
   const HANDOFF_MODES = ["ask", "auto", "off"];
   const STYLES = Object.freeze([
-    { id: "studio", name: "Default Studio", inspo: "Clean dark glass", tone: "dark", keywords: "default classic modern slate glass", swatches: { bg: "#0b0d10", panel: "#141820", line: "#2a313d", accent: "#2ee59d", r: "3px", bw: "1px", sh: "none" } },
+    { id: "studio", name: "Default Studio", inspo: "One colour per tab", tone: "dark", keywords: "default classic modern plum colour color tabs", swatches: { bg: "#17131c", panel: "#2b2434", line: "#5a4c69", accent: "#ff9471", r: "3px", bw: "1px", sh: "none" } },
     { id: "phantom", name: "Phantom Zine", inspo: "Persona 5", tone: "dark", keywords: "persona p5 comic rebel crimson red zine skewed", swatches: { bg: "#0b0a0c", panel: "#18141a", line: "#f4f1ea", accent: "#e60012", r: "0px", bw: "2px", sh: "2px 2px 0 #e60012" } },
     { id: "overgrown", name: "Overgrown Field", inspo: "The Last of Us", tone: "dark", keywords: "tlou last of us survival moss journal forest rust grain", swatches: { bg: "#121613", panel: "#1e261f", line: "#5a6b54", accent: "#9eb878", r: "3px 6px 4px 5px", bw: "1px", sh: "none" } },
     { id: "crt", name: "Amber CRT", inspo: "Alien / Fallout", tone: "dark", keywords: "retro phosphor terminal monitor scanline fallout pipboy mono", swatches: { bg: "#0c0803", panel: "#1a1206", line: "#805810", accent: "#ffb000", r: "0px", bw: "1px", sh: "inset 0 0 0 1px #ffb00044" } },
@@ -145,7 +145,8 @@
 
   const DEFAULT_PREFS = Object.freeze({
     style: "studio",
-    accent: "mint",
+    accent: "tabs",
+    accentV: 2,
     accentOverride: false,
     density: "comfortable",
     notifyDesktop: false,
@@ -167,7 +168,8 @@
   function normalizePrefs(raw) {
     const src = raw && typeof raw === "object" ? raw : {};
     const style = STYLE_IDS.includes(src.style) ? src.style : "studio";
-    const accent = ACCENTS.includes(src.accent) ? src.accent : "mint";
+    // Before accentV 2 "mint" was only the default, so it becomes the per-tab colours unless it was chosen over a style.
+    const accent = !ACCENTS.includes(src.accent) || (src.accentV !== 2 && src.accent === "mint" && !src.accentOverride) ? "tabs" : src.accent;
     const density = src.density === "compact" ? "compact" : "comfortable";
     const idleRaw = Number(src.idleUnloadMin);
     const idleUnloadMin = [0, 5, 15, 30, 60].includes(idleRaw) ? idleRaw : 0;
@@ -176,6 +178,7 @@
     return {
       style,
       accent,
+      accentV: 2,
       accentOverride: Boolean(src.accentOverride),
       density,
       notifyDesktop: Boolean(src.notifyDesktop),

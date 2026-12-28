@@ -25,7 +25,7 @@ function makePng(chunks) {
   return full.buffer.slice(full.byteOffset, full.byteOffset + full.byteLength);
 }
 
-// Fast engine — used only for text-to-image with the model families it was tuned for
+// Fast engine — used only with the model families it was tuned for
 {
   const moss = {
     checkpoint: "moss.safetensors", family: "moss", textEncoder: "qwen3.5_9b_w4a8_gptq.safetensors", vae: "flux2-vae_small.safetensors",
@@ -40,12 +40,13 @@ function makePng(chunks) {
   assert.strictEqual(fast.class_type, "SLRelaySampler");
   assert.strictEqual(fast.inputs.steps, 20);
   assert.strictEqual(fast.inputs.seed, 7);
-  assert.ok(!("denoise" in fast.inputs));
+  assert.strictEqual(fast.inputs.denoise, 1);
   assert.strictEqual(samplerOf({ fastEngine: false }).class_type, "KSampler");
   assert.strictEqual(samplerOf({ steps: 8 }).class_type, "KSampler");
   assert.strictEqual(samplerOf({ width: 512, height: 512, finalSize: "same" }).class_type, "KSampler");
-  assert.strictEqual(samplerOf({ img2img: { enabled: true, imageName: "a.png" } }).class_type, "KSampler");
-  assert.strictEqual(samplerOf({ controlNet: { enabled: true, model: "c.safetensors", imageName: "a.png" } }).class_type, "KSampler");
+  const controlNet = { enabled: true, model: "c.safetensors", imageName: "a.png" };
+  assert.strictEqual(samplerOf({ controlNet }).class_type, "KSampler");
+  assert.strictEqual(samplerOf({ controlNet, fastEngine: "all" }).class_type, "SLRelaySampler");
   assert.strictEqual(samplerOf({ family: "pony", checkpoint: "pony.safetensors" }).class_type, "SLRelaySampler");
   assert.strictEqual(samplerOf({ family: "sd15", checkpoint: "sd15.safetensors" }).class_type, "KSampler");
   assert.strictEqual(samplerOf({ family: "sd15", checkpoint: "sd15.safetensors", fastEngine: "all" }).class_type, "SLRelaySampler");
@@ -60,6 +61,36 @@ function makePng(chunks) {
   assert.deepStrictEqual(tools.fastFinalSize(2048, 2048, "2"), { width: 2048, height: 2048 });
   assert.strictEqual(tools.fastEngineBlocker({ family: "anima" }), "");
   assert.ok(tools.fastEngineBlocker({ family: "anima", controlNet: true }));
+  // Turbo models run at CFG 1 with few steps
+  assert.strictEqual(tools.fastEngineBlocker({ family: "krea2", steps: 8, cfg: 1 }), "");
+  assert.ok(tools.fastEngineBlocker({ family: "krea2", steps: 8, cfg: 3.5 }));
+  assert.ok(tools.fastEngineBlocker({ family: "krea2", steps: 4, cfg: 1 }));
+
+  // Img2img: the uploaded image sets the size and is enlarged before encoding
+  const img2img = { enabled: true, imageName: "a.png", width: 640, height: 960 };
+  const i2i = tools.compileStudioWorkflow({ ...moss, img2img, denoise: 0.5 });
+  const pick = (built, type) => Object.values(built.graph).filter(n => n.class_type === type);
+  assert.strictEqual(pick(i2i, "SLRelaySampler")[0].inputs.denoise, 0.5);
+  assert.strictEqual(pick(i2i, "ImageScale")[0].inputs.width, i2i.width);
+  assert.ok(Math.abs(i2i.width / i2i.height - 640 / 960) < 0.02 && i2i.width * i2i.height > 2.2e6);
+  assert.strictEqual(pick(tools.compileStudioWorkflow({ ...moss, img2img, fastEngine: false }), "ImageScale").length, 0);
+  // Inpainting keeps the size
+  const inpaint = tools.compileStudioWorkflow({ ...moss, img2img: { ...img2img, hasMask: true } });
+  assert.deepStrictEqual([inpaint.width, inpaint.height, pick(inpaint, "ImageScale").length], [640, 960, 0]);
+  assert.strictEqual(pick(inpaint, "SLRelaySampler").length, 1);
+  // The hires pass uses the same engine
+  const hires = p => tools.compileStudioWorkflow({ ...moss, upscale: { enabled: true, mode: "latent", scale: 1.5, denoise: 0.4 }, ...p });
+  assert.deepStrictEqual(pick(hires({}), "SLRelaySampler").map(n => n.inputs.denoise), [1, 0.4]);
+  assert.deepStrictEqual(pick(hires({ fastEngine: false }), "KSampler").map(n => n.inputs.denoise), [1, 0.4]);
+
+  // Krea 2 comes as three files
+  const krea = { checkpoint: "krea2_turbo_nvfp4.safetensors", modelSource: "unet", prompt: "a cat", steps: 8, cfg: 1, fastEngine: "fast" };
+  assert.throws(() => tools.compileStudioWorkflow(krea), /Krea 2 requires a text encoder/);
+  assert.throws(() => tools.compileStudioWorkflow({ ...krea, textEncoder: "qwen_3_4b.safetensors" }), /Krea 2 can't use/);
+  const kreaBuilt = tools.compileStudioWorkflow({ ...krea, textEncoder: "qwen3vl_4b_fp8_scaled.safetensors", vae: "qwen_image_vae.safetensors", clipSkip: 2 });
+  assert.strictEqual(pick(kreaBuilt, "CLIPLoader")[0].inputs.type, "krea2");
+  assert.strictEqual(pick(kreaBuilt, "CLIPSetLastLayer").length, 0);
+  assert.strictEqual(pick(kreaBuilt, "SLRelaySampler").length, 1);
 }
 
 // 1. compileStudioWorkflow — missing checkpoint throws

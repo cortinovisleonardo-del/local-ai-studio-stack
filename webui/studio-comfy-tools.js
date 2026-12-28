@@ -191,24 +191,31 @@
     return null;
   }
 
+  // Families whose model files hold neither the text encoder nor the VAE.
+  const SPLIT_FAMILIES = {
+    anima: { label: "Anima", encoder: "Qwen3 0.6B", clip: "qwen_3_06b_base.safetensors", vae: "qwen_image_vae.safetensors" },
+    moss: { label: "MOSS Image", encoder: "Qwen3.5 9B", clip: "qwen3.5_9b_w4a8_gptq.safetensors", vae: "flux2-vae_small.safetensors" },
+    krea2: { label: "Krea 2", encoder: "Qwen3-VL 4B", clip: "qwen3vl_4b_fp8_scaled.safetensors", vae: "qwen_image_vae.safetensors" },
+  };
+
   function resolvePipelineForCompile(params = {}) {
     const fams = getCompilerFamiliesApi();
     const ckpt = String(params.checkpoint || "").trim();
     const explicitFam = String(params.family || "").trim().toLowerCase();
     const inferredFam = fams?.classifyModelByName
       ? fams.classifyModelByName(ckpt).family
-      : (/\banima\b/i.test(ckpt) && !/animagine/i.test(ckpt) ? "anima" : /\bmoss\b/i.test(ckpt) ? "moss" : /\bflux\b/i.test(ckpt) ? "flux" : /\bsd3/i.test(ckpt) ? "sd3" : "other");
+      : (/\banima\b/i.test(ckpt) && !/animagine/i.test(ckpt) ? "anima" : /\bmoss\b/i.test(ckpt) ? "moss" : /krea[-_ ]?2/i.test(ckpt) ? "krea2" : /\bflux\b/i.test(ckpt) ? "flux" : /\bsd3/i.test(ckpt) ? "sd3" : "other");
     const family = explicitFam && explicitFam !== "other" ? explicitFam : inferredFam;
     const baseProfile = fams?.getPipelineProfile
       ? fams.getPipelineProfile(family, params.availableClipTypes)
       : {
           family,
-          requiresExternalClip: family === "anima" || family === "moss",
-          requiresExternalVae: family === "anima" || family === "moss",
-          clipType: family === "moss" ? "moss_image" : family === "sd3" ? "sd3" : family === "flux" ? "flux" : "stable_diffusion",
+          requiresExternalClip: Boolean(SPLIT_FAMILIES[family]),
+          requiresExternalVae: Boolean(SPLIT_FAMILIES[family]),
+          clipType: family === "moss" ? "moss_image" : family === "krea2" ? "krea2" : family === "sd3" ? "sd3" : family === "flux" ? "flux" : "stable_diffusion",
           dualClipType: family === "flux" ? "flux" : family === "sd3" ? "sd3" : "",
-          allowsClipSkip: !["flux", "moss", "anima", "sd3"].includes(family),
-          recommendedClipLabel: family === "anima" ? "qwen_3_06b_base.safetensors" : family === "moss" ? "qwen3.5_9b_w4a8_gptq.safetensors" : "",
+          allowsClipSkip: !["flux", "krea2", "moss", "anima", "sd3"].includes(family),
+          recommendedClipLabel: SPLIT_FAMILIES[family]?.clip || "",
         };
     return {
       ...baseProfile,
@@ -218,7 +225,7 @@
 
   // Why the fast engine (comfy_nodes/sl_relay) can't run this job, or "" when it can.
   // The node makes its own checks too, and runs KSampler when a job doesn't fit.
-  const FAST_ENGINE_FAMILIES = ["illustrious", "noobai", "pony", "sdxl", "anima", "moss"];
+  const FAST_ENGINE_FAMILIES = ["illustrious", "noobai", "pony", "sdxl", "anima", "moss", "krea2"];
   const FAST_AUTO_AREA = 1536 * 1536;
   const FAST_MAX_AREA = 2048 * 2048;
 
@@ -234,11 +241,12 @@
     return { width: snap(w), height: snap(h) };
   }
 
-  function fastEngineBlocker({ family = "", anyModel = false, steps = 24, width = 1024, height = 1024, img2img = false, controlNet = false } = {}) {
+  function fastEngineBlocker({ family = "", anyModel = false, steps = 24, cfg = 0, width = 1024, height = 1024, img2img = false, controlNet = false } = {}) {
     if (!anyModel && !FAST_ENGINE_FAMILIES.includes(family)) return "Fast hasn't been tested with this model type";
-    if (img2img) return "Fast doesn't work with img2img or inpaint";
-    if (controlNet) return "Fast doesn't work with ControlNet";
-    if (Number(steps) < 10) return "Fast needs 10 steps or more";
+    if (controlNet && !anyModel) return "Fast hasn't been tested with ControlNet";
+    const minSteps = Number(cfg) === 1 ? 6 : 10;    // turbo models run at CFG 1 with few steps
+    if (Number(steps) < minSteps) return `Fast needs ${minSteps} steps or more`;
+    if (img2img) return "";     // often skips the draft; the node checks the rest
     const minSide = ["illustrious", "noobai", "pony", "sdxl"].includes(family) ? 864 : 640;   // below this the draft saves too little
     if (Math.min(Number(width), Number(height)) < minSide) return `Fast needs both sides to be ${minSide} px or more`;
     return "";
@@ -271,26 +279,34 @@
     const rawVae = String(params.vae || "").trim();
     const vaeName = rawVae && rawVae !== "default" ? rawVae : "";
 
-    const finalSize = fastFinalSize(width, height, params.finalSize);
+    // An uploaded image sets the size. Inpainting keeps it, so the rest of the picture stays as it is.
+    const init = params.img2img?.enabled && params.img2img.imageName ? params.img2img : null;
+    const initSize = init && Number(init.width) > 0 && Number(init.height) > 0;
+    if (initSize) {
+      width = clampInt(init.width, 16, 8192, width);
+      height = clampInt(init.height, 16, 8192, height);
+    }
+    const finalSize = init && (init.hasMask || !initSize) ? { width, height } : fastFinalSize(width, height, params.finalSize);
     const useFast = Boolean(params.fastEngine) && !fastEngineBlocker({
-      family: profile.family, anyModel: params.fastEngine === "all", steps, ...finalSize,
-      img2img: Boolean(params.img2img?.enabled && params.img2img.imageName),
+      family: profile.family, anyModel: params.fastEngine === "all", steps, cfg, ...finalSize,
+      img2img: Boolean(init),
       controlNet: Boolean(params.controlNet?.enabled && params.controlNet.model && params.controlNet.imageName),
     });
+    const enlargeInit = Boolean(init) && useFast && finalSize.width > width;
     if (useFast) ({ width, height } = finalSize);
+    const split = SPLIT_FAMILIES[profile.family];
 
     if (textEncoder && getCompilerFamiliesApi()?.isTextEncoderIncompatible?.(profile.family, textEncoder)) {
-      const [famName, need] = profile.family === "moss" ? ["MOSS Image", "Qwen3.5 9B"] : ["Anima", "Qwen3 0.6B"];
-      throw new Error(`${famName} can't use ${textEncoder}: it only works with the ${need} text encoder (${profile.recommendedClipLabel}). Pick or download that one under Text encoder.`);
+      throw new Error(`${split.label} can't use ${textEncoder}: it only works with the ${split.encoder} text encoder (${profile.recommendedClipLabel}). Pick or download that one under Text encoder.`);
     }
     if (!textEncoder && (profile.requiresExternalClip || modelSource === "unet")) {
-      const famLabel = profile.family === "moss" ? "MOSS Image" : profile.family === "anima" ? "Anima" : "This diffusion";
+      const famLabel = split?.label || "This diffusion";
       const hint = profile.recommendedClipLabel || "matching text encoder";
-      throw new Error(`${famLabel} requires a text encoder (${hint}) in ComfyUI/models/text_encoders/. ${profile.family === "anima" || profile.family === "moss" ? "Other Qwen sizes, such as 4B, do not work. Use the Download button under Text encoder." : "Pick one in Text Encoder or download it from Models -> ComfyUI -> text_encoders."}`);
+      throw new Error(`${famLabel} requires a text encoder (${hint}) in ComfyUI/models/text_encoders/. ${split ? `Only ${split.encoder} works, not other Qwen models. Use the Download button under Text encoder.` : "Pick one in Text Encoder or download it from Models -> ComfyUI -> text_encoders."}`);
     }
     if (!vaeName && (profile.requiresExternalVae || modelSource === "unet")) {
-      const famLabel = profile.family === "moss" ? "MOSS Image" : profile.family === "anima" ? "Anima" : "This diffusion";
-      const vaeHint = profile.family === "moss" ? "flux2-vae_small.safetensors" : profile.family === "anima" ? "qwen_image_vae.safetensors" : "matching VAE";
+      const famLabel = split?.label || "This diffusion";
+      const vaeHint = split?.vae || "matching VAE";
       throw new Error(`${famLabel} requires an external VAE (${vaeHint}) in ComfyUI/models/vae/. Select it in the VAE dropdown or click Rescan PC.`);
     }
 
@@ -412,8 +428,11 @@
         }, "Encode Inpaint");
         latentRef = [encId, 0];
       } else {
+        const pixels = enlargeInit
+          ? [addNode("ImageScale", { image: [imgNodeId, 0], upscale_method: "lanczos", width, height, crop: "disabled" }, `Enlarge Image (${width}×${height})`), 0]
+          : [imgNodeId, 0];
         const encId = addNode("VAEEncode", {
-          pixels: [imgNodeId, 0],
+          pixels,
           vae: vaeRef,
         }, "Encode Image");
         latentRef = [encId, 0];
@@ -428,7 +447,8 @@
       latentRef = [latId, 0];
     }
 
-    const ksInputs = {
+    const addSampler = (inputs, title) => addNode(useFast ? "SLRelaySampler" : "KSampler", inputs, useFast ? `Fast ${title}` : title);
+    const ksId = addSampler({
       seed,
       steps,
       cfg,
@@ -438,10 +458,8 @@
       positive: posRef,
       negative: negRef,
       latent_image: latentRef,
-    };
-    const ksId = useFast
-      ? addNode("SLRelaySampler", ksInputs, "Fast Sampler")
-      : addNode("KSampler", { ...ksInputs, denoise: effectiveDenoise }, "KSampler");
+      denoise: effectiveDenoise,
+    }, "KSampler");
 
     const decId = addNode("VAEDecode", {
       samples: [ksId, 0],
@@ -542,7 +560,7 @@
         : "lanczos";
       const upSteps = Number(params.upscale.steps) > 0
         ? clampInt(params.upscale.steps, 1, 150, steps)
-        : Math.max(8, Math.round(steps * 0.65));
+        : useFast ? steps : Math.max(8, Math.round(steps * 0.65));   // Fast takes its own share of the steps
       const upDenoise = clampNum(params.upscale.denoise, 0.05, 1, 0.40);
       const canRunUp = upMode === "latent" || !!upModel;
 
@@ -560,7 +578,7 @@
             scale_by: latScale,
             samples: [ksId, 0],
           }, `Latent Upscale (${latScale}x)`);
-          const hiKsId = addNode("KSampler", {
+          const hiKsId = addSampler({
             seed,
             steps: upSteps,
             cfg,
@@ -604,7 +622,7 @@
               pixels: imgOutRef,
               vae: vaeRef,
             }, "Hires Encode");
-            const hiKsId = addNode("KSampler", {
+            const hiKsId = addSampler({
               seed,
               steps: upSteps,
               cfg,
@@ -1548,6 +1566,7 @@
         },
         hasImage: () => Boolean(baseImg),
         hasMask: () => hasMask,
+        size: () => (baseImg ? { width: canvas.width, height: canvas.height } : null),
         exportDataUrl() {
           if (!baseImg) return "";
           const out = document.createElement("canvas");

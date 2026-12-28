@@ -1741,17 +1741,21 @@
     $("cm-final-row").hidden = !fast;
     let text = "";
     if (fast) {
-      const size = window.SLMultitaskerComfyTools.fastFinalSize(settings.width || 1024, settings.height || 1024, settings.finalSize || "auto");
+      const init = settings.img2imgEnabled ? inpaintPad?.size() : null;
+      const canvas = init || { width: settings.width || 1024, height: settings.height || 1024 };
+      const size = init && inpaintPad.hasMask() ? canvas : window.SLMultitaskerComfyTools.fastFinalSize(canvas.width, canvas.height, settings.finalSize || "auto");
       const why = window.SLMultitaskerComfyTools.fastEngineBlocker({
         family,
         anyModel: settings.engine === "all",
         steps: settings.steps || 24,
+        cfg: settings.cfg || 7,
         ...size,
-        img2img: settings.img2imgEnabled,
+        img2img: Boolean(init),
         controlNet: settings.controlNetEnabled,
       });
       if (why) text = `${why}, so this image uses Classic.`;
       else if (lastStatus?.reachable && !lastStatus.fastEngine) text = "Restart ComfyUI once to turn on Fast. Until then, images use Classic.";
+      else if (init) text = `Redraws ${inpaintPad.hasMask() ? "the masked part" : "your image"} at ${size.width}×${size.height}. It picks its own sampler, and a seed gives a different picture than in Classic.`;
       else text = `Drafts the image small, then finishes it at ${size.width}×${size.height}. It picks its own sampler, and a seed gives a different picture than in Classic.`;
     }
     el.textContent = text;
@@ -2790,7 +2794,7 @@
       scheduler: ov.scheduler || settings.scheduler || "normal",
       denoise: ov.denoise != null && Number.isFinite(Number(ov.denoise)) ? Math.max(0.05, Math.min(1, Number(ov.denoise))) : (Number(settings.denoise) || 0.72),
       seed,
-      img2img: uploaded.img2img ? { enabled: true, imageName: uploaded.img2img, hasMask: Boolean(uploaded.hasMask), maskGrow: Number(settings.maskGrow) || 6 } : null,
+      img2img: uploaded.img2img ? { enabled: true, imageName: uploaded.img2img, ...uploaded.initSize, hasMask: Boolean(uploaded.hasMask), maskGrow: Number(settings.maskGrow) || 6 } : null,
       controlNet: (settings.controlNetEnabled && (settings.controlNetModel || $("cm-cn-model")?.value) && uploaded.controlNet)
         ? { enabled: true, model: settings.controlNetModel || $("cm-cn-model")?.value, imageName: uploaded.controlNet, strength: Number(settings.controlNetStrength) || 0.8, startPercent: Number(settings.controlNetStart) || 0, endPercent: Number(settings.controlNetEnd) || 1 }
         : null,
@@ -2939,6 +2943,7 @@
           setStage("Uploading init/mask image to ComfyUI…", 14);
           uploaded.img2img = await uploadDataUrl(inpaintPad.exportDataUrl(), "init");
           uploaded.hasMask = inpaintPad.hasMask();
+          uploaded.initSize = inpaintPad.size();
         }
         if (settings.controlNetEnabled && cnImageDataUrl) {
           setStage("Uploading ControlNet image to ComfyUI…", 16);
@@ -4595,6 +4600,7 @@
             $("cm-i2i-enable").checked = true;
             saveSettings();
           }
+          renderEngineHint();
         },
       });
     }

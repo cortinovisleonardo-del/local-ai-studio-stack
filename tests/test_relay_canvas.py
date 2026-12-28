@@ -43,6 +43,11 @@ class CanvasTest(unittest.TestCase):
         self.assertLess((s - want).abs().max().item(), 1e-3)
         self.assertEqual(float(relay.cut_schedule(dense, 1.0, 0.3, 5)[-1]), torch.tensor(0.3).item())
 
+    def test_share_of_the_schedule(self):
+        dense = torch.linspace(1, 0, 1001)
+        self.assertAlmostEqual(relay.schedule_share(dense, 1.0, 0.6), 1.0, places=5)
+        self.assertAlmostEqual(relay.schedule_share(dense, 0.8, 0.6), 0.5, places=5)
+
 
 if __name__ == "__main__":
     unittest.main()

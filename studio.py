@@ -1582,7 +1582,7 @@ comfy_state = {
     "jobs": {},
 }
 meta_cache_lock = threading.Lock()
-_VALID_FAMILIES = ("illustrious", "noobai", "pony", "sdxl", "flux", "moss", "anima", "sd3", "sd15", "other")
+_VALID_FAMILIES = ("illustrious", "noobai", "pony", "sdxl", "flux", "krea2", "moss", "anima", "sd3", "sd15", "other")
 _MAX_ST_HEADER_BYTES = 4 * 1024 * 1024
 
 
@@ -3723,6 +3723,9 @@ def _classify_model_filename(rel_path):
         return {"family": "moss", "prediction": "flow", "variant": "", "source": "filename", "confidence": "high"}
     if re.search(r"\banima\b|circlestone.*anima", s) and "animagine" not in s:
         return {"family": "anima", "prediction": "flow", "variant": "", "source": "filename", "confidence": "high"}
+    if re.search(r"krea[-_ ]?2(?!\d)", s) and "flux" not in s:
+        raw = re.search(r"krea[-_ ]?2[-_ ]?(?:raw|base)", s)
+        return {"family": "krea2", "prediction": "flow", "variant": "raw" if raw else "turbo", "source": "filename", "confidence": "high"}
     if re.search(r"\bflux\b|flux\.?1|flux1|kontext|chroma", s):
         return {"family": "flux", "prediction": "flow", "variant": "schnell" if is_schnell else "dev", "source": "filename", "confidence": "high"}
     if re.search(r"\bsd[-_ ]?3(?:\.?5)?\b|stable[-_ ]?diffusion[-_ ]?3", s):
@@ -3750,6 +3753,8 @@ def _map_civitai_base_model(base_model, base_model_type=""):
         return {"family": "moss", "prediction": "flow", "variant": ""}
     if "anima" in bm and "animagine" not in bm:
         return {"family": "anima", "prediction": "flow", "variant": ""}
+    if "krea 2" in bm or "krea2" in bm:
+        return {"family": "krea2", "prediction": "flow", "variant": "raw" if "raw" in bm or "base" in bm else "turbo"}
     if "flux" in bm:
         var = "schnell" if "flux.1 s" in bm or "schnell" in bm else "dev"
         return {"family": "flux", "prediction": "flow", "variant": var}
@@ -4293,7 +4298,7 @@ def set_model_meta_override(category, rel_path, family, prediction="", variant="
     pred = str(prediction or "").strip().lower()
     if pred not in ("", "epsilon", "vpred", "flow"):
         pred = ""
-    if fam in ("flux", "sd3"):
+    if fam in ("flux", "sd3", "krea2"):
         pred = "flow"
     disc = discover_comfyui(force=False)
     fp = _find_model_file(disc.get("modelsDir", ""), disc.get("extraModelDirs", {}), cat, rel)

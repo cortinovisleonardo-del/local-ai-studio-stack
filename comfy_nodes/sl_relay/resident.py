@@ -33,9 +33,11 @@ def _direct(m, w, b):
 
 
 class Resident:
-    def __init__(self, network):
-        self.network = network
+    def __init__(self, model):
+        """model: ComfyUI's model patcher"""
+        self.base, self.network = model.model, model.model.diffusion_model
         self.layers, self.pins, self.pages, self.levels = [], [], set(), {}
+        self.quiet = None
         try:
             import comfy_aimdo.model_vbar as vbar
             self.vbar = vbar if comfy_ready() else None
@@ -49,6 +51,11 @@ class Resident:
         try:
             for m in self.network.modules():
                 self._take(m)
+            # Counting free memory logs a warning for every pinned piece, in every step.
+            patcher = getattr(self.base, "current_patcher", None)
+            if self.pins and patcher is not None and self.quiet is None:
+                patcher.get_free_memory = mm.get_free_memory
+                self.quiet = patcher
         except Exception:
             logging.warning("SL Relay: can't keep this model in place, so it runs the normal way.", exc_info=True)
             self.release()
@@ -85,6 +92,9 @@ class Resident:
     def release(self):
         for m in self.layers:
             m.__dict__.pop("forward", None)
+        if self.quiet is not None:
+            self.quiet.__dict__.pop("get_free_memory", None)
+            self.quiet = None
         if self.pins:
             torch.cuda.synchronize()
             # Requests for memory lower the line above which weights get thrown out, even while

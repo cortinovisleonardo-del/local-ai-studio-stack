@@ -212,7 +212,7 @@ class SLRelayTurbo:
     def _one(self, model, positive, seed, stages, tiny, start, current, show, done):
         ms = model.get_model_object("model_sampling")
         cell = tiny.fmt.spacial_downscale_ratio
-        resident = Resident(model.model.diffusion_model)
+        resident = Resident(model)
         random = torch.Generator("cpu").manual_seed(seed)
         times = []
 

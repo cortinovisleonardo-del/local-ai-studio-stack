@@ -1,0 +1,365 @@
+[
+ {
+  "name": "a8_portrait_simple",
+  "set": "anima",
+  "prompt": "portrait",
+  "relay": {
+   "schedule": "simple"
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 303
+ },
+ {
+  "name": "a8_portrait_s_lead3",
+  "set": "anima",
+  "prompt": "portrait",
+  "relay": {
+   "schedule": "simple",
+   "lead": 3
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 303
+ },
+ {
+  "name": "a8_portrait_s_lead2",
+  "set": "anima",
+  "prompt": "portrait",
+  "relay": {
+   "schedule": "simple",
+   "lead": 2
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 303
+ },
+ {
+  "name": "a8_portrait_s_g1",
+  "set": "anima",
+  "prompt": "portrait",
+  "relay": {
+   "schedule": "simple",
+   "guide_every": 1
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 303
+ },
+ {
+  "name": "a8_portrait_n_g1",
+  "set": "anima",
+  "prompt": "portrait",
+  "relay": {
+   "guide_every": 1
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 303
+ },
+ {
+  "name": "a8_portrait_s_euler",
+  "set": "anima",
+  "prompt": "portrait",
+  "relay": {
+   "schedule": "simple",
+   "sampler": "euler"
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 303
+ },
+ {
+  "name": "a8_portrait_s_2m_lead3",
+  "set": "anima",
+  "prompt": "portrait",
+  "relay": {
+   "schedule": "simple",
+   "sampler": "dpmpp_2m",
+   "lead": 3
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 303
+ },
+ {
+  "name": "a8_portrait_s_f6",
+  "set": "anima",
+  "prompt": "portrait",
+  "relay": {
+   "schedule": "simple",
+   "finish": 0.21
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 303
+ },
+ {
+  "name": "a8_portrait_beta_lead3",
+  "set": "anima",
+  "prompt": "portrait",
+  "relay": {
+   "schedule": "beta",
+   "lead": 3
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 303
+ },
+ {
+  "name": "a8_portrait_s_d8_lead4",
+  "set": "anima",
+  "prompt": "portrait",
+  "relay": {
+   "schedule": "simple",
+   "lead": 4,
+   "draft": 0.6,
+   "switch": 0.85
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 303
+ },
+ {
+  "name": "a8_sign_simple",
+  "set": "anima",
+  "prompt": "sign",
+  "relay": {
+   "schedule": "simple"
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 404
+ },
+ {
+  "name": "a8_sign_s_lead3",
+  "set": "anima",
+  "prompt": "sign",
+  "relay": {
+   "schedule": "simple",
+   "lead": 3
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 404
+ },
+ {
+  "name": "a8_sign_s_lead2",
+  "set": "anima",
+  "prompt": "sign",
+  "relay": {
+   "schedule": "simple",
+   "lead": 2
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 404
+ },
+ {
+  "name": "a8_sign_s_g1",
+  "set": "anima",
+  "prompt": "sign",
+  "relay": {
+   "schedule": "simple",
+   "guide_every": 1
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 404
+ },
+ {
+  "name": "a8_sign_n_g1",
+  "set": "anima",
+  "prompt": "sign",
+  "relay": {
+   "guide_every": 1
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 404
+ },
+ {
+  "name": "a8_sign_s_euler",
+  "set": "anima",
+  "prompt": "sign",
+  "relay": {
+   "schedule": "simple",
+   "sampler": "euler"
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 404
+ },
+ {
+  "name": "a8_sign_s_2m_lead3",
+  "set": "anima",
+  "prompt": "sign",
+  "relay": {
+   "schedule": "simple",
+   "sampler": "dpmpp_2m",
+   "lead": 3
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 404
+ },
+ {
+  "name": "a8_sign_s_f6",
+  "set": "anima",
+  "prompt": "sign",
+  "relay": {
+   "schedule": "simple",
+   "finish": 0.21
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 404
+ },
+ {
+  "name": "a8_sign_beta_lead3",
+  "set": "anima",
+  "prompt": "sign",
+  "relay": {
+   "schedule": "beta",
+   "lead": 3
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 404
+ },
+ {
+  "name": "a8_sign_s_d8_lead4",
+  "set": "anima",
+  "prompt": "sign",
+  "relay": {
+   "schedule": "simple",
+   "lead": 4,
+   "draft": 0.6,
+   "switch": 0.85
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 404
+ },
+ {
+  "name": "a8_girl_simple",
+  "set": "anima",
+  "prompt": "girl",
+  "relay": {
+   "schedule": "simple"
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 101
+ },
+ {
+  "name": "a8_girl_s_lead3",
+  "set": "anima",
+  "prompt": "girl",
+  "relay": {
+   "schedule": "simple",
+   "lead": 3
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 101
+ },
+ {
+  "name": "a8_girl_s_lead2",
+  "set": "anima",
+  "prompt": "girl",
+  "relay": {
+   "schedule": "simple",
+   "lead": 2
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 101
+ },
+ {
+  "name": "a8_girl_s_g1",
+  "set": "anima",
+  "prompt": "girl",
+  "relay": {
+   "schedule": "simple",
+   "guide_every": 1
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 101
+ },
+ {
+  "name": "a8_girl_n_g1",
+  "set": "anima",
+  "prompt": "girl",
+  "relay": {
+   "guide_every": 1
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 101
+ },
+ {
+  "name": "a8_girl_s_euler",
+  "set": "anima",
+  "prompt": "girl",
+  "relay": {
+   "schedule": "simple",
+   "sampler": "euler"
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 101
+ },
+ {
+  "name": "a8_girl_s_2m_lead3",
+  "set": "anima",
+  "prompt": "girl",
+  "relay": {
+   "schedule": "simple",
+   "sampler": "dpmpp_2m",
+   "lead": 3
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 101
+ },
+ {
+  "name": "a8_girl_s_f6",
+  "set": "anima",
+  "prompt": "girl",
+  "relay": {
+   "schedule": "simple",
+   "finish": 0.21
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 101
+ },
+ {
+  "name": "a8_girl_beta_lead3",
+  "set": "anima",
+  "prompt": "girl",
+  "relay": {
+   "schedule": "beta",
+   "lead": 3
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 101
+ },
+ {
+  "name": "a8_girl_s_d8_lead4",
+  "set": "anima",
+  "prompt": "girl",
+  "relay": {
+   "schedule": "simple",
+   "lead": 4,
+   "draft": 0.6,
+   "switch": 0.85
+  },
+  "cfg": 4.5,
+  "sched": "normal",
+  "seed": 101
+ }
+]

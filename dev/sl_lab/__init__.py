@@ -1,21 +1,16 @@
-"""Dev only. Reloads its files on every run, so trying a change needs no restart."""
+"""Dev only. Reloads its file on every run, so trying a change needs no restart."""
 import importlib, json
-from . import lab, sight
+from . import next as nxt
 
-class SLLab(lab.SLLab):
-    def go(self, **k):
-        return importlib.reload(lab).SLLab().go(**k)
 
-class SLSight(sight.SLSight):
-    def make(self, **k):
-        return importlib.reload(sight).SLSight().make(**k)
-
-class SLText:
+class SLNext(nxt.SLRelayTurbo):
     @classmethod
-    def INPUT_TYPES(cls): return {"required": {"clip": ("CLIP",), "text": ("STRING", {"multiline": True}), "options": ("STRING", {"default": "{}"})}}
-    RETURN_TYPES = ("CONDITIONING",)
-    FUNCTION = "go"
+    def INPUT_TYPES(cls):
+        t = nxt.SLRelayTurbo.INPUT_TYPES(); t["required"]["options"] = ("STRING", {"multiline": True, "default": "{}"}); return t
     CATEGORY = "SL Lab"
-    def go(self, **k): return (importlib.reload(sight).bench(**k),)
 
-NODE_CLASS_MAPPINGS = {"SLLab": SLLab, "SLSight": SLSight, "SLText": SLText}
+    def make(self, options="{}", **k):
+        n = importlib.reload(nxt); n.OPTIONS = json.loads(options); return n.SLRelayTurbo().make(**k)
+
+
+NODE_CLASS_MAPPINGS = {"SLNext": SLNext}

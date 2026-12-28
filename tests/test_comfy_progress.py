@@ -1,4 +1,4 @@
-"""Checks that a picture counts as finished once it is written, and that Turbo jobs use our prompt node.
+"""Checks that a picture counts as finished once it is written.
 
 Run: python tests/test_comfy_progress.py
 """
@@ -22,16 +22,13 @@ def turbo_graph():
 class ComfyProgress(unittest.TestCase):
     def setUp(self):
         self.studio = load_studio()
-        self.nodes = {"SLQuickPreview", "SLQuickText"}
-        self.sent, self.asked = None, []
+        self.asked = []
 
         def comfy(method, path, body=None, timeout=None):
             self.asked.append(path)
             if path.startswith("/object_info/"):
-                name = path.rsplit("/", 1)[1]
-                return {name: {}} if name in self.nodes else {}
+                return {path.rsplit("/", 1)[1]: {}}
             if path == "/prompt":
-                self.sent = body["prompt"]
                 return {"prompt_id": "job-123456", "number": 1}
             return {}       # nothing in /history yet
         self.studio._comfy_json = comfy
@@ -81,17 +78,6 @@ class ComfyProgress(unittest.TestCase):
         self.studio.comfy_state["jobs"]["job-123456"]["historyAt"] = time.monotonic() - 10
         self.progress()
         self.assertEqual(len(self.asked), 2)
-
-    def test_prompt_node(self):
-        self.start(turbo_graph())
-        self.assertEqual(self.sent["2"], {"class_type": "SLQuickText", "inputs": {"text": "a fox", "clip": ["1", 1]}})
-        graph = turbo_graph()
-        graph["4"]["class_type"] = "KSampler"
-        self.start(graph)
-        self.assertEqual(self.sent["2"]["class_type"], "CLIPTextEncode")
-        self.nodes = {"SLQuickPreview"}     # an older ComfyUI that hasn't loaded the node yet
-        self.start(turbo_graph())
-        self.assertEqual(self.sent["2"]["class_type"], "CLIPTextEncode")
 
 
 if __name__ == "__main__":

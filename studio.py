@@ -5093,7 +5093,6 @@ _COMFY_NODE_LABELS = {
     "CLIPSetLastLayer": "Applying CLIP skip",
     "CLIPTextEncode": "Encoding prompt",
     "CLIPTextEncodeSDXL": "Encoding SDXL prompt",
-    "SLQuickText": "Encoding prompt",
     "EmptyLatentImage": "Creating latent canvas",
     "EmptySD3LatentImage": "Creating SD3 latent canvas",
     "LoadImage": "Loading image",
@@ -5461,13 +5460,6 @@ def _make_outputs_temporary(workflow, preview="PreviewImage"):
     return out, held
 
 
-def _use_quick_text(workflow):
-    """Return the graph with our faster prompt node in Turbo jobs. It gives the same result as ComfyUI's own."""
-    if not any(isinstance(n, dict) and n.get("class_type") == "SLRelayTurbo" for n in workflow.values()):
-        return workflow
-    return {nid: {**n, "class_type": "SLQuickText"} if isinstance(n, dict) and n.get("class_type") == "CLIPTextEncode" else n for nid, n in workflow.items()}
-
-
 def _preview_ends(workflow):
     """Our preview nodes, if the graph ends in nothing else. Prompts that nothing uses don't count, ComfyUI skips them."""
     used = {
@@ -5475,7 +5467,7 @@ def _preview_ends(workflow):
         for v in n["inputs"].values() if isinstance(v, list) and len(v) == 2
     }
     ends = {str(nid): str(n.get("class_type") or "") for nid, n in workflow.items() if isinstance(n, dict) and str(nid) not in used}
-    ends = {nid: cls for nid, cls in ends.items() if cls not in ("CLIPTextEncode", "SLQuickText")}
+    ends = {nid: cls for nid, cls in ends.items() if cls != "CLIPTextEncode"}
     return list(ends) if all(cls == "SLQuickPreview" for cls in ends.values()) else []
 
 
@@ -5599,16 +5591,12 @@ def comfy_generate(body):
     workflow = body.get("prompt")
     if not isinstance(workflow, dict) or not workflow:
         raise ValueError("Missing ComfyUI workflow graph")
-    def has_node(name):
-        try:
-            return name in _comfy_json("GET", f"/object_info/{name}", timeout=1.5)
-        except Exception:
-            return False
-
-    # Our own preview node writes large PNGs much faster.
-    workflow, holds_files = _make_outputs_temporary(workflow, "SLQuickPreview" if has_node("SLQuickPreview") else "PreviewImage")
-    if has_node("SLQuickText"):
-        workflow = _use_quick_text(workflow)
+    try:
+        # Our own preview node writes large PNGs much faster.
+        quick = "SLQuickPreview" in _comfy_json("GET", "/object_info/SLQuickPreview", timeout=1.5)
+    except Exception:
+        quick = False
+    workflow, holds_files = _make_outputs_temporary(workflow, "SLQuickPreview" if quick else "PreviewImage")
     if holds_files:
         _sweep_held_files()
     port = _effective_comfy_port()

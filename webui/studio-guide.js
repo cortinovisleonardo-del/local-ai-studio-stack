@@ -102,7 +102,7 @@
   function itemHtml(it, release, i) {
     return `<li style="--ws:${esc(tabColour(it.view))}"><span class="gd-ico" aria-hidden="true">${iconOf(it.view)}</span>` +
       `<div><h3>${esc(it.title)}</h3><p>${esc(it.text)}</p></div>` +
-      `<button type="button" data-gd-show="${esc(release.version)}" data-gd-item="${i}" aria-label="Show me: ${esc(it.title)}">Show me</button></li>`;
+      (it.at || it.view ? `<button type="button" data-gd-show="${esc(release.version)}" data-gd-item="${i}" aria-label="Show me: ${esc(it.title)}">Show me</button>` : "") + `</li>`;
   }
   const itemsHtml = r => `<ul class="gd-items">${r.items.map((it, i) => itemHtml(it, r, i)).join("")}</ul>`;
 
@@ -241,7 +241,8 @@
     const release = changelog.find(r => r.version === version);
     newsScroll = $("gd-news-body").scrollTop;
     $("gd-news").close();
-    start("news", release.items.map(it => ({ ...it, at: [it.at, it.view && `#views button[data-view="${it.view}"]`].filter(Boolean) })), i);
+    const shown = release.items.filter(it => it.at || it.view); // changes outside the page have nothing to point at
+    start("news", shown.map(it => ({ ...it, at: [it.at, it.view && `#views button[data-view="${it.view}"]`].filter(Boolean) })), shown.indexOf(release.items[i]));
   }
 
   $("gd-news").addEventListener("click", e => {

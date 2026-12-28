@@ -13,7 +13,7 @@
 //         title: "The change, in a few words",
 //         text: "What people can do now, and where. One or two sentences.",
 //         view: "images",               // chat, characters, libraries, images, coding, models or usage. Leave out for the whole app.
-//         at: "#cm-engine",             // optional: the element that Show me points at. Without it, Show me points at the tab.
+//         at: "#cm-engine",             // optional: the element that Show me points at. Without it, Show me points at the tab. With neither, there is no Show me.
 //       },
 //     ],
 //   },

@@ -5,6 +5,7 @@ On a 4K canvas the network sees too little of a face at once to know what it is 
 trained on, and takes the coarse half of the inner features from there.
 """
 import contextlib, cProfile, io, json, logging, pstats, time
+import numpy as np
 import torch
 import comfy.ldm.modules.diffusionmodules.openaimodel as om
 from comfy.patcher_extension import WrappersMP
@@ -167,6 +168,65 @@ class SharedLook(T.SecondLook):
         return args
 
 
+def alternate(net, o):
+    """Every other transformer block of the inner output layers works on a grid of half the size."""
+    from comfy.ldm.modules.attention import BasicTransformerBlock
+    layers = []
+    for b in net.output_blocks[0:o.get("outs", 3)]:
+        blocks = [m for m in b.modules() if isinstance(m, BasicTransformerBlock)]
+        layers += [m for i, m in enumerate(blocks) if i % o.get("every", 2) == o.get("at", 1)]
+    def wrap(m):
+        full = m.forward
+        def run(x, context=None, transformer_options={}):
+            h, w = transformer_options["activations_shape"][-2:]; g = x.movedim(1, 2).reshape(len(x), -1, h, w)
+            small = resize(g, (round(h / 2), round(w / 2)), "area"); t = small.flatten(2).movedim(1, 2)
+            d = (full(t, context, transformer_options) - t).movedim(1, 2).reshape(small.shape)
+            return x + resize(d, (h, w), o.get("up", "bilinear")).flatten(2).movedim(1, 2)
+        return run
+    def switch(on):
+        for m in layers:
+            if on: m.forward = wrap(m)
+            else: m.__dict__.pop("forward", None)
+    return switch
+
+
+def prepared(patcher):
+    """Skips ComfyUI's setup of every weight when nothing changed since the last picture."""
+    import comfy.model_patcher as mp
+    usual, base = patcher.load, patcher.model
+    def mark(): return (patcher.patches_uuid, id(patcher._vbar_get()), base.model_loaded_weight_memory, len(patcher.backup))
+    def load(device_to=None, *a, dirty=False, **k):
+        if not dirty and base.model_loaded_weight_memory and base.__dict__.get("_sl_prepared") == mark():
+            state = base.dynamic_pins[patcher.load_device]; state["failed"], state["active"] = False, True; patcher._vbar_get().prioritize(); base.device = device_to
+            logging.info("SLPREP kept"); return
+        usual(device_to, *a, dirty=dirty, **k); base._sl_prepared = mark(); logging.info("SLPREP %s", base._sl_prepared)
+    patcher.load = load
+
+
+def pngtest(image):
+    """Where the time goes when a large picture is written."""
+    import os, zlib, folder_paths; from concurrent.futures import ThreadPoolExecutor; from custom_nodes.sl_relay import png as P
+    say = []; t = time.perf_counter()
+    def lap(name):
+        nonlocal t; n = time.perf_counter(); say.append("%s %.3f" % (name, n - t)); t = time.perf_counter()
+    px = (image[..., :3].clamp(0, 1) * 255).round().to(torch.uint8).cpu().contiguous().numpy(); lap("bytes on the processor")
+    px = (image.cuda()[..., :3].clamp(0, 1) * 255).round().to(torch.uint8).cpu().contiguous().numpy(); lap("bytes on the card, there and back")
+    path = os.path.join(folder_paths.get_temp_directory(), "sl_pngtest.png")
+    P.write_png(path, px, {}); lap("write_png"); P.write_png(path, px, {}); lap("again")
+    H, W, _ = px.shape; rows = px.reshape(H, -1); cut = [H * i // 16 for i in range(17)]
+    def filt(i): raw = np.empty((cut[i + 1] - cut[i], W * 3 + 1), np.uint8); raw[:, 0] = 2; raw[1:, 1:] = rows[cut[i] + 1:cut[i + 1]] - rows[cut[i]:cut[i + 1] - 1]; raw[0, 1:] = rows[cut[i]] - rows[cut[i] - 1] if i else rows[0]; return raw.tobytes()
+    with ThreadPoolExecutor(16) as ex:
+        raws = list(ex.map(filt, range(16))); lap("filter")
+        for level, strat in ((1, 0), (1, 3), (1, 2)):
+            def pack(r): z = zlib.compressobj(level, zlib.DEFLATED, -15, 9, strat); return z.compress(r) + z.flush()
+            out = list(ex.map(pack, raws)); lap("deflate %d/%d %.1f MB" % (level, strat, sum(map(len, out)) / 1e6))
+    c = 1
+    for r in raws: c = zlib.adler32(r, c)
+    lap("adler"); data = b"".join(out); zlib.crc32(data); lap("crc")
+    with open(path, "wb") as f: f.write(data)
+    lap("file"); logging.info("SLPNG %d cores, zlib %s: %s", os.cpu_count(), zlib.ZLIB_RUNTIME_VERSION, ", ".join(say))
+
+
 class Ops:
     """How long each kind of layer maths takes on the card, waiting for the card after every call."""
     names = ("conv2d", "linear", "group_norm", "layer_norm", "scaled_dot_product_attention", "silu", "gelu", "interpolate")
@@ -192,7 +252,7 @@ class Ops:
 
 def last_step(ms, net, o, state):
     """Changes only the 4K step: wide convolutions, and the picture size the model is told."""
-    switches = [f(net, o[k]) for k, f in (("wide", wide), ("half", half_deep)) if k in o]
+    switches = [f(net, o[k]) for k, f in (("wide", wide), ("half", half_deep), ("alt", alternate)) if k in o]
     def switch(on):
         for f in switches: f(on)
     told = o.get("told"); hp = o.get("hp")
@@ -248,11 +308,15 @@ class SLSight(T.SLRelayTurbo):
 
     def make(self, model, options="{}", **kw):
         o = json.loads(options); state = {}; m = model.clone(); ms = m.get_model_object("model_sampling")
+        if o.get("prep"):       # the node clones the model once more
+            clone = m.clone
+            def twin(*a, **k): c = clone(*a, **k); prepared(c); return c
+            m.clone = twin
         if "global" in o: m.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_sight", sight(ms, o["global"]))
         if o.get("sharp"):       # attention that picks fewer places, as on a small canvas
             def focus(n, c, v, opt): return (n * o["sharp"] if opt["original_shape"][-1] * opt["original_shape"][-2] >= o.get("above", 60000) else n), c, v
             m.set_model_attn1_patch(focus)
-        if "wide" in o or "half" in o or o.get("told") or o.get("hp") or o.get("ops"): m.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_last", last_step(ms, m.model.diffusion_model, o, state))
+        if "wide" in o or "half" in o or "alt" in o or o.get("told") or o.get("hp") or o.get("ops"): m.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_last", last_step(ms, m.model.diffusion_model, o, state))
         if o.get("anchor"): m.set_model_sampler_post_cfg_function(anchor(state, o["anchor"]))
         T.LOOK_AREA = o.get("look_area", 1.5 * 1024 * 1024)     # a run of an older lab file may have left it changed
         old = dict(FINISH=T.FINISH, GROW=T.GROW, THIN=T.THIN, enc=T.TinyPixels.encode, dec=T.TinyPixels.decode, plan=T.plan); seen = []
@@ -276,6 +340,7 @@ class SLSight(T.SLRelayTurbo):
         try:
             with (Trace() if o.get("trace") else contextlib.nullcontext()):
               out = (profiled(super().make, m, lines=50, **kw) if o.get("prof") else super().make(m, **kw))[0]
+            if o.get("png"): pngtest(out[0])
             if o.get("stages"):     # the picture after every size, enlarged to the last one
                 out = torch.cat([out] + [resize(v, out.shape[1:3], "bicubic").movedim(1, -1).div(2).add(.5).clamp(0, 1).to(out) for v in seen[:-1]])
             return (out,)

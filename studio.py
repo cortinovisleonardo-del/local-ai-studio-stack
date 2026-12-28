@@ -2,7 +2,7 @@
 
 Listens on 127.0.0.1 and only answers the SL Multitasker page (Host + Origin checks), so other sites can't start downloads.
 """
-import argparse, base64, csv, ctypes, glob, hashlib, hmac, html as html_mod, io, ipaddress, json, os, re, secrets, shutil, socket, struct, subprocess, threading, time, uuid, webbrowser, winreg, zlib
+import argparse, base64, csv, ctypes, glob, hashlib, hmac, html as html_mod, io, ipaddress, json, os, re, secrets, shutil, socket, struct, subprocess, sys, threading, time, uuid, webbrowser, winreg, zlib
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes as W
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,6 +10,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlparse, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, urlopen
 _LOCAL_OPENER = build_opener(ProxyHandler({}))
+if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import coding_ai
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--base", default=os.path.dirname(os.path.abspath(__file__)))
@@ -1026,6 +1029,9 @@ def _save_config(cfg):
     except OSError:
         pass
     os.replace(tmp, CONFIG_PATH)
+
+
+coding_ai.configure(lambda: _load_config(), lambda cfg: _save_config(cfg), config_lock, A.port)
 
 
 # ---------- OAuth 2.0 login (Civitai PKCE, Hugging Face PKCE, GitHub Device Flow) ----------
@@ -9230,6 +9236,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _stream_chat(self, run):
+        self.send_response(200)
+        self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+        self.send_header("Access-Control-Allow-Private-Network", "true")
+        self.send_header("Vary", "Origin")
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        coding_ai.relay_chat(run, self.wfile.write)
+
     def do_OPTIONS(self):
         self.reply(204 if self.allowed() else 403)
 
@@ -9328,6 +9344,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(html_bytes)))
             self.end_headers()
             return self.wfile.write(html_bytes)
+        m_ai = re.fullmatch(r"/auth/callback(/openrouter)?/?", route)
+        if m_ai:
+            if self.headers.get("Host") not in HOSTS:
+                return self.reply(403, {"error": "forbidden"})
+            pid = "openrouter" if m_ai.group(1) else "chatgpt"
+            ok, msg = coding_ai.signin_callback(pid, qs)
+            html_bytes = _oauth_callback_html(ok, coding_ai.PROVIDERS[pid]["label"], msg)
+            self.send_response(200 if ok else 400)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Length", str(len(html_bytes)))
+            self.end_headers()
+            return self.wfile.write(html_bytes)
         if not self.allowed():
             return self.reply(403, {"error": "forbidden"})
         try:
@@ -9416,6 +9446,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, _comfy_model_tips(qs))
             if route == "/code/workspace":
                 return self.reply(200, code_workspace_info())
+            if route == "/code/ai/status":
+                return self.reply(200, coding_ai.status())
+            if route == "/code/ai/models":
+                return self.reply(200, coding_ai.models(qs.get("provider", [""])[0], qs.get("force", ["0"])[0] == "1"))
             if route == "/code/tree":
                 return self.reply(200, code_tree())
             if route == "/code/search":
@@ -9680,6 +9714,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, code_exec_start(body.get("command", "")))
             if route == "/code/exec/stop":
                 return self.reply(200, code_exec_stop(body.get("id", "")))
+            if route == "/code/ai/link":
+                return self.reply(200, coding_ai.link(body))
+            if route == "/code/ai/unlink":
+                return self.reply(200, coding_ai.unlink(body.get("provider", "")))
+            if route == "/code/ai/signin":
+                return self.reply(200, coding_ai.signin_start(body.get("provider", "")))
+            if route == "/code/ai/chat":
+                return self._stream_chat(coding_ai.start_chat(body))
             if route == "/shutdown":
                 save_cache = body.get("saveCache", True) is not False if isinstance(body, dict) else True
                 return self.reply(200, shutdown_all(save_cache=save_cache))

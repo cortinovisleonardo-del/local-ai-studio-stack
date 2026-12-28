@@ -225,4 +225,25 @@ assert.throws(() => applyUnifiedPatch("alpha\nbeta\ngamma", "@@ -1,3 +1,3 @@\n a
   assert.deepEqual(links[1], { type: "link", value: "./tests/a.py:12", path: "tests/a.py", line: 12, col: 1 });
 }
 
+// Cloud AIs: stream parsing, model groups and context limits
+{
+  const { createStreamParser, groupModels, buildCodingMessages, CONTEXT_LIMITS } = require("../webui/studio-coding.js");
+  const got = { text: "", notes: [], errors: [] };
+  const feed = createStreamParser({ onText: t => { got.text += t; }, onNote: t => got.notes.push(t), onError: t => got.errors.push(t) });
+  const stream = ': waiting\n\ndata: {"choices":[{"delta":{"content":"Hel"}}]}\n\ndata: {"choices":[{"delta":{"content":"lo"}}]}\n\ndata: {"note":"cut"}\n\ndata: {"error":{"message":"bad"}}\n\ndata: [DONE]\n\n';
+  for (const ch of stream) feed(ch); // any chunk boundaries
+  assert.deepEqual(got, { text: "Hello", notes: ["cut"], errors: ["bad"] });
+
+  const many = Array.from({ length: 50 }, (_, i) => ({ id: `${i % 2 ? "b" : "a"}/m${i}`, name: `m${i}` }));
+  assert.deepEqual(groupModels(many).map(g => [g.label, g.items.length]), [["a", 25], ["b", 25]]);
+  assert.equal(groupModels(many.slice(0, 3)).length, 1);
+
+  const activeFile = { path: "a.js", content: "x".repeat(50000) };
+  const size = limits => buildCodingMessages({ question: "q", activeFile, limits }).at(-1).content.length;
+  assert.ok(size(undefined) < 19000);
+  assert.ok(size(CONTEXT_LIMITS.cloud) > 50000);
+  const msgs = buildCodingMessages({ question: "q", history: [{ role: "user", content: "old", failed: true }, { role: "user", content: "kept" }] });
+  assert.deepEqual(msgs.slice(1).map(m => m.content), ["kept", "q"]);
+}
+
 console.log("coding.test.js passed");

@@ -2040,7 +2040,7 @@ app.get("/code/workspace", (_req, res) => {
   });
 });
 
-app.get(["/code/tree", "/code/search", "/code/file", "/code/git/status", "/code/git/diff", "/code/exec/poll"], (_req, res) => {
+app.get(["/code/tree", "/code/search", "/code/file", "/code/git/status", "/code/git/diff", "/code/exec/poll", "/code/ai/status", "/code/ai/models"], (_req, res) => {
   setNoStore(res);
   return res.status(501).json({
     ok: false,
@@ -2049,7 +2049,7 @@ app.get(["/code/tree", "/code/search", "/code/file", "/code/git/status", "/code/
   });
 });
 
-app.post(["/code/workspace", "/code/file", "/code/file/delete", "/code/mkdir", "/code/git/action", "/code/exec/start", "/code/exec/stop"], (_req, res) => {
+app.post(["/code/workspace", "/code/file", "/code/file/delete", "/code/mkdir", "/code/git/action", "/code/exec/start", "/code/exec/stop", "/code/ai/link", "/code/ai/unlink", "/code/ai/signin", "/code/ai/chat"], (_req, res) => {
   setNoStore(res);
   return res.status(501).json({
     ok: false,

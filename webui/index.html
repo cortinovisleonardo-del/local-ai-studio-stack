@@ -1224,6 +1224,22 @@
 
     #cd-ai { background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
     #cd-ai-head { padding: 8px 10px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; flex: none; }
+    #cd-ai-pick { display: flex; flex-wrap: wrap; gap: 6px; }
+    #cd-ai-pick select { flex: 1 1 130px; min-width: 0; font-size: 12.5px; padding: 5px 8px; }
+    #cd-ai-note { font-size: 11.5px; line-height: 1.4; overflow-wrap: anywhere; }
+    #cd-ai-new, #cd-ai-link { font-size: 11.5px; padding: 3px 8px; white-space: nowrap; }
+    .cd-msg-by { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+    #cd-link-box { width: min(560px, 94vw); }
+    #cd-link-form { padding: 18px; display: flex; flex-direction: column; gap: 11px; }
+    #cd-link-list { display: flex; flex-direction: column; gap: 6px; max-height: 58vh; overflow-y: auto; }
+    .cd-link { border: 1px solid var(--line); border-radius: 8px; flex: none; }
+    .cd-link summary { display: flex; align-items: center; gap: 10px; padding: 9px 12px; cursor: pointer; font-size: 13px; }
+    .cd-link summary::-webkit-details-marker { display: none; }
+    .cd-link summary::before { content: "▸"; color: var(--muted); }
+    .cd-link[open] summary::before { content: "▾"; }
+    .cd-link-on { color: var(--mint); }
+    .cd-link-body, .cd-link-form { display: flex; flex-direction: column; gap: 9px; font-size: 13px; }
+    .cd-link-body { padding: 2px 12px 12px; }
     #cd-ai-ctx { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
     #cd-ai-ctx .chipbtn { font-size: 11px; padding: 2px 7px; border-radius: 6px; background: var(--raise); border: 1px solid var(--line); color: var(--text); }
     #cd-ai-quick { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -1235,6 +1251,7 @@
     .cd-code-card { background: #08090c; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
     .cd-code-card .row { padding: 5px 8px; background: var(--raise); border-bottom: 1px solid var(--line); gap: 6px; flex-wrap: nowrap; }
     .cd-code-card .row button { font-size: 11px; padding: 2px 7px; white-space: nowrap; }
+    .cd-code-card .row .grow { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .cd-code-card pre { margin: 0; padding: 8px 10px; overflow-x: auto; max-height: 260px; font-size: 12px; line-height: 1.45; white-space: pre; }
     #cd-ai-form { display: flex; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--line); flex: none; }
     #cd-ai-input { flex: 1; min-width: 0; min-height: 36px; max-height: 110px; padding: 7px 9px; font-size: 13px; }
@@ -1965,7 +1982,9 @@
         </section>
         <aside id="cd-ai" aria-label="AI coding chat">
           <div id="cd-ai-head">
-            <div class="row" style="flex-wrap:nowrap"><b class="grow" style="font-size:13px">AI Coding Chat</b></div>
+            <div class="row" style="flex-wrap:nowrap"><b class="grow" style="font-size:13px">AI Coding Chat</b><button type="button" id="cd-ai-new" class="quiet" title="Start a new chat">New chat</button><button type="button" id="cd-ai-link" title="Link ChatGPT, Claude, Gemini and other cloud AIs">Link AIs</button></div>
+            <div id="cd-ai-pick"><select id="cd-ai-provider" aria-label="Which AI answers"><option value="">Local model</option></select><select id="cd-ai-model" aria-label="Cloud model" hidden></select></div>
+            <span id="cd-ai-note" class="dim" role="status"></span>
             <div id="cd-ai-ctx"></div>
             <div id="cd-ai-quick">
               <button type="button" data-quick="explain">Explain</button>
@@ -3581,6 +3600,14 @@
       <div id="cd-ws-err" class="note-warn" role="alert"></div>
       <div class="row" style="justify-content:flex-end"><button type="button" id="cd-ws-cancel" class="quiet">Cancel</button><button type="submit" class="main-btn">Open</button></div>
     </form>
+  </dialog>
+  <dialog id="cd-link-box" aria-labelledby="cd-link-title">
+    <div id="cd-link-form">
+      <h1 id="cd-link-title">Link cloud AIs to Coding</h1>
+      <span class="dim">Local models keep working without any of these. Keys and sign-ins are encrypted for your Windows account and stay on this PC.</span>
+      <div id="cd-link-list"></div>
+      <div class="row" style="flex-wrap:nowrap"><span id="cd-link-msg" class="dim grow" role="status"></span><button type="button" id="cd-link-close">Close</button></div>
+    </div>
   </dialog>
   <dialog id="cd-diff-box" aria-labelledby="cd-diff-title">
     <div id="cd-diff-form">

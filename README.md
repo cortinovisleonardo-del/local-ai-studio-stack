@@ -169,6 +169,19 @@ Open a project folder to get a file tree, a tabbed editor, text search, a live H
 
 You see a diff before a file is saved, and terminal commands ask before they run. The editor can only reach files inside the folder you opened. Terminal commands start in that folder but run with your normal Windows permissions, so read them before you confirm.
 
+### Cloud AIs in the coding chat
+
+The chat uses your local model unless you pick another AI above it. Click **Link AIs** to add one:
+
+| AI | How to link it |
+| :--- | :--- |
+| ChatGPT plan | Sign in with ChatGPT. Uses your plan's own limits, with no API bill. |
+| OpenAI, Anthropic (Claude), Google Gemini, xAI Grok, Mistral, DeepSeek, Groq | Your own API key from that company. |
+| OpenRouter | Sign in, or an API key. One account for models from most companies. |
+| Other | The address of any OpenAI-compatible service, and its key if it needs one. |
+
+API keys are billed by each company, separately from subscriptions such as Claude Pro or Google AI Pro, which can't be used in other apps this way. The model list comes from the company itself, so new models show up without an app update.
+
 ## Fit tags
 
 | Tag | What it means |
@@ -253,7 +266,8 @@ Start a model with `code-llm -code` and configure any OpenAI-compatible tool (Ze
 - The app, its helper and ComfyUI (when the app starts it) only accept connections from your own PC (`127.0.0.1`).
 - Chats, characters, libraries and preferences are stored in the browser profile of the app's window. Your default browser has its own separate data.
 - Keys and sign-ins for Hugging Face, Civitai and GitHub are optional. They are stored unencrypted in `studio-config.json` on your PC.
-- The app goes online to check for updates when it starts, and to search, look up and download models. Chats and prompts stay on your PC unless you connect the app to a cloud agent or to a server elsewhere.
+- Keys and sign-ins for the cloud AIs in Coding are stored in the same file, encrypted by Windows so that only your Windows account on this PC can read them.
+- The app goes online to check for updates when it starts, and to search, look up and download models. Chats and prompts stay on your PC unless you connect the app to a cloud agent or to a server elsewhere, or pick a cloud AI in Coding. A cloud AI gets your question, that coding chat, the open file and any pinned files (and the Git diff for **Review diff**).
 
 ## Development
 
@@ -276,6 +290,7 @@ The Python tests need no graphics card or ComfyUI, but `test_relay_canvas.py` ne
 ├── install.ps1                    Installer and updater
 ├── start-llama.ps1                The code-llm launcher
 ├── studio.py                      Local helper: models, ComfyUI, coding, PC usage
+├── coding_ai.py                   Cloud AI links for the Coding chat
 ├── server.js                      Development server for the interface
 ├── OLLAMA-HF-IMPORTER.bat         Menu for importing models
 ├── comfy_nodes/sl_relay/          Fast and Turbo engines, a node for ComfyUI

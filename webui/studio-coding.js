@@ -197,7 +197,46 @@
     return out;
   }
 
-  function buildCodingMessages({ question = "", history = [], activeFile = null, selection = "", extraFiles = [], gitDiff = "" } = {}) {
+  // Characters of each kind of context to send. Cloud models take far more than a typical local context.
+  const CONTEXT_LIMITS = {
+    local: { file: 18000, selection: 6000, extra: 8000, diff: 8000 },
+    cloud: { file: 200000, selection: 40000, extra: 60000, diff: 80000 },
+  };
+
+  // Splits a reply stream (server-sent events, OpenAI style) into text, notes and errors.
+  function createStreamParser({ onText, onNote = () => {}, onError = () => {} }) {
+    let buf = "";
+    return chunk => {
+      buf += chunk;
+      let idx;
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line.startsWith("data:")) continue;
+        const payload = line.slice(5).trim();
+        if (payload === "[DONE]") continue;
+        let j;
+        try { j = JSON.parse(payload); } catch { continue; }
+        if (j.error) onError(String(j.error.message || j.error));
+        if (j.note) onNote(String(j.note));
+        const delta = j.choices?.[0]?.delta?.content;
+        if (delta) onText(delta);
+      }
+    };
+  }
+
+  // OpenRouter names its models "company/model"; group those, leave other lists flat.
+  function groupModels(models = []) {
+    const groups = new Map();
+    for (const m of models) {
+      const vendor = models.length > 40 && m.id.includes("/") ? m.id.split("/")[0] : "";
+      if (!groups.has(vendor)) groups.set(vendor, []);
+      groups.get(vendor).push(m);
+    }
+    return [...groups].map(([label, items]) => ({ label, items })).sort((a, b) => a.label.localeCompare(b.label));
+  }
+
+  function buildCodingMessages({ question = "", history = [], activeFile = null, selection = "", extraFiles = [], gitDiff = "", limits = CONTEXT_LIMITS.local } = {}) {
     const sys = [
       "You are an expert senior software engineer inside SL Multitasker.",
       "Give concise, accurate answers. When proposing edits to an existing file, prefer a clean unified diff inside a ```diff fenced block (with --- a/path, +++ b/path, and @@ hunks) OR a complete replacement code block tagged with the file path.",
@@ -205,21 +244,21 @@
     ].join(" ");
     const ctxParts = [];
     if (activeFile?.path) {
-      ctxParts.push(`### Active file: ${activeFile.path}\n\`\`\`${detectLanguage(activeFile.path)}\n${String(activeFile.content || "").slice(0, 18000)}\n\`\`\``);
+      ctxParts.push(`### Active file: ${activeFile.path}\n\`\`\`${detectLanguage(activeFile.path)}\n${String(activeFile.content || "").slice(0, limits.file)}\n\`\`\``);
     }
     if (selection && selection.trim()) {
-      ctxParts.push(`### Selected lines\n\`\`\`\n${selection.slice(0, 6000)}\n\`\`\``);
+      ctxParts.push(`### Selected lines\n\`\`\`\n${selection.slice(0, limits.selection)}\n\`\`\``);
     }
     for (const f of extraFiles || []) {
       if (!f?.path || f.path === activeFile?.path) continue;
-      ctxParts.push(`### Reference file: ${f.path}\n\`\`\`${detectLanguage(f.path)}\n${String(f.content || "").slice(0, 8000)}\n\`\`\``);
+      ctxParts.push(`### Reference file: ${f.path}\n\`\`\`${detectLanguage(f.path)}\n${String(f.content || "").slice(0, limits.extra)}\n\`\`\``);
     }
     if (gitDiff && gitDiff.trim()) {
-      ctxParts.push(`### Current Git diff\n\`\`\`diff\n${gitDiff.slice(0, 8000)}\n\`\`\``);
+      ctxParts.push(`### Current Git diff\n\`\`\`diff\n${gitDiff.slice(0, limits.diff)}\n\`\`\``);
     }
     const msgs = [{ role: "system", content: sys }];
     for (const h of (history || []).slice(-10)) {
-      if (h?.role && h?.content) msgs.push({ role: h.role, content: String(h.content) });
+      if (h?.role && h?.content && !h.failed) msgs.push({ role: h.role, content: String(h.content) });
     }
     const userText = ctxParts.length ? `${ctxParts.join("\n\n")}\n\n---\n${question}` : question;
     msgs.push({ role: "user", content: userText });
@@ -452,6 +491,9 @@
       parseTerminalLinks,
       parseCodeBlocks,
       buildCodingMessages,
+      createStreamParser,
+      groupModels,
+      CONTEXT_LIMITS,
       safePreviewDoc,
     };
   }
@@ -476,6 +518,8 @@
     diffView: { title: "", diff: "", added: 0, removed: 0 },
     chat: [],             // [{ role, content, blocks }]
     chatWriting: false,
+    chatAbort: null,
+    ai: { providers: [], provider: "", models: [], picked: {}, loading: false, error: "" }, // provider "" = local model
     cmdHistory: [],
     cmdIdx: -1,
     execJobId: "",
@@ -497,6 +541,13 @@
     const r = Number(localStorage.getItem(SPLIT_STORE_KEY));
     if (Number.isFinite(r) && r >= 25 && r <= 75) state.splitRatio = r;
   } catch {}
+  const AI_STORE_KEY = "sl_multitasker_cd_ai_v1";
+  try {
+    const saved = JSON.parse(localStorage.getItem(AI_STORE_KEY) || "{}") || {};
+    state.ai.provider = String(saved.provider || "");
+    state.ai.picked = saved.picked && typeof saved.picked === "object" ? saved.picked : {};
+  } catch {}
+  const saveAiChoice = () => { try { localStorage.setItem(AI_STORE_KEY, JSON.stringify({ provider: state.ai.provider, picked: state.ai.picked })); } catch {} };
   const saveCmdHist = () => { try { localStorage.setItem("sl_multitasker_code_cmd_hist", JSON.stringify(state.cmdHistory.slice(0, 40))); } catch {} };
   const saveSplitRatio = () => { try { localStorage.setItem(SPLIT_STORE_KEY, String(Math.round(state.splitRatio))); } catch {} };
 
@@ -1066,7 +1117,7 @@
     const box = $("cd-ai-log");
     if (!box) return;
     if (!state.chat.length) {
-      box.innerHTML = `<div class="dim" style="font-size:12.5px;padding:10px">Ask your local model about the open file, ask for a bug fix, or click a quick action. Suggested diffs get a <b>Preview Diff → Apply</b> button.</div>`;
+      box.innerHTML = `<div class="dim" style="font-size:12.5px;padding:10px">Ask about the open file, ask for a bug fix, or click a quick action. Suggested diffs get a <b>Preview Diff → Apply</b> button.</div>`;
       return;
     }
     box.innerHTML = state.chat.map((m, mi) => {
@@ -1084,87 +1135,262 @@
           <pre class="mono">${esc(b.code)}</pre>
         </div>`).join("");
       const plainText = String(m.content || "").replace(/```[\s\S]*?```/g, "").trim();
-      return `<div class="cd-msg assistant">${plainText ? `<div class="cd-msg-text">${esc(plainText)}</div>` : ""}${blocksHtml}</div>`;
+      const waiting = state.chatWriting && mi === state.chat.length - 1 && !m.content ? `<div class="dim">Waiting for ${esc(m.from || "the model")}…</div>` : "";
+      const by = m.from ? `<div class="cd-msg-by">${esc(m.from)}</div>` : "";
+      const note = m.note ? `<div class="note-warn" role="alert">${esc(m.note)}</div>` : "";
+      return `<div class="cd-msg assistant">${by}${waiting}${plainText ? `<div class="cd-msg-text">${esc(plainText)}</div>` : ""}${blocksHtml}${note}</div>`;
     }).join("");
     box.scrollTop = box.scrollHeight;
   }
 
+  // ---------- which AI answers: the local model, or a linked cloud provider ----------
+  const cloudProvider = () => state.ai.providers.find(p => p.id === state.ai.provider && p.linked) || null;
+
+  function renderAiPicker() {
+    const prov = $("cd-ai-provider"), model = $("cd-ai-model"), note = $("cd-ai-note");
+    if (!prov || !model || !note) return;
+    const cloud = cloudProvider();
+    prov.innerHTML = `<option value="">Local model</option>` +
+      state.ai.providers.filter(p => p.linked).map(p => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join("");
+    prov.value = cloud ? cloud.id : "";
+    prov.disabled = state.chatWriting;
+    model.hidden = !cloud;
+    model.disabled = state.chatWriting || state.ai.loading || !state.ai.models.length;
+    if (!cloud) {
+      const local = window.SLMultitaskerModels?.getActiveModel?.() || "";
+      note.textContent = local ? `${local}, on your PC` : "Choose a local model at the top, or link a cloud AI.";
+      return;
+    }
+    const picked = state.ai.picked[cloud.id] || "";
+    const opt = m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`;
+    model.innerHTML = `<option value="">${state.ai.loading ? "Loading models…" : "Choose a model…"}</option>` +
+      groupModels(state.ai.models).map(g => g.label ? `<optgroup label="${esc(g.label)}">${g.items.map(opt).join("")}</optgroup>` : g.items.map(opt).join("")).join("");
+    model.value = state.ai.models.some(m => m.id === picked) ? picked : "";
+    note.textContent = state.ai.error || `Sends your question, this chat, and the open and pinned files to ${cloud.label}.`;
+  }
+
+  async function loadAiModels(force = false) {
+    const cloud = cloudProvider();
+    state.ai.models = [];
+    state.ai.error = "";
+    state.ai.loading = Boolean(cloud);
+    renderAiPicker();
+    if (!cloud) return;
+    let rows = [], error = "";
+    try {
+      rows = (await helper(`/code/ai/models?provider=${encodeURIComponent(cloud.id)}${force ? "&force=1" : ""}`)).models || [];
+      if (!rows.length) error = `${cloud.label} lists no chat models for this account.`;
+    } catch (err) { error = err.message; }
+    if (state.ai.provider !== cloud.id) return; // switched meanwhile
+    Object.assign(state.ai, { models: rows, error, loading: false });
+    renderAiPicker();
+  }
+
+  async function refreshAi() {
+    try { state.ai.providers = (await helper("/code/ai/status")).providers || []; } catch { state.ai.providers = []; }
+    if (cloudProvider() && (state.ai.models.length || state.ai.loading)) renderAiPicker();
+    else await loadAiModels();
+  }
+
+  function pickProvider(id) {
+    state.ai.provider = id;
+    saveAiChoice();
+    return loadAiModels();
+  }
+
+  function renderLinks(message = "", bad = false) {
+    const box = $("cd-link-list");
+    if (!box) return;
+    // Keep a half-typed key when the list redraws
+    const typed = Object.fromEntries([...box.querySelectorAll("input[data-link-field]")].map(i => [i.dataset.linkField, i.value]));
+    const open = new Set([...box.querySelectorAll("details[open]")].map(d => d.dataset.link));
+    box.innerHTML = state.ai.providers.map(p => {
+      const wait = p.signInStatus === "waiting";
+      const stateText = p.linked ? `Linked${p.account ? ` as ${p.account}` : ""}` : wait ? "Waiting for your browser…" : "Not linked";
+      const signIn = p.signIn ? `<div class="row"><button type="button" class="main-btn" data-link-signin="${esc(p.id)}">${p.id === "chatgpt" ? "Continue with ChatGPT" : `Sign in with ${esc(p.label)}`}</button><span class="dim">Opens in your browser.</span></div>` : "";
+      const key = p.key ? `<form class="cd-link-form" data-link-form="${esc(p.id)}">
+          ${p.needsUrl ? `<label class="field">Address<input type="text" data-link-field="${esc(p.id)}:url" placeholder="https://api.example.com/v1" value="${esc(p.baseUrl)}" autocomplete="off" required></label>` : ""}
+          <label class="field">API key${p.keyOptional ? " (if it needs one)" : ""}<input type="password" data-link-field="${esc(p.id)}:key" autocomplete="off" spellcheck="false" ${p.keyOptional ? "" : "required"}></label>
+          <div class="row"><button type="submit">${p.linked ? "Replace" : "Link"}</button>${p.keyUrl ? `<a href="${esc(p.keyUrl)}" target="_blank" rel="noopener noreferrer">Get a key</a>` : ""}</div>
+        </form>` : "";
+      return `<details class="cd-link" data-link="${esc(p.id)}"${open.has(p.id) ? " open" : ""}>
+        <summary><b class="grow">${esc(p.label)}</b><span class="${p.linked ? "cd-link-on" : "dim"}">${esc(stateText)}</span></summary>
+        <div class="cd-link-body"><span class="dim">${esc(p.hint)}</span>
+          ${p.signInError && !p.linked ? `<div class="note-warn" role="alert">${esc(p.signInError)}</div>` : ""}${signIn}${key}
+          ${p.linked ? `<div class="row"><button type="button" class="quiet danger" data-link-remove="${esc(p.id)}">Unlink</button></div>` : ""}
+        </div></details>`;
+    }).join("") || `<div class="dim">Cloud AIs need the local helper. Start the app with <code>code-llm -chat</code>, or restart it if you just updated.</div>`;
+    for (const i of box.querySelectorAll("input[data-link-field]")) if (typed[i.dataset.linkField]) i.value = typed[i.dataset.linkField];
+    const msg = $("cd-link-msg");
+    msg.textContent = message;
+    msg.className = `grow ${bad ? "note-warn" : "dim"}`;
+  }
+
+  // After linking, use the new provider straight away.
+  async function afterLink(id, providers) {
+    state.ai.providers = providers;
+    const label = providers.find(p => p.id === id)?.label || id;
+    const field = $("cd-link-list")?.querySelector(`input[data-link-field="${id}:key"]`);
+    if (field) field.value = "";
+    renderLinks(`${label} is linked. Choose its model in the coding chat.`);
+    await pickProvider(id);
+  }
+
+  let signInTimer = 0;
+  function watchSignIn(id) {
+    clearInterval(signInTimer);
+    const until = Date.now() + 10 * 60000;
+    signInTimer = setInterval(async () => {
+      let providers;
+      try { providers = (await helper("/code/ai/status")).providers || []; } catch { return; }
+      const p = providers.find(x => x.id === id);
+      if (p?.signInStatus === "waiting" && Date.now() < until) return;
+      clearInterval(signInTimer);
+      state.ai.providers = providers;
+      if (p?.signInStatus === "done" && p.linked) await afterLink(id, providers);
+      else renderLinks(p?.signInError || "The sign-in wasn't finished. Try again.", true);
+    }, 2000);
+  }
+
+  function wireAiLinks() {
+    $("cd-ai-provider")?.addEventListener("change", e => pickProvider(e.target.value));
+    $("cd-ai-model")?.addEventListener("change", e => {
+      if (e.target.value) state.ai.picked[state.ai.provider] = e.target.value;
+      else delete state.ai.picked[state.ai.provider];
+      saveAiChoice();
+    });
+    $("cd-ai-link")?.addEventListener("click", async () => {
+      renderLinks();
+      $("cd-link-box").showModal();
+      await refreshAi();
+      renderLinks();
+    });
+    $("cd-link-close")?.addEventListener("click", () => $("cd-link-box").close());
+    $("cd-link-list")?.addEventListener("submit", async e => {
+      const id = e.target.dataset.linkForm;
+      if (!id) return;
+      e.preventDefault();
+      const val = f => e.target.querySelector(`[data-link-field="${id}:${f}"]`)?.value.trim() || "";
+      const btn = e.target.querySelector("button[type=submit]");
+      btn.disabled = true;
+      btn.textContent = "Checking…";
+      try {
+        const res = await helper("/code/ai/link", { provider: id, key: val("key"), baseUrl: val("url") });
+        await afterLink(id, res.providers);
+      } catch (err) { renderLinks(err.message, true); }
+    });
+    $("cd-link-list")?.addEventListener("click", async e => {
+      const b = e.target.closest("button"); if (!b) return;
+      const signIn = b.dataset.linkSignin, remove = b.dataset.linkRemove;
+      if (!signIn && !remove) return;
+      b.disabled = true;
+      try {
+        if (signIn) {
+          await helper("/code/ai/signin", { provider: signIn });
+          state.ai.providers = (await helper("/code/ai/status")).providers || [];
+          renderLinks("Finish signing in in your browser, then come back here.");
+          watchSignIn(signIn);
+        } else {
+          const res = await helper("/code/ai/unlink", { provider: remove });
+          state.ai.providers = res.providers;
+          delete state.ai.picked[remove];
+          if (state.ai.provider === remove) await pickProvider("");
+          else { saveAiChoice(); renderAiPicker(); }
+          renderLinks(res.warning || "Unlinked.", Boolean(res.warning));
+        }
+      } catch (err) { renderLinks(err.message, true); }
+    });
+  }
+
+  function syncSendButton() {
+    const b = $("cd-ai-send");
+    if (!b) return;
+    b.textContent = state.chatWriting ? "Stop" : "Send";
+    b.classList.toggle("main-btn", !state.chatWriting);
+  }
+
   async function askCodingAI(question, action = "") {
     if (state.chatWriting) return;
-    const model = window.SLMultitaskerModels?.getActiveModel?.() || "";
-    if (!model) { toast("Choose a model at the top first."); return; }
     const q = String(question || "").trim();
     if (!q) return;
-    const tab = activeTab();
-    const ta = $("cd-editor");
-    const selection = ta && ta.selectionEnd > ta.selectionStart ? ta.value.slice(ta.selectionStart, ta.selectionEnd) : "";
-    const extraFiles = [];
-    for (const p of state.pinned.slice(0, 4)) {
-      if (p === tab?.path) continue;
-      const open = state.tabs.find(t => t.path === p);
-      if (open) extraFiles.push({ path: open.path, content: open.content });
-      else try { extraFiles.push(await helper(`/code/file?path=${encodeURIComponent(p)}`)); } catch {}
+    const cloud = cloudProvider();
+    let model;
+    if (cloud) {
+      model = $("cd-ai-model")?.value || "";
+      if (!model) { toast(state.ai.error || `Choose a model for ${cloud.label} above the chat first.`); return; }
+    } else {
+      model = window.SLMultitaskerModels?.getActiveModel?.() || "";
+      if (!model) { toast("Choose a model at the top first."); return; }
     }
-    let gitDiff = "";
-    if (action === "review" && state.git?.isGit) {
-      try { gitDiff = (await helper("/code/git/diff")).diff || ""; } catch {}
-    }
-    const messages = buildCodingMessages({ question: q, history: state.chat, activeFile: tab, selection, extraFiles, gitDiff });
-    state.chat.push({ role: "user", content: q });
-    const reply = { role: "assistant", content: "" };
-    state.chat.push(reply);
-    state.chatWriting = true;
-    $("cd-ai-send").disabled = true;
-    syncCodingTask();
-    renderChat();
+    state.chatWriting = true; // from here on, so a second click can't send twice while files load
+    const abort = state.chatAbort = new AbortController();
+    const reply = { role: "assistant", content: "", from: cloud ? `${state.ai.models.find(m => m.id === model)?.name || model} · ${cloud.label}` : "" };
+    const asked = { role: "user", content: q };
     let aiFailed = false;
-    let lastProgPush = 0;
     try {
-      const url = window.SLMultitaskerModels.apiUrl("/v1/chat/completions");
-      const resp = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model,
-          messages,
-          stream: true,
-          temperature: Number.isFinite(Number($("temp")?.value)) ? Number($("temp").value) : 0.3,
-          max_tokens: Number($("max")?.value) || 2048,
-        }),
+      const tab = activeTab();
+      const ta = $("cd-editor");
+      const selection = ta && ta.selectionEnd > ta.selectionStart ? ta.value.slice(ta.selectionStart, ta.selectionEnd) : "";
+      const history = state.chat.slice();
+      state.chat.push(asked, reply);
+      syncSendButton();
+      renderAiPicker();
+      syncCodingTask();
+      renderChat();
+      const extraFiles = [];
+      for (const p of state.pinned.slice(0, 4)) {
+        if (p === tab?.path) continue;
+        const open = state.tabs.find(t => t.path === p);
+        if (open) extraFiles.push({ path: open.path, content: open.content });
+        else try { extraFiles.push(await helper(`/code/file?path=${encodeURIComponent(p)}`)); } catch {}
+      }
+      let gitDiff = "";
+      if (action === "review" && state.git?.isGit) {
+        try { gitDiff = (await helper("/code/git/diff")).diff || ""; } catch {}
+      }
+      const messages = buildCodingMessages({ question: q, history, activeFile: tab, selection, extraFiles, gitDiff, limits: cloud ? CONTEXT_LIMITS.cloud : CONTEXT_LIMITS.local });
+      const url = cloud ? `${window.SLMultitaskerModels.HELPER}/code/ai/chat` : window.SLMultitaskerModels.apiUrl("/v1/chat/completions");
+      const body = cloud ? { provider: cloud.id, model, messages } : {
+        model,
+        messages,
+        stream: true,
+        temperature: Number.isFinite(Number($("temp")?.value)) ? Number($("temp").value) : 0.3,
+        max_tokens: Number($("max")?.value) || 2048,
+      };
+      const resp = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: abort.signal });
+      if (!resp.ok) {
+        const d = await resp.json().catch(() => ({}));
+        throw new Error(d.error?.message || (typeof d.error === "string" ? d.error : "") || `HTTP ${resp.status}`);
+      }
+      let streamError = "", lastProgPush = 0;
+      const feed = createStreamParser({
+        onText: t => {
+          reply.content += t;
+          renderChat();
+          const now = Date.now();
+          if (now - lastProgPush > 350) { lastProgPush = now; syncCodingTask(); }
+        },
+        onNote: t => { reply.note = t; },
+        onError: t => { streamError = t; },
       });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const reader = resp.body.getReader(), dec = new TextDecoder();
-      let buf = "";
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
-        buf += dec.decode(value, { stream: true });
-        let idx;
-        while ((idx = buf.indexOf("\n")) >= 0) {
-          const line = buf.slice(0, idx).trim();
-          buf = buf.slice(idx + 1);
-          if (!line.startsWith("data:")) continue;
-          const payload = line.slice(5).trim();
-          if (payload === "[DONE]") break;
-          try {
-            const j = JSON.parse(payload);
-            const delta = j.choices?.[0]?.delta?.content || "";
-            if (delta) {
-              reply.content += delta;
-              renderChat();
-              const now = Date.now();
-              if (now - lastProgPush > 350) { lastProgPush = now; syncCodingTask(); }
-            }
-          } catch {}
-        }
+        feed(dec.decode(value, { stream: true }));
       }
+      if (streamError) throw new Error(streamError);
+      if (!reply.content && !reply.note) reply.note = "The model sent an empty reply.";
     } catch (err) {
-      aiFailed = true;
-      reply.content = `Error: ${err.message}`;
-      renderChat();
+      if (abort.signal.aborted) reply.note = "Stopped.";
+      else { aiFailed = true; reply.note = `Error: ${err.message}`; }
     } finally {
+      if (!reply.content) asked.failed = reply.failed = true; // don't resend an unanswered question as history
       state.chatWriting = false;
-      $("cd-ai-send").disabled = false;
+      state.chatAbort = null;
+      syncSendButton();
+      renderAiPicker();
+      renderChat();
       syncCodingTask(aiFailed ? "error" : "done");
     }
   }
@@ -1174,6 +1400,7 @@
     renderRail();
     renderEditor();
     renderChatContext();
+    renderAiPicker();
     renderChat();
     if (!state.termTabs.length) loadTermTabsForWorkspace();
     else { renderTermTabs(); renderTermOutput(); }
@@ -1607,8 +1834,17 @@
       });
     }
     window.__cdRenderQuickOpen = renderQuickOpen;
+    wireAiLinks();
+    $("cd-ai-new")?.addEventListener("click", () => {
+      if (state.chatWriting || !state.chat.length) return;
+      const old = state.chat;
+      state.chat = [];
+      renderChat();
+      window.SLMultitaskerQoL?.pushUndo?.({ label: "Cleared the coding chat", onUndo: () => { state.chat = old; renderChat(); } });
+    });
     $("cd-ai-form")?.addEventListener("submit", e => {
       e.preventDefault();
+      if (state.chatWriting) { state.chatAbort?.abort(); return; }
       const q = $("cd-ai-input").value.trim();
       if (!q) return;
       $("cd-ai-input").value = "";
@@ -1735,7 +1971,7 @@
   }
 
   window.addEventListener("sl-view", e => {
-    if (e.detail === "coding") refreshWorkspace();
+    if (e.detail === "coding") { refreshWorkspace(); refreshAi(); }
   });
 
   window.SLMultitaskerCoding = {

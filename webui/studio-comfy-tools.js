@@ -423,6 +423,8 @@
     }
 
     let latentRef;
+    let inpaintImgId = "";
+    const maskGrow = clampInt(params.img2img?.maskGrow, 0, 64, 6);
     let effectiveDenoise = 1;
     if (params.img2img?.enabled && params.img2img.imageName) {
       const imgNodeId = addNode("LoadImage", {
@@ -433,8 +435,9 @@
           pixels: [imgNodeId, 0],
           vae: vaeRef,
           mask: [imgNodeId, 1],
-          grow_mask_by: clampInt(params.img2img.maskGrow, 0, 64, 6),
+          grow_mask_by: maskGrow,
         }, "Encode Inpaint");
+        inpaintImgId = imgNodeId;
         latentRef = [encId, 0];
       } else {
         const pixels = enlargeInit
@@ -475,6 +478,18 @@
       vae: vaeRef,
     }, "VAE Decode");
     let imgOutRef = [decId, 0];
+
+    if (inpaintImgId) {
+      // Decoding shifts every pixel a little, so put the original back outside the mask.
+      const growId = addNode("GrowMask", { mask: [inpaintImgId, 1], expand: maskGrow + 24, tapered_corners: true }, "Paste Area");
+      const toImgId = addNode("MaskToImage", { mask: [growId, 0] }, "Paste Area Image");
+      const blurId = addNode("ImageBlur", { image: [toImgId, 0], blur_radius: 8, sigma: 4 }, "Soften Paste Edge");
+      const toMaskId = addNode("ImageToMask", { image: [blurId, 0], channel: "red" }, "Paste Mask");
+      const pasteId = addNode("ImageCompositeMasked", {
+        destination: [inpaintImgId, 0], source: imgOutRef, x: 0, y: 0, resize_source: false, mask: [toMaskId, 0],
+      }, "Keep Original Outside Mask");
+      imgOutRef = [pasteId, 0];
+    }
 
     const runAdetailerPasses = () => {
       const adCfg = params.adetailer;
@@ -1490,6 +1505,9 @@
             w = Math.round(w * s);
             h = Math.round(h * s);
           }
+          // Whole latent cells, or the VAE would crop the edges
+          w = Math.max(16, Math.round(w / 16) * 16);
+          h = Math.max(16, Math.round(h / 16) * 16);
           canvas.width = maskCanvas.width = w;
           canvas.height = maskCanvas.height = h;
           maskCtx.clearRect(0, 0, w, h);

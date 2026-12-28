@@ -208,7 +208,7 @@
           clipType: family === "moss" ? "moss_image" : family === "sd3" ? "sd3" : family === "flux" ? "flux" : "stable_diffusion",
           dualClipType: family === "flux" ? "flux" : family === "sd3" ? "sd3" : "",
           allowsClipSkip: !["flux", "moss", "anima", "sd3"].includes(family),
-          recommendedClipLabel: family === "anima" ? "qwen_3_06b_base.safetensors" : family === "moss" ? "Qwen3.5-9B / MOSS text encoder" : "",
+          recommendedClipLabel: family === "anima" ? "qwen_3_06b_base.safetensors" : family === "moss" ? "qwen3.5_9b_w4a8_gptq.safetensors" : "",
         };
     return {
       ...baseProfile,
@@ -244,12 +244,13 @@
     const vaeName = rawVae && rawVae !== "default" ? rawVae : "";
 
     if (textEncoder && getCompilerFamiliesApi()?.isTextEncoderIncompatible?.(profile.family, textEncoder)) {
-      throw new Error(`Anima can't use ${textEncoder}: it only works with the Qwen3 0.6B text encoder (${profile.recommendedClipLabel}). Pick or download that one under Text encoder.`);
+      const [famName, need] = profile.family === "moss" ? ["MOSS Image", "Qwen3.5 9B"] : ["Anima", "Qwen3 0.6B"];
+      throw new Error(`${famName} can't use ${textEncoder}: it only works with the ${need} text encoder (${profile.recommendedClipLabel}). Pick or download that one under Text encoder.`);
     }
     if (!textEncoder && (profile.requiresExternalClip || modelSource === "unet")) {
       const famLabel = profile.family === "moss" ? "MOSS Image" : profile.family === "anima" ? "Anima" : "This diffusion";
       const hint = profile.recommendedClipLabel || "matching text encoder";
-      throw new Error(`${famLabel} requires a text encoder (${hint}) in ComfyUI/models/text_encoders/. ${profile.family === "anima" ? "Other Qwen sizes, such as 4B, do not work. Use the Download button under Text encoder." : "Pick one in Text Encoder or download it from Models -> ComfyUI -> text_encoders."}`);
+      throw new Error(`${famLabel} requires a text encoder (${hint}) in ComfyUI/models/text_encoders/. ${profile.family === "anima" || profile.family === "moss" ? "Other Qwen sizes, such as 4B, do not work. Use the Download button under Text encoder." : "Pick one in Text Encoder or download it from Models -> ComfyUI -> text_encoders."}`);
     }
     if (!vaeName && (profile.requiresExternalVae || modelSource === "unet")) {
       const famLabel = profile.family === "moss" ? "MOSS Image" : profile.family === "anima" ? "Anima" : "This diffusion";

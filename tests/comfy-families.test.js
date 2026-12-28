@@ -218,6 +218,13 @@ assert.equal(fam.reconcileCheckpointChange({ nextFamily: "anima", currentTextEnc
 const teMoss = fam.pickMatchingTextEncoder("moss", ["qwen_3_06b_base.safetensors", "qwen_3.5_9b_moss.safetensors"]);
 assert.equal(teMoss.primary, "qwen_3.5_9b_moss.safetensors");
 
+// MOSS Image needs Qwen3.5 9B (4096-wide); 4B and Anima encoders must not be picked for it.
+assert.equal(fam.pickMatchingTextEncoder("moss", [...te4b, te06b, "anima_baseV10_txt.safetensors"], te4b[0]).primary, "");
+assert.equal(fam.pickMatchingTextEncoder("moss", [...te4b, "qwen3.5_9b_w4a8_gptq.safetensors"], te4b[0]).primary, "qwen3.5_9b_w4a8_gptq.safetensors");
+assert.equal(fam.pickMatchingTextEncoder("moss", [...te4b, "mossImage_sft_txt_int8.safetensors"]).primary, "mossImage_sft_txt_int8.safetensors");
+assert.equal(fam.pickMatchingTextEncoder("anima", [...te4b, "anima_baseV10_txt.safetensors", "mossImage_sft_txt_int8.safetensors"], te4b[0]).primary, "anima_baseV10_txt.safetensors");
+assert.equal(fam.bestTextEncoderSpecForFamily("moss").filename, "qwen3.5_9b_w4a8_gptq.safetensors");
+
 const switchToAnima = fam.reconcileCheckpointChange({
   prevFamily: "illustrious",
   nextFamily: "anima",

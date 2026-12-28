@@ -28,6 +28,11 @@ assert.equal(suggestComfySubfolder("Controlnet", "canny.safetensors"), "controln
 assert.equal(suggestComfySubfolder("Upscaler", "4x_esrgan.pth"), "upscale_models");
 assert.equal(suggestComfySubfolder("TextualInversion", "badhand.pt"), "embeddings");
 assert.equal(suggestComfySubfolder("Checkpoint", "sdxl.safetensors"), "checkpoints");
+assert.equal(suggestComfySubfolder("Checkpoint", "anima_baseV10_txt.safetensors"), "text_encoders");
+assert.equal(suggestComfySubfolder("Checkpoint", "mossImage_sft_txt_int8.safetensors"), "text_encoders");
+assert.equal(suggestComfySubfolder("", "qwen3vl_4b_fp8_scaled.safetensors"), "text_encoders");
+assert.equal(suggestComfySubfolder("", "qwen3.5_9b_w4a8_gptq.safetensors"), "text_encoders");
+assert.equal(suggestComfySubfolder("Checkpoint", "MiaoMiao Anime reality Ani1.1.safetensors"), "checkpoints");
 assert.equal(suggestComfySubfolder("DoRA", "style.safetensors"), "loras");
 assert.equal(suggestComfySubfolder("LoCon", "detail.safetensors"), "loras");
 assert.equal(suggestComfySubfolder("MotionModule", "mm.safetensors"), "animatediff_models");

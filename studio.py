@@ -6106,6 +6106,9 @@ def _suggest_comfy_subfolder(model_type, filename=""):
         return "embeddings"
     if mt in ("text_encoder", "clip") or "t5xxl" in fn or "umt5" in fn or "clip_" in fn:
         return "text_encoders"
+    # Civitai lists encoders under the checkpoint they belong to, e.g. anima_baseV10_txt.safetensors.
+    if not fn.endswith(".gguf") and re.search(r"[_-]txt[_.-]|text[_-]?enc|qwen[_-]?(?:2[._]5|3(?:[._]5)?)[_-]?(?:vl|\d+(?:\.\d+)?b)", fn):
+        return "text_encoders"
     if mt in ("diffusion_model", "unet") or "unet" in fn:
         return "diffusion_models"
     if mt in ("checkpoint", "ckpt"):

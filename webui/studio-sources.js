@@ -44,7 +44,9 @@
     if (/controlnet|t2i-adapter/.test(mt) || /controlnet/.test(fn)) return "controlnet";
     if (/upscaler|esrgan/.test(mt) || /upscale|esrgan/.test(fn)) return "upscale_models";
     if (/textualinversion|embedding/.test(mt) || /embed/.test(fn)) return "embeddings";
-    if (/text_encoder|clip/.test(mt) || /t5xxl|umt5|clip_/.test(fn)) return "text_encoders";
+    if (/text_encoder|clip/.test(mt) || /t5xxl|umt5|clip_/.test(fn)
+      // Civitai lists encoders under the checkpoint they belong to, e.g. anima_baseV10_txt.safetensors.
+      || (/[_-]txt[_.-]|text[_-]?enc|qwen[_-]?(?:2[._]5|3(?:[._]5)?)[_-]?(?:vl|\d+(?:\.\d+)?b)/.test(fn) && !fn.endsWith(".gguf"))) return "text_encoders";
     if (/diffusion_model|unet/.test(mt) || /unet|wan.*i2v|ltx.*video/.test(fn)) return "diffusion_models";
     return "checkpoints";
   }

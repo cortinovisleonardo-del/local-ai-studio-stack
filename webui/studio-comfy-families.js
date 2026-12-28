@@ -546,7 +546,11 @@
     return bits.join(" · ");
   }
 
-  const QWEN3_06B_RE = /qwen[_-]?3[_-]?0?\.?6b/i;
+  // Families that work with one encoder only: `match` is that encoder, `named` a file named after the family.
+  const EXACT_TEXT_ENCODERS = {
+    anima: { match: /qwen[_-]?3[_-]?0?\.?6b/i, named: /anima/i, otherFamily: /moss/i },
+    moss: { match: /qwen[_-]?3[._-]?5[_-]?9b/i, named: /moss/i, otherFamily: /anima/i },
+  };
   const NO_CLIP_SKIP_FAMILIES = new Set(["flux", "moss", "anima", "sd3"]);
 
   function allowsClipSkip(familyId = "") {
@@ -586,7 +590,7 @@
         clipType: pickType("moss_image", ["qwen_image", "stable_diffusion"]),
         dualClipType: "",
         allowsClipSkip: false,
-        recommendedClipLabel: "Qwen3.5-9B / MOSS text encoder",
+        recommendedClipLabel: "qwen3.5_9b_w4a8_gptq.safetensors",
         recommendedClipHint: "MOSS Image does not embed CLIP — ComfyUI loads a Qwen3.5 / MOSS encoder via CLIPLoader + flux2-vae.",
       };
     }
@@ -633,20 +637,28 @@
       repo: "circlestone-labs/Anima",
       url: "https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/text_encoders/qwen_3_06b_base.safetensors",
     },
+    // The smaller of the two official MOSS encoders (7.3 GB; the int8_convrot one is 9.8 GB).
+    moss: {
+      filename: "qwen3.5_9b_w4a8_gptq.safetensors",
+      repo: "Comfy-Org/MOSS-Image",
+      url: "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors",
+    },
   };
 
   function bestTextEncoderSpecForFamily(familyId = "") {
     return AUTO_TEXT_ENCODER_SPECS[String(familyId || "").trim().toLowerCase()] || null;
   }
 
-  // True when the filename shows the encoder cannot work with the family. Anima's cross-attention
-  // takes 1024-wide embeddings (Qwen3 0.6B); e.g. a 4B encoder outputs 2560 and ComfyUI fails with
+  // True when the filename shows the encoder cannot work with the family. Anima takes 1024-wide
+  // embeddings (Qwen3 0.6B) and MOSS 4096 (Qwen3.5 9B); a 4B encoder outputs 2560 and ComfyUI fails with
   // "mat1 and mat2 shapes cannot be multiplied".
   function isTextEncoderIncompatible(familyId = "", filename = "") {
-    if (String(familyId || "").trim().toLowerCase() !== "anima") return false;
+    const spec = EXACT_TEXT_ENCODERS[String(familyId || "").trim().toLowerCase()];
+    if (!spec) return false;
     const base = String(filename || "").replace(/\\/g, "/").split("/").pop().toLowerCase();
-    if (!base || QWEN3_06B_RE.test(base)) return false;
-    return /qwen.*?(?:vl|image|2[._-]?5|3[._-]5|[1-9]\d*b)/.test(base)
+    if (!base || spec.match.test(base)) return false;
+    return spec.otherFamily.test(base)
+      || /qwen.*?(?:vl|image|2[._-]?5|3[._-]5|\d+b)/.test(base)
       || /t5|clip[_-]?[lg](?![a-z])|gemma|llama|mistral|ministral/.test(base);
   }
 
@@ -654,18 +666,12 @@
     const fam = String(familyId || "").toLowerCase();
     const s = String(filename || "").replace(/\\/g, "/").toLowerCase();
     if (!s) return -1;
-    if (fam === "anima") {
+    const exact = EXACT_TEXT_ENCODERS[fam];
+    if (exact) {
       if (isTextEncoderIncompatible(fam, s)) return 0;
-      if (QWEN3_06B_RE.test(s)) return 100;
-      if (/anima/i.test(s)) return 90;
+      if (exact.match.test(s)) return 100;
+      if (exact.named.test(s)) return 90;
       return 20;
-    }
-    if (fam === "moss") {
-      if (/\bmoss\b|qwen[_-]?3\.?5|qwen3[_-]?5|qwen.*9b/i.test(s)) return 100;
-      if (/qwen(?![_-]?3[_-]?0?\.?6b)/i.test(s)) return 70;
-      if (/qwen/i.test(s)) return 30;
-      if (/t5|clip_l|clip_g/i.test(s)) return 5;
-      return 15;
     }
     if (fam === "flux") {
       if (/qwen[_-]?3[_-]?4b|lumina/i.test(s)) return 95;
@@ -687,7 +693,7 @@
     if (!list.length) return { primary: "", secondary: "", matched: false, score: 0 };
 
     const pref = String(preferred || "").trim();
-    if (fam === "anima") {
+    if (EXACT_TEXT_ENCODERS[fam]) {
       // Only one encoder size works, so never fall back to "closest". A file the user picked is
       // kept unless its name shows it is the wrong model.
       const ranked = list

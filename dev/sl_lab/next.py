@@ -178,8 +178,9 @@ class SecondLook:
         for m in self.attention:
             m.forward = note(m, m.forward)
         f = self.f = OPTIONS.get("f", 2) if h.shape[-1] * h.shape[-2] > OPTIONS.get("above", 20000) else 2
-        self.pick = OPTIONS.get("pick", "area") == "nearest"
-        self.points = OPTIONS.get("points", ["mid"])
+        o = OPTIONS if h.shape[-1] * h.shape[-2] > 20000 or not OPTIONS.get("late") else OPTIONS.get("early", {})
+        self.pick = o.get("pick", "area") == "nearest"
+        self.points = o.get("points", ["mid"])
         self.seen = {}
         self.coarse = self.look(h[..., ::f, ::f] if self.pick else F.avg_pool2d(h, f, ceil_mode=True))
         for m in self.attention:

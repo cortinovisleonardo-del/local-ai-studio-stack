@@ -4,7 +4,7 @@ On a 4K canvas the network sees too little of a face at once to know what it is 
 "global" runs its inner layers a second time on a canvas of half the size, where a face has the size it was
 trained on, and takes the coarse half of the inner features from there.
 """
-import json, logging, time
+import cProfile, io, json, logging, pstats, time
 import torch
 import comfy.ldm.modules.diffusionmodules.openaimodel as om
 from comfy.patcher_extension import WrappersMP
@@ -166,7 +166,11 @@ class SLSight(T.SLRelayTurbo):
         T.FINISH, T.GROW = o.get("finish", T.FINISH), o.get("grow", T.GROW)
         if "thin" in o: T.THIN = {int(a): b for a, b in o["thin"].items()}
         try:
-            out = super().make(m, **kw)[0]
+            t = time.perf_counter(); prof = cProfile.Profile() if o.get("prof") else None
+            out = prof.runcall(super().make, m, **kw)[0] if prof else super().make(m, **kw)[0]
+            if prof:
+                b = io.StringIO(); st = pstats.Stats(prof, stream=b); st.sort_stats("cumtime").print_stats(45); st.sort_stats("tottime").print_stats(25)
+                logging.info("SLPROF %.2f s\n%s", time.perf_counter() - t, b.getvalue())
             if o.get("stages"):     # the picture after every size, enlarged to the last one
                 out = torch.cat([out] + [resize(v, out.shape[1:3], "bicubic").movedim(1, -1).div(2).add(.5).clamp(0, 1).to(out) for v in seen[:-1]])
             return (out,)

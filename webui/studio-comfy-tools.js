@@ -239,7 +239,8 @@
     if (img2img) return "Fast doesn't work with img2img or inpaint";
     if (controlNet) return "Fast doesn't work with ControlNet";
     if (Number(steps) < 10) return "Fast needs 10 steps or more";
-    if (Math.min(Number(width), Number(height)) < 640) return "Fast needs both sides to be 640 px or more";
+    const minSide = ["illustrious", "noobai", "pony", "sdxl"].includes(family) ? 864 : 640;   // below this the draft saves too little
+    if (Math.min(Number(width), Number(height)) < minSide) return `Fast needs both sides to be ${minSide} px or more`;
     return "";
   }
 

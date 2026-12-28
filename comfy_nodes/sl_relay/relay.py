@@ -23,7 +23,6 @@ from comfy.patcher_extension import WrappersMP
 
 from .canvas import Canvas, cut_schedule
 
-SCALE = 0.5             # side length of the draft canvas
 MAX_AREA = 0.8          # above this the draft saves too little
 MIN_STEPS = 10
 MIN_TURBO_STEPS = 6     # for turbo models, which run without a negative prompt
@@ -35,12 +34,14 @@ LEAD = 0.4              # share of the finish steps that still run the negative 
 
 # Settings per kind of model, picked by comparing images on the same prompts.
 #   switch          share of noise left when the full canvas takes over
+#   scale           side length of the draft, as a share of the full canvas
 #   side            shortest side of the draft in pixels; models draw badly below it
+#   native          side of the square the model was trained on; drafting above it repeats things
 TUNING = {
-    "plain": dict(switch=0.80, sampler="res_multistep", side=512),    # Anima, Krea 2
-    "packed": dict(switch=0.88, sampler="euler", side=512),           # MOSS Image
-    "sdxl": dict(switch=0.80, sampler="dpmpp_2m", side=768),          # Illustrious, Pony, NoobAI, SDXL
-    "sd15": dict(switch=0.75, sampler="dpmpp_2m", side=512),
+    "plain": dict(switch=0.80, sampler="res_multistep", scale=0.5, side=512, native=1024),    # Anima, Krea 2
+    "packed": dict(switch=0.88, sampler="euler", scale=0.5, side=512, native=1024),           # MOSS Image
+    "sdxl": dict(switch=0.80, sampler="dpmpp_2m", scale=0.67, side=768, native=1024),         # Illustrious, Pony, NoobAI, SDXL
+    "sd15": dict(switch=0.75, sampler="dpmpp_2m", scale=0.5, side=512, native=768),
 }
 
 # Conditioning that is tied to the full canvas.
@@ -139,7 +140,9 @@ class SLRelaySampler:
         kind = _model_kind(fmt, flow)
         t = TUNING[kind or "plain"]
         turbo = math.isclose(cfg, 1.0) and steps < MIN_STEPS
-        canvas = Canvas(latent.shape[-2], latent.shape[-1], SCALE, t["side"] / fmt.spacial_downscale_ratio, kind == "packed")
+        height, width = latent.shape[-2:]
+        scale = min(t["scale"], t["native"] / fmt.spacial_downscale_ratio / math.sqrt(height * width))
+        canvas = Canvas(height, width, scale, t["side"] / fmt.spacial_downscale_ratio, kind == "packed")
 
         reason = _why_not(kind, canvas, latent, latent_image, steps, turbo, (positive, negative))
         if reason:

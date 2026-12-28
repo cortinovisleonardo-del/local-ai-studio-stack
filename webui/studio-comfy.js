@@ -345,6 +345,11 @@
     if (im.localClipId) return localClipUrls.get(im.localClipId) || "";
     return viewUrl(im);
   };
+  // New results live in ComfyUI's temp folder ("temp") or the stitch cache ("slm") until the user saves them
+  const isUnsaved = im => Boolean(im && !im.localClipId && (im.type === "temp" || im.type === "slm"));
+  const missingMedia = new Set();
+  const SAVE_TITLE = "Keep this in ComfyUI's output folder. Unsaved results are cleared when ComfyUI restarts.";
+  const GONE_TEXT = "Not saved, and no longer available. ComfyUI clears unsaved results when it restarts.";
   async function ensureClipUrl(im) {
     if (!im?.localClipId) return viewUrl(im);
     if (localClipUrls.has(im.localClipId)) return localClipUrls.get(im.localClipId);
@@ -922,6 +927,8 @@
       }
     });
     $("cm-stop-srv")?.addEventListener("click", async () => {
+      const unsaved = gallery.filter(im => im.type === "temp" && !missingMedia.has(itemKey(im))).length;
+      if (unsaved && !confirm(`Stop ComfyUI? ${unsaved} unsaved result${unsaved === 1 ? "" : "s"} in your gallery will be cleared.`)) return;
       try { await helper("/comfy/stop", {}); toast("ComfyUI stopped"); await refreshDiscovery(false); }
       catch (err) { toast("Could not stop ComfyUI: " + err.message); }
     });
@@ -2321,6 +2328,7 @@
             <div class="cm-cap">${esc((im.prompt || "").slice(0, 90) || im.filename)}</div>
             <div class="cm-meta">${im.width || "?"}×${im.height || "?"} · ${durMeta}${famLbl ? ` · ${esc(famLbl)}` : ""}${albNames.length ? ` · ${esc(albNames.join(", "))}` : ""}</div>
             <div class="row">
+              ${isUnsaved(im) ? `<button type="button" class="cm-save-btn" data-save="${idx}" title="${esc(SAVE_TITLE)}">Save</button>` : ""}
               <button type="button" class="quiet" data-dl="${idx}">Download</button>
               ${!isVid ? `<button type="button" class="quiet" data-rerun="${idx}" title="Queue again with a new random seed">Re-run</button>` : ""}
               <button type="button" class="quiet" data-anim="${idx}">${isVid ? "Extend" : "Animate"}</button>
@@ -2403,6 +2411,7 @@
       <div class="cm-prev-actions">
         <span id="cm-prev-meta" class="cm-prev-meta">${esc(formatMeta(im.width, im.height))}</span>
         <div class="cm-prev-btns">
+          ${isUnsaved(im) ? `<button type="button" id="cm-prev-save-btn" class="cm-save-btn" title="${esc(SAVE_TITLE)}">Save</button>` : ""}
           ${!isVid ? `<button type="button" id="cm-prev-reuse-btn" title="Restore prompt, model, size, and seed">Reuse</button>` : ""}
           ${!isVid ? `<button type="button" id="cm-prev-i2i-btn" title="Load into Img2Img / Inpaint canvas">Inpaint</button>` : ""}
           ${!isVid ? `<button type="button" id="cm-prev-up-btn" title="Enable upscale and re-run with this exact seed">Upscale</button>` : ""}
@@ -2425,6 +2434,10 @@
         }
       }, { once: true });
     }
+    prev.querySelector("img, video")?.addEventListener("error", e => {
+      if (isUnsaved(im)) showMissingMedia(e.target, im, $("cm-prev-save-btn"));
+    }, { once: true });
+    $("cm-prev-save-btn")?.addEventListener("click", e => saveFromButton(im, e.currentTarget));
     $("cm-prev-reuse-btn")?.addEventListener("click", () => reuseGalleryItemSettings(im));
     $("cm-prev-i2i-btn")?.addEventListener("click", () => sendGalleryItemToInpaint(im));
     $("cm-prev-up-btn")?.addEventListener("click", () => {
@@ -3019,6 +3032,44 @@
     } catch {}
   }
 
+  function showMissingMedia(mediaEl, im, saveBtn) {
+    missingMedia.add(itemKey(im));
+    const note = document.createElement("div");
+    note.className = "cm-media-gone";
+    note.textContent = GONE_TEXT;
+    mediaEl.replaceWith(note);
+    saveBtn?.remove();
+  }
+
+  async function saveToOutputs(im) {
+    if (!isUnsaved(im)) return im;
+    const oldKey = itemKey(im);
+    const res = await helper("/comfy/save", { filename: im.filename, subfolder: im.subfolder || "", type: im.type });
+    if (!res?.item?.filename) throw new Error(res?.error || "Could not save this result.");
+    const from = { filename: im.filename, type: im.type };
+    new Set([im, ...gallery.filter(x => itemKey(x) === oldKey)]).forEach(x => Object.assign(x, res.item));
+    const newKey = itemKey(res.item);
+    if (albumState.map[oldKey]) { albumState.map[newKey] = albumState.map[oldKey]; delete albumState.map[oldKey]; saveAlbums(); }
+    if (galSelected.delete(oldKey)) galSelected.add(newKey);
+    saveGallery();
+    window.dispatchEvent(new CustomEvent("sl-comfy-saved", { detail: { from, item: res.item } }));
+    return im;
+  }
+
+  async function saveFromButton(im, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      await saveToOutputs(im);
+      toast(`Saved to ComfyUI's output folder as ${im.filename}`);
+      if (btn?.isConnected) btn.textContent = "Saved";
+      if (lastPreviewItem === im && btn?.id !== "cm-prev-save-btn") $("cm-prev-save-btn")?.remove();
+      renderGallery();
+    } catch (err) {
+      if (btn) btn.disabled = false;
+      toast(err.message);
+    }
+  }
+
   async function downloadImage(im) {
     if (im?.localClipId) {
       const url = await ensureClipUrl(im);
@@ -3034,7 +3085,9 @@
     const blob = await resp.blob();
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = im.filename || "sl-multitasker-image.png";
+    a.download = isUnsaved(im)
+      ? `SLMultitasker_${im.seed ?? Date.now()}${(im.filename.match(/\.\w+$/) || [".png"])[0]}`
+      : (im.filename || "sl-multitasker-image.png");
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
   }
@@ -3084,7 +3137,7 @@
       if (imgEl) { imgEl.hidden = false; imgEl.src = url; imgEl.alt = im.prompt || im.filename || "Generated image"; }
       if (zoomBar) zoomBar.hidden = false;
     }
-    $("cm-lb-cap").textContent = im.filename || "Generated media";
+    $("cm-lb-cap").textContent = isUnsaved(im) ? "Not saved yet" : (im.filename || "Generated media");
     if ($("cm-lb-dims")) {
       const sizeStr = `${im.width || "?"}×${im.height || "?"}${im.upscaleScale > 1 ? ` (${im.upscaleScale}×)` : ""}${im.frames ? ` · ${im.frames}f` : ""}`;
       $("cm-lb-dims").textContent = sizeStr;
@@ -3120,6 +3173,12 @@
     if ($("cm-lb-inpaint")) $("cm-lb-inpaint").disabled = isVideoItem(im);
     if ($("cm-lb-upscale")) $("cm-lb-upscale").disabled = isVideoItem(im);
     if ($("cm-lb-reuse")) $("cm-lb-reuse").disabled = isVideoItem(im);
+    if ($("cm-lb-save")) {
+      $("cm-lb-save").hidden = !isUnsaved(im);
+      $("cm-lb-save").disabled = false;
+      $("cm-lb-save").textContent = "Save to output folder";
+      $("cm-lb-save").title = SAVE_TITLE;
+    }
     if (!dlg.open) dlg.showModal();
   }
 
@@ -4665,7 +4724,8 @@
       }, lastVideoCaps || {});
 
       if (task === "i2v" && !animSource.dataUrl) {
-        const fallback = (lastPreviewItem && !isVideoItem(lastPreviewItem)) ? lastPreviewItem : gallery.find(x => !isVideoItem(x));
+        const usable = x => x && !isVideoItem(x) && !missingMedia.has(itemKey(x));
+        const fallback = usable(lastPreviewItem) ? lastPreviewItem : gallery.find(usable);
         if (fallback) await setAnimateStartImageFromUrl(await ensureClipUrl(fallback), fallback.filename || "frame.png", fallback.prompt || "");
       }
       if (task === "i2v" && !animSource.dataUrl) throw new Error("Choose a start image first (or switch to From Text (T2V)).");
@@ -4953,7 +5013,7 @@
           return;
         }
       }
-      const b = e.target.closest("[data-fav],[data-cmp],[data-dl],[data-rerun],[data-anim],[data-i2i],[data-seed],[data-copy],[data-portrait],[data-zoom]");
+      const b = e.target.closest("[data-fav],[data-cmp],[data-save],[data-dl],[data-rerun],[data-anim],[data-i2i],[data-seed],[data-copy],[data-portrait],[data-zoom]");
       if (!b) return;
       const d = b.dataset;
       if (d.fav != null) {
@@ -4985,6 +5045,7 @@
         return;
       }
       if (d.zoom != null) { const im = gallery[+d.zoom]; if (im) return openLightbox(im); return; }
+      if (d.save != null) { const im = gallery[+d.save]; if (im) return saveFromButton(im, b); return; }
       if (d.dl != null) { const im = gallery[+d.dl]; if (im) return downloadImage(im).catch(err => toast(err.message)); return; }
       if (d.anim != null) { const im = gallery[+d.anim]; if (im) return loadGalleryItemIntoAnimate(im); return; }
       if (d.i2i != null) {
@@ -5000,6 +5061,16 @@
       if (d.copy != null) { const im = gallery[+d.copy]; if (im) navigator.clipboard?.writeText(im.prompt || "").then(() => toast("Prompt copied")).catch(() => {}); }
       if (d.portrait != null) { const im = gallery[+d.portrait]; if (im) openPortraitPicker(im); }
     });
+    // Media load errors don't bubble, so listen in the capture phase
+    $("cm-gallery")?.addEventListener("error", e => {
+      const card = e.target.closest?.(".cm-card[data-idx]");
+      const im = card && gallery[+card.dataset.idx];
+      if (e.target.matches?.("img, video") && isUnsaved(im)) showMissingMedia(e.target, im, card.querySelector("[data-save]"));
+    }, true);
+    ["load", "loadeddata"].forEach(type => $("cm-gallery")?.addEventListener(type, e => {
+      const im = gallery[+e.target.closest?.(".cm-card[data-idx]")?.dataset.idx];
+      if (im) missingMedia.delete(itemKey(im));
+    }, true));
     $("cm-gallery")?.addEventListener("contextmenu", e => {
       const card = e.target.closest(".cm-card[data-idx]");
       if (!card || !window.SLMultitaskerQoL?.openContextMenu) return;
@@ -5014,6 +5085,7 @@
         ...(!isVid ? [{ label: "Pick for Compare A/B", run: () => card.querySelector("[data-cmp]")?.click() }] : []),
         { sep: true },
         { label: "Copy prompt", run: () => navigator.clipboard?.writeText(im.prompt || "").then(() => toast("Prompt copied")) },
+        ...(isUnsaved(im) && !missingMedia.has(itemKey(im)) ? [{ label: "Save to output folder", run: () => saveFromButton(im) }] : []),
         { label: "Download", run: () => downloadImage(im).catch(err => toast(err.message)) },
         { sep: true },
         { label: "Remove from gallery", hint: "Undoable", danger: true, run: () => {
@@ -5099,6 +5171,20 @@
       gallery.forEach(im => { if (galSelected.has(itemKey(im))) { im.favorite = true; count++; } });
       saveGallery(); renderGallery();
       toast(`Favorited ${count} item${count === 1 ? "" : "s"}`);
+    });
+    $("cm-bulk-save")?.addEventListener("click", async e => {
+      const btn = e.currentTarget;
+      const targets = gallery.filter(im => galSelected.has(itemKey(im)) && isUnsaved(im));
+      if (!targets.length) { toast(galSelected.size ? "Everything selected is already saved" : "Select something to save first"); return; }
+      btn.disabled = true;
+      let saved = 0, lastErr = "";
+      for (const im of targets) {
+        try { await saveToOutputs(im); saved++; } catch (err) { lastErr = err.message; }
+      }
+      btn.disabled = false;
+      if (targets.includes(lastPreviewItem) && !isUnsaved(lastPreviewItem)) $("cm-prev-save-btn")?.remove();
+      renderGallery();
+      toast(lastErr ? `Saved ${saved} of ${targets.length}. ${lastErr}` : `Saved ${saved} item${saved === 1 ? "" : "s"} to ComfyUI's output folder`);
     });
     $("cm-bulk-album-sel")?.addEventListener("change", e => {
       let aid = e.target.value;
@@ -5234,7 +5320,7 @@
               `<img src="${esc(viewUrl(cell.item))}" alt="${esc(xyGridData.xAxis)}=${esc(xv)} ${esc(xyGridData.yAxis)}=${esc(yv)}" loading="lazy">` +
               `<div class="cm-xy-acts">` +
                 `<button type="button" data-xy-apply="${yi * cols + xi}" title="Apply parameters to generator">Use</button>` +
-                `<button type="button" data-xy-save="${yi * cols + xi}" title="Add to Recent gallery">Save</button>` +
+                `<button type="button" data-xy-save="${yi * cols + xi}" title="Add to Recent gallery">To gallery</button>` +
               `</div></div>`;
           }
           const st = cell.status === "running" ? "Running…" : cell.status === "error" ? (cell.err || "Error") : "Queued";
@@ -5347,7 +5433,7 @@
           gallery = [cell.item, ...gallery.filter(x => x.filename !== cell.item.filename)].slice(0, 60);
           saveGallery();
           renderGallery();
-          toast("Saved cell to Recent gallery");
+          toast("Added to Recent gallery");
         }
         return;
       }
@@ -5403,6 +5489,9 @@
       if (!cmLbCurrentItem) return;
       reuseGalleryItemSettings(cmLbCurrentItem);
       cmLb?.close();
+    });
+    $("cm-lb-save")?.addEventListener("click", e => {
+      if (cmLbCurrentItem) saveFromButton(cmLbCurrentItem, e.currentTarget);
     });
     $("cm-lb-dl")?.addEventListener("click", () => {
       if (cmLbCurrentItem) downloadImage(cmLbCurrentItem).catch(err => toast(err.message));
@@ -5576,6 +5665,8 @@
     extractScenePrompt,
     runImageJob,
     downloadImage,
+    isUnsaved,
+    saveToOutputs,
     openLightbox,
     openChatModal,
     sendToImages,

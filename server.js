@@ -1591,7 +1591,7 @@ app.post("/comfy/tags/datasets/delete", (req, res) => {
   }
 });
 
-app.post(["/models/delete", "/comfy/start", "/comfy/stop", "/comfy/generate", "/comfy/upload", "/comfy/interrupt", "/comfy/queue/delete", "/comfy/free", "/comfy/models/delete", "/comfy/models/delete-bulk", "/comfy/model-meta", "/comfy/identify", "/comfy/stitch", "/comfy/ensure-vae"], (_req, res) => {
+app.post(["/models/delete", "/comfy/start", "/comfy/stop", "/comfy/generate", "/comfy/upload", "/comfy/interrupt", "/comfy/queue/delete", "/comfy/free", "/comfy/models/delete", "/comfy/models/delete-bulk", "/comfy/model-meta", "/comfy/identify", "/comfy/stitch", "/comfy/save", "/comfy/ensure-vae"], (_req, res) => {
   setNoStore(res);
   return res.status(501).json({
     ok: false,

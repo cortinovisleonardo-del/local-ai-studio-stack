@@ -5179,6 +5179,8 @@ def _handle_comfy_ws_event(ev):
                 job["nodeDetail"] = ""
                 job["etaSec"] = 0
                 job["done"] = True
+                if job.get("holdsFiles"):
+                    threading.Thread(target=_collect_held_outputs, args=(pid,), daemon=True).start()
             else:
                 nid = str(raw_node)
                 prev = job.get("currentNode")
@@ -5353,10 +5355,164 @@ def _ensure_comfy_ws(port=None):
         return client_id
 
 
+# ---------- unsaved results: nothing lands in ComfyUI's output folder until the user clicks Save ----------
+# These nodes can only write to output/. Their files get a unique name, then move to temp/ once the job ends.
+_COMFY_HOLD_NODES = {
+    "SaveImageAdvanced", "SaveAnimatedWEBP", "SaveAnimatedPNG", "SaveVideo", "SaveWEBM",
+}
+_HELD_NAME_RE = re.compile(r"slm_unsaved_[0-9a-f]{12}_[^/\\]*")
+_comfy_file_lock = threading.Lock()
+
+
+def _make_outputs_temporary(workflow):
+    """Return (graph, has_held_files) where media nodes no longer keep files in ComfyUI's output folder."""
+    linked = {
+        str(v[0]) for node in workflow.values() if isinstance(node, dict) and isinstance(node.get("inputs"), dict)
+        for v in node["inputs"].values() if isinstance(v, list) and len(v) == 2
+    }
+    out, held = {}, False
+    for nid, node in workflow.items():
+        out[nid] = node
+        if not isinstance(node, dict) or not isinstance(node.get("inputs"), dict):
+            continue
+        cls, inputs = str(node.get("class_type") or ""), node["inputs"]
+        if cls in _COMFY_HOLD_NODES:
+            out[nid] = {**node, "inputs": {**inputs, "filename_prefix": f"slm_unsaved_{uuid.uuid4().hex[:12]}"}}
+            held = True
+        elif cls == "VHS_VideoCombine":
+            out[nid] = {**node, "inputs": {**inputs, "save_output": False}}
+        elif isinstance(inputs.get("images"), list) and (
+            cls == "SaveImage"
+            # Custom-node image savers, e.g. "Image Saver", "Image Save", "LayerUtility: SaveImagePlus"
+            or (re.search(r"image\s*save|save\s*image", cls, re.IGNORECASE) and "websocket" not in cls.lower() and str(nid) not in linked)
+        ):
+            out[nid] = {**node, "class_type": "PreviewImage", "inputs": {"images": inputs["images"]}}
+    return out, held
+
+
+def _comfy_media_dirs():
+    """Return ComfyUI's (output, temp) folders, honouring its --*-directory flags, or ("", "") if unknown."""
+    stats = _check_comfy_http() or {}
+    argv = [str(a) for a in ((stats.get("system") or {}).get("argv") or [])]
+
+    def flag(name):
+        for i, a in enumerate(argv):
+            if a == name and i + 1 < len(argv):
+                return argv[i + 1]
+            if a.startswith(name + "="):
+                return a.split("=", 1)[1]
+        return ""
+
+    base = flag("--base-directory")
+    if not base and argv and os.path.isabs(argv[0]):
+        base = os.path.dirname(argv[0])
+    if not base:
+        base = _resolve_comfy_inner_dir(_load_config().get("comfyInstallDir"))
+    if not base:
+        base = (discover_comfyui(force=False).get("selected") or {}).get("installDir") or ""
+    temp_parent = flag("--temp-directory") or base
+    out_dir = flag("--output-directory") or (os.path.join(base, "output") if base else "")
+    if not (os.path.isabs(out_dir) and os.path.isabs(temp_parent)):
+        return "", ""
+    return out_dir, os.path.join(temp_parent, "temp")
+
+
+def _hold_unsaved_file(filename):
+    """Move one of our uniquely named files from output/ to temp/. Returns the ComfyUI type it now has."""
+    out_dir, temp_dir = _comfy_media_dirs()
+    if not out_dir:
+        return "output"
+    src, dst = os.path.join(out_dir, filename), os.path.join(temp_dir, filename)
+    with _comfy_file_lock:
+        if os.path.isfile(src):
+            try:
+                os.makedirs(temp_dir, exist_ok=True)
+                try:
+                    os.replace(src, dst)
+                except OSError:
+                    # Other drive, or Windows still has the file open: copy now, a later sweep removes the original
+                    part = dst + ".part"
+                    shutil.copy2(src, part)
+                    os.replace(part, dst)
+                    try:
+                        os.remove(src)
+                    except OSError:
+                        pass
+            except OSError:
+                pass
+        return "temp" if os.path.isfile(dst) else "output"
+
+
+def _sweep_held_files(min_age=600):
+    """Clear our held files that a cancelled or interrupted job left in output/."""
+    out_dir, _ = _comfy_media_dirs()
+    try:
+        names = os.listdir(out_dir) if out_dir else []
+    except OSError:
+        return
+    for fn in names:
+        if not _HELD_NAME_RE.fullmatch(fn):
+            continue
+        try:
+            stale = time.time() - os.path.getmtime(os.path.join(out_dir, fn)) >= min_age
+        except OSError:
+            continue
+        if stale:
+            _hold_unsaved_file(fn)
+
+
+def _collect_held_outputs(pid):
+    """Move a finished job's files even when no browser tab is polling for them."""
+    try:
+        comfy_history(pid)
+    except Exception:
+        pass
+
+
+def comfy_save_output(body):
+    """Copy one unsaved result into ComfyUI's output folder. Runs only when the user clicks Save."""
+    fn = str(body.get("filename") or "").strip()
+    sf = str(body.get("subfolder") or "").strip()
+    tp = str(body.get("type") or "temp").strip()
+    if tp not in ("temp", "slm") or not _valid_comfy_part(fn, False) or not _valid_comfy_part(sf, True):
+        raise ValueError("Invalid media parameters")
+    ext = os.path.splitext(fn)[1].lower()
+    if ext not in (".png", ".jpg", ".jpeg", ".webp", ".avif", ".exr", ".gif", ".apng", ".mp4", ".webm", ".mov", ".mkv"):
+        raise ValueError("Unsupported media type")
+    out_dir, temp_dir = _comfy_media_dirs()
+    if not out_dir:
+        raise ValueError("Could not find ComfyUI's output folder. Use Download instead.")
+    root = os.path.realpath(SLM_STITCH_DIR if tp == "slm" else temp_dir)
+    src = os.path.realpath(os.path.join(root, "" if tp == "slm" else sf, fn))
+    if not src.startswith(root + os.sep) or not os.path.isfile(src):
+        raise ValueError("This result is gone. ComfyUI clears unsaved results when it restarts.")
+    is_video = ext in (".mp4", ".webm", ".mov", ".mkv")
+    prefix = "SLM_Video" if is_video else "SLMultitasker"
+    with _comfy_file_lock:
+        os.makedirs(out_dir, exist_ok=True)
+        used = [int(m[1]) for m in (re.match(re.escape(prefix) + r"_(\d+)_", n, re.IGNORECASE) for n in os.listdir(out_dir)) if m]
+        name = f"{prefix}_{max(used, default=0) + 1:05}_{ext}"
+        dst = os.path.join(out_dir, name)
+        part = os.path.join(out_dir, f"slm_unsaved_{uuid.uuid4().hex[:12]}_part{ext}")
+        try:
+            shutil.copyfile(src, part)
+            os.replace(part, dst)
+        except OSError as e:
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+            raise ValueError(f"Could not save to {out_dir}: {e.strerror or e}")
+    return {"ok": True, "item": {"filename": name, "subfolder": "", "type": "output"}, "path": dst}
+
+
 def comfy_generate(body):
     workflow = body.get("prompt")
     if not isinstance(workflow, dict) or not workflow:
         raise ValueError("Missing ComfyUI workflow graph")
+    workflow, holds_files = _make_outputs_temporary(workflow)
+    if holds_files:
+        _sweep_held_files()
     port = _effective_comfy_port()
     client_id = _ensure_comfy_ws(port)
     res = _comfy_json("POST", "/prompt", {"prompt": workflow, "client_id": client_id}, timeout=15)
@@ -5372,6 +5528,7 @@ def comfy_generate(body):
             jobs_map[pid] = {
                 "promptId": pid,
                 "nodes": nodes_meta,
+                "holdsFiles": holds_files,
                 "totalNodes": len(nodes_meta),
                 "executedNodes": [],
                 "cachedNodes": [],
@@ -5428,6 +5585,8 @@ def comfy_history(prompt_id):
                     if dedupe in seen_out:
                         continue
                     seen_out.add(dedupe)
+                    if tp == "output" and not sf and _HELD_NAME_RE.fullmatch(fn):
+                        tp = _hold_unsaved_file(fn)
                     ext = os.path.splitext(fn)[1].lower()
                     if ext in (".mp4", ".webm", ".mov", ".mkv", ".avi"):
                         mtype = "video"
@@ -8956,7 +9115,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.send_header("Access-Control-Allow-Private-Network", "true")
-            self.send_header("Vary", "Origin")
+        # Always: otherwise a cached plain <img> copy blocks the later canvas (inpaint) load of the same URL
+        self.send_header("Vary", "Origin")
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "private, max-age=300")
         if extra_headers:
@@ -9252,6 +9412,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, comfy_generate(body))
             if route == "/comfy/ensure-vae":
                 return self.reply(200, ensure_vae_for_family(body))
+            if route == "/comfy/save":
+                return self.reply(200, comfy_save_output(body))
             if route == "/comfy/stitch":
                 return self.reply(200, comfy_stitch_videos(body))
             if route == "/comfy/upload":

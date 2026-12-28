@@ -4,7 +4,7 @@ On a 4K canvas the network sees too little of a face at once to know what it is 
 "global" runs its inner layers a second time on a canvas of half the size, where a face has the size it was
 trained on, and takes the coarse half of the inner features from there.
 """
-import cProfile, io, json, logging, pstats, time
+import contextlib, cProfile, io, json, logging, pstats, time
 import torch
 import comfy.ldm.modules.diffusionmodules.openaimodel as om
 from comfy.patcher_extension import WrappersMP
@@ -135,6 +135,31 @@ def last_step(ms, net, o, state):
     return run
 
 
+class Trace:
+    """When every part of a run starts and ends, with the card's work finished in between."""
+    def __enter__(s):
+        import comfy.model_management as mm, comfy.sample, comfy.samplers, comfy.model_patcher as mp
+        from custom_nodes.sl_relay.resident import Resident
+        s.t0 = time.perf_counter(); s.log, s.depth, s.old = [], 0, []
+        for o, k in ((comfy.sample, "sample_custom"), (mm, "load_models_gpu"), (mm, "soft_empty_cache"), (mm, "free_memory"), (comfy.samplers.CFGGuider, "outer_sample"), (comfy.samplers.CFGGuider, "inner_sample"),
+                     (mp.ModelPatcherDynamic, "load"), (mp.ModelPatcher, "cleanup"), (mp.ModelPatcher, "clone"), (T.TinyPixels, "encode"), (T.TinyPixels, "decode"), (T.TinyPixels, "__enter__"), (T.TinyPixels, "__exit__"),
+                     (Resident, "take"), (Resident, "release"), (comfy.samplers.CFGGuider, "predict_noise"), (torch, "cat")):
+            if hasattr(o, k): s.wrap(o, k)
+        return s
+    def wrap(s, o, k):
+        fn = getattr(o, k); s.old.append((o, k, fn))
+        def run(*a, **kw):
+            if k == "cat" and s.depth: return fn(*a, **kw)
+            torch.cuda.synchronize(); t = time.perf_counter(); s.depth += 1
+            try: return fn(*a, **kw)
+            finally:
+                torch.cuda.synchronize(); s.depth -= 1; e = time.perf_counter(); s.log.append((t - s.t0, "%s%6.2f to %6.2f  %5.2f  %s" % ("  " * s.depth, t - s.t0, e - s.t0, e - t, k)))
+        setattr(o, k, run)
+    def __exit__(s, *a):
+        for o, k, fn in s.old: setattr(o, k, fn)
+        logging.info("SLTRACE %.2f s\n%s", time.perf_counter() - s.t0, "\n".join(x[1] for x in sorted(s.log)))
+
+
 class SLSight(T.SLRelayTurbo):
     @classmethod
     def INPUT_TYPES(cls):
@@ -166,7 +191,8 @@ class SLSight(T.SLRelayTurbo):
         T.FINISH, T.GROW = o.get("finish", T.FINISH), o.get("grow", T.GROW)
         if "thin" in o: T.THIN = {int(a): b for a, b in o["thin"].items()}
         try:
-            out = (profiled(super().make, m, lines=50, **kw) if o.get("prof") else super().make(m, **kw))[0]
+            with (Trace() if o.get("trace") else contextlib.nullcontext()):
+              out = (profiled(super().make, m, lines=50, **kw) if o.get("prof") else super().make(m, **kw))[0]
             if o.get("stages"):     # the picture after every size, enlarged to the last one
                 out = torch.cat([out] + [resize(v, out.shape[1:3], "bicubic").movedim(1, -1).div(2).add(.5).clamp(0, 1).to(out) for v in seen[:-1]])
             return (out,)

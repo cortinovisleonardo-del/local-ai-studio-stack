@@ -243,10 +243,13 @@
     const rawVae = String(params.vae || "").trim();
     const vaeName = rawVae && rawVae !== "default" ? rawVae : "";
 
+    if (textEncoder && getCompilerFamiliesApi()?.isTextEncoderIncompatible?.(profile.family, textEncoder)) {
+      throw new Error(`Anima can't use ${textEncoder}: it only works with the Qwen3 0.6B text encoder (${profile.recommendedClipLabel}). Pick or download that one under Text encoder.`);
+    }
     if (!textEncoder && (profile.requiresExternalClip || modelSource === "unet")) {
       const famLabel = profile.family === "moss" ? "MOSS Image" : profile.family === "anima" ? "Anima" : "This diffusion";
       const hint = profile.recommendedClipLabel || "matching text encoder";
-      throw new Error(`${famLabel} requires a text encoder (${hint}) in ComfyUI/models/text_encoders/. Pick one in Text Encoder or download it from Models -> ComfyUI -> text_encoders.`);
+      throw new Error(`${famLabel} requires a text encoder (${hint}) in ComfyUI/models/text_encoders/. ${profile.family === "anima" ? "Other Qwen sizes, such as 4B, do not work. Use the Download button under Text encoder." : "Pick one in Text Encoder or download it from Models -> ComfyUI -> text_encoders."}`);
     }
     if (!vaeName && (profile.requiresExternalVae || modelSource === "unet")) {
       const famLabel = profile.family === "moss" ? "MOSS Image" : profile.family === "anima" ? "Anima" : "This diffusion";

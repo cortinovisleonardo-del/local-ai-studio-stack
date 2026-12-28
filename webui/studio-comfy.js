@@ -1568,6 +1568,8 @@
     const curTe = String(settings.textEncoder || "").trim();
     const show = Boolean(mustExternal || (curTe && curTe !== "builtin") || (fam === "flux" && encs.length > 0));
     row.hidden = !show;
+    const getBtn = $("cm-te-get");
+    if (getBtn) getBtn.hidden = true;
     if (!show) return;
 
     const picked = f?.pickMatchingTextEncoder ? f.pickMatchingTextEncoder(fam, encs, curTe) : { primary: encs[0] || "" };
@@ -1576,19 +1578,28 @@
     if (!mustExternal) {
       opts.push(`<option value="" ${!curTe ? "selected" : ""}>Checkpoint built-in CLIP</option>`);
     }
+    const missing = Boolean(mustExternal && encs.length && !recName);
+    if (missing) opts.push(`<option value="" selected>Missing: ${esc(profile.recommendedClipLabel || "text encoder")}</option>`);
     if (encs.length) {
       for (const x of encs) {
-        const lbl = x === recName ? `★ ${x} (recommended)` : x;
-        opts.push(`<option value="${esc(x)}" ${curTe === x ? "selected" : ""}>${esc(lbl)}</option>`);
+        const bad = Boolean(f?.isTextEncoderIncompatible?.(fam, x));
+        const lbl = bad ? `${x} (wrong type for ${f.getFamily(fam).short})` : x === recName ? `★ ${x} (recommended)` : x;
+        opts.push(`<option value="${esc(x)}" ${bad ? "disabled" : curTe === x ? "selected" : ""}>${esc(lbl)}</option>`);
       }
     } else if (mustExternal) {
       opts.push(`<option value="">No text encoders found in text_encoders/</option>`);
     }
     sel.innerHTML = opts.join("");
-    if (curTe && encs.includes(curTe)) sel.value = curTe;
+    if (curTe && encs.includes(curTe) && !missing) sel.value = curTe;
+    const spec = f?.bestTextEncoderSpecForFamily?.(fam);
+    if (getBtn && spec && mustExternal && !recName) {
+      getBtn.hidden = false;
+      getBtn.disabled = teDownloadStarted.has(spec.filename);
+      getBtn.textContent = getBtn.disabled ? `Downloading ${spec.filename}…` : `Download ${spec.filename}`;
+    }
 
     if (hint) {
-      if (mustExternal && !encs.length) {
+      if (mustExternal && (!encs.length || missing)) {
         hint.hidden = false;
         hint.textContent = `Missing required encoder (${profile.recommendedClipLabel || "text encoder"}) in ComfyUI/models/text_encoders/. Download one below before generating.`;
       } else if (mustExternal && curTe) {
@@ -1603,6 +1614,41 @@
       }
     }
   }
+
+  const teDownloadStarted = new Set();
+
+  async function downloadTextEncoderForCheckpoint() {
+    const f = Fams();
+    const spec = f?.bestTextEncoderSpecForFamily?.(activeCkptMeta()?.family);
+    if (!spec || teDownloadStarted.has(spec.filename)) return;
+    const rerender = () => renderTextEncoderOptions(mergedLists(), modelMetaMap(), f);
+    teDownloadStarted.add(spec.filename);
+    rerender();
+    const payload = { source: "hf", url: spec.url, filename: spec.filename, subfolder: "text_encoders", repo: spec.repo };
+    try {
+      const job = await helper("/download/ext", payload);
+      window.SLMultitaskerModels?.recordDownloadIntent?.(job, "ext", payload);
+      toast(`Downloading ${spec.filename} into models/text_encoders/`);
+      window.SLMultitaskerModels?.pollDownloads?.();
+    } catch (err) {
+      teDownloadStarted.delete(spec.filename);
+      rerender();
+      toast(err.message || "Could not start the text encoder download.");
+    }
+  }
+
+  // Bring the button back if the download fails, is cancelled, or finishes.
+  window.addEventListener("sl-downloads-update", e => {
+    let changed = false;
+    for (const name of [...teDownloadStarted]) {
+      const mine = (Array.isArray(e.detail) ? e.detail : []).filter(j => j.names?.includes(name));
+      if (mine.length && !mine.some(j => j.state === "downloading")) {
+        teDownloadStarted.delete(name);
+        changed = true;
+      }
+    }
+    if (changed) renderTextEncoderOptions(mergedLists(), modelMetaMap(), Fams());
+  });
 
   const autoVaeAttempted = new Set();
 
@@ -2658,7 +2704,8 @@
     const ckptFamily = ckptMeta?.family || "other";
     const isUnet = Boolean(lists.unetOnlySet?.has(String(ckpt).toLowerCase()));
     const tePick = f?.pickMatchingTextEncoder ? f.pickMatchingTextEncoder(ckptFamily, lists.textEncoders || [], settings.textEncoder || "") : { primary: settings.textEncoder || "", secondary: "" };
-    const effectiveTe = settings.textEncoder && settings.textEncoder !== "builtin"
+    const teRejected = Boolean(f?.isTextEncoderIncompatible?.(ckptFamily, settings.textEncoder));
+    const effectiveTe = settings.textEncoder && settings.textEncoder !== "builtin" && !teRejected
       ? settings.textEncoder
       : ((f?.getPipelineProfile?.(ckptFamily)?.requiresExternalClip || isUnet) ? tePick.primary : "");
     const effectiveTe2 = effectiveTe && tePick.primary === effectiveTe ? (tePick.secondary || "") : "";
@@ -4107,6 +4154,7 @@
     bindInput("cm-ckpt", "checkpoint");
     bindInput("cm-vae", "vae");
     bindInput("cm-text-encoder", "textEncoder");
+    $("cm-te-get")?.addEventListener("click", downloadTextEncoderForCheckpoint);
     bindInput("cm-clip-skip", "clipSkip", true);
     bindInput("cm-batch", "batchSize", true);
     bindInput("cm-width", "width", true);

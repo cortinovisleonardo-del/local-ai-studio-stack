@@ -80,7 +80,7 @@ def graph(j):
         g["30"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": j["gan"]}}
         g["31"] = {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["30", 0], "image": img}}
         g["32"] = {"class_type": "ImageScale", "inputs": {"image": ["31", 0], "upscale_method": "lanczos", "width": j["to"][0], "height": j["to"][1], "crop": "disabled"}}; img = ["32", 0]
-    g["10"] = {"class_type": "SaveImage", "inputs": {"images": img, "filename_prefix": "sl_scout_dev/" + j["name"]}}
+    g["10"] = {"class_type": "SaveImage", "inputs": {"images": img, "filename_prefix": ("sl_scout_dev/small/" if j.get("plan", {}).get("png") else "sl_scout_dev/") + j["name"]}}
     return g
 def run(j):
     t = time.time(); r = call("/prompt", {"prompt": graph(j), "client_id": uuid.uuid4().hex}); pid = r["prompt_id"]

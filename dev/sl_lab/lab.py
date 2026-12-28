@@ -1,5 +1,5 @@
 """Dev only: runs an experimental multi-stage plan and logs what every part costs."""
-import json, logging, math, os, time
+import contextlib, json, logging, math, os, time
 import folder_paths
 import torch
 import comfy.sample, comfy.samplers, comfy.utils, comfy.model_management as mm
@@ -194,6 +194,56 @@ def decode_once(vae, z, tile, lap, cl=False, log=None):
     return out / weight
 
 
+def kv_patch(cur):
+    """Self-attention keys and values from a thinned token grid. Every pixel still asks, but it asks fewer places."""
+    def run(n, c, v, opt):
+        want = cur.get("kv") or {}; H, W = opt["original_shape"][-2:]; N = n.shape[1]
+        for side, f in want.items():
+            h, w = -(-H // int(side)), -(-W // int(side))
+            if h * w == N:
+                k = opt.get("block_index", 0); a, b = k % f, (k // f) % f
+                thin = lambda t: t.reshape(t.shape[0], h, w, -1)[:, a::f, b::f].flatten(1, 2)
+                c = thin(c); return n, c, c
+        return n, c, v
+    return run
+
+
+class Probe:
+    """Counts the weights that had to be fetched from RAM in every step."""
+    def __enter__(s):
+        import comfy.ops as ops
+        s.ops, s.old, s.n = ops, ops.resolve_cast_module_with_vbar, [0, 0, 0]
+        def run(m, *a, **k):
+            f = getattr(m, "_prefetch", None)
+            if f and not f["resident"]: s.n[0] += 1; s.n[1] += sum(q.numel() * q.element_size() for q in m.parameters(False)); s.n[2] += f["signature"] is None
+            return s.old(m, *a, **k)
+        ops.resolve_cast_module_with_vbar = run; return s
+    def __exit__(s, *a): s.ops.resolve_cast_module_with_vbar = s.old
+    def take(s): r = [s.n[0], s.n[1] >> 20, s.n[2]]; s.n[:] = [0, 0, 0]; return r + [mm.get_free_memory(mm.get_torch_device()) >> 20]
+
+
+def write_png(path, img, text=None, level=1, parts=8):
+    """PNG with its strips packed in parallel. img: H x W x 3 uint8."""
+    import struct, zlib, numpy as np
+    from concurrent.futures import ThreadPoolExecutor
+    H, W, C = img.shape
+    cut = [H * i // parts for i in range(parts + 1)]
+    def pack(i):
+        a = img[cut[i]:cut[i + 1]]; raw = np.empty((a.shape[0], W * C + 1), np.uint8); raw[:, 0] = 2
+        above = img[max(0, cut[i] - 1):cut[i + 1] - 1] if i else np.concatenate([np.zeros_like(img[:1]), img[:cut[1] - 1]])
+        np.subtract(a.reshape(a.shape[0], -1), above.reshape(a.shape[0], -1), out=raw[:, 1:])
+        z = zlib.compressobj(level, zlib.DEFLATED, -15); b = raw.tobytes()
+        return z.compress(b) + z.flush(zlib.Z_FINISH if i == parts - 1 else zlib.Z_SYNC_FLUSH), b
+    with ThreadPoolExecutor(parts) as ex: got = list(ex.map(pack, range(parts)))
+    adler = 1
+    for _, b in got: adler = zlib.adler32(b, adler)
+    chunk = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(d, zlib.crc32(k)))
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)))
+        for k, v in (text or {}).items(): f.write(chunk(b"tEXt", k.encode() + b"\0" + v.encode("latin-1", "replace")))
+        f.write(chunk(b"IDAT", b"\x78\x01" + b"".join(d for d, _ in got) + struct.pack(">I", adler)) + chunk(b"IEND", b""))
+
+
 class Tiny:
     """The small preview decoder, kept on the card next to the model."""
     def __init__(s, name, dev, log):
@@ -247,7 +297,7 @@ def turbo(self, model, positive, negative, vae, p):
     def sampler(net, x, sigmas, extra_args=None, callback=None, disable=None):
         guider = net.inner_model; base = guider.cfg; x0 = None; gen = torch.Generator("cpu").manual_seed(seed)
         for i, (s, size) in enumerate(zip(p["stages"], sizes)):
-            stats, marks = {}, [sync()]
+            stats, marks = {}, [sync()]; cur["kv"] = s.get("kv"); seen = []
             cur["run"] = deep_run(ms, s, stats) if s.get("shrink", 1) > 1 or s.get("reuse", 1) > 1 else None
             cur["tiles"] = blend_run(s["blend"], s.get("lap", 16), stats) if s.get("blend") else window_run(s["window"], stats) if s.get("window") else None
             if x0 is not None: x0 = grow_x0(x0.float(), size, s); marks.append(sync())
@@ -263,7 +313,8 @@ def turbo(self, model, positive, negative, vae, p):
                 guider.cfg = cf[min(n, len(cf) - 1)]
                 x0 = net(xt, torch.full((1,), sg, device=x.device, dtype=x.dtype), **extra_args); last = sg
                 marks.append(sync())
-            log.append(dict(size=[size[1] * r, size[0] * r], total=round(marks[-1] - marks[0], 2), steps=[round(b - a, 2) for a, b in zip(marks, marks[1:])], unet=stats, peak=torch.cuda.max_memory_allocated() >> 20))
+                if probe: seen.append(probe.take())
+            log.append(dict(size=[size[1] * r, size[0] * r], total=round(marks[-1] - marks[0], 2), steps=[round(b - a, 2) for a, b in zip(marks, marks[1:])], unet=stats, fetched=seen, peak=torch.cuda.max_memory_allocated() >> 20))
         guider.cfg = base
         return x0
 
@@ -276,15 +327,26 @@ def turbo(self, model, positive, negative, vae, p):
             def __call__(s, *b, **c): return inner(executor, *b, **c)
         return tiles(Net(), *a, **k) if tiles else inner(executor, *a, **k)
     m.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_turbo", dispatch)
+    if any(s.get("kv") for s in p["stages"]): m.set_model_attn1_patch(kv_patch(cur))
+    if p.get("free"):       # only the image model stays on the card
+        for l in list(mm.current_loaded_models):
+            if l.model is not None and l.model.model is not m.model: l.model_unload(); mm.current_loaded_models.remove(l)
+        mm.soft_empty_cache()
+    probe = Probe() if p.get("probe") else None
     told = p.get("told", [sizes[0][1] * r, sizes[0][0] * r])        # picture size the model is told, a size it was trained on
     say = lambda c: [[a, {**b, "width": told[0], "height": told[1], "target_width": told[0], "target_height": told[1]}] for a, b in c]
     full = torch.zeros((1, fmt.latent_channels) + tuple(sizes[-1]))
-    x = comfy.sample.sample_custom(m, full, 1.0, comfy.samplers.KSAMPLER(sampler), torch.tensor([float(ms.sigma_max), 0.0]), say(positive), say(negative), full, seed=seed, disable_pbar=True)
+    with probe or contextlib.nullcontext():
+        x = comfy.sample.sample_custom(m, full, 1.0, comfy.samplers.KSAMPLER(sampler), torch.tensor([float(ms.sigma_max), 0.0]), say(positive), say(negative), full, seed=seed, disable_pbar=True)
     t0 = sync(); info = {}
     if p.get("out") == "tiny":
         img = (tiny.decode(x).movedim(1, -1).float() / 2 + 0.5).clamp(0, 1)
     else: img = decode_once(vae, x.float(), p.get("tile", 128), p.get("lap", 10), p.get("cl"), info)
     t1 = sync()
+    if p.get("png"):
+        folder = os.path.join(folder_paths.get_output_directory(), "sl_scout_dev"); os.makedirs(folder, exist_ok=True)
+        write_png(os.path.join(folder, p["name"] + "_00001_.png"), (img[0] * 255).round().to(torch.uint8).cpu().numpy()); info["png"] = round(sync() - t1, 2)
+        img = img[:, :64, :64]
     logging.info("SLLAB %s", json.dumps(dict(name=p.get("name"), total=round(t1 - t_all, 2), decode=round(t1 - t0, 2), **info, vae=p.get("out", str(vae.vae_dtype)), stages=log, peak=torch.cuda.max_memory_allocated() >> 20)))
     return (img.cpu(),)
 

@@ -326,13 +326,15 @@ def turbo(self, model, positive, negative, vae, p):
         f = min(1.0, math.sqrt(s["mp"] * 1048576 / (W * H)))
         sizes.append((max(q, round(H * f / r / q) * q), max(q, round(W * f / r / q) * q)) if f < 1 else (H // r, W // r))
     dev = mm.get_torch_device(); grow = {s.get("grow", "latent") for s in p["stages"][1:]}
-    tiny = Tiny(p.get("tiny", "taesdxl"), dev, log) if "pixel" in grow or p.get("out") == "tiny" else None
+    tiny = Tiny(p.get("tiny", "taesdxl"), dev, log) if "pixel" in grow or p.get("src") or p.get("out") == "tiny" else None
     t_all = sync(); torch.cuda.reset_peak_memory_stats()
 
     def grow_x0(x0, size, s):
         if s.get("grow", "latent") == "latent":
             return resize(x0, size, s.get("up", "bicubic"))
-        px = tiny.decode(fmt.process_out(x0)).float()
+        return grow_px(tiny.decode(fmt.process_out(x0)).float(), size, s)
+
+    def grow_px(px, size, s):
         big = torch.nn.functional.interpolate(px, (size[0] * r, size[1] * r), mode="bicubic", antialias=False)
         if s.get("sharp"):
             k = max(1, round(size[0] * r / px.shape[-2] * s.get("radius", 1.0))) * 2 + 1
@@ -347,7 +349,11 @@ def turbo(self, model, positive, negative, vae, p):
             cur["run"] = deep_run(ms, s, stats) if s.get("shrink", 1) > 1 or s.get("reuse", 1) > 1 else None
             cur["tiles"] = blend_run(s["blend"], s.get("lap", 16), stats) if s.get("blend") else window_run(s["window"], stats) if s.get("window") else None
             if hold and hold.held and s is p["stages"][-1] and p["hold"] == "mid": notes["drop"] = hold.drop()
-            if x0 is not None: x0 = grow_x0(x0.float(), size, s); marks.append(sync())
+            if i == 0 and p.get("src"):         # start from a finished picture of any model
+                from PIL import Image; import numpy as np
+                a = np.asarray(Image.open(os.path.join(folder_paths.get_output_directory(), "sl_scout_dev", p["src"] + "_00001_.png")).convert("RGB"))
+                x0 = grow_px(torch.from_numpy(a.copy()).to(dev).permute(2, 0, 1)[None].float() / 127.5 - 1, size, s); marks.append(sync())
+            elif x0 is not None: x0 = grow_x0(x0.float(), size, s); marks.append(sync())
             cf = s.get("cfg", 1.0); cf = cf if isinstance(cf, list) else [cf] * len(s["ts"])
             for n, t in enumerate(s["ts"]):
                 sg = float(ms.sigma(torch.tensor([float(t)])))

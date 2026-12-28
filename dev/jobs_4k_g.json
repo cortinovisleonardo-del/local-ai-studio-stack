@@ -1,0 +1,1062 @@
+[
+{
+"name": "z_j_krea_d199",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2880,
+"h": 2880,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "j_krea_src",
+"told": [
+1024,
+1024
+],
+"stages": [
+{
+"mp": 9,
+"ts": [
+199
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_j_krea_d299",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2880,
+"h": 2880,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "j_krea_src",
+"told": [
+1024,
+1024
+],
+"stages": [
+{
+"mp": 9,
+"ts": [
+299
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_j_krea_m249",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2880,
+"h": 2880,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "j_krea_src",
+"told": [
+1024,
+1024
+],
+"stages": [
+{
+"mp": 2.6,
+"ts": [
+249
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+199
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_j_krea_m374",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2880,
+"h": 2880,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "j_krea_src",
+"told": [
+1024,
+1024
+],
+"stages": [
+{
+"mp": 2.6,
+"ts": [
+374
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_j_krea_m499",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2880,
+"h": 2880,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "j_krea_src",
+"told": [
+1024,
+1024
+],
+"stages": [
+{
+"mp": 2.6,
+"ts": [
+499,
+249
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_j_pall_d199",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2880,
+"h": 2880,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "j_pall_u40_fast",
+"told": [
+1024,
+1024
+],
+"stages": [
+{
+"mp": 9,
+"ts": [
+199
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_j_pall_d299",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2880,
+"h": 2880,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "j_pall_u40_fast",
+"told": [
+1024,
+1024
+],
+"stages": [
+{
+"mp": 9,
+"ts": [
+299
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_j_pall_m249",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2880,
+"h": 2880,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "j_pall_u40_fast",
+"told": [
+1024,
+1024
+],
+"stages": [
+{
+"mp": 2.6,
+"ts": [
+249
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+199
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_j_pall_m374",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2880,
+"h": 2880,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "j_pall_u40_fast",
+"told": [
+1024,
+1024
+],
+"stages": [
+{
+"mp": 2.6,
+"ts": [
+374
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_j_pall_m499",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2880,
+"h": 2880,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "j_pall_u40_fast",
+"told": [
+1024,
+1024
+],
+"stages": [
+{
+"mp": 2.6,
+"ts": [
+499,
+249
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_a9_d199",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2304,
+"h": 3488,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "a9_small_girl_big_c",
+"told": [
+832,
+1280
+],
+"stages": [
+{
+"mp": 9,
+"ts": [
+199
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_a9_d299",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2304,
+"h": 3488,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "a9_small_girl_big_c",
+"told": [
+832,
+1280
+],
+"stages": [
+{
+"mp": 9,
+"ts": [
+299
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_a9_m249",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2304,
+"h": 3488,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "a9_small_girl_big_c",
+"told": [
+832,
+1280
+],
+"stages": [
+{
+"mp": 2.6,
+"ts": [
+249
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+199
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_a9_m374",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2304,
+"h": 3488,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "a9_small_girl_big_c",
+"told": [
+832,
+1280
+],
+"stages": [
+{
+"mp": 2.6,
+"ts": [
+374
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_a9_m499",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2304,
+"h": 3488,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "a9_small_girl_big_c",
+"told": [
+832,
+1280
+],
+"stages": [
+{
+"mp": 2.6,
+"ts": [
+499,
+249
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_m9_d199",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2304,
+"h": 3488,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "m9_small_girl_big_c",
+"told": [
+832,
+1280
+],
+"stages": [
+{
+"mp": 9,
+"ts": [
+199
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_m9_d299",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2304,
+"h": 3488,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "m9_small_girl_big_c",
+"told": [
+832,
+1280
+],
+"stages": [
+{
+"mp": 9,
+"ts": [
+299
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_m9_m249",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2304,
+"h": 3488,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "m9_small_girl_big_c",
+"told": [
+832,
+1280
+],
+"stages": [
+{
+"mp": 2.6,
+"ts": [
+249
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+199
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_m9_m374",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2304,
+"h": 3488,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "m9_small_girl_big_c",
+"told": [
+832,
+1280
+],
+"stages": [
+{
+"mp": 2.6,
+"ts": [
+374
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_m9_m499",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "girl",
+"seed": 42,
+"w": 2304,
+"h": 3488,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "m9_small_girl_big_c",
+"told": [
+832,
+1280
+],
+"stages": [
+{
+"mp": 2.6,
+"ts": [
+499,
+249
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_k9_d199",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "sign",
+"seed": 42,
+"w": 2880,
+"h": 2880,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "k9_big_c",
+"told": [
+1024,
+1024
+],
+"stages": [
+{
+"mp": 9,
+"ts": [
+199
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_k9_d299",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "sign",
+"seed": 42,
+"w": 2880,
+"h": 2880,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "k9_big_c",
+"told": [
+1024,
+1024
+],
+"stages": [
+{
+"mp": 9,
+"ts": [
+299
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_k9_m249",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "sign",
+"seed": 42,
+"w": 2880,
+"h": 2880,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "k9_big_c",
+"told": [
+1024,
+1024
+],
+"stages": [
+{
+"mp": 2.6,
+"ts": [
+249
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+199
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_k9_m374",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "sign",
+"seed": 42,
+"w": 2880,
+"h": 2880,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "k9_big_c",
+"told": [
+1024,
+1024
+],
+"stages": [
+{
+"mp": 2.6,
+"ts": [
+374
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+},
+{
+"name": "z_k9_m499",
+"set": "wai",
+"lora": [
+[
+"dmd2_sdxl_4step_lora_fp16.safetensors",
+1.0
+]
+],
+"prompt": "sign",
+"seed": 42,
+"w": 2880,
+"h": 2880,
+"plan": {
+"turbo": 1,
+"out": "tiny",
+"png": 1,
+"hold": "mid",
+"src": "k9_big_c",
+"told": [
+1024,
+1024
+],
+"stages": [
+{
+"mp": 2.6,
+"ts": [
+499,
+249
+],
+"grow": "pixel"
+},
+{
+"mp": 9,
+"ts": [
+249
+],
+"grow": "pixel",
+"kv": {
+"2": 2,
+"4": 2
+}
+}
+]
+}
+}
+]

@@ -141,6 +141,7 @@ class SharedLook(T.SecondLook):
     def __init__(s, model, current):
         from comfy.ldm.modules.attention import SpatialTransformer
         super().__init__(model, current)
+        if s.o.get("prep"): prepared(model)
         net = s.network; s.layers = [m for b in (*net.input_blocks[7:9], net.middle_block) for m in b.modules() if isinstance(m, SpatialTransformer)]
         model.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_shared", s.run)
     def run(s, executor, x, timesteps=None, context=None, y=None, control=None, transformer_options={}, **k):
@@ -192,14 +193,15 @@ def alternate(net, o):
 
 def prepared(patcher):
     """Skips ComfyUI's setup of every weight when nothing changed since the last picture."""
-    import comfy.model_patcher as mp
-    usual, base = patcher.load, patcher.model
-    def mark(): return (patcher.patches_uuid, id(patcher._vbar_get()), base.model_loaded_weight_memory, len(patcher.backup))
+    import weakref
+    me, usual, base = weakref.ref(patcher), type(patcher).load, patcher.model     # no circle, ComfyUI answers those with a full garbage collection
+    def mark(p): return (p.patches_uuid, id(p._vbar_get()), base.model_loaded_weight_memory, len(p.backup))
     def load(device_to=None, *a, dirty=False, **k):
-        if not dirty and base.model_loaded_weight_memory and base.__dict__.get("_sl_prepared") == mark():
-            state = base.dynamic_pins[patcher.load_device]; state["failed"], state["active"] = False, True; patcher._vbar_get().prioritize(); base.device = device_to
+        p = me()
+        if not dirty and base.model_loaded_weight_memory and base.__dict__.get("_sl_prepared") == mark(p):
+            state = base.dynamic_pins[p.load_device]; state["failed"], state["active"] = False, True; p._vbar_get().prioritize(); base.device = device_to
             logging.info("SLPREP kept"); return
-        usual(device_to, *a, dirty=dirty, **k); base._sl_prepared = mark(); logging.info("SLPREP %s", base._sl_prepared)
+        usual(p, device_to, *a, dirty=dirty, **k); base._sl_prepared = mark(p); logging.info("SLPREP %s", base._sl_prepared)
     patcher.load = load
 
 
@@ -308,10 +310,6 @@ class SLSight(T.SLRelayTurbo):
 
     def make(self, model, options="{}", **kw):
         o = json.loads(options); state = {}; m = model.clone(); ms = m.get_model_object("model_sampling")
-        if o.get("prep"):       # the node clones the model once more
-            clone = m.clone
-            def twin(*a, **k): c = clone(*a, **k); prepared(c); return c
-            m.clone = twin
         if "global" in o: m.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_sight", sight(ms, o["global"]))
         if o.get("sharp"):       # attention that picks fewer places, as on a small canvas
             def focus(n, c, v, opt): return (n * o["sharp"] if opt["original_shape"][-1] * opt["original_shape"][-2] >= o.get("above", 60000) else n), c, v

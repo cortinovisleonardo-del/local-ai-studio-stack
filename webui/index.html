@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-28.7" />
+  <meta name="sl-ui-version" content="2026-12-28.8" />
   <script>
     (() => {
       // One-time lossless migration from legacy browser storage keys -> sl_multitasker_*
@@ -750,7 +750,7 @@
     #cm-preview img, #cm-preview video { max-width: 100%; max-height: calc(100% - 62px); min-height: 0; margin: auto 0; object-fit: contain; border-radius: 8px; display: block; background: #07090c; }
     .cm-prev-actions { flex: none; margin-top: auto; display: flex; flex-direction: column; align-items: stretch; gap: 6px; width: 100%; padding-top: 8px; border-top: 1px solid var(--line); font-size: 11.5px; }
     .cm-prev-meta { font: 500 11px var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
-    .cm-prev-btns { display: flex; flex-wrap: nowrap; align-items: center; gap: 3px; width: 100%; overflow-x: auto; }
+    .cm-prev-btns { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; width: 100%; }
     .cm-prev-btns button { flex: 1 0 auto; font-size: 11px; padding: 4px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); color: var(--text); white-space: nowrap; text-align: center; }
     .cm-save-btn, .cm-prev-btns button.cm-save-btn { background: var(--mint); border-color: var(--mint); color: var(--mint-ink); font-weight: 600; }
     .cm-prev-btns button.cm-save-btn:hover:not(:disabled) { background: var(--mint); color: var(--mint-ink); filter: brightness(1.08); }
@@ -1528,7 +1528,7 @@
             </div>
             <div id="cm-trig-bar" class="cm-trig-bar" hidden role="group" aria-label="Active model trigger words"></div>
             <div id="cm-prompt-lint" hidden></div>
-            <label>Negative prompt<textarea id="cm-negative" rows="2" placeholder="Things to avoid…"></textarea></label>
+            <label><span class="cm-row-val"><span>Negative prompt</span><span id="cm-negative-note" hidden>Not used by Turbo</span></span><textarea id="cm-negative" rows="2" placeholder="Things to avoid…"></textarea></label>
             <div id="cm-simple-fields" style="display:flex;flex-direction:column;gap:7px">
               <div id="cm-family-chips" hidden role="group" aria-label="Filter models by base family"></div>
               <label>Checkpoint<select id="cm-ckpt"><option value="">Scanning local models…</option></select></label>
@@ -1570,10 +1570,12 @@
               <div class="cm-grid3">
                 <label>Sampler<select id="cm-sampler"></select></label>
                 <label>Scheduler<select id="cm-scheduler"></select></label>
-                <label>Engine<select id="cm-engine"><option value="fast">Fast</option><option value="all">Fast, also on untested models and ControlNet</option><option value="classic">Classic</option></select></label>
+                <label>Engine<select id="cm-engine"><option value="turbo">Turbo (up to 4K)</option><option value="fast">Fast</option><option value="all">Fast, also on untested models and ControlNet</option><option value="classic">Classic</option></select></label>
               </div>
-              <label id="cm-final-row">Final size<select id="cm-final-size"><option value="auto">Auto: large, like 1536×1536</option><option value="same">Same as width and height</option><option value="1.5">1.5× width and height</option><option value="2">2× width and height</option></select></label>
+              <label id="cm-final-row">Final size<select id="cm-final-size"><option value="4k">4K, like 3840×2160</option><option value="auto">Auto: large, like 1536×1536</option><option value="same">Same as width and height</option><option value="1.5">1.5× width and height</option><option value="2">2× width and height</option></select></label>
+              <label id="cm-finisher-row" hidden>Model for the 4K pass<select id="cm-finisher"></select></label>
               <div id="cm-engine-hint" class="dim" style="font-size:11px" hidden></div>
+              <button type="button" id="cm-turbo-get" class="cm-inline-btn" hidden>Download for Turbo (about 400 MB)</button>
               <details id="cm-lora-sec" class="cm-sec">
                 <summary><span>LoRA stack</span><span id="cm-lora-count" class="cm-sec-badge">0 active</span></summary>
                 <div class="cm-sec-body">
@@ -3328,6 +3330,7 @@
             <button type="button" id="cm-lb-dl">Download</button>
             <button type="button" id="cm-lb-inpaint">Send to Inpaint</button>
             <button type="button" id="cm-lb-upscale">Upscale same seed</button>
+            <button type="button" id="cm-lb-4k" class="span2">Make 4K</button>
           </div>
         </aside>
       </div>

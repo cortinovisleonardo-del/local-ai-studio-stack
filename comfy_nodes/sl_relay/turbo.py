@@ -166,8 +166,8 @@ class SLRelayTurbo:
             "model": ("MODEL", {"tooltip": "An SDXL-type model with the DMD2 speed LoRA applied."}),
             "positive": ("CONDITIONING",),
             "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "control_after_generate": True}),
-            "width": ("INT", {"default": 3840, "min": 512, "max": 8192, "step": 8}),
-            "height": ("INT", {"default": 2160, "min": 512, "max": 8192, "step": 8}),
+            "width": ("INT", {"default": 3840, "min": 64, "max": 8192, "step": 8}),
+            "height": ("INT", {"default": 2160, "min": 64, "max": 8192, "step": 8}),
             "batch_size": ("INT", {"default": 1, "min": 1, "max": 16}),
         }, "optional": {
             "image": ("IMAGE", {"tooltip": "Redraws this picture at the new size instead of making a new one."}),

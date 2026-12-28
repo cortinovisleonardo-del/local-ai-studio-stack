@@ -189,6 +189,12 @@ class UnsavedOutputs(unittest.TestCase):
         self.assertEqual(graph["3"]["inputs"]["filename_prefix"], "checkpoints/mix")
         self.assertFalse(held)
 
+    def test_quick_preview_node(self):
+        graph, held = self.studio._make_outputs_temporary(
+            {"1": {"class_type": "SaveImage", "inputs": {"filename_prefix": "x", "images": ["8", 0]}}}, "SLQuickPreview")
+        self.assertEqual(graph, {"1": {"class_type": "SLQuickPreview", "inputs": {"images": ["8", 0]}}})
+        self.assertFalse(held)
+
     def test_save_stays_inside_the_temp_folder(self):
         secret = os.path.join(self.comfy.root, "secret.png")
         open(secret, "w").close()

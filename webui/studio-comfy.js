@@ -270,8 +270,9 @@
     cfg: 7,
     sampler: "euler",
     scheduler: "normal",
-    engine: "fast", // fast | all (also untested models) | classic
-    finalSize: "auto", // auto | same | 1.5 | 2 (fast engine only)
+    engine: "fast", // turbo | fast | all (also untested models) | classic
+    finalSize: "auto", // 4k (turbo only) | auto | same | 1.5 | 2 (not in classic)
+    finisher: "", // model that redraws images of other model types at 4K; "" picks one
     seed: "",
     denoise: 0.72,
     maskGrow: 6,
@@ -1733,14 +1734,128 @@
     }
   }
 
+  // ---------- Turbo: its files, and the 4K pass for images of other model types ----------
+  const TURBO_FILES = [
+    { filename: "dmd2_sdxl_4step_lora_fp16.safetensors", subfolder: "loras", repo: "tianweiy/DMD2" },
+    { filename: "taesdxl_encoder.safetensors", subfolder: "vae_approx", repo: "madebyollin/taesdxl" },
+    { filename: "taesdxl_decoder.safetensors", subfolder: "vae_approx", repo: "madebyollin/taesdxl" },
+  ];
+  const TURBO_KEEP = 0.25;    // share of an image that the 4K pass may change: fine detail only
+  let turboDownloading = false;
+
+  function turboState() {
+    const lists = mergedLists();
+    const lora = window.SLMultitaskerComfyTools.findTurboLora(lists.loras);
+    const tiny = !lastStatus?.reachable || lists.vaes.includes("taesdxl");    // ComfyUI lists it when both halves are there
+    return {
+      lora,
+      missing: TURBO_FILES.filter(f => (f.subfolder === "loras" ? !lora : !tiny)),
+      needsRestart: Boolean(lastStatus?.reachable && !lastStatus.turbo),
+      ready: Boolean(lora && tiny && lastStatus?.turbo),
+    };
+  }
+
+  const ckptFamily = name => Fams()?.resolveModelMeta("checkpoints", name, modelMetaMap())?.family || "other";
+
+  function finisherModels() {
+    const order = ["illustrious", "noobai", "sdxl", "pony"];
+    return mergedLists().rawCheckpoints
+      .filter(name => !window.SLMultitaskerComfyTools.turboBlocker({ family: ckptFamily(name), checkpoint: name }))
+      .sort((a, b) => order.indexOf(ckptFamily(a)) - order.indexOf(ckptFamily(b)));
+  }
+
+  function pickFinisher(own = "") {
+    const all = finisherModels();
+    return [own, settings.finisher].find(name => name && all.includes(name)) || all[0] || "";
+  }
+
+  // Why Turbo can't make the next image itself, or "" when it can.
+  function turboDirectBlocker() {
+    return window.SLMultitaskerComfyTools.turboBlocker({
+      family: activeCkptMeta()?.family || "other",
+      checkpoint: settings.checkpoint || "",
+      controlNet: settings.controlNetEnabled,
+      mask: settings.img2imgEnabled && inpaintPad?.hasMask(),
+    });
+  }
+
+  // Then another engine makes the image, and Turbo redraws it at 4K.
+  const wantsTurboPass = () => settings.mode === "simple" && settings.engine === "turbo" && settings.finalSize === "4k"
+    && !(settings.img2imgEnabled && inpaintPad?.hasMask()) && Boolean(turboDirectBlocker());
+
+  async function downloadTurboFiles() {
+    if (turboDownloading) return;
+    turboDownloading = true;
+    renderEngineHint();
+    try {
+      for (const f of turboState().missing) {
+        const payload = { source: "hf", url: `https://huggingface.co/${f.repo}/resolve/main/${f.filename}`, ...f };
+        try {
+          const job = await helper("/download/ext", payload);
+          window.SLMultitaskerModels?.recordDownloadIntent?.(job, "ext", payload);
+        } catch (err) {
+          if (!/already (installed|downloading)/i.test(err.message || "")) throw err;
+        }
+      }
+      toast("Downloading the files for Turbo. Watch it under Models.");
+      window.SLMultitaskerModels?.pollDownloads?.();
+    } catch (err) {
+      turboDownloading = false;
+      renderEngineHint();
+      toast(err.message || "Could not start the download.");
+    }
+  }
+
+  // Bring the button back if a download fails, is cancelled, or finishes.
+  window.addEventListener("sl-downloads-update", e => {
+    if (!turboDownloading) return;
+    const names = TURBO_FILES.map(f => f.filename);
+    const mine = (Array.isArray(e.detail) ? e.detail : []).filter(j => j.names?.some(n => names.includes(n)));
+    if (mine.length && !mine.some(j => j.state === "downloading")) {
+      turboDownloading = false;
+      renderEngineHint();
+    }
+  });
+
+  function renderTurboHint() {
+    const st = turboState();
+    const why = turboDirectBlocker();
+    const other = why && !(settings.img2imgEnabled && inpaintPad?.hasMask()) && settings.finalSize === "4k";
+    const finisher = other ? pickFinisher(settings.checkpoint) : "";
+    const row = $("cm-finisher-row");
+    row.hidden = !(other && finisher && finisher !== settings.checkpoint);
+    if (!row.hidden) {
+      $("cm-finisher").innerHTML = finisherModels().map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join("");
+      $("cm-finisher").value = finisher;
+    }
+    const get = $("cm-turbo-get");
+    get.hidden = !st.missing.length;
+    get.disabled = turboDownloading;
+    get.textContent = turboDownloading ? "Downloading…" : st.missing.length === TURBO_FILES.length || !st.lora ? "Download for Turbo (about 400 MB)" : "Download for Turbo (10 MB)";
+    if (st.missing.length) return "Turbo needs a one-time download. Its speed LoRA (DMD2) is free for non-commercial use. Until then, images use Fast.";
+    if (st.needsRestart) return "Restart ComfyUI once to turn on Turbo. Until then, images use Fast.";
+    const canvas = (settings.img2imgEnabled && inpaintPad?.size()) || { width: settings.width || 1024, height: settings.height || 1024 };
+    const size = window.SLMultitaskerComfyTools.turboFinalSize(canvas.width, canvas.height, settings.finalSize || "auto");
+    if (!why) return `Draws at ${size.width}×${size.height} in a few steps. Steps, CFG, sampler and the negative prompt aren't used${settings.upscaleEnabled ? ", and Upscale is skipped" : ""}.`;
+    if (!other) return `${why}, so this image uses Fast.`;
+    if (!finisher) return `${why}, so this image uses Fast. For 4K, add a model of that type.`;
+    return `${why}. Fast makes this image, then ${finisher} adds detail at ${size.width}×${size.height}.`;
+  }
+
   function renderEngineHint() {
     const el = $("cm-engine-hint");
     if (!el) return;
     const family = activeCkptMeta()?.family || "other";
     const fast = settings.engine !== "classic";
+    const turbo = settings.engine === "turbo";
     $("cm-final-row").hidden = !fast;
+    $("cm-final-size").querySelector('[value="4k"]').hidden = !turbo;
+    $("cm-finisher-row").hidden = $("cm-turbo-get").hidden = true;
+    $("cm-negative-note").hidden = !(turbo && turboState().ready && !turboDirectBlocker());
     let text = "";
-    if (fast) {
+    if (turbo) {
+      text = renderTurboHint();
+    } else if (fast) {
       const init = settings.img2imgEnabled ? inpaintPad?.size() : null;
       const canvas = init || { width: settings.width || 1024, height: settings.height || 1024 };
       const size = init && inpaintPad.hasMask() ? canvas : window.SLMultitaskerComfyTools.fastFinalSize(canvas.width, canvas.height, settings.finalSize || "auto");
@@ -2179,7 +2294,7 @@
     $("cm-denoise-val").textContent = Number(settings.denoise ?? 0.72).toFixed(2);
     $("cm-mask-grow").value = settings.maskGrow ?? 6;
     $("cm-seed").value = settings.seed ?? "";
-    $("cm-engine").value = ["all", "classic"].includes(settings.engine) ? settings.engine : "fast";
+    $("cm-engine").value = ["turbo", "all", "classic"].includes(settings.engine) ? settings.engine : "fast";
     $("cm-final-size").value = settings.finalSize || "auto";
     $("cm-i2i-enable").checked = Boolean(settings.img2imgEnabled);
     $("cm-cn-enable").checked = Boolean(settings.controlNetEnabled);
@@ -2401,6 +2516,13 @@
     if (im.sampler) settings.sampler = im.sampler;
     if (im.scheduler) settings.scheduler = im.scheduler;
     if (im.seed != null && im.seed !== "") settings.seed = im.seed;
+    if (im.turbo || im.upscaleMode === "Turbo") {
+      settings.engine = "turbo";
+      if (!canMakeLarge(im)) settings.finalSize = "4k";
+    } else if (settings.engine === "turbo") {
+      settings.engine = "fast";
+      if (settings.finalSize === "4k") settings.finalSize = "auto";
+    }
     settings.mode = "simple";
     saveSettings();
     syncForm();
@@ -2449,7 +2571,8 @@
           ${isUnsaved(im) ? `<button type="button" id="cm-prev-save-btn" class="cm-save-btn" title="${esc(SAVE_TITLE)}">Save</button>` : ""}
           ${!isVid ? `<button type="button" id="cm-prev-reuse-btn" title="Restore prompt, model, size, and seed">Reuse</button>` : ""}
           ${!isVid ? `<button type="button" id="cm-prev-i2i-btn" title="Load into Img2Img / Inpaint canvas">Inpaint</button>` : ""}
-          ${!isVid ? `<button type="button" id="cm-prev-up-btn" title="Enable upscale and re-run with this exact seed">Upscale</button>` : ""}
+          ${!isVid && !im.turbo ? `<button type="button" id="cm-prev-up-btn" title="Enable upscale and re-run with this exact seed">Upscale</button>` : ""}
+          ${canMakeLarge(im) ? `<button type="button" id="cm-prev-4k-btn" title="Add detail and enlarge this image to 4K with Turbo">Make 4K</button>` : ""}
           ${!isAnimatedItem(im) ? `<button type="button" id="cm-prev-anim-btn">Animate</button>` : ""}
           <button type="button" id="cm-prev-dl-btn">Download</button>
           <button type="button" id="cm-prev-zoom-btn">Expand</button>
@@ -2483,9 +2606,71 @@
       $("cm-up-details") && ($("cm-up-details").open = true);
       $("cm-gen")?.click();
     });
+    $("cm-prev-4k-btn")?.addEventListener("click", () => makeLargeFromButton(im));
     $("cm-prev-anim-btn")?.addEventListener("click", () => loadGalleryItemIntoAnimate(im));
     $("cm-prev-dl-btn")?.addEventListener("click", () => downloadImage(im).catch(err => toast(err.message)));
     $("cm-prev-zoom-btn")?.addEventListener("click", () => openLightbox(im));
+  }
+
+  const canMakeLarge = im => !isAnimatedItem(im) && !((im.width || 0) * (im.height || 0) > 6.5e6);
+
+  // Redraws an image of any model at 4K: Turbo adds detail and keeps the picture as it is.
+  async function makeLarge(im, onStatus) {
+    if (generatingJob) throw new Error("An image is already generating. Click Stop first.");
+    lastStatus = await ensureComfyReady(onStatus);
+    const st = turboState();
+    if (st.missing.length) throw new Error("4K needs a one-time download. Set Engine to Turbo to get it.");
+    if (st.needsRestart) throw new Error("Restart ComfyUI once to turn on Turbo.");
+    const checkpoint = pickFinisher(im.model);
+    if (!checkpoint) throw new Error("4K needs an SDXL-type model, like Illustrious, NoobAI or Pony.");
+    const pic = new Image();
+    pic.src = viewUrl(im);
+    await pic.decode().catch(() => { throw new Error(GONE_TEXT); });
+    const { naturalWidth: width, naturalHeight: height } = pic;
+    const built = window.SLMultitaskerComfyTools.compileStudioWorkflow({
+      checkpoint,
+      family: ckptFamily(checkpoint),
+      turboLora: st.lora,
+      prompt: im.prompt || "",
+      seed: im.seed,
+      clipSkip: settings.clipSkip,
+      loras: im.model === checkpoint && checkpoint === settings.checkpoint ? settings.loras : [],
+      img2img: { enabled: true, imageName: `${im.subfolder ? `${im.subfolder}/` : ""}${im.filename} [${im.type || "output"}]`, width, height },
+      denoise: TURBO_KEEP,
+      finalSize: "4k",
+    });
+    if (built.width * built.height <= width * height) throw new Error("This image is already that large.");
+    const out = await runImageJob({
+      workflowOverride: built.graph,
+      paramsOverride: { prompt: im.prompt, checkpoint, width: built.width, height: built.height, seed: built.seed },
+      pipelineKey: `simple:${checkpoint}::default`,
+      skipGalleryAppend: true,
+      onStatus,
+    });
+    const item = {
+      ...im,
+      filename: out.filename, subfolder: out.subfolder, type: out.type,
+      baseWidth: im.baseWidth || width, baseHeight: im.baseHeight || height,
+      width: built.width, height: built.height,
+      upscaleScale: Number((built.width / width).toFixed(1)), upscaleMode: "Turbo",
+      favorite: false, at: Date.now(),
+    };
+    gallery = [item, ...gallery].slice(0, 60);
+    saveGallery();
+    renderGallery();
+    return item;
+  }
+
+  async function makeLargeFromButton(im) {
+    const st = $("cm-job-status");
+    try {
+      const big = await makeLarge(im, msg => { st.textContent = msg; });
+      await renderPreviewMedia(big);
+      st.textContent = `Done · ${big.width}×${big.height}`;
+    } catch (err) {
+      st.textContent = err.message;
+      toast(err.message);
+    }
   }
 
   async function loadGalleryItemIntoAnimate(im) {
@@ -2782,7 +2967,9 @@
       textEncoder: effectiveTe,
       textEncoderSecondary: effectiveTe2,
       availableClipTypes: lastStatus?.clipTypes || null,
-      fastEngine: settings.engine !== "classic" && lastStatus?.fastEngine ? settings.engine || "fast" : false,
+      fastEngine: settings.engine !== "classic" && lastStatus?.fastEngine ? (settings.engine === "all" ? "all" : "fast") : false,
+      // An X/Y plot over these settings needs an engine that uses them.
+      turboLora: settings.engine === "turbo" && turboState().ready && !["steps", "cfg", "sampler", "scheduler"].some(k => ov[k] != null) ? turboState().lora : "",
       finalSize: settings.finalSize || "auto",
       clipSkip: Number(settings.clipSkip) || 1,
       batchSize: ov.batchSize != null ? Number(ov.batchSize) || 1 : (Number(settings.batchSize) || 1),
@@ -2831,7 +3018,13 @@
     }
     if (window.SLMultitaskerComfyTools?.compileStudioWorkflow) {
       const compiled = window.SLMultitaskerComfyTools.compileStudioWorkflow(params);
-      return { workflow: compiled.graph, params: { ...params, seed: compiled.seed, width: compiled.width, height: compiled.height, canvasWidth: width, canvasHeight: height } };
+      return {
+        workflow: compiled.graph,
+        params: {
+          ...params, seed: compiled.seed, width: compiled.width, height: compiled.height, canvasWidth: width, canvasHeight: height,
+          ...(compiled.turbo ? { turbo: true, upscale: null, steps: null, cfg: null, sampler: "", scheduler: "", negative: "" } : {}),
+        },
+      };
     }
     return { workflow: buildSimpleWorkflow(params), params };
   }
@@ -3027,6 +3220,7 @@
             fps: params.fps || null,
             model: params.checkpoint || params.modelName || settings.checkpoint || "",
             family: params.engine || curMeta.family || "",
+            turbo: Boolean(params.turbo),
             favorite: false,
             at: Date.now(),
           }));
@@ -3036,6 +3230,7 @@
             renderGallery();
           }
           finishedOk = true;
+          opts.collect?.push(...added);
           return added[0];
         }
         if (h.done && !h.images?.length) throw new Error("Workflow finished without producing an output.");
@@ -3200,6 +3395,7 @@
         ["Sampler", im.sampler ? `${im.sampler}${im.scheduler ? " / " + im.scheduler : ""}` : ""],
         ["Steps / CFG", im.steps ? `${im.steps}${im.cfg ? " · CFG " + im.cfg : ""}` : (im.cfg ? `CFG ${im.cfg}` : "")],
         ["Seed", im.seed !== undefined && im.seed !== null && im.seed !== "" ? String(im.seed) : ""],
+        ["Engine", im.turbo ? "Turbo" : ""],
         ["Upscale", im.upscaleScale > 1 ? `${im.upscaleScale}× ${im.upscaleMode || "model"}` : ""],
         ["ADetailer", im.adetailerCount ? `${im.adetailerCount} pass${im.adetailerCount === 1 ? "" : "es"}` : ""],
       ].filter(([, v]) => v);
@@ -3209,7 +3405,8 @@
     if ($("cm-lb-copy-prompt")) $("cm-lb-copy-prompt").disabled = !im.prompt;
     if ($("cm-lb-copy-seed")) $("cm-lb-copy-seed").disabled = im.seed == null || im.seed === "";
     if ($("cm-lb-inpaint")) $("cm-lb-inpaint").disabled = isVideoItem(im);
-    if ($("cm-lb-upscale")) $("cm-lb-upscale").disabled = isVideoItem(im);
+    if ($("cm-lb-upscale")) $("cm-lb-upscale").disabled = isVideoItem(im) || Boolean(im.turbo);
+    if ($("cm-lb-4k")) $("cm-lb-4k").disabled = !canMakeLarge(im);
     if ($("cm-lb-reuse")) $("cm-lb-reuse").disabled = isVideoItem(im);
     if ($("cm-lb-save")) {
       $("cm-lb-save").hidden = !isUnsaved(im);
@@ -4261,6 +4458,15 @@
     bindInput("cm-sampler", "sampler");
     bindInput("cm-scheduler", "scheduler");
     bindInput("cm-engine", "engine");
+    $("cm-engine")?.addEventListener("change", () => {
+      if (settings.engine === "turbo") settings.finalSize = "4k";
+      else if (settings.finalSize === "4k") settings.finalSize = "auto";
+      saveSettings();
+      $("cm-final-size").value = settings.finalSize;
+      renderEngineHint();
+    });
+    bindInput("cm-finisher", "finisher");
+    $("cm-turbo-get")?.addEventListener("click", downloadTurboFiles);
     bindInput("cm-final-size", "finalSize");
     bindInput("cm-seed", "seed", true);
     bindInput("cm-denoise", "denoise", true);
@@ -5030,8 +5236,16 @@
           await runAnimateJob();
           return;
         }
-        const im = await runImageJob({ onStatus: msg => { st.textContent = msg; } });
+        const report = msg => { st.textContent = msg; };
+        const made = [];
+        let im = await runImageJob({ onStatus: report, collect: made });
         await renderPreviewMedia(im);
+        if (wantsTurboPass()) {
+          for (const item of made) {
+            im = await makeLarge(item, msg => report(`4K · ${msg}`));
+            await renderPreviewMedia(im);
+          }
+        }
         const upTag = im.upscaleScale > 1 ? ` (${im.upscaleScale}×)` : "";
         const adTag = im.adetailerCount ? ` · ${im.adetailerCount} AD` : "";
         st.textContent = `Done · ${im.width}×${im.height}${upTag}${adTag} · seed ${im.seed}`;
@@ -5542,6 +5756,12 @@
       const im = cmLbCurrentItem;
       cmLb?.close();
       sendGalleryItemToInpaint(im);
+    });
+    $("cm-lb-4k")?.addEventListener("click", () => {
+      if (!cmLbCurrentItem) return;
+      const im = cmLbCurrentItem;
+      cmLb?.close();
+      makeLargeFromButton(im);
     });
     $("cm-lb-upscale")?.addEventListener("click", () => {
       if (!cmLbCurrentItem) return;

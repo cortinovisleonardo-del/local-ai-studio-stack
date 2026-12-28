@@ -97,6 +97,49 @@ function makePng(chunks) {
   assert.strictEqual(pick(kreaBuilt, "SLRelaySampler").length, 1);
 }
 
+// Turbo — SDXL-type models with the speed LoRA, up to 4K
+{
+  const lora = "dmd2_sdxl_4step_lora_fp16.safetensors";
+  assert.strictEqual(tools.findTurboLora(["style.safetensors", "speed/dmd2_sdxl_4step_lora.safetensors"]), "speed/dmd2_sdxl_4step_lora.safetensors");
+  assert.strictEqual(tools.findTurboLora(["style.safetensors"]), "");
+  const wai = {
+    checkpoint: "wai.safetensors", family: "illustrious", prompt: "a cat", negative: "blurry", seed: 7, width: 1920, height: 1080,
+    fastEngine: "fast", turboLora: lora, finalSize: "4k", batchSize: 2, loras: [{ name: "style.safetensors", strengthModel: 0.5 }, { name: lora }],
+    upscale: { enabled: true, mode: "latent" },
+  };
+  const pick = (built, type) => Object.values(built.graph).filter(n => n.class_type === type);
+  const built = tools.compileStudioWorkflow(wai);
+  assert.deepStrictEqual([built.turbo, built.width, built.height], [true, 3840, 2160]);
+  const [node] = pick(built, "SLRelayTurbo");
+  assert.deepStrictEqual([node.inputs.width, node.inputs.height, node.inputs.batch_size, node.inputs.seed], [3840, 2160, 2, 7]);
+  const speed = built.graph[node.inputs.model[0]];
+  assert.deepStrictEqual([speed.inputs.lora_name, speed.inputs.strength_model], [lora, 1]);
+  assert.strictEqual(pick(built, "LoraLoader").length, 1, "the speed LoRA is applied once");
+  for (const type of ["SLRelaySampler", "KSampler", "VAEDecode", "LatentUpscaleBy"]) assert.strictEqual(pick(built, type).length, 0, type);
+  assert.strictEqual(built.graph[pick(built, "SaveImage")[0].inputs.images[0]], node);
+  // An existing image: enlarged, with only its fine detail redrawn
+  const finish = tools.compileStudioWorkflow({ ...wai, img2img: { enabled: true, imageName: "a.png [temp]", width: 832, height: 1216 }, denoise: 0.25 });
+  const redraw = pick(finish, "SLRelayTurbo")[0].inputs;
+  assert.deepStrictEqual([redraw.change, redraw.batch_size, finish.graph[redraw.image[0]].inputs.image], [0.25, 1, "a.png [temp]"]);
+  assert.ok(Math.abs(finish.width * finish.height / (3840 * 2160) - 1) < 0.02);
+  // ADetailer has to use few steps without CFG as well
+  const face = pick(tools.compileStudioWorkflow({ ...wai, adetailer: { enabled: true, passes: [{ model: "bbox/face_yolov8m.pt" }] } }), "FaceDetailer")[0].inputs;
+  assert.deepStrictEqual([face.steps, face.cfg, face.sampler_name], [4, 1, "lcm"]);
+  // Everything else goes to the fast engine, at its own size
+  const other = p => tools.compileStudioWorkflow({ ...wai, width: 1024, height: 1024, ...p });
+  for (const p of [
+    { checkpoint: "sdxl_lightning.safetensors", family: "sdxl" },
+    { controlNet: { enabled: true, model: "c.safetensors", imageName: "a.png" }, fastEngine: "all" },
+    { turboLora: "" },
+  ]) {
+    const { graph: g, turbo, width } = other(p);
+    assert.ok(!turbo && width === 1536 && Object.values(g).some(n => n.class_type === "SLRelaySampler"), JSON.stringify(p));
+  }
+  const mask = other({ img2img: { enabled: true, imageName: "a.png", width: 640, height: 960, hasMask: true } });
+  assert.deepStrictEqual([mask.turbo, mask.width, mask.height], [false, 640, 960]);
+  assert.strictEqual(pick(other({ checkpoint: "mix_dmd2.safetensors" }), "LoraLoaderModelOnly").length, 0, "already built in");
+}
+
 // The mask brush follows the pointer when the image is shown with bars at the sides
 {
   const rect = { left: 10, top: 20, width: 352, height: 240 };

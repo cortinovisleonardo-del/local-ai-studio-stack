@@ -116,14 +116,10 @@ def options(o):
 
 
 
-def aligned(small, height, width, f=2):
-    """Features of the smaller look, read at the places the full canvas has its cells.
-
-    Both grids come from convolutions that take every second cell, starting at the first. The look's cells are
-    averages of f cells, (f - 1) / 2 further on. So cell i of the full grid lies at i/f - (f - 1)/4f of the small one.
-    """
-    h, w = small.shape[-2:]
-    y, x = ((torch.arange(n, device=small.device) / f - (f - 1) / (4 * f)) * 2 / max(1, m - 1) - 1 for n, m in ((height, h), (width, w)))
+def aligned(small, height, width, f=2, off=None):
+    """Features of the smaller look, read at the places the full canvas has its cells."""
+    h, w = small.shape[-2:]; off = (f - 1) / (4 * f) if off is None else off
+    y, x = ((torch.arange(n, device=small.device) / f - off) * 2 / max(1, m - 1) - 1 for n, m in ((height, h), (width, w)))
     grid = torch.stack(torch.meshgrid(y, x, indexing="ij")[::-1], -1).to(small.dtype)
     return F.grid_sample(small, grid[None].expand(len(small), -1, -1, -1), OPTIONS.get("mode", "bilinear"), "border", align_corners=True)
 
@@ -148,6 +144,7 @@ class SecondLook:
         model.add_wrapper_with_key(WrappersMP.DIFFUSION_MODEL, "sl_second_look", self.run)
         model.set_model_input_block_patch_after_skip(self.first)
         model.set_model_middle_block_after_patch(self.steady)
+        model.set_model_output_block_patch(self.later)
 
     def run(self, network, x, timesteps=None, context=None, y=None, control=None, transformer_options={}, **kwargs):
         self.args = (timesteps, context, y, transformer_options)
@@ -155,6 +152,7 @@ class SecondLook:
             return network(x, timesteps, context, y, control, transformer_options, **kwargs)
         finally:
             self.args = self.coarse = None
+            self.seen = {}
             self.restore()
 
     def restore(self):
@@ -175,12 +173,15 @@ class SecondLook:
             return forward
 
         def reuse(change):
-            return lambda x, *args, **kwargs: x + aligned(change, *x.shape[-2:], self.f)
+            return lambda x, *args, **kwargs: x + aligned(change, *x.shape[-2:], self.f, 0 if self.pick else None)
 
         for m in self.attention:
             m.forward = note(m, m.forward)
         f = self.f = OPTIONS.get("f", 2) if h.shape[-1] * h.shape[-2] > OPTIONS.get("above", 20000) else 2
-        self.coarse = self.look(F.avg_pool2d(h, f, ceil_mode=True))
+        self.pick = OPTIONS.get("pick", "area") == "nearest"
+        self.points = OPTIONS.get("points", ["mid"])
+        self.seen = {}
+        self.coarse = self.look(h[..., ::f, ::f] if self.pick else F.avg_pool2d(h, f, ceil_mode=True))
         for m in self.attention:
             m.forward = reuse(changes[m])
         return h
@@ -188,28 +189,50 @@ class SecondLook:
     def look(self, h):
         net, (timesteps, context, y, options) = self.network, self.args
         # Averaging 2x2 cells halves the noise, so these layers are told the lower level.
-        sigma = self.sampling.sigma(timesteps.float()) / self.f
+        sigma = self.sampling.sigma(timesteps.float()) / (1 if self.pick else self.f)
         emb = net.time_embed(timestep_embedding(self.sampling.timestep(sigma).to(timesteps), net.model_channels, repeat_only=False).to(h.dtype))
         emb = emb + net.label_emb(y)
         before = {k: options.get(k) for k in ("block", "transformer_index")}
         thin, self.current["thin"] = self.current["thin"], None
         try:
+            hs = [h]
             for i in range(4, len(net.input_blocks)):
                 options["block"] = ("input", i)
                 h = forward_timestep_embed(net.input_blocks[i], h, emb, context, options)
+                hs.append(h)
             options["block"] = ("middle", 0)
-            return forward_timestep_embed(net.middle_block, h, emb, context, options)
+            h = mid = forward_timestep_embed(net.middle_block, h, emb, context, options)
+            last = 5 if "o5" in self.points else 2 if "o2" in self.points else -1
+            for i in range(last + 1):
+                options["block"] = ("output", i)
+                h = torch.cat([h, hs.pop()], 1)
+                shape = hs[-1].shape if hs else (*h.shape[:2], h.shape[2] * 2, h.shape[3] * 2)
+                h = forward_timestep_embed(net.output_blocks[i], h, emb, context, options, shape)
+                self.seen[f"o{i}"] = h
+            return mid
         finally:
             options.update(before)
             self.current["thin"] = thin
+
+    def mix(self, h, coarse, cell):
+        """cell: half a cell of the first inner grid, in cells of this one"""
+        fine, k = h.shape[-2:], OPTIONS.get("share", 1.0)
+        own = F.interpolate(F.interpolate(h, coarse.shape[-2:], mode="area"), fine, mode="bilinear")
+        return h + k * (aligned(coarse, *fine, self.f, 0 if self.pick else cell * (self.f - 1) / self.f) - own)
+
+    def later(self, h, skip, options):
+        """Called before every output block with what the one before it gave."""
+        k = f"o{options['block'][1] - 1}"
+        if self.args is not None and self.coarse is not None and k in self.points and k in self.seen:
+            h = self.mix(h, self.seen.pop(k), {"o2": 0.5, "o5": 1.0}.get(k, 0.25))
+        return h, skip
 
     def steady(self, args):
         if self.coarse is None:
             return args
         h, coarse = args["h"], self.coarse
-        fine = h.shape[-2:]
-        own = F.interpolate(F.interpolate(h, coarse.shape[-2:], mode="area"), fine, mode="bilinear")
-        args["h"] = h - own + aligned(coarse, *fine, self.f)
+        if "mid" in self.points:
+            args["h"] = self.mix(h, coarse, 0.25)
         return args
 
 

@@ -63,7 +63,7 @@ def graph(j):
          "steps": v("steps", 28), "cfg": v("cfg", 4.0), "sampler_name": v("sampler", "euler"), "scheduler": v("sched", "simple")}
     k["denoise"] = j.get("denoise", 1.0)
     if j.get("fast"):
-        g["8"] = {"class_type": "SLRelaySampler", "inputs": k}
+        g["8"] = {"class_type": "SLRelaySampler", "inputs": {**k, "dev_lead": j.get("lead", 0.0)}}
     else:
         g["8"] = {"class_type": "KSampler", "inputs": k}
     g["9"] = {"class_type": "VAEDecode", "inputs": {"samples": ["8", 0], "vae": vae}}

@@ -125,6 +125,7 @@ class SLRelaySampler:
             "latent_image": ("LATENT",),
         }, "optional": {
             "denoise": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01}),
+            "dev_lead": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01}),
         }}
 
     RETURN_TYPES = ("LATENT",)
@@ -132,7 +133,7 @@ class SLRelaySampler:
     CATEGORY = "SL Multitasker"
     DESCRIPTION = "Drafts the image on a small canvas and finishes it at full size. Tuned for Illustrious, Pony, NoobAI, SDXL, Anima and MOSS Image."
 
-    def sample(self, model, seed, steps, cfg, sampler_name, scheduler, positive, negative, latent_image, denoise=1.0):
+    def sample(self, model, seed, steps, cfg, sampler_name, scheduler, positive, negative, latent_image, denoise=1.0, dev_lead=0.0):
         latent = comfy.sample.fix_empty_latent_channels(model, latent_image["samples"], latent_image.get("downscale_ratio_spacial"),
                                                         latent_image.get("downscale_ratio_temporal"))
         mask = latent_image.get("noise_mask")
@@ -198,7 +199,7 @@ class SLRelaySampler:
                 eps = eps * m + fresh.to(eps) * (1.0 - m)
         t1 = time.perf_counter()
 
-        finisher = model if math.isclose(cfg, 1.0) else _guide_early(model, max(1, round(n2 * LEAD)))
+        finisher = model if math.isclose(cfg, 1.0) else _guide_early(model, max(1, round(n2 * (dev_lead or LEAD))))
         x = run(finisher, eps, latent, cut_schedule(dense, start, 0.0, n2), n1)
         logging.info("SL Relay: %d draft steps at %dx%d in %.1fs, %d full steps at %dx%d in %.1fs.",
                      n1, *canvas.small, t1 - t0, n2, *canvas.big, time.perf_counter() - t1)

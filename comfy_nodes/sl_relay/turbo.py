@@ -53,7 +53,6 @@ THIN = {2: 2, 4: 2}     # at 4K: width of a token in latent cells -> keep every 
 LOOK_AREA = 1.5 * 1024 * 1024   # larger canvases get a second look
 HANDS = (363, 272, 181, 90)     # redrawing a hand: enough to repair its fingers, too little to change its pose
 HAND_AREA = 768         # pixels a hand's surroundings measure at least; closer up, the model fills them with other things
-LARGE_HAND = 2.5 * 1024 * 1024  # with surroundings this large, a hand was already drawn well before the last step
 
 
 def plan(width, height, cell, change=1.0):
@@ -299,7 +298,7 @@ class SLRelayTurbo:
         }, "optional": {
             "image": ("IMAGE", {"tooltip": "Redraws this picture at the new size instead of making a new one."}),
             "change": ("FLOAT", {"default": GROW / 1000, "min": 0.1, "max": 1.0, "step": 0.01, "tooltip": "How much of that picture may change."}),
-            "hands": ("BBOX_DETECTOR", {"tooltip": "Finds hands in the finished picture and repairs split and smeared fingers."}),
+            "hands": ("BBOX_DETECTOR", {"tooltip": "Finds hands in the finished picture. Each one is then redrawn at a size the model knows, which repairs split fingers."}),
         }}
 
     RETURN_TYPES = ("IMAGE",)
@@ -349,7 +348,7 @@ class SLRelayTurbo:
 
         def sampler(net, x, sigmas, extra_args=None, callback=None, disable=None):
             nonlocal done, finished
-            guess = before = None
+            guess = None
 
             def draw(guess, height, width, step):
                 mm.throw_exception_if_processing_interrupted()
@@ -371,8 +370,7 @@ class SLRelayTurbo:
                 current["thin"], current["look"] = thin, height * width * cell * cell > LOOK_AREA
                 if n:
                     mm.soft_empty_cache()       # room for the next size, so no weights have to leave
-                    before = _enlarge(tiny.decode(guess), height * cell, width * cell)
-                    guess = tiny.encode(before).to(x)
+                    guess = tiny.encode(_enlarge(tiny.decode(guess), height * cell, width * cell)).to(x)
                 elif start is not None:
                     pixels = start[..., :3].movedim(-1, 1).to(x.device, torch.float32) * 2 - 1
                     guess = tiny.encode(_enlarge(pixels, height * cell, width * cell)).to(x)
@@ -395,21 +393,16 @@ class SLRelayTurbo:
             for box, area in boxes:
                 left, top, right, bottom = area
                 old = finished[..., top:bottom, left:right]
-                mask = soft_box(box, area, x.device).to(old)
                 grow = math.sqrt(DRAFT_AREA / (old.shape[-1] * old.shape[-2]))
-                if before is not None and old.shape[-1] * old.shape[-2] > LARGE_HAND:
-                    # Only the last step splits the fingers of a large hand, so take the hand from before it.
-                    # A redraw would give a palm the knuckles of the back of a hand.
-                    finished[..., top:bottom, left:right] = old + (before[..., top:bottom, left:right].to(old) - old) * mask
-                    continue
                 height, width = (max(1, round(n * grow / 64)) * 64 // cell for n in old.shape[-2:])
                 around = tiny.encode(_enlarge(old, height * cell, width * cell)).to(x)
-                inside = F.interpolate(mask.to(x), (height, width), mode="area")
+                mask = soft_box(box, area, x.device).to(x)
+                inside = F.interpolate(mask, (height, width), mode="area")
                 hand = around
                 for step in HANDS:      # what surrounds the hand stays, so the new one fits in
                     hand = around + (draw(hand, height, width, step) - around) * inside
                 new = _enlarge(tiny.decode(hand), *old.shape[-2:])
-                finished[..., top:bottom, left:right] = old + (new - old) * mask
+                finished[..., top:bottom, left:right] = old + (new - old) * mask.to(old)
             times.append("%d hands in %.1fs" % (len(boxes), time.perf_counter() - t0))
             return guess
 

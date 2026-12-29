@@ -21,6 +21,19 @@ concurrency:
   group: windows-app-${{ github.ref }}
 
 jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop/target
+          key: windows-app-test-${{ hashFiles('desktop/Cargo.lock') }}
+      - run: cargo test --locked --manifest-path desktop/Cargo.toml
+
   build:
     runs-on: windows-latest
     timeout-minutes: 60
@@ -31,9 +44,7 @@ jobs:
           path: |
             ~/.cargo/registry
             desktop/target
-          key: windows-app-${{ hashFiles('desktop/Cargo.lock') }}
-      - name: Test
-        run: cargo test --locked --manifest-path desktop/Cargo.toml
+          key: windows-app-build-${{ hashFiles('desktop/Cargo.lock') }}
       - name: Build the installer
         working-directory: desktop
         run: |
@@ -79,7 +90,7 @@ jobs:
           path: shots
 
   publish:
-    needs: try
+    needs: [test, try]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

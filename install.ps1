@@ -233,6 +233,13 @@ function Get-DeviceProfile {
     }
 }
 
+# Expand-Archive extracts nothing, without an error, when the temp folder has a short name such as C:\Users\MARIOR~1.
+function Expand-Zip {
+    param([string]$Path, [string]$Destination)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($Path, $Destination)
+}
+
 function Select-BestLlamaAssets {
     param(
         [array]$Releases,
@@ -250,9 +257,10 @@ function Select-BestLlamaAssets {
         default  { @("cpu") }
     }
 
-    foreach ($rel in $Releases) {
-        if (-not $rel.assets) { continue }
-        foreach ($cand in $candidates) {
+    # Best backend first, then newest release: the newest one can still be uploading and lack some builds.
+    foreach ($cand in $candidates) {
+        foreach ($rel in $Releases) {
+            if (-not $rel.assets) { continue }
             $picked = @()
             if ($cand -eq "cuda" -and $arch -eq "x64") {
                 $maxCuda = if ($Profile.cudaVersion) { [version]$Profile.cudaVersion } else { [version]"999.0" }
@@ -323,7 +331,7 @@ try {
         New-Item -ItemType Directory -Force -Path $tmp | Out-Null
         try {
             Invoke-WebRequest -Uri ($repoUrl -replace '\.git$', "/archive/$ref.zip") -Headers @{ "User-Agent" = "SL-Multitasker" } -OutFile "$tmp\repo.zip" -UseBasicParsing
-            Expand-Archive -Path "$tmp\repo.zip" -DestinationPath "$tmp\repo" -Force
+            Expand-Zip "$tmp\repo.zip" "$tmp\repo"
         } catch { throw $noDownload }
         $src = Get-ChildItem -Path "$tmp\repo" -Directory | Select-Object -First 1
         Copy-Item "$($src.FullName)\*" "$base\" -Recurse -Force
@@ -404,12 +412,13 @@ if (-not $needsInstall) {
             $zip = Join-Path $env:TEMP $asset.name
             $stage = Join-Path $env:TEMP ("sl-multitasker-llama-" + (Get-Random))
             Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing
-            Expand-Archive -Path $zip -DestinationPath $stage -Force
+            Expand-Zip $zip $stage
             $nestedExe = Get-ChildItem -Path $stage -Filter "llama-server.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
             $srcDir = if ($nestedExe) { $nestedExe.DirectoryName } else { $stage }
             Copy-Item "$srcDir\*" "$base\" -Recurse -Force
             Remove-Item $zip, $stage -Recurse -Force -ErrorAction SilentlyContinue
         }
+        if (-not (Test-Path "$base\llama-server.exe")) { throw "The llama.cpp download was incomplete. Run this again." }
         Write-Host "[OK] Installed llama.cpp $($choice.Tag) ($($targetBackend.ToUpper())) to $base" -ForegroundColor Green
     } else {
         Write-Host "[!] Could not find a matching llama.cpp Windows ($($profile.arch)) build automatically." -ForegroundColor Yellow
@@ -453,7 +462,8 @@ if (-not (Test-Path "$base\aria2c.exe") -and -not (Get-Command aria2c -ErrorActi
             $azip = Join-Path $env:TEMP "aria2.zip"
             $aext = Join-Path $env:TEMP "aria2-ext"
             Invoke-WebRequest -Uri $ariaAsset.browser_download_url -OutFile $azip -UseBasicParsing
-            Expand-Archive -Path $azip -DestinationPath $aext -Force
+            Remove-Item $aext -Recurse -Force -ErrorAction SilentlyContinue
+            Expand-Zip $azip $aext
             $aexe = Get-ChildItem -Path $aext -Filter "aria2c.exe" -Recurse | Select-Object -First 1
             Copy-Item $aexe.FullName "$base\aria2c.exe" -Force
             Remove-Item $azip, $aext -Recurse -Force -ErrorAction SilentlyContinue

@@ -63,10 +63,9 @@ assert.strictEqual(await p.textContent("#title"), "One thing to set up");
 shot("1-setup");
 await p.click("#go");
 await p.waitForFunction(() => document.body.dataset.phase === "installing");
-await until("the engine", () => fs.existsSync(path.join(BASE, "llama-server.exe")) && fs.existsSync(path.join(BASE, "hf-get.cmd")), 400);
+await until("the engine", () => fs.existsSync(path.join(BASE, "llama-server.exe")) && fs.existsSync(path.join(BASE, "hf-get.cmd")), 150);
 await until("the end of the setup", async () => {
-  const at = chromium && (await page("http", 5)).url();
-  return at.startsWith(PAGE) || (await p.evaluate(() => document.body.dataset.phase)) === "failed";
+  return p.url().startsWith(PAGE) || (await p.evaluate(() => document.body.dataset.phase)) === "failed";
 }, 120);
 await kill();
 

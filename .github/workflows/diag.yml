@@ -1,0 +1,21 @@
+name: diag
+on: {push: {branches: ["claude/project-thread-jsx654"], paths: [.github/workflows/diag.yml]}}
+jobs:
+  d:
+    runs-on: windows-latest
+    steps:
+      - shell: powershell
+        run: |
+          "TEMP $env:TEMP"
+          New-Item -ItemType Directory -Force "$env:TEMP\src\sub" | Out-Null
+          "hi" | Set-Content "$env:TEMP\src\a.txt"; "yo" | Set-Content "$env:TEMP\src\sub\b.txt"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::CreateFromDirectory("$env:TEMP\src", "$env:TEMP\t.zip")
+          foreach ($pp in 'Continue','SilentlyContinue') { $ProgressPreference = $pp
+            Expand-Archive "$env:TEMP\t.zip" "$env:TEMP\o$pp" -Force; "short $pp : " + (Get-ChildItem "$env:TEMP\o$pp" -Recurse -File).Count
+            $long = (Get-Item -LiteralPath $env:TEMP).FullName; "long is $long"
+            $l = "C:\longtemp$pp"; New-Item -ItemType Directory $l | Out-Null; Copy-Item "$env:TEMP\t.zip" "$l\t.zip"
+            Expand-Archive "$l\t.zip" "$l\o" -Force; "long $pp : " + (Get-ChildItem "$l\o" -Recurse -File).Count
+          }
+          [IO.Compression.ZipFile]::ExtractToDirectory("$env:TEMP\t.zip", "$env:TEMP\oz"); "zipfile: " + (Get-ChildItem "$env:TEMP\oz" -Recurse -File).Count
+          Get-Command Expand-Archive | Format-List Version,Source

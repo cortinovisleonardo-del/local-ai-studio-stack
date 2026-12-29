@@ -301,16 +301,34 @@ function Select-BestLlamaAssets {
 $s = [char]47
 $repoUrl = "https:" + $s + $s + "github.com" + $s + "cortinovisleonardo-del" + $s + "local-ai-studio-stack.git"
 $tmp = Join-Path $env:TEMP ("sl-multitasker-setup-" + (Get-Random))
-if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-    Write-Host "Git is needed to install SL Multitasker. Get it from https://git-scm.com/download/win, open a new terminal and run this again." -ForegroundColor Red
-    return
-}
+$noDownload = "Could not download SL Multitasker from GitHub. Check your internet connection and run this again."
+$initSha = ""
 try {
-    git clone --depth 1 $repoUrl $tmp
-    if ($LASTEXITCODE -ne 0) { throw "Could not download SL Multitasker from GitHub. Check your internet connection and run this again." }
-    Copy-Item "$tmp\*" "$base\" -Recurse -Force
-    try {
+    if (Get-Command git -ErrorAction SilentlyContinue) {
+        # git reports its progress as errors, which would stop this script when nobody is watching the console.
+        $ErrorActionPreference = "Continue"
+        git clone --quiet --depth 1 $repoUrl $tmp
+        $cloned = $LASTEXITCODE -eq 0
         $initSha = (& git -C $tmp rev-parse HEAD 2>$null | Select-Object -First 1)
+        $ErrorActionPreference = "Stop"
+        if (-not $cloned) { throw $noDownload }
+        Copy-Item "$tmp\*" "$base\" -Recurse -Force
+    } else {
+        # Without Git: the same files as a zip, and the build number from GitHub's API.
+        try {
+            $headUrl = "https:" + $s + $s + "api.github.com" + $s + "repos" + $s + "cortinovisleonardo-del" + $s + "local-ai-studio-stack" + $s + "commits" + $s + "HEAD"
+            $initSha = [string](Invoke-RestMethod -Uri $headUrl -Headers @{ "User-Agent" = "SL-Multitasker" } -TimeoutSec 10).sha
+        } catch {}
+        $ref = if ($initSha) { $initSha } else { "HEAD" }
+        New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+        try {
+            Invoke-WebRequest -Uri ($repoUrl -replace '\.git$', "/archive/$ref.zip") -Headers @{ "User-Agent" = "SL-Multitasker" } -OutFile "$tmp\repo.zip" -UseBasicParsing
+            Expand-Archive -Path "$tmp\repo.zip" -DestinationPath "$tmp\repo" -Force
+        } catch { throw $noDownload }
+        $src = Get-ChildItem -Path "$tmp\repo" -Directory | Select-Object -First 1
+        Copy-Item "$($src.FullName)\*" "$base\" -Recurse -Force
+    }
+    try {
         if ($initSha -and $initSha.Trim() -match '^[0-9a-fA-F]{40}$') {
             $utf8NoBom = New-Object System.Text.UTF8Encoding $false
             [System.IO.File]::WriteAllText((Join-Path $base ".sl-build-sha"), $initSha.Trim(), $utf8NoBom)
@@ -384,7 +402,7 @@ if (-not $needsInstall) {
             Write-Host "Downloading $($asset.name) ($([math]::Round($asset.size / 1MB)) MB)..." -ForegroundColor Cyan
             $zip = Join-Path $env:TEMP $asset.name
             $stage = Join-Path $env:TEMP ("sl-multitasker-llama-" + (Get-Random))
-            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing
             Expand-Archive -Path $zip -DestinationPath $stage -Force
             $nestedExe = Get-ChildItem -Path $stage -Filter "llama-server.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
             $srcDir = if ($nestedExe) { $nestedExe.DirectoryName } else { $stage }
@@ -433,7 +451,7 @@ if (-not (Test-Path "$base\aria2c.exe") -and -not (Get-Command aria2c -ErrorActi
         if ($ariaAsset) {
             $azip = Join-Path $env:TEMP "aria2.zip"
             $aext = Join-Path $env:TEMP "aria2-ext"
-            Invoke-WebRequest -Uri $ariaAsset.browser_download_url -OutFile $azip
+            Invoke-WebRequest -Uri $ariaAsset.browser_download_url -OutFile $azip -UseBasicParsing
             Expand-Archive -Path $azip -DestinationPath $aext -Force
             $aexe = Get-ChildItem -Path $aext -Filter "aria2c.exe" -Recurse | Select-Object -First 1
             Copy-Item $aexe.FullName "$base\aria2c.exe" -Force

@@ -2060,6 +2060,7 @@
     openQuickOpen,
     openDroppedFile,
     runScript,
+    getUnsavedCount: () => unsavedTabs().length,
     getProject: () => state.workspace.root ? state.workspace.name : "",
     getScripts: () => Object.keys(state.workspace.scripts || {}),
   };

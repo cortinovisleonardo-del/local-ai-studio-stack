@@ -1,0 +1,8 @@
+{
+  "identifier": "studio",
+  "description": "The SL Multitasker page, served by this PC",
+  "local": false,
+  "remote": { "urls": ["http://localhost:8080/*"] },
+  "windows": ["main"],
+  "permissions": ["allow-app-info", "allow-update", "allow-quit"]
+}

@@ -1,0 +1,101 @@
+# Builds the Windows app, then installs and uses it on a clean machine.
+# On main, a version in desktop/Cargo.toml that desktop/release.json doesn't name yet is published:
+# the installer goes to the releases page, and release.json tells installed apps about it.
+name: Windows app
+
+on:
+  push:
+    branches: [main, "claude/**"]
+    paths:
+      - desktop/**
+      - "!desktop/release.json"
+      - install.ps1
+      - start-llama.ps1
+      - webui/studio-app.js
+      - .github/workflows/windows-app.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-app-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop/target
+          key: windows-app-${{ hashFiles('desktop/Cargo.lock') }}
+      - name: Test
+        run: cargo test --locked --manifest-path desktop/Cargo.toml
+      - name: Build the installer
+        working-directory: desktop
+        run: |
+          npx --yes @tauri-apps/cli@2.13.1 build
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item (Get-ChildItem target/release/bundle/nsis/*-setup.exe) SL-Multitasker-setup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: desktop/SL-Multitasker-setup.exe
+
+  try:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: built
+      - name: Install and use the app
+        run: |
+          New-Item -ItemType Directory -Force try | Out-Null
+          Copy-Item desktop/tests/installed-app.mjs try/
+          npm install --prefix try --no-save playwright-core@1
+          node try/installed-app.mjs built/SL-Multitasker-setup.exe . shots
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots
+
+  publish:
+    needs: try
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+          path: built
+      - name: Publish a new version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -1)
+          if [ "$(jq -r .version desktop/release.json 2>/dev/null)" = "$version" ]; then echo "$version is already published."; exit 0; fi
+          sha=$(sha256sum built/SL-Multitasker-setup.exe | cut -d' ' -f1)
+          gh release create "app-v$version" built/SL-Multitasker-setup.exe --target "$GITHUB_SHA" --title "SL Multitasker for Windows $version" \
+            --notes "Download **SL-Multitasker-setup.exe** and open it. Windows may warn about an unknown publisher, because the installer isn't signed: click **More info**, then **Run anyway**. SHA-256: \`$sha\`"
+          jq -n --arg v "$version" --arg s "$sha" --arg u "https://github.com/$GH_REPO/releases/download/app-v$version/SL-Multitasker-setup.exe" '{version: $v, url: $u, sha256: $s}' > desktop/release.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add desktop/release.json
+          git commit -m "Windows app $version is published"
+          git pull --rebase origin main
+          git push origin HEAD:main

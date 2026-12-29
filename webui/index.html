@@ -120,6 +120,7 @@
     .hud-task-btn.is-indet .hud-task-bar > i { width: 42%; animation: sl-prog-slide 1.25s ease-in-out infinite; }
     #hud-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; flex: none; }
     #hud-guide, #hud-reload, #stop-btn { background: none; border-radius: 7px; color: var(--muted); font-size: 12.5px; padding: 3px 9px; line-height: 1.3; cursor: pointer; flex: none; }
+    #hud-update { background: var(--mint); color: var(--mint-ink); border: 0; border-radius: 7px; font-size: 12.5px; font-weight: 600; padding: 4px 10px; line-height: 1.3; cursor: pointer; flex: none; }
     #hud-guide:hover:not(:disabled), #hud-reload:hover:not(:disabled) { color: var(--text); background: var(--raise); }
     #stop-btn:hover:not(:disabled) { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
     #toast { position: fixed; left: 50%; bottom: 150px; translate: -50% 12px; max-width: min(560px, 90vw); background: var(--text); color: var(--bg); padding: 9px 16px; border-radius: 10px; opacity: 0; pointer-events: none; transition: opacity .18s, translate .18s; z-index: 20; }
@@ -1493,8 +1494,8 @@
   </style>
 </head>
 <body>
-  <div id="hud"><div id="hud-info"></div><div id="hud-tasks" hidden aria-live="polite"></div><div id="hud-actions"><button type="button" id="hud-vram" class="hud-vram" hidden title="Live GPU memory — click to free VRAM"><span class="hud-vram-bar" aria-hidden="true"><i id="hud-vram-fill"></i></span><span id="hud-vram-txt" class="mono">0 / 0 GB</span></button><button type="button" id="hud-dl-btn" class="hud-dl-btn" aria-expanded="false" aria-controls="qol-dl-drawer" title="Downloads &amp; transfers"><span id="hud-dl-bar" class="hud-dl-bar" hidden aria-hidden="true"></span><span id="hud-dl-lbl">Downloads</span></button><button type="button" id="hud-guide" title="What changed in each update, and the tour of the app">What's new</button><button type="button" id="hud-reload" title="Clear browser cache and reload the latest UI (keeps your chats, characters, and libraries)">Hard reload</button><button type="button" id="stop-btn" title="Safely shut down llama-server, ComfyUI, downloads, and studio.py">Shut down</button></div></div>
-  <div id="qol-offline-bar" hidden role="alert"><span>The local helper is not answering, so models, ComfyUI and stats are paused. Run <code>code-llm -restart</code> if needed.</span><button type="button" id="qol-offline-retry" class="quiet">Retry now</button></div>
+  <div id="hud"><div id="hud-info"></div><div id="hud-tasks" hidden aria-live="polite"></div><div id="hud-actions"><button type="button" id="hud-vram" class="hud-vram" hidden title="Live GPU memory — click to free VRAM"><span class="hud-vram-bar" aria-hidden="true"><i id="hud-vram-fill"></i></span><span id="hud-vram-txt" class="mono">0 / 0 GB</span></button><button type="button" id="hud-dl-btn" class="hud-dl-btn" aria-expanded="false" aria-controls="qol-dl-drawer" title="Downloads &amp; transfers"><span id="hud-dl-bar" class="hud-dl-bar" hidden aria-hidden="true"></span><span id="hud-dl-lbl">Downloads</span></button><button type="button" id="hud-update" title="A new version of SL Multitasker is ready" hidden>Install update</button><button type="button" id="hud-guide" title="What changed in each update, and the tour of the app">What's new</button><button type="button" id="hud-reload" title="Clear browser cache and reload the latest UI (keeps your chats, characters, and libraries)">Hard reload</button><button type="button" id="stop-btn" title="Safely shut down llama-server, ComfyUI, downloads, and studio.py">Shut down</button></div></div>
+  <div id="qol-offline-bar" hidden role="alert"><span>The local helper is not answering, so models, ComfyUI and stats are paused. <span id="offline-help">Run <code>code-llm -restart</code> if needed.</span></span><button type="button" id="qol-offline-retry" class="quiet">Retry now</button></div>
   <aside id="sidebar">
     <button id="new-chat"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12"/></svg>New chat</button>
     <nav id="views" role="tablist" aria-orientation="vertical">
@@ -3367,6 +3368,7 @@
         : { ok: false, unreachable: true, error: "Helper script not loaded." };
       if (res.ok) {
         $("stop-box").close();
+        if (window.SLMultitaskerApp?.inApp) { SLMultitaskerApp.quit(); return; }
         const detail = window.SLMultitaskerQoL?.formatShutdownOutcome
           ? SLMultitaskerQoL.formatShutdownOutcome(res.data)
           : "All SL-managed background processes stopped safely. You can close this tab.";
@@ -3419,7 +3421,7 @@
         if (window.caches?.keys) await Promise.all((await caches.keys()).map(k => caches.delete(k))).catch(() => {});
         if (navigator.serviceWorker?.getRegistrations) await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.unregister())).catch(() => {});
         try { sessionStorage.removeItem("sl_multitasker_ui_reloaded"); } catch {}
-        await Promise.all(["index.html", "studio-styles.css", "studio-markdown.js", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
+        await Promise.all(["index.html", "studio-styles.css", "studio-markdown.js", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
       } finally {
         const u = new URL(location.href);
         u.searchParams.set("v", String(Date.now()));
@@ -4173,6 +4175,10 @@
         </div>
         <label class="cm-check" style="margin-top:10px"><input id="buddy-on" type="checkbox">Tabby, the cat in the sidebar, gives tips on what you're doing</label>
       </div>
+      <div id="app-row" class="row" style="flex-wrap:wrap;gap:8px;border-top:1px solid var(--line);padding-top:12px" hidden>
+        <span id="app-version" class="dim grow">Windows app</span>
+        <button type="button" id="app-update">Check for updates</button>
+      </div>
       <div class="row" style="flex-wrap:wrap;gap:8px;border-top:1px solid var(--line);padding-top:12px">
         <span class="dim grow">Workspace backup (chats, characters, libraries, prefs)</span>
         <button type="button" id="qol-snap-export">Export snapshot</button>
@@ -4379,7 +4385,7 @@
   </div>
 
   <script>
-    for (const file of ["studio-markdown.js", "studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js"]) {
+    for (const file of ["studio-markdown.js", "studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"]) {
       const ext = document.createElement("script");
       ext.src = file + "?t=" + Date.now();
       ext.async = false; // keep this order

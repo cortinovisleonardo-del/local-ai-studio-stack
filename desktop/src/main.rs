@@ -455,6 +455,12 @@ fn open_window(app: &AppHandle) -> tauri::Result<()> {
             NewWindowResponse::Deny
         })
         .build()?;
+    // On a small screen, or a large one with big text, the standard size doesn't fit.
+    if let (Ok(Some(screen)), Ok(size)) = (w.current_monitor(), w.outer_size()) {
+        if size.width > screen.size().width || size.height > screen.work_area().size.height {
+            let _ = w.maximize();
+        }
+    }
     *shared(app).splash.lock().unwrap() = Some(w.url()?);
     let handle = app.clone();
     w.on_window_event(move |e| {

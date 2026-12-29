@@ -95,6 +95,11 @@ await sleep(6000);
 shot("2-chats-move");
 assert.ok(!fs.existsSync(path.join(DATA, "EBWebView")), "the app must wait for the old window to close");
 press("{ENTER}");
+await until("its window", visible);
+await sleep(5000);
+shot("5-updated");
+await kill(); // the installer opened it without the switch that lets this test look inside
+open();
 p = await page(PAGE, 90);
 await p.waitForLoadState();
 const moved = await p.evaluate(async () => {
@@ -132,8 +137,13 @@ assert.strictEqual(ps("-Command", "@(Get-Process sl-multitasker).Count").trim(),
 
 say("Installing an update over the running app");
 const pid = ps("-Command", "(Get-Process sl-multitasker).Id").trim();
-execFileSync(setup, ["/P", "/R", "/UPDATE"], { env });
+execFileSync(setup, ["/P", "/R", "/UPDATE"]);
 await until("the app to reopen", () => running() && ps("-Command", "(Get-Process sl-multitasker).Id").trim() !== pid);
+await until("its window", visible);
+await sleep(5000);
+shot("5-updated");
+await kill(); // the installer opened it without the switch that lets this test look inside
+open();
 p = await page(PAGE, 90);
 await until("the chats after the update", () => p.evaluate(() => localStorage.getItem("sl_test_chat")?.startsWith("Ciao")));
 assert.ok(listening(8080));

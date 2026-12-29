@@ -1468,7 +1468,10 @@ function Sync-LatestBuild {
             }
             if (-not $srcDir) {
                 Invoke-WebRequest -Uri $zipUrlArg -Headers @{ "User-Agent" = "SL-Multitasker"; "Cache-Control" = "no-cache" } -OutFile $zip -UseBasicParsing -TimeoutSec 20 -ErrorAction Stop
-                Expand-Archive -Path $zip -DestinationPath $tmp -Force -ErrorAction Stop
+                # Not Expand-Archive: started from PowerShell 7, Windows PowerShell can load the wrong version of it.
+                if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force -ErrorAction Stop }
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $tmp)
                 $nested = Get-ChildItem -Path $tmp -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
                 if ($nested -and (Test-Path (Join-Path $nested.FullName "start-llama.ps1"))) {
                     $srcDir = $nested.FullName

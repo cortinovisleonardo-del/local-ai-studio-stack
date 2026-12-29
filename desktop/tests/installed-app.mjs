@@ -39,7 +39,7 @@ function shot(name) {
   ps("-Command", `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object Drawing.Bitmap $b.Width,$b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save('${path.join(shots, name + ".png")}')`);
 }
 const press = key => ps("-Command", `(New-Object -ComObject WScript.Shell).AppActivate('SL Multitasker') | Out-Null; Start-Sleep -Milliseconds 400; Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.SendKeys]::SendWait('${key}')`);
-const visible = () => ps("-Command", "[bool](Get-Process sl-multitasker | Where-Object { $_.MainWindowHandle -ne 0 })").trim() === "True";
+const visible = () => ps("-Command", "$u = Add-Type -PassThru -Name U -Namespace W -MemberDefinition '[DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); [DllImport(\"user32.dll\")] public static extern bool IsWindowVisible(IntPtr h);'; $u::IsWindowVisible($u::FindWindow([NullString]::Value, 'SL Multitasker'))").trim() === "True";
 
 const env = { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9222" };
 const open = () => spawn(EXE, { env, detached: true, stdio: "ignore" }).unref();
@@ -114,7 +114,7 @@ await until("the helper", () => p.evaluate(() => fetch("http://localhost:8081/sh
 await p.evaluate(() => { location.href = "http://localhost:8188/"; });
 await sleep(1500);
 assert.ok(p.url().startsWith(PAGE), "other sites must not open in the app's window");
-ps("-Command", "Get-Process msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | Stop-Process -Force -ErrorAction SilentlyContinue");
+ps("-Command", "Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue");
 await sleep(1000);
 shot("3-studio");
 

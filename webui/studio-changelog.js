@@ -25,6 +25,15 @@
   "use strict";
   return [
     {
+      version: "2026-12-29.5",
+      title: "SL Multitasker as a Windows app",
+      items: [
+        { title: "Install it like any other program", text: "Get the installer from the project's GitHub page. You start the app from the Start menu, and it needs no terminal. The code-llm command keeps working too." },
+        { title: "Your chats come along", text: "The first time the app opens, it copies your chats, characters, libraries and settings from this window. After that, code-llm opens the app, so everything stays in one place." },
+        { title: "It lives next to the clock", text: "Closing the app's window keeps models, downloads and images running. Click the cat next to the clock to open it again. Right-click it to restart, update or quit." },
+      ],
+    },
+    {
       version: "2026-12-29.4",
       title: "Meet Tabby, and a tour you can try",
       items: [

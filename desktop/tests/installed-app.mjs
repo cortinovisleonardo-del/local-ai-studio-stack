@@ -28,6 +28,7 @@ async function until(what, test, seconds = 60) {
     await sleep(500);
   }
   shot("failed");
+  console.log(ps("-Command", "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'multitasker|webview2|msedge|llama|python|setup' } | ForEach-Object { $c = [string]$_.CommandLine; $_.Name + ' ' + $c.Substring(0, [Math]::Min(400, $c.Length)) }"));
   throw new Error(`Timed out: ${what}. ${error || ""}`);
 }
 function shot(name) {

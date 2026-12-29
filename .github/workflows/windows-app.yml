@@ -62,6 +62,16 @@ jobs:
           npm install --prefix try --no-save playwright-core@1
           node try/installed-app.mjs built/SL-Multitasker-setup.exe . shots
           exit $LASTEXITCODE
+      - name: TEMPORARY screenshots in the log
+        if: always()
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem shots/*.png | ForEach-Object {
+            $i = [Drawing.Image]::FromFile($_.FullName); $m = New-Object IO.MemoryStream
+            $i.Save($m, [Drawing.Imaging.ImageFormat]::Jpeg)
+            $b = [Convert]::ToBase64String($m.ToArray()); $n = 0
+            for ($p = 0; $p -lt $b.Length; $p += 4000) { "SHOT $($_.BaseName) $n " + $b.Substring($p, [Math]::Min(4000, $b.Length - $p)); $n++ }
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:

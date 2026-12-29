@@ -36,6 +36,11 @@ const TITLE: &str = "SL Multitasker";
 // The first switch is what Tauri sets by itself when nothing is given here.
 const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu --disable-gpu-compositing --disable-gpu-shader-disk-cache";
 
+/// Our switches, plus those from WebView2's own variable for developers, which would otherwise be ignored next to ours.
+fn browser_args() -> String {
+    format!("{BROWSER_ARGS} {}", std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default()).trim().to_string()
+}
+
 /// What the start screen shows.
 #[derive(Clone, Default, Serialize)]
 struct Status {
@@ -129,8 +134,8 @@ fn show_splash(app: &AppHandle) {
     }
 }
 
-/// Runs the launcher and shows its steps. Returns its last error or warning when it didn't succeed.
-fn run_launcher(app: &AppHandle, args: &[&str]) -> (bool, String) {
+/// Runs the launcher and shows its steps. Returns its last error or warning, if it had one.
+fn run_launcher(app: &AppHandle, args: &[&str]) -> String {
     let (mut error, mut warning) = (String::new(), String::new());
     let done = engine::run(engine::launcher(args), |line| match line {
         Line::Step(t) => shared(app).show(Phase::Working, t),
@@ -138,10 +143,10 @@ fn run_launcher(app: &AppHandle, args: &[&str]) -> (bool, String) {
         Line::Error(t) => error = t,
         Line::Other(_) => {}
     });
-    let note = if error.is_empty() { warning } else { error };
     match done {
-        Ok(ok) => (ok, note),
-        Err(e) => (false, format!("Windows PowerShell could not be started. {e}")),
+        Err(e) => format!("Windows PowerShell could not be started. {e}"),
+        Ok(_) if error.is_empty() => warning,
+        Ok(_) => error,
     }
 }
 
@@ -168,8 +173,9 @@ fn start(app: &AppHandle, fresh: bool, check_updates: bool) {
     if fresh {
         args.push("-restart");
     }
-    let (ok, note) = run_launcher(app, &args);
-    if ok && engine::online() {
+    let note = run_launcher(app, &args);
+    // The launcher returns when the port is open. The page can need a moment longer.
+    if engine::wait_online() {
         if let (Some(w), Ok(url)) = (window(app), Url::parse(&engine::page_url())) {
             let _ = w.navigate(url);
         }
@@ -431,7 +437,7 @@ fn open_window(app: &AppHandle) -> tauri::Result<()> {
         .center()
         .theme(Some(tauri::Theme::Dark))
         .background_color(Color(0x17, 0x13, 0x1c, 0xff))
-        .additional_browser_args(BROWSER_ARGS)
+        .additional_browser_args(&browser_args())
         .zoom_hotkeys_enabled(true)
         .disable_drag_drop_handler() // the page handles dropped files itself
         .on_navigation(move |url| {

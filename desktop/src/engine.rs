@@ -49,6 +49,16 @@ pub fn online() -> bool {
     ask().is_ok_and(|r| r.starts_with("HTTP/1.1 200") && r.contains("sl-ui-version"))
 }
 
+pub fn wait_online() -> bool {
+    for _ in 0..20 {
+        if online() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    false
+}
+
 /// A line that a script printed. The launcher marks the ones meant for the app with "@@KIND text".
 #[derive(Debug, PartialEq)]
 pub enum Line {

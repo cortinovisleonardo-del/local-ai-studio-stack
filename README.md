@@ -11,7 +11,7 @@ Chat with language models, make images and video with ComfyUI, and work on code,
 ![API](https://img.shields.io/badge/API-OpenAI%20compatible-a78bfa?style=flat-square)
 [![License](https://img.shields.io/badge/license-MIT-94a3b8?style=flat-square)](LICENSE)
 
-[Features](#features) · [Install](#install) · [Quick start](#quick-start) · [Images](#images) · [Coding](#coding) · [Commands](#commands) · [Privacy](#privacy-and-data) · [Troubleshooting](#troubleshooting)
+[Features](#features) · [Install](#install) · [Quick start](#quick-start) · [Images](#images) · [3D](#3d) · [Coding](#coding) · [Commands](#commands) · [Privacy](#privacy-and-data) · [Troubleshooting](#troubleshooting)
 
 <br>
 
@@ -35,6 +35,7 @@ SL Multitasker is a launcher and a browser interface for [llama.cpp](https://git
 | **Characters** | Use the built-in characters or write your own. Import SillyTavern cards (`.png` or `.json`) and share character packs. |
 | **Libraries** | Attach text and code files to one character or to every chat. The app looks up the relevant parts for each message. |
 | **Images** | Generate, edit and enlarge images with ComfyUI, up to 4K, and animate them. See [Images](#images). |
+| **3D** | Make 3D models from pictures or shapes, import them, find free ones, and export for Blender or 3D printing. See [3D](#3d). |
 | **Coding** | Open a project folder with an editor, AI chat, terminal, preview and Git. See [Coding](#coding). |
 | **Models** | Search Hugging Face, Civitai and GitHub. Every result shows whether it [fits your PC](#fit-tags). Downloads can resume and are checked. |
 | **PC usage** | Watch CPU, RAM, GPU, VRAM, temperature, power, disk and tokens per second live. |
@@ -43,7 +44,7 @@ Across all tabs you also get a command palette (`Ctrl+K`), prompt templates, dra
 
 ## Install
 
-**Requirements:** Windows 10 or 11, and [Python 3](https://www.python.org/downloads/) (for Models, Images, Coding and PC usage). [Git](https://git-scm.com/download/win) is optional and makes updates quicker.
+**Requirements:** Windows 10 or 11, and [Python 3](https://www.python.org/downloads/) (for Models, Images, 3D, Coding and PC usage). [Git](https://git-scm.com/download/win) is optional and makes updates quicker.
 
 **For images:** a ComfyUI installation, such as the portable Windows version. The app finds it but doesn't install it. A graphics card isn't required for chat, but it makes everything much faster.
 
@@ -55,7 +56,7 @@ There are two ways to use SL Multitasker. Both run the same studio with the same
 | **Start it** | From the Start menu | `code-llm` in a terminal |
 | **Window** | Its own window, and an icon next to the clock | A window of Edge, Chrome or Brave |
 | **Update it** | Checks when it starts. Later: **Install update** in the top bar, or right-click the icon | Checks when it starts, or `code-llm -update` |
-| **Remove it** | Windows **Settings > Apps** | Delete `C:\Tools\llama-cpp`. Your downloaded models are in its `models` folder |
+| **Remove it** | Windows **Settings > Apps** | Delete `C:\Tools\llama-cpp`. Your downloaded models are in its `models` folder, and your 3D models in `3d-models` |
 
 ### Windows app
 
@@ -182,6 +183,25 @@ The code is in [`comfy_nodes/sl_relay`](comfy_nodes/sl_relay): `relay.py` is Fas
 
 </details>
 
+## 3D
+
+- **Build:** add shapes and models to a scene, then move, turn, resize and color them. Undo works for all of it.
+- **Import:** GLB, glTF, OBJ, STL, PLY, FBX, 3MF, or a zip with the textures. Drop the files on the tab or click **Import a file**.
+- **Library:** everything you import, make or save is kept as a GLB file in the `3d-models` folder.
+- **Find:** search free CC0 models from [Poly Haven](https://polyhaven.com).
+- **Export:** GLB with colors and textures, STL with a size in millimetres, or OBJ with the shape only.
+- **From a picture:** choose a picture, or click **Make 3D** under an image in Images.
+
+Making a model from a picture needs a recent ComfyUI (0.45.5 or newer is recommended) and one download of about 9 GB, offered in the tab. It uses [TRELLIS.2 Turbo](https://huggingface.co/voyager-so/TRELLIS.2-Turbo), which makes the shape in 4 steps per pass.
+
+| Detail | What it does |
+| --- | --- |
+| **Fast** | Skips the detail pass. The default on cards with 8 GB or less |
+| **Standard** | Adds the detail pass. The default on larger cards |
+| **High** | Uses a finer grid. It probably needs more than 8 GB of graphics memory |
+
+These settings haven't been timed on a home PC yet. After your first model, the tab shows how long yours took. The sides that the picture doesn't show are guessed.
+
 ## Coding
 
 Open a project folder to get a file tree, a tabbed editor, text search, a live HTML/CSS/JS preview, Git (stage, commit, branch, discard), and an AI chat whose changes you can apply with one click. **Test**, **Lint**, **Build** and **Dev** buttons appear when your project has npm scripts with those names, and the terminal offers its other scripts and `pytest` as one-click commands.
@@ -286,7 +306,7 @@ Start a model with `code-llm -code` and configure any OpenAI-compatible tool (Ze
 - Chats, characters, libraries and preferences are stored on your PC, in the browser profile of the app's window (`%LOCALAPPDATA%\io.github.slmultitasker` for the Windows app, `%LOCALAPPDATA%\SLMultitasker` for `code-llm`). Your default browser has its own separate data.
 - Keys and sign-ins for Hugging Face, Civitai and GitHub are optional. They are stored unencrypted in `studio-config.json` on your PC.
 - Keys and sign-ins for the cloud AIs in Coding are stored in the same file, encrypted by Windows so that only your Windows account on this PC can read them.
-- The app goes online to check for updates when it starts, and to search, look up and download models. Chats and prompts stay on your PC unless you connect the app to a cloud agent or to a server elsewhere, or pick a cloud AI in Coding. A cloud AI gets your question, that coding chat, the open file and any pinned files (and the Git diff for **Review diff**).
+- The app goes online to check for updates when it starts, and to search, look up and download models. **Find** in 3D loads its results and preview pictures from Poly Haven. Chats and prompts stay on your PC unless you connect the app to a cloud agent or to a server elsewhere, or pick a cloud AI in Coding. A cloud AI gets your question, that coding chat, the open file and any pinned files (and the Git diff for **Review diff**).
 
 ## Development
 
@@ -315,6 +335,7 @@ Every update that people will notice gets an entry at the top of `webui/studio-c
 ├── desktop/                       The Windows app: window, tray icon, installer
 ├── studio.py                      Local helper: models, ComfyUI, coding, PC usage
 ├── coding_ai.py                   Cloud AI links for the Coding chat
+├── models_3d.py                   3D library and Poly Haven
 ├── server.js                      Development server for the interface
 ├── OLLAMA-HF-IMPORTER.bat         Menu for importing models
 ├── comfy_nodes/sl_relay/          Fast and Turbo engines, a node for ComfyUI
@@ -329,6 +350,8 @@ Every update that people will notice gets an entry at the top of `webui/studio-c
 │   ├── studio-safety.js           Labels for censored and uncensored models
 │   ├── studio-sources.js          Civitai, Hugging Face and GitHub search
 │   ├── studio-comfy.js            Images tab and gallery
+│   ├── studio-3d.js               3D tab
+│   ├── vendor/                    three.js, the 3D viewer (MIT), and its Draco decoder (Apache 2.0)
 │   ├── studio-comfy-families.js   Model types and prompting guides
 │   ├── studio-comfy-tools.js      Builds the ComfyUI workflows, reads PNG data
 │   ├── studio-comfy-graph.js      Node Graph editor
@@ -384,8 +407,8 @@ Click **Hard reload** in the top-right HUD bar to clear cached UI assets without
 
 ## Built with
 
-[llama.cpp](https://github.com/ggml-org/llama.cpp) · [ComfyUI](https://github.com/comfyanonymous/ComfyUI) · [Tauri](https://tauri.app/) · [aria2](https://aria2.github.io/) · [DMD2](https://github.com/tianweiy/DMD2) · [TAESDXL](https://github.com/madebyollin/taesd) · [Hugging Face](https://huggingface.co/) · [Ollama](https://ollama.com/) (optional)
+[llama.cpp](https://github.com/ggml-org/llama.cpp) · [ComfyUI](https://github.com/comfyanonymous/ComfyUI) · [Tauri](https://tauri.app/) · [aria2](https://aria2.github.io/) · [DMD2](https://github.com/tianweiy/DMD2) · [TAESDXL](https://github.com/madebyollin/taesd) · [three.js](https://threejs.org/) · [TRELLIS.2](https://github.com/microsoft/TRELLIS.2) · [Poly Haven](https://polyhaven.com) · [Hugging Face](https://huggingface.co/) · [Ollama](https://ollama.com/) (optional)
 
 ## License
 
-[MIT](LICENSE). llama.cpp, ComfyUI, aria2, DMD2 and downloaded models have their own licenses. DMD2, which Turbo uses, is for non-commercial use only.
+[MIT](LICENSE). llama.cpp, ComfyUI, aria2, DMD2 and downloaded models have their own licenses. DMD2, which Turbo uses, is for non-commercial use only. The part of TRELLIS.2 that reads pictures, DINOv3, is under Meta's [DINOv3 License](https://ai.meta.com/resources/models-and-libraries/dinov3-license/).

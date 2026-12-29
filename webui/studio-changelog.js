@@ -12,7 +12,7 @@
 //       {
 //         title: "The change, in a few words",
 //         text: "What people can do now, and where. One or two sentences.",
-//         view: "images",               // chat, characters, libraries, images, coding, models or usage. Leave out for the whole app.
+//         view: "images",               // chat, characters, libraries, images, 3d, coding, models or usage. Leave out for the whole app.
 //         at: "#cm-engine",             // optional: the element that Show me points at. Without it, Show me points at the tab. With neither, there is no Show me.
 //       },
 //     ],
@@ -24,6 +24,15 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
   return [
+    {
+      version: "2026-12-29.6",
+      title: "A tab for 3D models",
+      items: [
+        { title: "Build and look around", text: "Add shapes, then move, turn, resize and color them. Save the scene to your library, or export it for Blender or a 3D printer.", view: "3d", at: "#t3-shapes" },
+        { title: "Import and find models", text: "Drop in GLB, glTF, OBJ, STL, PLY, FBX, 3MF or zip files. Find has free models from Poly Haven.", view: "3d", at: "#t3-tabs" },
+        { title: "Turn a picture into 3D", text: "Choose a picture, or click Make 3D under an image in Images. ComfyUI does the work, after a one-time download.", view: "3d", at: "#t3-pic" },
+      ],
+    },
     {
       version: "2026-12-29.5",
       title: "SL Multitasker as a Windows app",

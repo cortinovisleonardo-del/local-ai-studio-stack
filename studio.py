@@ -12,7 +12,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 _LOCAL_OPENER = build_opener(ProxyHandler({}))
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import coding_ai
+import coding_ai, models_3d
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--base", default=os.path.dirname(os.path.abspath(__file__)))
@@ -1054,6 +1054,7 @@ def _save_config(cfg):
 
 
 coding_ai.configure(lambda: _load_config(), lambda cfg: _save_config(cfg), config_lock, A.port)
+models_3d.configure(A.base)
 
 
 # ---------- OAuth 2.0 login (Civitai PKCE, Hugging Face PKCE, GitHub Device Flow) ----------
@@ -5162,6 +5163,19 @@ _COMFY_NODE_LABELS = {
     "EmptyLTXVLatentVideo": "Creating LTX latent canvas",
     "ImageOnlyCheckpointLoader": "Loading SVD checkpoint",
     "SVD_img2vid_Conditioning": "Conditioning SVD video motion",
+    "LoadBackgroundRemovalModel": "Loading background remover",
+    "RemoveBackground": "Cutting out the subject",
+    "Trellis2Conditioning": "Looking at the picture",
+    "VaeDecodeStructureTrellis2": "Building the rough shape",
+    "Trellis2UpsampleStage": "Adding detail",
+    "VaeDecodeShapeTrellis": "Building the surface",
+    "VaeDecodeTextureTrellis": "Building the colours",
+    "RemeshMesh": "Cleaning up the surface",
+    "DecimateMesh": "Reducing the number of faces",
+    "UnwrapMesh": "Unfolding the surface for textures",
+    "BakeTextureFromVoxel": "Painting the textures",
+    "BakeNormalMapFromMesh": "Keeping the fine detail",
+    "SaveGLB": "Saving the 3D model",
     "VideoLinearCFGGuidance": "Applying video CFG guidance",
     "ADE_LoadAnimateDiffModel": "Loading AnimateDiff motion module",
     "ADE_AnimateDiffLoaderGen1": "Applying AnimateDiff motion",
@@ -6226,6 +6240,59 @@ def comfy_progress(prompt_id):
         "queuePosition": queue_pos,
         "wsConnected": ws_up,
     }
+
+
+# ---------- 3D models from a picture (TRELLIS.2 in ComfyUI) ----------
+# What the 3D tab needs in ComfyUI's models folder. The file name patterns also accept the other sizes of the same model.
+_3D_FILES = {
+    "model": (("diffusion_models", "unet"), r"trellis_?2_(turbo_)?(int8|bf16|fp)"),
+    "vision": (("clip_vision",), r"dino_?v3_(vit_)?l"),
+    "shapeVae": (("vae",), r"trellis_?2_shape"),
+    "colourVae": (("vae",), r"trellis_?2_texture"),
+    "background": (("background_removal",), r"birefnet"),
+}
+
+
+def model3d_status():
+    disc = discover_comfyui(force=False)
+    files = {}
+    for key, (folders, pattern) in _3D_FILES.items():
+        found = []
+        for sub in folders:
+            for root in [os.path.join(disc.get("modelsDir") or "", sub) if disc.get("modelsDir") else "", *(disc.get("extraModelDirs") or {}).get(sub, [])]:
+                for d, _, names in os.walk(root) if root else ():
+                    found += [os.path.relpath(os.path.join(d, n), root) for n in names if n.lower().endswith(".safetensors") and re.match(pattern, n, re.I)]
+        files[key] = min(found, key=lambda n: ("turbo" not in n.lower(), "int8" not in n.lower(), len(n)), default="")  # Turbo needs a third of the steps, int8 half the memory
+    reachable, supported = _check_comfy_http() is not None, None
+    if reachable:
+        try:
+            # The newest node the workflow uses, with the option it needs.
+            supported = "Trellis2ShapeStage" in _comfy_json("GET", "/object_info/Trellis2ShapeStage", timeout=5) \
+                and '"solid"' in json.dumps(_comfy_json("GET", "/object_info/RemeshMesh", timeout=5))
+        except Exception:
+            supported = None
+    return {"installed": bool(disc.get("installed")), "reachable": reachable, "supported": supported, "files": files}
+
+
+def model3d_collect(body):
+    """Move the model that a finished job made from ComfyUI's output folder to the library."""
+    pid = str(body.get("promptId") or "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{6,80}", pid):
+        raise ValueError("Invalid prompt id")
+    outputs = (_comfy_json("GET", f"/history/{pid}").get(pid) or {}).get("outputs") or {}
+    made = next((f for o in outputs.values() if isinstance(o, dict) for f in o.get("3d") or [] if isinstance(f, dict)
+                 and re.fullmatch(r"slm3d_[0-9a-f]{12}_\d+_\.glb", str(f.get("filename") or ""))), None)
+    if not made:
+        raise ValueError("ComfyUI finished without a 3D model. Try a picture with one clear subject.")
+    qs = urlencode({"filename": made["filename"], "subfolder": "", "type": "output"})
+    with _LOCAL_OPENER.open(_comfy_base_url() + "/view?" + qs, timeout=60) as resp:
+        saved = models_3d.save(body.get("name"), resp.read, int(resp.headers["Content-Length"]))
+    out_dir, _ = _comfy_media_dirs()
+    try:
+        os.remove(os.path.join(out_dir, made["filename"]))
+    except OSError:
+        pass  # a copy stays in ComfyUI's output folder
+    return saved
 
 
 # ---------- external source search & download (HF, civitai.red, GitHub) ----------
@@ -8508,7 +8575,7 @@ def _resolve_ext_target(subfolder, filename):
     if sf == "strata" or (not sf and ext == ".gguf"):
         os.makedirs(MODELS, exist_ok=True)
         return MODELS, clean_name, "strata"
-    if sf not in COMFY_SUBFOLDERS and sf != "vae_approx":   # the small decoders for Turbo; not shown under Models
+    if sf not in COMFY_SUBFOLDERS and sf not in ("vae_approx", "background_removal"):   # for Turbo and the 3D tab; not shown under Models
         raise ValueError(f"Invalid target subfolder: {sf}")
     disc = discover_comfyui(force=False)
     base_models = disc.get("modelsDir") or ""
@@ -9260,6 +9327,30 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _send_model3d(self, path):
+        with open(path, "rb") as f:
+            self.send_response(200)
+            self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+            self.send_header("Access-Control-Allow-Private-Network", "true")
+            self.send_header("Vary", "Origin")
+            self.send_header("Content-Type", "model/gltf-binary")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(os.fstat(f.fileno()).st_size))
+            self.end_headers()
+            shutil.copyfileobj(f, self.wfile, 1 << 20)
+
+    def _receive_model3d(self):
+        """A model arrives as it is, not inside JSON, because it can be hundreds of megabytes."""
+        qs = parse_qs(urlparse(self.path).query)
+        self.close_connection = True  # what is left of a refused file must not be read as the next request
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+            return self.reply(200, models_3d.save(qs.get("name", [""])[0], self.rfile.read, size, replace=qs.get("replace", [""])[0] == "1"))
+        except ValueError as e:
+            return self.reply(400, {"error": str(e)})
+        except OSError as e:
+            return self.reply(502, {"error": f"The model couldn't be saved: {e.strerror or e}"})
+
     def _stream_chat(self, run):
         self.send_response(200)
         self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
@@ -9279,6 +9370,15 @@ class Handler(BaseHTTPRequestHandler):
         qs = parse_qs(parsed.query)
         if route == "/slot-cache" and (self.allowed() or self.is_local_cli()):
             return self.reply(200, slot_cache_info())
+        if route == "/3d/thumb":
+            # Pictures don't send an Origin header, so only the Host is checked, like for /comfy/view.
+            if self.headers.get("Host") not in HOSTS:
+                return self.reply(403, {"error": "forbidden"})
+            try:
+                with open(models_3d.thumb_of(qs.get("name", [""])[0]), "rb") as f:
+                    return self._reply_bytes(200, f.read(), "image/jpeg")
+            except OSError:
+                return self.reply(404, {"error": "not found"})
         if route == "/comfy/view":
             # Media elements don't send Origin header; validate Host strictly + path/type sanitization
             if self.headers.get("Host") not in HOSTS:
@@ -9397,6 +9497,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, slot_cache_info())
             if route == "/shutdown/status":
                 return self.reply(200, shutdown_status())
+            if route == "/3d/library":
+                return self.reply(200, models_3d.library())
+            if route == "/3d/file":
+                return self._send_model3d(models_3d.path_of(qs.get("name", [""])[0]))
+            if route == "/3d/status":
+                return self.reply(200, model3d_status())
+            if route == "/3d/find":
+                return self.reply(200, models_3d.find(qs.get("q", [""])[0], int(qs.get("page", ["0"])[0])))
             if route == "/comfy/discover":
                 force = (qs.get("force", ["0"])[0] or "0") in ("1", "true", "yes")
                 return self.reply(200, discover_comfyui(force=force))
@@ -9499,6 +9607,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, slot_cache_save(last_active_slot["model"], last_active_slot["chat"], last_active_slot["promptHash"]))
             return self.reply(200, {"ok": False, "reason": "no active slot"})
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if route == "/3d/save" and self.allowed() and ctype == "model/gltf-binary":
+            return self._receive_model3d()
         if not self.allowed() or ctype != "application/json":
             return self.reply(403, {"error": "forbidden"})
         try:
@@ -9512,6 +9622,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return self.reply(413, {"error": f"That is too large to send (limit {max_body >> 20} MB)."})
             body = json.loads((self.rfile.read(clen) if clen else b"{}") or b"{}")
+            if route == "/3d/thumb":
+                return self.reply(200, models_3d.save_thumb(body.get("name"), body.get("dataUrl")))
+            if route == "/3d/rename":
+                return self.reply(200, models_3d.rename(body.get("name"), body.get("to")))
+            if route == "/3d/delete":
+                return self.reply(200, models_3d.delete(body.get("name")))
+            if route == "/3d/get":
+                return self.reply(200, models_3d.get(body.get("id")))
+            if route == "/3d/collect":
+                return self.reply(200, model3d_collect(body))
+            if route == "/3d/folder":
+                os.makedirs(models_3d.folder, exist_ok=True)
+                os.startfile(models_3d.folder)
+                return self.reply(200, {"ok": True})
             if route == "/download":
                 job = _start_hf_repo_download(body)
                 return self.reply(200, public(job))

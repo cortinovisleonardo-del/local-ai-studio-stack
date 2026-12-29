@@ -2618,6 +2618,7 @@
           ${!im.turbo && canMakeLarge(im) ? `<button type="button" id="cm-prev-up-btn" title="Enable upscale and re-run with this exact seed">Upscale</button>` : ""}
           ${canMakeLarge(im) ? `<button type="button" id="cm-prev-4k-btn" title="Add detail and enlarge this image to 4K with Turbo">Make 4K</button>` : ""}
           ${!isAnimatedItem(im) ? `<button type="button" id="cm-prev-anim-btn">Animate</button>` : ""}
+          ${!isAnimatedItem(im) ? `<button type="button" id="cm-prev-3d-btn" title="Turn this image into a 3D model">Make 3D</button>` : ""}
           <button type="button" id="cm-prev-dl-btn">Download</button>
           <button type="button" id="cm-prev-zoom-btn">Expand</button>
         </div>
@@ -2651,6 +2652,7 @@
       $("cm-gen")?.click();
     });
     $("cm-prev-4k-btn")?.addEventListener("click", () => makeLargeFromButton(im));
+    $("cm-prev-3d-btn")?.addEventListener("click", () => window.SLMultitasker3D?.usePicture(url, window.SLMultitasker3D.pictureName(im)));
     $("cm-prev-anim-btn")?.addEventListener("click", () => loadGalleryItemIntoAnimate(im));
     $("cm-prev-dl-btn")?.addEventListener("click", () => downloadImage(im).catch(err => toast(err.message)));
     $("cm-prev-zoom-btn")?.addEventListener("click", () => openLightbox(im));
@@ -2934,7 +2936,8 @@
     }
   }
 
-  async function ensureComfyReady(onStatus) {
+  // `start` starts ComfyUI even without Auto-start, for a click in another tab that needs it.
+  async function ensureComfyReady(onStatus, start = false) {
     let st = null;
     try { st = await helper("/comfy/status"); } catch {}
     if (st?.reachable) return st;
@@ -2942,17 +2945,17 @@
     if (st?.starting) {
       const port = lastDisc?.port || st.port || 8188;
       onStatus?.(`Waiting for ComfyUI startup on port ${port}…`, 8);
-      toggleLogDrawer(true);
+      if (!start) toggleLogDrawer(true);
       st = await waitForComfyBoot(onStatus, 360000);
       lastStatus = st;
       renderStatusBar();
       populateSelectors();
       return st;
     }
-    if (lastDisc?.installed && (settings.autoStartComfy || lastDisc.autoStartComfy)) {
+    if (lastDisc?.installed && (start || settings.autoStartComfy || lastDisc.autoStartComfy)) {
       const port = lastDisc?.port || 8188;
       onStatus?.(`Starting ComfyUI on port ${port}…`, 8);
-      toggleLogDrawer(true);
+      if (!start) toggleLogDrawer(true);
       const startRes = await helper("/comfy/start", { waitSecs: 2, launcherId: lastDisc?.launcherId || "" });
       st = startRes.started || startRes.alreadyRunning ? await helper("/comfy/status").catch(() => null) : null;
       if (!st?.reachable) st = await waitForComfyBoot(onStatus, 360000);
@@ -6146,6 +6149,7 @@
     handleDroppedImage,
     openTagManager: () => openTagManagerFn?.(),
     getGallery: () => gallery,
+    ensureReady: onStatus => ensureComfyReady(onStatus, true),
     getState: () => ({ disc: lastDisc, status: lastStatus, settings }),
   };
 

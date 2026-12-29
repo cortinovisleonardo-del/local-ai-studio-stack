@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-29.5" />
+  <meta name="sl-ui-version" content="2026-12-29.6" />
   <script>
     (() => {
       // New here? Decide before anything else is stored: new users get the tour, everyone else what's new (studio-guide.js).
@@ -73,7 +73,7 @@
       if (p.density) document.documentElement.dataset.density = p.density;
     } catch {}
   </script>
-  <link rel="stylesheet" href="studio-styles.css?v=2026-12-29.5" />
+  <link rel="stylesheet" href="studio-styles.css?v=2026-12-29.6" />
   <style>
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215; }
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito-ext.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+1E00-1E9F, U+1EF2-1EFF; }
@@ -81,7 +81,7 @@
       --bg-code: #120e17; --hud-bg: #120f17; --hud-h: 38px;
       --mono: "Cascadia Code", Consolas, ui-monospace, monospace; --display: "Gabarito", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
       /* One colour per workspace: the sidebar, the running-job fills and the main button of each tab share it. */
-      --ws-chat: #ff9471; --ws-characters: #ff8ab8; --ws-libraries: #f3c04e; --ws-images: #c8de5e; --ws-coding: #67d3ea; --ws-models: #bba6ff; --ws-usage: #78dba0; --ws-ink: #1c1022; }
+      --ws-chat: #ff9471; --ws-characters: #ff8ab8; --ws-libraries: #f3c04e; --ws-images: #c8de5e; --ws-3d: #85b2ff; --ws-coding: #67d3ea; --ws-models: #bba6ff; --ws-usage: #78dba0; --ws-ink: #1c1022; }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     [hidden] { display: none !important; }
     body { display: flex; height: 100vh; overflow: hidden; padding-top: var(--hud-h); background: var(--bg); color: var(--text); font: 14px/1.5 var(--font-ui); -webkit-font-smoothing: antialiased; }
@@ -1503,6 +1503,7 @@
       <button role="tab" data-view="characters" aria-selected="false"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.5-4 3-6 6.500-6s6 2 6.500 6M16 4.800a3.500 3.500 0 0 1 0 6.400M18 14.500c2 .8 3.200 2.600 3.500 5.500"/></svg>Characters</button>
       <button role="tab" data-view="libraries" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M5 4h4v16H5zM9 4h4v16H9zM14.500 5l3.800-1 4 15-3.800 1z"/></svg>Libraries</button>
       <button role="tab" data-view="images" aria-selected="false"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M3 17l5-5 4 4 3-3 6 6"/></svg>Images</button>
+      <button role="tab" data-view="3d" aria-selected="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12c3 2.700 15 2.700 18 0M12 3c-4.500 4-4.500 14 0 18M12 3c4.500 4 4.500 14 0 18"/></svg>3D</button>
       <button role="tab" data-view="coding" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14"/></svg>Coding</button>
       <button role="tab" data-view="models" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M12 3l8 4.500v9L12 21l-8-4.500v-9zM4 7.500l8 4.500 8-4.500M12 12v9"/></svg>Models</button>
       <button role="tab" data-view="usage" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M3 13h4l3-8 4 14 3-6h4"/></svg>PC usage</button>
@@ -2018,6 +2019,106 @@
           </div>
         </div>
       </div>
+    </div>
+    <div id="view-3d" class="view" hidden>
+      <span id="t3-tint" hidden></span>
+      <div id="t3-panel">
+        <h1>3D</h1>
+        <div id="t3-tabs" class="t3-seg" role="group" aria-label="3D panel">
+          <button type="button" data-t3="create" aria-pressed="true">Create</button>
+          <button type="button" data-t3="library" aria-pressed="false">Library</button>
+          <button type="button" data-t3="find" aria-pressed="false">Find</button>
+        </div>
+        <button type="button" id="t3-import" title="GLB, glTF, OBJ, STL, PLY, FBX, 3MF or a zip">Import a file</button>
+        <section id="t3-create" aria-label="Create">
+          <h2>From a picture</h2>
+          <button type="button" id="t3-pic"></button>
+          <button type="button" id="t3-from-images" class="quiet">Use one of my images</button>
+          <div id="t3-quality" class="t3-seg" role="group" aria-label="Detail">
+            <button type="button" data-q="fast">Fast</button>
+            <button type="button" data-q="standard">Standard</button>
+            <button type="button" data-q="high">High</button>
+          </div>
+          <p id="t3-quality-note" class="dim"></p>
+          <div id="t3-setup" hidden>
+            <p id="t3-setup-text"></p>
+            <button type="button" id="t3-setup-get" class="main-btn" hidden>Download</button>
+          </div>
+          <button type="button" id="t3-make" class="main-btn" disabled>Make 3D model</button>
+          <div id="t3-job" hidden>
+            <p id="t3-job-text" role="status"></p>
+            <div class="t3-bar"><i id="t3-job-bar"></i></div>
+            <button type="button" id="t3-stop" class="quiet danger">Stop</button>
+          </div>
+          <h2>Shapes</h2>
+          <div id="t3-shapes">
+            <button type="button" data-shape="box">Box</button>
+            <button type="button" data-shape="ball">Ball</button>
+            <button type="button" data-shape="cylinder">Cylinder</button>
+            <button type="button" data-shape="cone">Cone</button>
+            <button type="button" data-shape="ring">Ring</button>
+            <button type="button" data-shape="plate">Plate</button>
+          </div>
+        </section>
+        <section id="t3-library" aria-label="Library" hidden>
+          <input id="t3-lib-q" type="search" placeholder="Search your models" aria-label="Search your models" hidden>
+          <p id="t3-lib-note" class="dim"></p>
+          <div id="t3-lib" class="t3-cards"></div>
+          <button type="button" id="t3-folder" class="quiet">Open the folder</button>
+        </section>
+        <section id="t3-find" aria-label="Find" hidden>
+          <form id="t3-find-form" class="row"><input id="t3-find-q" type="search" class="grow" placeholder="chair, plant, lamp" aria-label="Search free models"><button>Search</button></form>
+          <p class="dim">Free to use for anything (CC0). Powered by <a href="https://polyhaven.com" target="_blank" rel="noopener">Poly Haven</a>.</p>
+          <div id="t3-found" class="t3-cards"></div>
+          <button type="button" id="t3-find-more" hidden>Show more</button>
+        </section>
+      </div>
+      <div id="t3-main">
+        <div id="t3-tools" role="toolbar" aria-label="3D tools">
+          <div id="t3-modes" class="t3-seg" role="group" aria-label="What dragging does">
+            <button type="button" data-mode="translate" aria-pressed="true" title="Move (W)">Move</button>
+            <button type="button" data-mode="rotate" aria-pressed="false" title="Turn (E)">Turn</button>
+            <button type="button" data-mode="scale" aria-pressed="false" title="Size (R)">Size</button>
+          </div>
+          <button type="button" id="t3-undo" class="quiet" title="Undo (Ctrl+Z)" disabled>Undo</button>
+          <button type="button" id="t3-redo" class="quiet" title="Redo (Ctrl+Y)" disabled>Redo</button>
+          <button type="button" id="t3-dup" class="quiet" title="Duplicate (Ctrl+D)" disabled>Duplicate</button>
+          <button type="button" id="t3-del" class="quiet danger" title="Delete (Del)" disabled>Delete</button>
+          <button type="button" id="t3-frame" class="quiet" title="Show everything, or the selected object (F)" disabled>Center</button>
+          <button type="button" id="t3-new" class="quiet" title="Start with an empty scene" disabled>New</button>
+          <span class="t3-gap"></span>
+          <input id="t3-file" type="text" maxlength="80" placeholder="Name" aria-label="Name of the scene">
+          <button type="button" id="t3-save" class="main-btn" title="Save to library (Ctrl+S)" disabled>Save</button>
+          <button type="button" id="t3-export" disabled>Export</button>
+        </div>
+        <div id="t3-stage">
+          <canvas id="t3-canvas" tabindex="0" aria-label="3D view. Drag to look around, scroll to zoom, click an object to select it."></canvas>
+          <p id="t3-hint">Drop a 3D file here, add a shape, or make a model from a picture.<br>Drag to look around, scroll to zoom, click an object to change it.</p>
+          <p id="t3-busy" role="status" hidden></p>
+          <div id="t3-props" role="group" aria-label="Selected object" hidden>
+            <input id="t3-name" type="text" maxlength="80" aria-label="Object name">
+            <label id="t3-colour-row">Color <input id="t3-colour" type="color"></label>
+            <div class="t3-xyz"><span></span><span>X</span><span>Y</span><span>Z</span>
+              <span>Position</span><input id="t3-px" type="number" step="any" aria-label="Position X"><input id="t3-py" type="number" step="any" aria-label="Position Y"><input id="t3-pz" type="number" step="any" aria-label="Position Z">
+              <span>Rotation</span><input id="t3-rx" type="number" step="any" aria-label="Rotation X in degrees"><input id="t3-ry" type="number" step="any" aria-label="Rotation Y in degrees"><input id="t3-rz" type="number" step="any" aria-label="Rotation Z in degrees">
+              <span>Size</span><input id="t3-sx" type="number" step="any" min="0" aria-label="Size X"><input id="t3-sy" type="number" step="any" min="0" aria-label="Size Y"><input id="t3-sz" type="number" step="any" min="0" aria-label="Size Z">
+            </div>
+            <label><input id="t3-lock" type="checkbox" checked> Keep proportions</label>
+          </div>
+        </div>
+      </div>
+      <dialog id="t3-img-box" aria-labelledby="t3-img-title">
+        <h1 id="t3-img-title">Choose an image</h1>
+        <div id="t3-img-list"></div>
+        <form method="dialog"><button>Cancel</button></form>
+      </dialog>
+      <dialog id="t3-export-box" aria-labelledby="t3-export-title">
+        <h1 id="t3-export-title">Export the scene</h1>
+        <div class="t3-export-row"><button type="button" data-as="glb" class="main-btn">GLB</button><span>Keeps colors and textures. For Blender, game engines and the web.</span></div>
+        <div class="t3-export-row"><button type="button" data-as="stl">STL</button><span>For 3D printing. Longest side <input id="t3-mm" type="number" min="1" step="any" aria-label="Longest side in millimetres"> mm</span></div>
+        <div class="t3-export-row"><button type="button" data-as="obj">OBJ</button><span>The shape only. For older programs.</span></div>
+        <form method="dialog"><button>Cancel</button></form>
+      </dialog>
     </div>
     <div id="view-coding" class="view" hidden>
       <div id="cd-topbar">
@@ -3421,7 +3522,7 @@
         if (window.caches?.keys) await Promise.all((await caches.keys()).map(k => caches.delete(k))).catch(() => {});
         if (navigator.serviceWorker?.getRegistrations) await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.unregister())).catch(() => {});
         try { sessionStorage.removeItem("sl_multitasker_ui_reloaded"); } catch {}
-        await Promise.all(["index.html", "studio-styles.css", "studio-markdown.js", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
+        await Promise.all(["index.html", "studio-styles.css", "studio-markdown.js", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
       } finally {
         const u = new URL(location.href);
         u.searchParams.set("v", String(Date.now()));
@@ -3912,7 +4013,7 @@
   <div id="cm-tag-pop" hidden role="listbox" aria-label="Tag suggestions"></div>
   <script>
     (() => {
-      const NAMES = { chat: "Chat", images: "Images", coding: "Coding", models: "Models" };
+      const NAMES = { chat: "Chat", images: "Images", "3d": "3D", coding: "Coding", models: "Models" };
       const state = {};
       let curView = "chat";
       let chatWasGen = false;
@@ -4385,7 +4486,7 @@
   </div>
 
   <script>
-    for (const file of ["studio-markdown.js", "studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"]) {
+    for (const file of ["studio-markdown.js", "studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"]) {
       const ext = document.createElement("script");
       ext.src = file + "?t=" + Date.now();
       ext.async = false; // keep this order

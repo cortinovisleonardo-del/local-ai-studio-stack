@@ -8,15 +8,15 @@
   "use strict";
 
   const invoke = root.__TAURI__?.core?.invoke || null;
-  const NAMES = { chat: "Chat", images: "Images", coding: "Coding", models: "Models" };
+  const NAMES = { chat: "Chat", images: "Images", "3d": "3D", coding: "Coding", models: "Models" };
 
   // What would be lost if the app stopped now. The app (desktop/src/main.rs) asks for this before it quits, restarts or updates.
   // Older images don't count: ComfyUI may have cleared them long ago.
-  function whatIsBusy({ files = 0, gallery = [], isUnsaved = () => false, since = 0, tasks = {} } = {}) {
+  function whatIsBusy({ files = 0, gallery = [], isUnsaved = () => false, since = 0, tasks = {}, scene = false } = {}) {
     return {
       unsaved_files: files,
       unsaved_images: gallery.filter(im => isUnsaved(im) && im.at >= since).length,
-      running: Object.keys(tasks).filter(k => tasks[k]?.active).map(k => NAMES[k] || k),
+      running: Object.keys(tasks).filter(k => tasks[k]?.active).map(k => NAMES[k] || k).concat(scene ? ["a 3D scene that isn't saved"] : []),
     };
   }
 
@@ -52,6 +52,7 @@
       isUnsaved: root.SLMultitaskerComfy?.isUnsaved,
       since,
       tasks: root.SLMultitaskerTasks?.snapshot?.(),
+      scene: root.SLMultitasker3D?.isDirty?.(),
     }),
   };
 });

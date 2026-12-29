@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SL Multitasker</title>
+<link rel="stylesheet" href="splash.css">
+</head>
+<body data-phase="working">
+<main>
+  <svg class="tabby" viewBox="0 0 72 60" aria-hidden="true">
+    <path class="tail" d="M55 54C69 54 70 41 62 37"/>
+    <path class="body" d="M15 59C13 42 22 33 36 33s23 9 21 26z"/>
+    <path class="head" d="M17 27V9.500Q17 6 20 8l8.500 6Q36 12 43.500 14L52 8q3-2 3 1.500V27q0 15-19 15T17 27z"/>
+    <path class="mark" d="M30.500 15.500v5M36 14.500v7.500M41.500 15.500v5M18.500 31h4M49.500 31h4"/>
+    <g class="eyes"><ellipse cx="28" cy="28" rx="2.700" ry="3.500"/><ellipse cx="44" cy="28" rx="2.700" ry="3.500"/></g>
+    <path class="mouth" d="M32 34.500q2 2.200 4 0q2 2.200 4 0"/>
+    <g class="paws"><ellipse cx="29" cy="56.500" rx="5" ry="3.300"/><ellipse cx="43" cy="56.500" rx="5" ry="3.300"/></g>
+  </svg>
+  <h1 id="title">SL Multitasker</h1>
+  <p id="text" role="status">Starting...</p>
+  <div id="bar" aria-hidden="true"><i></i></div>
+  <pre id="log" tabindex="0" aria-label="Details" hidden></pre>
+  <div id="actions">
+    <button type="button" id="go" hidden></button>
+    <button type="button" id="quit" class="quiet" hidden>Quit</button>
+  </div>
+</main>
+<script src="splash.js"></script>
+</body>
+</html>

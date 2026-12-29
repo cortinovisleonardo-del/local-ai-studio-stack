@@ -1,0 +1,6 @@
+{
+  "identifier": "splash",
+  "description": "The start screen that ships inside the app",
+  "windows": ["main"],
+  "permissions": ["allow-status", "allow-retry", "allow-install-engine", "allow-quit"]
+}

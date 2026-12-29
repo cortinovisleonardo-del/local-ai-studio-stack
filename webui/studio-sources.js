@@ -829,7 +829,7 @@
       const safeUrl = safeHttpUrl(data.url);
       if (!safeUrl) throw new Error("Invalid provider URL");
       const popup = window.open(safeUrl, "slm_oauth", "width=600,height=720");
-      if (!popup) {
+      if (!popup && !window.SLMultitaskerApp?.inApp) { // the app opens sign-ins in the normal browser
         authState.busy = "";
         authState.errors[pid] = "Popup was blocked by your browser. Click \"Allow popups\" and try again.";
         renderAuthDialog();

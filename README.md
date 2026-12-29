@@ -43,9 +43,29 @@ Across all tabs you also get a command palette (`Ctrl+K`), prompt templates, dra
 
 ## Install
 
-**Requirements:** Windows 10 or 11, [Git](https://git-scm.com/download/win), and [Python 3](https://www.python.org/downloads/) (for Models, Images, Coding and PC usage).
+**Requirements:** Windows 10 or 11, and [Python 3](https://www.python.org/downloads/) (for Models, Images, Coding and PC usage). [Git](https://git-scm.com/download/win) is optional and makes updates quicker.
 
 **For images:** a ComfyUI installation, such as the portable Windows version. The app finds it but doesn't install it. A graphics card isn't required for chat, but it makes everything much faster.
+
+There are two ways to use SL Multitasker. Both run the same studio with the same models, and you can have both.
+
+| | Windows app | `code-llm` command |
+| :--- | :--- | :--- |
+| **Get it** | [Download the installer](https://github.com/cortinovisleonardo-del/local-ai-studio-stack/releases/latest/download/SL-Multitasker-setup.exe) and open it | Run the command below |
+| **Start it** | From the Start menu | `code-llm` in a terminal |
+| **Window** | Its own window, and an icon next to the clock | A window of Edge, Chrome or Brave |
+| **Update it** | Checks when it starts. Later: **Install update** in the top bar, or right-click the icon | Checks when it starts, or `code-llm -update` |
+| **Remove it** | Windows **Settings > Apps** | Delete `C:\Tools\llama-cpp`. Your downloaded models are in its `models` folder |
+
+### Windows app
+
+The installer isn't signed, so Windows may warn about an unknown publisher. Click **More info**, then **Run anyway**. If the engine isn't on your PC yet, the app offers to set it up when it first opens.
+
+- **Closing the window** keeps models, downloads and images running. Click the cat next to the clock to open it again, or right-click it to restart, update or quit. Quitting stops everything.
+- **Already using `code-llm`?** The app copies your chats, characters, libraries and settings the first time it opens. From then on, `code-llm` opens the app instead of a browser window, so there is one set of chats.
+- **Uninstalling** the app leaves `C:\Tools\llama-cpp` and `code-llm` in place. `code-llm` then opens its browser window again, with the chats from before the app. To keep newer ones, export a snapshot in **Prefs** first.
+
+### `code-llm` command
 
 Run this in PowerShell or Command Prompt:
 
@@ -70,17 +90,12 @@ Re-run the installer anytime to update (or pass `-Backend vulkan` / `-ForceReins
 
 ## Quick start
 
-1. Start the app:
-
-   ```powershell
-   code-llm -chat
-   ```
-
-2. Pick a local model, or press **Enter** to choose one in the app.
+1. Open **SL Multitasker** from the Start menu, or run `code-llm -chat`.
+2. Pick one of your models at the top of **Chat**.
 3. No models yet? Open **Models**, search, and download one tagged `FULL GPU`.
 4. For images, open **Images**. The app looks for ComfyUI on your PC and lists the image models it finds. If it finds nothing, click **Rescan PC**.
 
-The app opens in its own Edge, Chrome or Brave window. Add `-systemBrowser` to use your default browser instead.
+`code-llm` opens the Windows app if you installed it, and otherwise a window of Edge, Chrome or Brave. Add `-systemBrowser` to use your default browser instead.
 
 The first time you open the app, a tour shows you around. You do each step yourself or skip it, and the advice fits your graphics card, memory and models. After an update, **What's new** opens once instead. To see either one again, click **What's new** in the top bar. In **Prefs** you can keep both from opening by themselves, until the next update or until you turn them back on. Tabby, the cat in the sidebar, gives tips: click it for another one, or turn it off there or in **Prefs**.
 
@@ -268,7 +283,7 @@ Start a model with `code-llm -code` and configure any OpenAI-compatible tool (Ze
 ## Privacy and data
 
 - The app, its helper and ComfyUI (when the app starts it) only accept connections from your own PC (`127.0.0.1`).
-- Chats, characters, libraries and preferences are stored in the browser profile of the app's window. Your default browser has its own separate data.
+- Chats, characters, libraries and preferences are stored on your PC, in the browser profile of the app's window (`%LOCALAPPDATA%\io.github.slmultitasker` for the Windows app, `%LOCALAPPDATA%\SLMultitasker` for `code-llm`). Your default browser has its own separate data.
 - Keys and sign-ins for Hugging Face, Civitai and GitHub are optional. They are stored unencrypted in `studio-config.json` on your PC.
 - Keys and sign-ins for the cloud AIs in Coding are stored in the same file, encrypted by Windows so that only your Windows account on this PC can read them.
 - The app goes online to check for updates when it starts, and to search, look up and download models. Chats and prompts stay on your PC unless you connect the app to a cloud agent or to a server elsewhere, or pick a cloud AI in Coding. A cloud AI gets your question, that coding chat, the open file and any pinned files (and the Git diff for **Review diff**).
@@ -287,6 +302,8 @@ npm test
 
 The Python tests need no graphics card or ComfyUI, but `test_relay_canvas.py` needs PyTorch. Run one with, for example, `python tests/test_unsaved_outputs.py`.
 
+The Windows app is in [`desktop`](desktop), made with [Tauri](https://tauri.app/). On Windows with Rust, `npx @tauri-apps/cli build` in that folder makes the installer. GitHub builds and tries it on a clean machine after each change, and publishes it when the version in `desktop/Cargo.toml` goes up.
+
 Every update that people will notice gets an entry at the top of `webui/studio-changelog.js`; the steps are at the top of that file. `npm test` fails when the interface version has no entry.
 
 <details>
@@ -295,6 +312,7 @@ Every update that people will notice gets an entry at the top of `webui/studio-c
 ```text
 ├── install.ps1                    Installer and updater
 ├── start-llama.ps1                The code-llm launcher
+├── desktop/                       The Windows app: window, tray icon, installer
 ├── studio.py                      Local helper: models, ComfyUI, coding, PC usage
 ├── coding_ai.py                   Cloud AI links for the Coding chat
 ├── server.js                      Development server for the interface
@@ -319,7 +337,8 @@ Every update that people will notice gets an entry at the top of `webui/studio-c
 │   ├── studio-qol.js              Command palette, styles, templates, shortcuts
 │   ├── studio-changelog.js        What each update brings, shown in What's new
 │   ├── studio-buddy.js            Tabby the cat and its tips
-│   └── studio-guide.js            What's new window and the tour
+│   ├── studio-guide.js            What's new window and the tour
+│   └── studio-app.js              What the page does differently in the Windows app
 ├── docs/                          Pictures for this README
 └── tests/                         JavaScript and Python tests
 ```
@@ -365,7 +384,7 @@ Click **Hard reload** in the top-right HUD bar to clear cached UI assets without
 
 ## Built with
 
-[llama.cpp](https://github.com/ggml-org/llama.cpp) · [ComfyUI](https://github.com/comfyanonymous/ComfyUI) · [aria2](https://aria2.github.io/) · [DMD2](https://github.com/tianweiy/DMD2) · [TAESDXL](https://github.com/madebyollin/taesd) · [Hugging Face](https://huggingface.co/) · [Ollama](https://ollama.com/) (optional)
+[llama.cpp](https://github.com/ggml-org/llama.cpp) · [ComfyUI](https://github.com/comfyanonymous/ComfyUI) · [Tauri](https://tauri.app/) · [aria2](https://aria2.github.io/) · [DMD2](https://github.com/tianweiy/DMD2) · [TAESDXL](https://github.com/madebyollin/taesd) · [Hugging Face](https://huggingface.co/) · [Ollama](https://ollama.com/) (optional)
 
 ## License
 

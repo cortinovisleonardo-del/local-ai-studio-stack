@@ -233,6 +233,13 @@ function Get-DeviceProfile {
     }
 }
 
+# Not Expand-Archive: started from PowerShell 7, Windows PowerShell can load the wrong version of it, which extracts nothing.
+function Expand-Zip {
+    param([string]$Path, [string]$Destination)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($Path, $Destination)
+}
+
 function Select-BestLlamaAssets {
     param(
         [array]$Releases,
@@ -250,9 +257,10 @@ function Select-BestLlamaAssets {
         default  { @("cpu") }
     }
 
-    foreach ($rel in $Releases) {
-        if (-not $rel.assets) { continue }
-        foreach ($cand in $candidates) {
+    # Best backend first, then newest release: the newest one can still be uploading and lack some builds.
+    foreach ($cand in $candidates) {
+        foreach ($rel in $Releases) {
+            if (-not $rel.assets) { continue }
             $picked = @()
             if ($cand -eq "cuda" -and $arch -eq "x64") {
                 $maxCuda = if ($Profile.cudaVersion) { [version]$Profile.cudaVersion } else { [version]"999.0" }
@@ -301,16 +309,34 @@ function Select-BestLlamaAssets {
 $s = [char]47
 $repoUrl = "https:" + $s + $s + "github.com" + $s + "cortinovisleonardo-del" + $s + "local-ai-studio-stack.git"
 $tmp = Join-Path $env:TEMP ("sl-multitasker-setup-" + (Get-Random))
-if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-    Write-Host "Git is needed to install SL Multitasker. Get it from https://git-scm.com/download/win, open a new terminal and run this again." -ForegroundColor Red
-    return
-}
+$noDownload = "Could not download SL Multitasker from GitHub. Check your internet connection and run this again."
+$initSha = ""
 try {
-    git clone --depth 1 $repoUrl $tmp
-    if ($LASTEXITCODE -ne 0) { throw "Could not download SL Multitasker from GitHub. Check your internet connection and run this again." }
-    Copy-Item "$tmp\*" "$base\" -Recurse -Force
-    try {
+    if (Get-Command git -ErrorAction SilentlyContinue) {
+        # git reports its progress as errors, which would stop this script when nobody is watching the console.
+        $ErrorActionPreference = "Continue"
+        git clone --quiet --depth 1 $repoUrl $tmp
+        $cloned = $LASTEXITCODE -eq 0
         $initSha = (& git -C $tmp rev-parse HEAD 2>$null | Select-Object -First 1)
+        $ErrorActionPreference = "Stop"
+        if (-not $cloned) { throw $noDownload }
+        Copy-Item "$tmp\*" "$base\" -Recurse -Force
+    } else {
+        # Without Git: the same files as a zip, and the build number from GitHub's API.
+        try {
+            $headUrl = "https:" + $s + $s + "api.github.com" + $s + "repos" + $s + "cortinovisleonardo-del" + $s + "local-ai-studio-stack" + $s + "commits" + $s + "HEAD"
+            $initSha = [string](Invoke-RestMethod -Uri $headUrl -Headers @{ "User-Agent" = "SL-Multitasker" } -TimeoutSec 10).sha
+        } catch {}
+        $ref = if ($initSha) { $initSha } else { "HEAD" }
+        New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+        try {
+            Invoke-WebRequest -Uri ($repoUrl -replace '\.git$', "/archive/$ref.zip") -Headers @{ "User-Agent" = "SL-Multitasker" } -OutFile "$tmp\repo.zip" -UseBasicParsing
+            Expand-Zip "$tmp\repo.zip" "$tmp\repo"
+        } catch { throw $noDownload }
+        $src = Get-ChildItem -Path "$tmp\repo" -Directory | Select-Object -First 1
+        Copy-Item "$($src.FullName)\*" "$base\" -Recurse -Force
+    }
+    try {
         if ($initSha -and $initSha.Trim() -match '^[0-9a-fA-F]{40}$') {
             $utf8NoBom = New-Object System.Text.UTF8Encoding $false
             [System.IO.File]::WriteAllText((Join-Path $base ".sl-build-sha"), $initSha.Trim(), $utf8NoBom)
@@ -366,7 +392,8 @@ if (-not $needsInstall) {
     Write-Host "Fetching best llama.cpp Windows ($($profile.arch)) release for $($targetBackend.ToUpper())..." -ForegroundColor Cyan
     $apiHost = 'api' + '.github.com'
     $apiUrl = 'https:' + $s + $s + $apiHost + $s + 'repos' + $s + 'ggml-org' + $s + 'llama.cpp' + $s + 'releases?per_page=5'
-    $rels = @(Invoke-RestMethod -Uri $apiUrl -Headers @{ "User-Agent" = "PowerShell" })
+    # Windows PowerShell hands over the whole list as one item, so take it apart to look at one release at a time.
+    $rels = @(Invoke-RestMethod -Uri $apiUrl -Headers @{ "User-Agent" = "PowerShell" } | ForEach-Object { $_ })
     $choice = Select-BestLlamaAssets -Releases $rels -WantBackend $targetBackend -Profile $profile
     if ($choice -and $choice.Assets.Count) {
         if ($choice.Backend -ne $targetBackend) {
@@ -384,13 +411,14 @@ if (-not $needsInstall) {
             Write-Host "Downloading $($asset.name) ($([math]::Round($asset.size / 1MB)) MB)..." -ForegroundColor Cyan
             $zip = Join-Path $env:TEMP $asset.name
             $stage = Join-Path $env:TEMP ("sl-multitasker-llama-" + (Get-Random))
-            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip
-            Expand-Archive -Path $zip -DestinationPath $stage -Force
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing
+            Expand-Zip $zip $stage
             $nestedExe = Get-ChildItem -Path $stage -Filter "llama-server.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
             $srcDir = if ($nestedExe) { $nestedExe.DirectoryName } else { $stage }
             Copy-Item "$srcDir\*" "$base\" -Recurse -Force
             Remove-Item $zip, $stage -Recurse -Force -ErrorAction SilentlyContinue
         }
+        if (-not (Test-Path "$base\llama-server.exe")) { throw "The llama.cpp download was incomplete. Run this again." }
         Write-Host "[OK] Installed llama.cpp $($choice.Tag) ($($targetBackend.ToUpper())) to $base" -ForegroundColor Green
     } else {
         Write-Host "[!] Could not find a matching llama.cpp Windows ($($profile.arch)) build automatically." -ForegroundColor Yellow
@@ -433,8 +461,9 @@ if (-not (Test-Path "$base\aria2c.exe") -and -not (Get-Command aria2c -ErrorActi
         if ($ariaAsset) {
             $azip = Join-Path $env:TEMP "aria2.zip"
             $aext = Join-Path $env:TEMP "aria2-ext"
-            Invoke-WebRequest -Uri $ariaAsset.browser_download_url -OutFile $azip
-            Expand-Archive -Path $azip -DestinationPath $aext -Force
+            Invoke-WebRequest -Uri $ariaAsset.browser_download_url -OutFile $azip -UseBasicParsing
+            Remove-Item $aext -Recurse -Force -ErrorAction SilentlyContinue
+            Expand-Zip $azip $aext
             $aexe = Get-ChildItem -Path $aext -Filter "aria2c.exe" -Recurse | Select-Object -First 1
             Copy-Item $aexe.FullName "$base\aria2c.exe" -Force
             Remove-Item $azip, $aext -Recurse -Force -ErrorAction SilentlyContinue

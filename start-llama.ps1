@@ -11,7 +11,8 @@ param(
     [switch]$bench,
     [switch]$delete,
     [switch]$noUpdate,
-    [switch]$systemBrowser
+    [switch]$systemBrowser,
+    [switch]$app
 )
 
 $ErrorActionPreference = "SilentlyContinue"
@@ -288,12 +289,19 @@ function Get-StatusLines {
     return ,$out.ToArray()
 }
 
+# -app: the Windows app (desktop\) runs this script without a window and shows these lines on its start screen.
+function Write-AppLine {
+    param([string]$Kind, [string]$Message)
+    if ($app) { [Console]::Out.WriteLine("@@$Kind $Message") }
+}
+
 function Write-StatusLine {
     param(
         [ValidateSet("OK", "INFO", "WARN", "ERR")]
         [string]$Kind,
         [string]$Message
     )
+    if ($app) { Write-AppLine $Kind $Message; return }
     # The hub redraws the whole window, so it repeats the last message under its menu.
     $script:lastStatus = @{ Kind = $Kind; Message = $Message }
     foreach ($line in (Get-StatusLines $Kind $Message)) { Write-Segs $line }
@@ -383,6 +391,7 @@ function Invoke-WithSpinner {
         [scriptblock]$ScriptBlock,
         [object[]]$ArgumentList = @()
     )
+    Write-AppLine "STEP" $Message
     if (-not $script:canAnimate) {
         return (& $ScriptBlock @ArgumentList)
     }
@@ -1077,12 +1086,30 @@ function Find-ChromiumAppBrowser {
     return $null
 }
 
+# The installed Windows app, if there is one. Its installer registers it for this Windows user.
+function Find-DesktopApp {
+    $entry = Get-ItemProperty -Path "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\SL Multitasker" -ErrorAction SilentlyContinue
+    if (-not $entry.InstallLocation) { return "" }
+    $exe = Join-Path $entry.InstallLocation.Trim('"') "sl-multitasker.exe"
+    if (Test-Path $exe) { return $exe }
+    return ""
+}
+
 function Open-StudioAppWindow {
     param([string]$Url)
     if ($systemBrowser) {
         Start-Process $Url
         Write-StatusLine -Kind INFO -Message "Opened in your default browser."
         return
+    }
+    # One window for both ways to start, so there is only one set of chats and settings.
+    $desktopApp = Find-DesktopApp
+    if ($desktopApp) {
+        try {
+            Start-Process -FilePath $desktopApp -ErrorAction Stop
+            Write-StatusLine -Kind OK -Message "Opened in the SL Multitasker app."
+            return
+        } catch {}
     }
     $browser = Find-ChromiumAppBrowser
     if ($browser -and $browser.Path) {
@@ -1440,8 +1467,11 @@ function Sync-LatestBuild {
                 }
             }
             if (-not $srcDir) {
-                Invoke-WebRequest -Uri $zipUrlArg -Headers @{ "User-Agent" = "SL-Multitasker"; "Cache-Control" = "no-cache" } -OutFile $zip -TimeoutSec 20 -ErrorAction Stop
-                Expand-Archive -Path $zip -DestinationPath $tmp -Force -ErrorAction Stop
+                Invoke-WebRequest -Uri $zipUrlArg -Headers @{ "User-Agent" = "SL-Multitasker"; "Cache-Control" = "no-cache" } -OutFile $zip -UseBasicParsing -TimeoutSec 20 -ErrorAction Stop
+                # Not Expand-Archive: started from PowerShell 7, Windows PowerShell can load the wrong version of it.
+                if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force -ErrorAction Stop }
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $tmp)
                 $nested = Get-ChildItem -Path $tmp -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
                 if ($nested -and (Test-Path (Join-Path $nested.FullName "start-llama.ps1"))) {
                     $srcDir = $nested.FullName
@@ -1918,6 +1948,7 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
     }
 
     $online = $false
+    Write-AppLine "STEP" "Starting the background services..."
     for ($i = 0; $i -lt 45; $i++) {
         Write-SpinnerFrame -Message "Starting SL Multitasker on port $port..." -Tick $i
         Start-Sleep -Milliseconds 320
@@ -2001,7 +2032,7 @@ if ($doctor) {
 }
 
 # With no action flag the hub takes the whole window, starting with the update check.
-$hubMode = -not ($chat -or $code -or $restart -or $moe -or $bench -or $delete -or $update)
+$hubMode = -not ($app -or $chat -or $code -or $restart -or $moe -or $bench -or $delete -or $update)
 if ($hubMode) {
     Reset-Screen
     Show-Banner
@@ -2043,8 +2074,8 @@ if ($bench) {
     exit
 }
 
-if ($chat -or $code -or $restart -or $moe) {
-    $headless = [bool]$code -and (-not $chat)
+if ($app -or $chat -or $code -or $restart -or $moe) {
+    $headless = $app -or ([bool]$code -and (-not $chat))
     if (-not $restart -and -not $moe -and (Test-ServerOnline)) {
         if (-not (Get-NetTCPConnection -LocalPort $helperPort -State Listen -ErrorAction SilentlyContinue)) {
             Find-ComfyUI | Out-Null
@@ -2061,11 +2092,12 @@ if ($chat -or $code -or $restart -or $moe) {
     }
 
     Show-Banner
+    Write-AppLine "STEP" "Looking for your models..."
     $models = Get-DiscoveredModels
     $selected = $null
     if ($moe) {
         $selected = $models | Where-Object { $_.Name -match "30b|moe" } | Select-Object -First 1
-    } elseif ($models.Count -gt 0 -and -not $chat) {
+    } elseif ($models.Count -gt 0 -and -not $chat -and -not $app) {
         $picked = Select-ModelInteractive -Models $models -AllowBrowserDefault
         if ($null -eq $picked) { exit }
         if ($picked -ne "__BROWSER__") { $selected = $picked }

@@ -41,6 +41,12 @@ function shot(name) {
 const press = key => ps("-Command", `(New-Object -ComObject WScript.Shell).AppActivate('SL Multitasker') | Out-Null; Start-Sleep -Milliseconds 400; Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.SendKeys]::SendWait('${key}')`);
 const visible = () => ps("-Command", "$u = Add-Type -PassThru -Name U -Namespace W -MemberDefinition '[DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); [DllImport(\"user32.dll\")] public static extern bool IsWindowVisible(IntPtr h);'; $u::IsWindowVisible($u::FindWindow([NullString]::Value, 'SL Multitasker'))").trim() === "True";
 
+// The windows run without the graphics card, so the 3D tab needs the browser's own software drawing.
+const webgl = () => {
+  const gl = document.createElement("canvas").getContext("webgl2");
+  return gl ? gl.getParameter(gl.getExtension("WEBGL_debug_renderer_info")?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER) : "";
+};
+
 const env = { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9222" };
 const open = () => spawn(EXE, { env, detached: true, stdio: "ignore" }).unref();
 async function page(match, seconds) {
@@ -81,6 +87,7 @@ spawn(edge, [`--app=${PAGE}`, `--user-data-dir=${OLD_PROFILE}`, "--no-first-run"
 const old = await until("Edge", () => chromium.connectOverCDP("http://127.0.0.1:9333"));
 const before = await until("the studio in Edge", () => old.contexts()[0].pages().find(x => x.url().startsWith(PAGE)));
 await before.waitForLoadState();
+const drawnInEdge = await before.evaluate(webgl);
 await before.evaluate(async () => {
   localStorage.setItem("sl_test_chat", "Ciao, 你好 " + "x".repeat(200000));
   await new Promise((ok, no) => {
@@ -116,6 +123,9 @@ await until("the app row in Prefs", () => p.evaluate(() => !document.getElementB
 assert.match(await p.evaluate(() => window.__TAURI__.core.invoke("install_engine").then(() => "allowed", e => String(e))), /not allowed/i);
 assert.strictEqual(await p.evaluate(() => JSON.stringify(window.SLMultitaskerApp.busy())), '{"unsaved_files":0,"unsaved_images":0,"running":[]}');
 await until("the helper", () => p.evaluate(() => fetch("http://localhost:8081/shutdown/status").then(r => r.ok)));
+const drawnBy = { app: await p.evaluate(webgl), edge: drawnInEdge };
+console.log(JSON.stringify(drawnBy));
+assert.ok(drawnBy.app && drawnBy.edge, "the 3D tab can't draw");
 await p.evaluate(() => { location.href = "http://localhost:8188/"; });
 await sleep(1500);
 assert.ok(p.url().startsWith(PAGE), "other sites must not open in the app's window");

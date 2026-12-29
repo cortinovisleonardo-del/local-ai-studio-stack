@@ -25,6 +25,15 @@
   "use strict";
   return [
     {
+      version: "2026-12-29.4",
+      title: "Meet Tabby, and a tour you can try",
+      items: [
+        { title: "Tabby gives you tips", text: "The cat in the sidebar notices what you're doing and gives a tip when one fits. Click it for another. You can turn it off in its bubble or in Prefs.", at: "#buddy" },
+        { title: "Learn by doing", text: "The tour now lets you try things yourself: open a tab, load a model, write a message. It moves on when you've done it, and you can skip any step.", at: "#hud-guide" },
+        { title: "It knows your PC", text: "The tour and the tips look at your graphics card, memory and models, and tell you which model sizes run well.", view: "models", at: "#m-hw" },
+      ],
+    },
+    {
       version: "2026-12-29.3",
       title: "A new launcher window",
       items: [
@@ -37,7 +46,7 @@
       title: "A guide and a tour",
       items: [
         { title: "See what changed", text: "This window opens once after each update. Show me takes you to the change. To read it again, click What's new at the top of the app.", at: "#hud-guide" },
-        { title: "A tour of the app", text: "Twelve short stops through every tab. New users get it the first time they open the app, and you can take it whenever you like.", at: "#views" },
+        { title: "A tour of the app", text: "Short stops through every tab. New users get it the first time they open the app, and you can take it whenever you like.", at: "#views" },
         { title: "Turn them off", text: "In Prefs, choose whether the guide and the tour open by themselves, stay off until the next update, or stay off until you turn them back on.", at: "#qol-open-prefs" },
       ],
     },

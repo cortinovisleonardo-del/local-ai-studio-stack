@@ -2009,11 +2009,11 @@ dialog.qol-keys-wide { width: min(620px, 95vw); }
 .gd-news-foot select { color: var(--text); }
 .gd-news-foot .main-btn { padding: 8px 22px; }
 
-#gd-tour { position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; overflow: hidden; }
-#gd-tour::backdrop { background: none; backdrop-filter: none; }
+#gd-tour { position: fixed; inset: 0; z-index: 9500; overflow: hidden; pointer-events: none; }
+#gd-veil { position: absolute; inset: 0; pointer-events: auto; }
 #gd-spot { position: absolute; border-radius: calc(var(--radius-card) + 4px); box-shadow: 0 0 0 2px var(--mint), 0 0 0 200vmax #0a0610b8; transition: left .24s ease, top .24s ease, width .24s ease, height .24s ease; pointer-events: none; }
 #gd-spot.is-none { box-shadow: 0 0 0 200vmax #0a0610b8; }
-#gd-card { position: absolute; width: min(380px, calc(100vw - 24px)); display: flex; flex-direction: column; gap: 14px; padding: 18px 20px 16px; background: var(--panel); color: var(--text); border: var(--border-w) solid var(--line-strong); border-radius: var(--radius-dlg); box-shadow: var(--shadow-dlg); transition: left .24s ease, top .24s ease; }
+#gd-card { position: absolute; pointer-events: auto; width: min(380px, calc(100vw - 24px)); display: flex; flex-direction: column; gap: 14px; padding: 18px 20px 16px; background: var(--panel); color: var(--text); border: var(--border-w) solid var(--line-strong); border-radius: var(--radius-dlg); box-shadow: var(--shadow-dlg); transition: left .24s ease, top .24s ease; }
 #gd-tour.is-first :is(#gd-spot, #gd-card) { transition: none; }
 #gd-bar { display: flex; gap: 4px; }
 #gd-bar:empty, #gd-count:empty { display: none; }
@@ -2030,3 +2030,43 @@ dialog.qol-keys-wide { width: min(620px, 95vw); }
   .gd-items li { grid-template-columns: 38px minmax(0, 1fr); }
   .gd-items li > button { grid-column: 2; justify-self: start; margin-top: 6px; }
 }
+#gd-task { display: flex; align-items: center; gap: 10px; margin-top: 13px; padding: 9px 12px; border-radius: var(--radius-ui); background: var(--mint-soft); color: var(--text); font-weight: 600; font-size: 13.5px; line-height: 1.4; }
+#gd-task::before { content: ""; flex: none; width: 17px; height: 17px; border-radius: 50%; border: 2px solid var(--mint); }
+#gd-task.is-done::before { content: "✓"; background: var(--mint); color: var(--mint-ink); font: 800 12px/17px sans-serif; text-align: center; }
+#gd-cat { display: none; position: absolute; right: 18px; bottom: calc(100% - 5px); width: 60px; pointer-events: none; }
+#gd-tour.has-cat #gd-cat { display: block; }
+
+/* ---------- Tabby, the cat with tips (studio-buddy.js) ---------- */
+#buddy { position: relative; flex: none; height: 46px; margin-bottom: -15px; }
+#buddy-cat { position: absolute; left: 6px; bottom: 0; width: 56px; padding: 0; background: none; border: 0; box-shadow: none; line-height: 0; }
+#buddy-cat:hover:not(:disabled) { background: none; }
+#buddy-cat:hover .tabby { translate: 0 -2px; }
+.tabby { width: 100%; height: auto; display: block; overflow: visible; transition: translate .15s ease; --tb: var(--mint); --tb-ink: color-mix(in srgb, var(--tb) 22%, #140c18); }
+.tabby .tb-body { fill: color-mix(in srgb, var(--tb) 84%, #140c18); }
+.tabby .tb-head { fill: var(--tb); stroke: var(--panel); stroke-width: 1.5; paint-order: stroke; }
+.tabby .tb-tail { fill: none; stroke: color-mix(in srgb, var(--tb) 84%, #140c18); stroke-width: 6; stroke-linecap: round; transform-origin: 55px 54px; animation: tb-tail 4s ease-in-out infinite; }
+.tabby .tb-mark { fill: none; stroke: color-mix(in srgb, var(--tb) 55%, #140c18); stroke-width: 2.6; stroke-linecap: round; }
+.tabby .tb-paws ellipse { fill: var(--tb); stroke: color-mix(in srgb, var(--tb) 60%, #140c18); stroke-width: 1; }
+.tabby .tb-eyes { fill: var(--tb-ink); transform-origin: 36px 28px; animation: tb-blink 5.5s infinite; }
+.tabby :is(.tb-mouth, .tb-happy, .tb-sleep) { fill: none; stroke: var(--tb-ink); stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.tabby :is(.tb-happy, .tb-sleep) { display: none; }
+[data-mood="happy"] .tb-eyes, [data-mood="sleep"] .tb-eyes { display: none; }
+[data-mood="happy"] .tb-happy, [data-mood="sleep"] .tb-sleep { display: inline; }
+[data-mood="sleep"] .tb-tail { animation: none; }
+[data-mood="busy"] .tb-paws ellipse { animation: tb-tap .5s ease-in-out infinite alternate; }
+[data-mood="busy"] .tb-paws ellipse + ellipse { animation-delay: -.5s; }
+@keyframes tb-tail { 50% { transform: rotate(9deg); } }
+@keyframes tb-blink { 0%, 95%, 100% { transform: scaleY(1); } 97.500% { transform: scaleY(.1); } }
+@keyframes tb-tap { to { transform: translateY(-3px); } }
+/* The bubble lies over the end of the chat list, so nothing moves and the work area stays clear. */
+#buddy-bubble { position: absolute; z-index: 2; left: 0; right: 0; bottom: calc(100% + 9px); display: flex; flex-direction: column; gap: 9px; padding: 11px 13px 7px; background: var(--raise); color: var(--text); border: var(--border-w) solid var(--line-strong); border-radius: var(--radius-card); box-shadow: 0 8px 24px #0006; }
+#buddy-bubble::after { content: ""; position: absolute; left: 27px; bottom: -7px; width: 12px; height: 12px; rotate: 45deg; background: inherit; border: inherit; border-width: 0 var(--border-w) var(--border-w) 0; }
+#buddy-text { font-size: 13px; line-height: 1.45; padding-right: 14px; }
+#buddy-act { font-size: 12.5px; padding: 5px 11px; align-self: flex-start; }
+#sidebar .bd-links { display: flex; justify-content: space-between; margin: 0 -6px; }
+#sidebar :is(.bd-links button, #buddy-x) { background: none; border-color: transparent; box-shadow: none; color: var(--muted); font-size: 12px; padding: 3px 6px; }
+#sidebar :is(.bd-links button, #buddy-x):hover { color: var(--text); }
+#sidebar #buddy-x { position: absolute; top: 5px; right: 4px; font-size: 16px; line-height: 1; }
+[data-touring="tour"] #buddy { visibility: hidden; }
+[data-touring="news"] #buddy-bubble { display: none; }
+@media (max-height: 560px) { #buddy { display: none; } }

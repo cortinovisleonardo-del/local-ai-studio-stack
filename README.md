@@ -39,7 +39,7 @@ SL Multitasker is a launcher and a browser interface for [llama.cpp](https://git
 | **Models** | Search Hugging Face, Civitai and GitHub. Every result shows whether it [fits your PC](#fit-tags). Downloads can resume and are checked. |
 | **PC usage** | Watch CPU, RAM, GPU, VRAM, temperature, power, disk and tokens per second live. |
 
-Across all tabs you also get a command palette (`Ctrl+K`), prompt templates, drag and drop, 12 visual styles, a **Free VRAM** button, and progress for downloads and running jobs in the top bar. A short tour shows new users around, and **What's new** lists the changes after each update. Every tab has its own colour, and a tab that is working fills up in the sidebar, so you can see what is running from anywhere. Prefer one colour for everything? Pick it in **Prefs**.
+Across all tabs you also get a command palette (`Ctrl+K`), prompt templates, drag and drop, 12 visual styles, a **Free VRAM** button, and progress for downloads and running jobs in the top bar. A tour lets new users try each tab, Tabby the cat gives tips on what you are doing, and **What's new** lists the changes after each update. Every tab has its own colour, and a tab that is working fills up in the sidebar, so you can see what is running from anywhere. Prefer one colour for everything? Pick it in **Prefs**.
 
 ## Install
 
@@ -82,7 +82,7 @@ Re-run the installer anytime to update (or pass `-Backend vulkan` / `-ForceReins
 
 The app opens in its own Edge, Chrome or Brave window. Add `-systemBrowser` to use your default browser instead.
 
-The first time you open the app, a tour shows you around. After an update, **What's new** opens once instead. To see either one again, click **What's new** in the top bar. In **Prefs** you can keep both from opening by themselves, until the next update or until you turn them back on.
+The first time you open the app, a tour shows you around. You do each step yourself or skip it, and the advice fits your graphics card, memory and models. After an update, **What's new** opens once instead. To see either one again, click **What's new** in the top bar. In **Prefs** you can keep both from opening by themselves, until the next update or until you turn them back on. Tabby, the cat in the sidebar, gives tips: click it for another one, or turn it off there or in **Prefs**.
 
 GGUF models in Ollama, your Downloads folder and `C:\Tools\llama-cpp\models` are found automatically.
 
@@ -318,6 +318,7 @@ Every update that people will notice gets an entry at the top of `webui/studio-c
 │   ├── studio-coding.js           Coding tab
 │   ├── studio-qol.js              Command palette, styles, templates, shortcuts
 │   ├── studio-changelog.js        What each update brings, shown in What's new
+│   ├── studio-buddy.js            Tabby the cat and its tips
 │   └── studio-guide.js            What's new window and the tour
 ├── docs/                          Pictures for this README
 └── tests/                         JavaScript and Python tests

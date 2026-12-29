@@ -1212,6 +1212,7 @@
         { title: "Prompt templates", subtitle: "Saved reusable prompts across tabs", category: "Action", keywords: "snippets saved preset", run: () => openTemplates() },
         { title: "What's new", subtitle: "What changed in each update", category: "Help", keywords: "changelog guide update version news", run: () => window.SLMultitaskerGuide?.openNews() },
         { title: "Take the tour", subtitle: "A short walk through every tab", category: "Help", keywords: "tutorial guide help start onboarding", run: () => window.SLMultitaskerGuide?.startTour() },
+        { title: `Tabby's tips: ${window.SLMultitaskerBuddy?.isOn() ? "Turn off" : "Turn on"}`, subtitle: "The cat in the sidebar that gives tips", category: "Help", keywords: "mascot cat buddy assistant tips help", run: () => window.SLMultitaskerBuddy?.setOn(!window.SLMultitaskerBuddy.isOn()) },
         { title: "Keyboard shortcuts & remapper", subtitle: "View or remap quick keys", category: "Help", keywords: "hotkeys keys remap ?", run: () => openShortcuts() },
         { title: `Density: ${prefs.density === "compact" ? "Switch to Comfortable" : "Switch to Compact"}`, subtitle: "Adjust UI spacing", category: "Theme", keywords: "size padding", run: () => { prefs.density = prefs.density === "compact" ? "comfortable" : "compact"; savePrefs(); applyPrefs(); toast(`Density: ${prefs.density}`); } },
       ];

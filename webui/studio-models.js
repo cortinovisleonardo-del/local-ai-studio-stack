@@ -24,6 +24,14 @@
     return need <= R ? "TIGHT" : need <= (V + R) * 0.9 && V ? "NEEDS_GPU" : "TOO_BIG";
   }
 
+  // The largest file that runs well here, in GB: entirely on the graphics card ("gpu") or in RAM ("cpu"). The same sums as fitTag.
+  function fitLimit(hw) {
+    if (!hw?.ram) return null;
+    const file = need => Math.max(0, (need - 0.5) / 1.03), V = Math.max(0, hw.vram / GB - 0.65), R = Math.max(0, hw.ram / GB - 4.5);
+    if (hw.gpuEngine && file(V) >= 1) return { on: "gpu", gb: file(V) };
+    return { on: "cpu", gb: file(R * 0.9), unused: !hw.gpuEngine && file(V) >= 1 };
+  }
+
   // Files that cannot chat on their own: vision projectors, LoRAs, speculative-decoding helpers. "Model-mtp.gguf" is a full model.
   const HELPER_FILE = /mmproj|imatrix|denseonly|(?:^|[-_./])lora(?=[-_./])|(?:^|\/)(?:mtp|dflash|dspark|draft)[-_/]|-draft\.gguf$/i;
   // Turn a repo file tree into downloadable models: merges split files, drops helper files.
@@ -174,7 +182,7 @@
     }
     return true;
   }
-  if (typeof document === "undefined") { module.exports = { fitTag, groupFiles, bestFile, recommendInstall, parseParams, matchingVersions, matchesModelFilter }; return; }
+  if (typeof document === "undefined") { module.exports = { fitTag, fitLimit, groupFiles, bestFile, recommendInstall, parseParams, matchingVersions, matchesModelFilter }; return; }
 
   const el = id => document.getElementById(id), HELPER = location.port === "8080" ? `http://${location.hostname}:8081` : "";
   const normalizeServerUrl = raw => {
@@ -1893,6 +1901,18 @@
     getJobs: () => jobs.slice(),
     getLocal: () => local.slice(),
     getHw: () => hw,
+    fitLimit,
+    // Opens or closes the picks without changing what the person chose. Returns how it was.
+    openLlmPicks: on => {
+      const was = llmPicksOpen;
+      if (on !== was) {
+        llmPicksOpen = on;
+        const cached = llmPicksCache.get(llmPickCat);
+        if (on && !cached) loadLlmPicks(llmPickCat, false);
+        else renderLlmPicksShell(llmPickCat, cached ? "ready" : "loading", cached || null);
+      }
+      return was;
+    },
     getActiveModel: () => activeModel,
     isRouter: () => router,
     unloadActiveModel: async () => {

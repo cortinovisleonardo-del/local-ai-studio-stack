@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-29.3" />
+  <meta name="sl-ui-version" content="2026-12-29.4" />
   <script>
     (() => {
       // New here? Decide before anything else is stored: new users get the tour, everyone else what's new (studio-guide.js).
@@ -73,7 +73,7 @@
       if (p.density) document.documentElement.dataset.density = p.density;
     } catch {}
   </script>
-  <link rel="stylesheet" href="studio-styles.css?v=2026-12-29.3" />
+  <link rel="stylesheet" href="studio-styles.css?v=2026-12-29.4" />
   <style>
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215; }
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito-ext.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+1E00-1E9F, U+1EF2-1EFF; }
@@ -1508,6 +1508,15 @@
     </nav>
     <input id="chat-q" type="text" placeholder="Search chats" aria-label="Search chats">
     <div id="chat-list"></div>
+    <div id="buddy" hidden>
+      <div id="buddy-bubble" hidden>
+        <button type="button" id="buddy-x" aria-label="Close this tip">×</button>
+        <p id="buddy-text" role="status"></p>
+        <button type="button" id="buddy-act" class="main-btn" hidden></button>
+        <div class="bd-links"><button type="button" id="buddy-more">Another tip</button><button type="button" id="buddy-off">Turn off</button></div>
+      </div>
+      <button type="button" id="buddy-cat" title="Tabby: click for a tip" aria-label="Tabby the cat: show a tip"></button>
+    </div>
     <div id="qol-side-bar" aria-label="Quick controls">
       <button type="button" id="qol-open-pal" title="Command palette (Ctrl+K)">Commands<kbd>^K</kbd></button>
       <button type="button" id="qol-free-vram" title="Unload active LLM and clear ComfyUI cache">Free VRAM</button>
@@ -3410,7 +3419,7 @@
         if (window.caches?.keys) await Promise.all((await caches.keys()).map(k => caches.delete(k))).catch(() => {});
         if (navigator.serviceWorker?.getRegistrations) await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.unregister())).catch(() => {});
         try { sessionStorage.removeItem("sl_multitasker_ui_reloaded"); } catch {}
-        await Promise.all(["index.html", "studio-styles.css", "studio-markdown.js", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-guide.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
+        await Promise.all(["index.html", "studio-styles.css", "studio-markdown.js", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
       } finally {
         const u = new URL(location.href);
         u.searchParams.set("v", String(Date.now()));
@@ -4162,6 +4171,7 @@
           <button type="button" id="qol-prefs-news">What's new</button>
           <button type="button" id="qol-prefs-tour">Take the tour</button>
         </div>
+        <label class="cm-check" style="margin-top:10px"><input id="buddy-on" type="checkbox">Tabby, the cat in the sidebar, gives tips on what you're doing</label>
       </div>
       <div class="row" style="flex-wrap:wrap;gap:8px;border-top:1px solid var(--line);padding-top:12px">
         <span class="dim grow">Workspace backup (chats, characters, libraries, prefs)</span>
@@ -4352,14 +4362,16 @@
       <button type="button" id="gd-news-close" class="main-btn" autofocus>Got it</button>
     </div>
   </dialog>
-  <dialog id="gd-tour" aria-labelledby="gd-title" aria-describedby="gd-text">
+  <div id="gd-tour" role="dialog" aria-labelledby="gd-title" aria-describedby="gd-text" hidden>
+    <div id="gd-veil"></div>
     <div id="gd-spot" aria-hidden="true"></div>
     <div id="gd-card">
+      <div id="gd-cat" aria-hidden="true"></div>
       <div id="gd-bar" aria-hidden="true"></div>
-      <div aria-live="polite"><h2 id="gd-title"></h2><p id="gd-text"></p></div>
+      <div aria-live="polite"><h2 id="gd-title"></h2><p id="gd-text"></p><div id="gd-task" hidden></div></div>
       <div class="gd-foot"><span id="gd-count"></span><div id="gd-acts"></div></div>
     </div>
-  </dialog>
+  </div>
 
   <div id="qol-drop-overlay" hidden aria-hidden="true">
     <strong>Drop files to open</strong>
@@ -4367,7 +4379,7 @@
   </div>
 
   <script>
-    for (const file of ["studio-markdown.js", "studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-guide.js"]) {
+    for (const file of ["studio-markdown.js", "studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js"]) {
       const ext = document.createElement("script");
       ext.src = file + "?t=" + Date.now();
       ext.async = false; // keep this order

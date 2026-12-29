@@ -2060,6 +2060,7 @@
     openQuickOpen,
     openDroppedFile,
     runScript,
+    getProject: () => state.workspace.root ? state.workspace.name : "",
     getScripts: () => Object.keys(state.workspace.scripts || {}),
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", wireUI);

@@ -86,24 +86,29 @@ pub fn powershell() -> Command {
     let mut c = Command::new(Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
     c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"])
         .creation_flags(CREATE_NO_WINDOW)
+        .env_remove("PSModulePath") // PowerShell 7 leaves its own modules here, and they don't work in this one
         .stdin(Stdio::null());
     c
 }
 
 /// Runs a command without a window and hands over each line as it comes. Returns whether it succeeded.
 pub fn run(mut cmd: Command, mut on_line: impl FnMut(Line)) -> std::io::Result<bool> {
-    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-    let mut out = BufReader::new(child.stdout.take().expect("stdout is piped"));
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let (tx, rx) = channel();
-    thread::spawn(move || {
-        let mut buf = Vec::new();
-        while out.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
-            if tx.send(String::from_utf8_lossy(&buf).into_owned()).is_err() {
-                break;
+    let streams: [Box<dyn Read + Send>; 2] = [Box::new(child.stdout.take().expect("piped")), Box::new(child.stderr.take().expect("piped"))];
+    for stream in streams {
+        let tx = tx.clone();
+        thread::spawn(move || {
+            let (mut out, mut buf) = (BufReader::new(stream), Vec::new());
+            while out.read_until(b'\n', &mut buf).is_ok_and(|n| n > 0) {
+                if tx.send(String::from_utf8_lossy(&buf).into_owned()).is_err() {
+                    break;
+                }
+                buf.clear();
             }
-            buf.clear();
-        }
-    });
+        });
+    }
+    drop(tx);
     // The services the script starts can keep its output open, so the end of the script counts, not the end of the output.
     let mut exit = None;
     loop {
@@ -161,9 +166,11 @@ mod tests {
     fn run_reports_lines_and_result() {
         let mut lines = Vec::new();
         let mut c = powershell();
-        c.args(["-Command", "Write-Output '@@STEP one'; Write-Output 'two'; exit 3"]);
+        c.args(["-Command", "Write-Output '@@STEP one'; Write-Output 'two'; [Console]::Error.WriteLine('three'); exit 3"]);
         assert!(!run(c, |l| lines.push(l)).unwrap());
-        assert_eq!(lines, [Line::Step("one".into()), Line::Other("two".into())]);
+        for line in [Line::Step("one".into()), Line::Other("two".into()), Line::Other("three".into())] {
+            assert!(lines.contains(&line), "{lines:?}");
+        }
     }
 
     #[test]

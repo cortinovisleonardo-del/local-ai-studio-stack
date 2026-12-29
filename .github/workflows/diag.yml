@@ -4,13 +4,16 @@ jobs:
   d:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - shell: powershell
+      - shell: pwsh
         run: |
-          $t = (Get-Content install.ps1 -Raw)
-          $t = $t.Replace('            $srcDir = if ($nestedExe)', '            "DIAG zip $zip $((Get-Item $zip).Length) stage $stage n=$(@(Get-ChildItem $stage -Recurse -File).Count) nested=[$($nestedExe.FullName)]" | Out-Host' + "`r`n" + '            $srcDir = if ($nestedExe)')
-          $t = $t.Replace('            Remove-Item $zip, $stage -Recurse', '            "DIAG src [$srcDir] base $((Get-ChildItem $base).Count) $(Test-Path $base\llama-server.exe)" | Out-Host' + "`r`n" + '            Remove-Item $zip, $stage -Recurse')
-          Set-Content i.ps1 $t
-          powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "`$ProgressPreference='SilentlyContinue'; & '$pwd\i.ps1'"
-          "exit $LASTEXITCODE"
-          (Get-ChildItem C:\Tools\llama-cpp -Force).Name -join ' '
+          Set-Content C:\d.ps1 @'
+          New-Item -ItemType Directory -Force "$env:TEMP\src" | Out-Null
+          "hi" | Set-Content "$env:TEMP\src\a.txt"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::CreateFromDirectory("$env:TEMP\src", "$env:TEMP\t.zip")
+          Expand-Archive "$env:TEMP\t.zip" "$env:TEMP\o" -Force
+          "DIAG7 extracted: " + @(Get-ChildItem "$env:TEMP\o" -Recurse -File -ErrorAction SilentlyContinue).Count
+          "DIAG7 " + (Get-Command Expand-Archive).Version
+          '@
+          powershell -NoProfile -File C:\d.ps1
+          node -e "require('child_process').execFileSync('powershell.exe',['-NoProfile','-File','C:\\d.ps1'],{stdio:'inherit'})"

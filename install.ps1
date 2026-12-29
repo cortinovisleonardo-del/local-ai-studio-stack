@@ -233,7 +233,7 @@ function Get-DeviceProfile {
     }
 }
 
-# Expand-Archive extracts nothing, without an error, when the temp folder has a short name such as C:\Users\MARIOR~1.
+# Not Expand-Archive: started from PowerShell 7, Windows PowerShell can load the wrong version of it, which extracts nothing.
 function Expand-Zip {
     param([string]$Path, [string]$Destination)
     Add-Type -AssemblyName System.IO.Compression.FileSystem

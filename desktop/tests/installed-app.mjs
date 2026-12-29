@@ -13,6 +13,7 @@ const BASE = "C:\\Tools\\llama-cpp", LOCAL = process.env.LOCALAPPDATA;
 const EXE = path.join(LOCAL, "SL Multitasker", "sl-multitasker.exe");
 const DATA = path.join(LOCAL, "io.github.slmultitasker"), OLD_PROFILE = path.join(LOCAL, "SLMultitasker", "AppProfile");
 const PAGE = "http://localhost:8080/";
+let p;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const ps = (...args) => execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", ...args], { encoding: "utf8" });
 const launcher = (...args) => ps("-File", path.join(BASE, "start-llama.ps1"), ...args);
@@ -28,6 +29,8 @@ async function until(what, test, seconds = 60) {
     await sleep(500);
   }
   shot("failed");
+  if (p) console.log(await p.evaluate(() => document.getElementById("log")?.textContent || location.href).catch(String));
+  if (fs.existsSync(BASE)) console.log(fs.readdirSync(BASE).join(" "));
   console.log(ps("-Command", "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'multitasker|webview2|msedge|llama|python|setup' } | ForEach-Object { $c = [string]$_.CommandLine; $_.Name + ' ' + $c.Substring(0, [Math]::Min(400, $c.Length)) }"));
   throw new Error(`Timed out: ${what}. ${error || ""}`);
 }
@@ -54,7 +57,7 @@ assert.ok(fs.existsSync(path.join(process.env.APPDATA, "Microsoft\\Windows\\Star
 say("A PC without the engine: set it up from the app");
 assert.ok(!fs.existsSync(path.join(BASE, "start-llama.ps1")));
 open();
-let p = await page("http://tauri.localhost", 60);
+p = await page("http://tauri.localhost", 60);
 await p.waitForSelector("#go:not([hidden])");
 assert.strictEqual(await p.textContent("#title"), "One thing to set up");
 shot("1-setup");

@@ -384,7 +384,8 @@ if (-not $needsInstall) {
     Write-Host "Fetching best llama.cpp Windows ($($profile.arch)) release for $($targetBackend.ToUpper())..." -ForegroundColor Cyan
     $apiHost = 'api' + '.github.com'
     $apiUrl = 'https:' + $s + $s + $apiHost + $s + 'repos' + $s + 'ggml-org' + $s + 'llama.cpp' + $s + 'releases?per_page=5'
-    $rels = @(Invoke-RestMethod -Uri $apiUrl -Headers @{ "User-Agent" = "PowerShell" })
+    # Windows PowerShell hands over the whole list as one item, so take it apart to look at one release at a time.
+    $rels = @(Invoke-RestMethod -Uri $apiUrl -Headers @{ "User-Agent" = "PowerShell" } | ForEach-Object { $_ })
     $choice = Select-BestLlamaAssets -Releases $rels -WantBackend $targetBackend -Profile $profile
     if ($choice -and $choice.Assets.Count) {
         if ($choice.Backend -ne $targetBackend) {

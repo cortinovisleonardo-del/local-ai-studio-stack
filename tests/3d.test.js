@@ -10,6 +10,7 @@ for (const quality of Object.keys(t.QUALITY)) for (const model of ["trellis_2_tu
   assert.strictEqual("detail" in g, quality !== "fast");
 }
 
+assert.match(t.textPrompt("A red dragon. "), /^A red dragon, single subject/);
 assert.deepStrictEqual(t.missingFiles(files), []);
 assert.strictEqual(t.missingFiles().length, 5);
 assert.deepStrictEqual(t.missingFiles({ ...files, vision: "" }).map(f => f.subfolder), ["clip_vision"]);

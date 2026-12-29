@@ -2973,6 +2973,7 @@
 
   function buildWorkflowFromUI(overridePrompt, overrideSize, uploaded = {}, paramOverrides = null) {
     const ov = paramOverrides && typeof paramOverrides === "object" ? paramOverrides : {};
+    const plain = ov.plain === true;    // only the picture itself, whatever else is switched on in Images
     const promptText = overridePrompt != null ? overridePrompt : settings.prompt;
     const width = overrideSize?.width || Number(ov.width || settings.width) || 1024;
     const height = overrideSize?.height || Number(ov.height || settings.height) || 1024;
@@ -3011,7 +3012,7 @@
     }
     const params = {
       prompt: promptText,
-      negative: settings.negative,
+      negative: ov.negative ?? settings.negative,
       checkpoint: ckpt,
       family: ckptFamily,
       modelSource: isUnet ? "unet" : "checkpoint",
@@ -3022,8 +3023,8 @@
       fastEngine: settings.engine !== "classic" && lastStatus?.fastEngine ? (settings.engine === "all" ? "all" : "fast") : false,
       // An X/Y plot over these settings needs an engine that uses them.
       turboLora: settings.engine === "turbo" && turboState().ready && !["steps", "cfg", "sampler", "scheduler"].some(k => ov[k] != null) ? turboState().lora : "",
-      handDetector: settings.fixHands ? handDetector() : "",
-      finalSize: wantsTurboPass() ? "draft" : settings.finalSize || "auto",
+      handDetector: settings.fixHands && !plain ? handDetector() : "",
+      finalSize: plain ? "same" : wantsTurboPass() ? "draft" : settings.finalSize || "auto",
       clipSkip: Number(settings.clipSkip) || 1,
       batchSize: ov.batchSize != null ? Number(ov.batchSize) || 1 : (Number(settings.batchSize) || 1),
       loras: baseLoras,
@@ -3041,7 +3042,7 @@
       upscale: (() => {
         const upMode = settings.upscaleMode || $("cm-up-mode")?.value || "model";
         const upModel = settings.upscaleModel || $("cm-up-model")?.value || "";
-        if (!settings.upscaleEnabled) return null;
+        if (plain || !settings.upscaleEnabled) return null;
         if (upMode !== "latent" && !upModel) return null;
         return {
           enabled: true,
@@ -3054,7 +3055,7 @@
           saveBase: Boolean(settings.upscaleSaveBase),
         };
       })(),
-      adetailer: (settings.adetailerEnabled && Array.isArray(settings.adetailerPasses) && settings.adetailerPasses.some(p => p && p.enabled !== false && p.model))
+      adetailer: (!plain && settings.adetailerEnabled && Array.isArray(settings.adetailerPasses) && settings.adetailerPasses.some(p => p && p.enabled !== false && p.model))
         ? {
             enabled: true,
             order: settings.adetailerOrder || "after_upscale",
@@ -3062,10 +3063,10 @@
           }
         : null,
     };
-    if (settings.mode === "graph" && graphEditor) {
+    if (!plain && settings.mode === "graph" && graphEditor) {
       return { workflow: graphEditor.getWorkflow(), params };
     }
-    if (settings.mode === "json") {
+    if (!plain && settings.mode === "json") {
       const raw = $("cm-json-text")?.value || presets.find(p => p.id === settings.activePresetId)?.json || "";
       return { workflow: applyWorkflowPlaceholders(raw, params), params };
     }
@@ -3089,6 +3090,12 @@
       overwrite: true,
     });
     return res.name;
+  }
+
+  async function stopImageJob() {
+    generatingJob = false;
+    if (canvasAbort) canvasAbort.abort();
+    try { await helper("/comfy/interrupt", {}); toast("Stopping job…"); } catch {}
   }
 
   async function runImageJob(opts = {}) {
@@ -5331,11 +5338,7 @@
     };
     $("cm-gen")?.addEventListener("click", doGen);
     $("cm-prompt")?.addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); doGen(); } });
-    $("cm-stop-job")?.addEventListener("click", async () => {
-      generatingJob = false;
-      if (canvasAbort) canvasAbort.abort();
-      try { await helper("/comfy/interrupt", {}); toast("Stopping job…"); } catch {}
-    });
+    $("cm-stop-job")?.addEventListener("click", stopImageJob);
     $("cm-gallery")?.addEventListener("click", async e => {
       if (galSelectMode) {
         const card = e.target.closest(".cm-card[data-item-key]");
@@ -5999,6 +6002,7 @@
     parseImagineCommand,
     extractScenePrompt,
     runImageJob,
+    stopImageJob,
     downloadImage,
     isUnsaved,
     saveToOutputs,

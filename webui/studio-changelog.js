@@ -25,6 +25,14 @@
   "use strict";
   return [
     {
+      version: "2026-12-29.7",
+      title: "Text to model",
+      items: [
+        { title: "Describe a 3D model", text: "In 3D, click Text to model and say what you want. Your image model draws it first, and that picture becomes the 3D model.", view: "3d", at: "#t3-source" },
+        { title: "Image to model", text: "Making a model from a picture now has its own section next to it.", view: "3d", at: "#t3-source" },
+      ],
+    },
+    {
       version: "2026-12-29.6",
       title: "A tab for 3D models",
       items: [

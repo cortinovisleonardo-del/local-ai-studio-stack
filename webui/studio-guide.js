@@ -53,7 +53,7 @@
         : f.comfy ? "ComfyUI is on this PC, so you can start right away." : "This needs ComfyUI, which the app finds but doesn't install.") + " New images are temporary until you click Save.",
       task: { text: "Describe a picture in the Prompt box", when: (now, before) => now.imagePrompt !== before.imagePrompt && now.imagePrompt.trim().length > 7, stay: true } },
     { view: "3d", at: ["#t3-shapes", "#t3-panel"], lead: { title: "Now in 3D", text: "Build, open and collect 3D models here." },
-      title: "Start with a shape", text: "Click an object to move, turn, resize or color it. Library keeps your models, Find has free ones, and a picture can become a 3D model too.",
+      title: "Start with a shape", text: "Click an object to move, turn, resize or color it. Library keeps your models, Find has free ones, and Create also makes models from an image or a text.",
       task: { text: "Add a shape", click: "#t3-shapes [data-shape]", stay: true } },
     { view: "coding", at: ["#cd-open-ws"], lead: { title: "Work on code", text: "An editor, a terminal, a live preview, Git and an AI that knows your project." },
       title: f => f.project ? `${short(f.project)} is open` : "Open a project",

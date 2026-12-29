@@ -35,7 +35,7 @@ SL Multitasker is a launcher and a browser interface for [llama.cpp](https://git
 | **Characters** | Use the built-in characters or write your own. Import SillyTavern cards (`.png` or `.json`) and share character packs. |
 | **Libraries** | Attach text and code files to one character or to every chat. The app looks up the relevant parts for each message. |
 | **Images** | Generate, edit and enlarge images with ComfyUI, up to 4K, and animate them. See [Images](#images). |
-| **3D** | Make 3D models from pictures or shapes, import them, find free ones, and export for Blender or 3D printing. See [3D](#3d). |
+| **3D** | Make 3D models from an image, a text or shapes, import them, find free ones, and export for Blender or 3D printing. See [3D](#3d). |
 | **Coding** | Open a project folder with an editor, AI chat, terminal, preview and Git. See [Coding](#coding). |
 | **Models** | Search Hugging Face, Civitai and GitHub. Every result shows whether it [fits your PC](#fit-tags). Downloads can resume and are checked. |
 | **PC usage** | Watch CPU, RAM, GPU, VRAM, temperature, power, disk and tokens per second live. |
@@ -190,9 +190,10 @@ The code is in [`comfy_nodes/sl_relay`](comfy_nodes/sl_relay): `relay.py` is Fas
 - **Library:** everything you import, make or save is kept as a GLB file in the `3d-models` folder.
 - **Find:** search free CC0 models from [Poly Haven](https://polyhaven.com).
 - **Export:** GLB with colors and textures, STL with a size in millimetres, or OBJ with the shape only.
-- **From a picture:** choose a picture, or click **Make 3D** under an image in Images.
+- **Image to model:** choose a picture, or click **Make 3D** under an image in Images.
+- **Text to model:** describe one thing. Your model from Images draws it first, and that picture becomes the 3D model.
 
-Making a model from a picture needs a recent ComfyUI (0.45.5 or newer is recommended) and one download of about 9 GB, offered in the tab. It uses [TRELLIS.2 Turbo](https://huggingface.co/voyager-so/TRELLIS.2-Turbo), which makes the shape in 4 steps per pass.
+Image to model and Text to model need a recent ComfyUI (0.45.5 or newer is recommended) and one download of about 9 GB, offered in the tab. It uses [TRELLIS.2 Turbo](https://huggingface.co/voyager-so/TRELLIS.2-Turbo), which makes the shape in 4 steps per pass.
 
 | Detail | What it does |
 | --- | --- |

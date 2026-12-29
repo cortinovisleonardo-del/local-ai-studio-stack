@@ -80,6 +80,10 @@
     };
   }
 
+  // The picture behind a text: one whole subject that is easy to cut out.
+  const textPrompt = text => `${text.trim().replace(/[\s,.]+$/, "")}, single subject, entire subject in frame, centered, three-quarter view, plain white background, even lighting, 3d render`;
+  const TEXT_NEGATIVE = "cropped, out of frame, multiple views, busy background, text, watermark";
+
   // A long error from ComfyUI in words that help.
   function explain(message) {
     const text = String(message || "");
@@ -106,7 +110,7 @@
   // STL holds no unit and printers read millimetres: models that are already that large keep their size.
   const printLength = longest => longest >= 10 && longest <= 2000 ? Math.round(longest * 10) / 10 : 100;
 
-  const shared = { QUALITY, DOWNLOADS, buildModelGraph, missingFiles, explain, typeOf, plainName, findFile, printLength };
+  const shared = { QUALITY, DOWNLOADS, buildModelGraph, textPrompt, missingFiles, explain, typeOf, plainName, findFile, printLength };
   if (typeof document === "undefined") return shared;
 
   // ---------- Page ----------
@@ -702,8 +706,14 @@
   }
 
   // ---------- Create: a model from a picture ----------
-  let picture = null, status = null, job = null, asking = false;
-  async function setPicture(source, name) {
+  let picture = null, drawn = null, status = null, job = null, asking = false;
+  const byText = () => prefs.source === "text";
+  function setSource(source) { prefs.source = source; store(PREFS, prefs); }
+  function imageModel() {
+    const { status: st, disc, settings } = Comfy?.getState?.() || {};
+    return settings?.checkpoint || st?.checkpoints?.[0] || disc?.offlineModels?.checkpoints?.[0] || "";
+  }
+  async function toPicture(source, name) {
     const img = await createImageBitmap(source).catch(() => { throw new Error("This picture can't be read. PNG, JPG and WebP work."); });
     const by = Math.min(1, 2048 / Math.max(img.width, img.height)), c = document.createElement("canvas");
     c.width = Math.round(img.width * by); c.height = Math.round(img.height * by);
@@ -711,7 +721,11 @@
     g.fillStyle = "#fff";
     g.fillRect(0, 0, c.width, c.height);
     g.drawImage(img, 0, 0, c.width, c.height);
-    picture = { dataUrl: c.toDataURL("image/png"), name: plainName(name) };
+    return { dataUrl: c.toDataURL("image/png"), name: plainName(name) };
+  }
+  async function setPicture(source, name) {
+    picture = await toPicture(source, name);
+    setSource("image");
     openPanel("create");
     drawCreate();
   }
@@ -735,6 +749,13 @@
   }
   function drawCreate() {
     $("t3-pic").innerHTML = picture ? `<img src="${esc(picture.dataUrl)}" alt="The picture to turn into 3D"><span>Change picture</span>` : `<b>Choose a picture</b><span class="dim">One clear subject, seen whole, works best</span>`;
+    document.querySelectorAll("#t3-source button").forEach(b => b.setAttribute("aria-pressed", (b.dataset.source === "text") === byText()));
+    $("t3-pic").hidden = $("t3-from-images").hidden = byText();
+    $("t3-by-text").hidden = !byText();
+    const painter = imageModel();
+    $("t3-text-note").textContent = `Describe one thing. ${painter ? `${plainName(painter)}, your model in Images,` : "Your image model"} draws it first, and that picture becomes the 3D model.`;
+    $("t3-drawn").hidden = !drawn;
+    if (drawn) $("t3-drawn").src = drawn.dataUrl;
     document.querySelectorAll("#t3-quality button").forEach(b => b.setAttribute("aria-pressed", b.dataset.q === quality()));
     const took = prefs.seconds[quality()];
     $("t3-quality-note").textContent = { fast: "Less detail in the least time. Good for a first try.", standard: "Good detail for most things.", high: smallCard() ? "The most detail. Your graphics card probably doesn't have enough memory for it." : "The most detail. Needs the most time and graphics memory." }[quality()]
@@ -750,7 +771,7 @@
     get.hidden = !status || status.supported === false || !missing.length || loading || !(status.installed || status.reachable);
     get.textContent = `Download (${mb(missing.reduce((n, f) => n + f.bytes, 0))})`;
     $("t3-make").hidden = Boolean(job);
-    $("t3-make").disabled = !picture || Boolean(setup);
+    $("t3-make").disabled = !(byText() ? $("t3-text").value.trim() : picture) || Boolean(setup);
     $("t3-job").hidden = !job;
   }
 
@@ -773,23 +794,53 @@
     $("t3-job-bar").style.width = `${percent}%`;
     root.SLMultitaskerTasks?.set("3d", { active: true, percent, detail: text });
   }
+  async function drawText(text, mine) {
+    mine.drawing = true;
+    let im;
+    try {
+      im = await Comfy.runImageJob({
+        prompt: textPrompt(text), size: { width: 1024, height: 1024 }, skipAttachments: true,
+        paramOverrides: { plain: true, batchSize: 1, negative: TEXT_NEGATIVE },
+        onStatus: s => { if (job === mine) setJob(`Drawing the picture. ${s}`, Math.min(25, 5 + (Date.now() - mine.at) / 3000)); },
+      });
+    } catch (err) { throw err.message === "Cancelled." ? new Error("Stopped.") : err; }
+    finally { mine.drawing = false; }
+    const r = await fetch(Comfy.viewUrl(im));
+    if (!r.ok) throw new Error("The picture couldn't be read from ComfyUI.");
+    const made = await toPicture(await r.blob(), mine.name);
+    if (job !== mine) throw new Error("Stopped.");
+    drawn = made;
+    mine.from = 25;
+    drawCreate();
+    // Both models together need more memory than most PCs have.
+    await helper("/comfy/free", { unload_models: true, free_memory: true }).catch(() => {});
+    return made;
+  }
   async function make() {
-    if (job || !picture) return;
-    const mine = job = { name: picture.name, quality: quality(), at: Date.now() };
+    const text = byText() ? $("t3-text").value.trim() : "";
+    if (job || !(byText() ? text : picture)) return;
+    const mine = job = { name: text ? pictureName({ prompt: text }) : picture.name, quality: quality(), at: Date.now() };
     const stopped = () => { if (job !== mine) throw new Error("Stopped."); };
-    const dataUrl = picture.dataUrl;
+    let source = picture;
+    if (text) drawn = null;
     drawCreate();
     try {
       setJob("Getting ready…", 1);
-      if (root.SLMultitaskerQoL?.guardVramAsync && !await root.SLMultitaskerQoL.guardVramAsync({ target: "comfy", label: "3D model" })) throw new Error("Stopped.");
+      // The image job asks this itself.
+      if (!text && root.SLMultitaskerQoL?.guardVramAsync && !await root.SLMultitaskerQoL.guardVramAsync({ target: "comfy", label: "3D model" })) throw new Error("Stopped.");
       stopped();
-      await Comfy.ensureReady((text, pct) => { if (job === mine) setJob(text, Math.min(8, (pct || 0) / 12)); });
+      const comfy = await Comfy.ensureReady((text, pct) => { if (job === mine) setJob(text, Math.min(8, (pct || 0) / 12)); });
       stopped();
+      if (text && !imageModel() && !comfy?.checkpoints?.length) throw new Error("Text to model needs an image model to draw with. Get one in Models, under Hugging Face · Image.");
       await refreshStatus();
       stopped();
       if (!$("t3-setup").hidden) throw new Error($("t3-setup-text").textContent);
+      if (text) {
+        source = await drawText(text, mine);
+        stopped();
+      }
       const id = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
-      const image = (await helper("/comfy/upload", { dataUrl, filename: `slm3d_${id}.png`, overwrite: true })).name;
+      const image = (await helper("/comfy/upload", { dataUrl: source.dataUrl, filename: `slm3d_${id}.png`, overwrite: true })).name;
       stopped();
       const sent = await helper("/comfy/generate", { prompt: buildModelGraph({ image, files: status.files, quality: mine.quality, seed: Math.floor(Math.random() * 2 ** 32), prefix: `slm3d_${id}` }) });
       if (!sent.promptId) throw new Error(sent.error || "ComfyUI didn't accept the job.");
@@ -801,7 +852,8 @@
   }
   // Also picks up a job that was running when the page closed.
   async function follow(mine) {
-    let quiet = 0, best = 8, startedAt = 0;
+    const from = mine.from || 8;
+    let quiet = 0, best = from, startedAt = 0;
     while (job === mine) {
       let p = null;
       try { p = await helper(`/comfy/progress?id=${encodeURIComponent(mine.promptId)}`); quiet = 0; }
@@ -815,7 +867,7 @@
         mine.phase = p.phase;
         if (p.phase !== "queued") startedAt ||= Date.now();
         const part = p.maxSteps ? p.step / p.maxSteps : 0;
-        if (p.totalNodes) best = Math.max(best, 8 + 90 * (p.completedNodes + part) / p.totalNodes);
+        if (p.totalNodes) best = Math.max(best, from + (98 - from) * (p.completedNodes + part) / p.totalNodes);
         const s = Math.round((Date.now() - mine.at) / 1000);
         setJob(`${p.nodeLabel || "Working"}${p.maxSteps > 1 ? ` (${p.step} of ${p.maxSteps})` : ""} · ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`, Math.round(best));
       }
@@ -847,8 +899,9 @@
   }
   function stop() {
     if (!job) return;
-    const { promptId, phase } = job;
+    const { promptId, phase, drawing } = job;
     endJob(job, new Error("Stopped."));
+    if (drawing) Comfy.stopImageJob();
     if (promptId) cancel(promptId, phase && phase !== "queued");   // an image that is being made keeps running
   }
 
@@ -890,6 +943,8 @@
   const act = fn => () => engine().then(fn).catch(() => {});
 
   $("t3-tabs").onclick = e => { const b = e.target.closest("[data-t3]"); if (b) openPanel(b.dataset.t3); };
+  $("t3-source").onclick = e => { const b = e.target.closest("[data-source]"); if (b) { setSource(b.dataset.source); drawCreate(); } };
+  $("t3-text").oninput = drawCreate;
   $("t3-pic").onclick = () => choose("image/png,image/jpeg,image/webp", false, ([f]) => setPicture(f, f.name).catch(err => toast(err.message)));
   $("t3-from-images").onclick = chooseImage;
   $("t3-quality").onclick = e => { const b = e.target.closest("[data-q]"); if (b) { prefs.quality = b.dataset.q; store(PREFS, prefs); drawCreate(); } };

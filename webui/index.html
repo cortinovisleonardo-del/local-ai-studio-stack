@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-29.6" />
+  <meta name="sl-ui-version" content="2026-12-29.7" />
   <script>
     (() => {
       // New here? Decide before anything else is stored: new users get the tour, everyone else what's new (studio-guide.js).
@@ -73,7 +73,7 @@
       if (p.density) document.documentElement.dataset.density = p.density;
     } catch {}
   </script>
-  <link rel="stylesheet" href="studio-styles.css?v=2026-12-29.6" />
+  <link rel="stylesheet" href="studio-styles.css?v=2026-12-29.7" />
   <style>
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215; }
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito-ext.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+1E00-1E9F, U+1EF2-1EFF; }
@@ -2031,7 +2031,15 @@
         </div>
         <button type="button" id="t3-import" title="GLB, glTF, OBJ, STL, PLY, FBX, 3MF or a zip">Import a file</button>
         <section id="t3-create" aria-label="Create">
-          <h2>From a picture</h2>
+          <div id="t3-source" class="t3-seg" role="group" aria-label="What to make the model from">
+            <button type="button" data-source="image">Image to model</button>
+            <button type="button" data-source="text">Text to model</button>
+          </div>
+          <div id="t3-by-text" hidden>
+            <textarea id="t3-text" rows="3" maxlength="600" placeholder="A small red dragon with folded wings" aria-label="Describe your model"></textarea>
+            <p id="t3-text-note" class="dim"></p>
+            <img id="t3-drawn" alt="The picture your model is made from" hidden>
+          </div>
           <button type="button" id="t3-pic"></button>
           <button type="button" id="t3-from-images" class="quiet">Use one of my images</button>
           <div id="t3-quality" class="t3-seg" role="group" aria-label="Detail">
@@ -2093,7 +2101,7 @@
         </div>
         <div id="t3-stage">
           <canvas id="t3-canvas" tabindex="0" aria-label="3D view. Drag to look around, scroll to zoom, click an object to select it."></canvas>
-          <p id="t3-hint">Drop a 3D file here, add a shape, or make a model from a picture.<br>Drag to look around, scroll to zoom, click an object to change it.</p>
+          <p id="t3-hint">Drop a 3D file here, add a shape, or make a model from a picture or a text.<br>Drag to look around, scroll to zoom, click an object to change it.</p>
           <p id="t3-busy" role="status" hidden></p>
           <div id="t3-props" role="group" aria-label="Selected object" hidden>
             <input id="t3-name" type="text" maxlength="80" aria-label="Object name">

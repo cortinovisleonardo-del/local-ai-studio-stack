@@ -1,0 +1,21 @@
+# Temporary: runs the hidden Pi agent on real Windows. Removed before this reaches main.
+name: pi check
+on:
+  push:
+    branches: ["claude/project-thread-q65nmy"]
+    paths: [.github/workflows/tmp-pi-check.yml, tests/tmpwin/**]
+permissions: { contents: read }
+jobs:
+  pi:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm install -g --ignore-scripts @earendil-works/pi-coding-agent
+      - run: python tests/test_coding_files.py
+      - run: npm run lint; if ($LASTEXITCODE) { exit 1 }; npm test
+      - shell: bash
+        run: |
+          mkdir -p tests/tmpwin/webui
+          node tests/tmpwin/fake.js & sleep 2
+          PYTHONIOENCODING=utf-8 timeout 240 python -u tests/tmpwin/drive.py

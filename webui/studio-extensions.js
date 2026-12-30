@@ -1489,6 +1489,7 @@
     syncRoleplayVisibility();
     preview();
     updateTokenCounts();
+    refreshAllRefMirrors(); // setting .value fires no input event, and these boxes only show their mirror's text
   }
   function read() { // form to draft
     for (const k in F) draft[k] = $(F[k]).value;

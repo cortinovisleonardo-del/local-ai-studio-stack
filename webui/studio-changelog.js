@@ -25,6 +25,13 @@
   "use strict";
   return [
     {
+      version: "2026-12-30.1",
+      title: "Instructions you can read",
+      items: [
+        { title: "Written characters show up right away", text: "When you use Write it for me on a character, the Instructions it writes are now visible straight away. Before, the text was there but invisible until you typed in the box.", view: "characters" },
+      ],
+    },
+    {
       version: "2026-12-29.7",
       title: "Text to model",
       items: [

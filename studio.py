@@ -10405,6 +10405,10 @@ def code_pi_stop():
     if run is None or run["proc"].poll() is not None:
         return {"ok": True, "stopped": 0}
     _kill_tree(run["proc"])
+    try:
+        run["proc"].wait(5)  # until then it holds on to the project folder
+    except subprocess.TimeoutExpired:
+        pass
     return {"ok": True, "stopped": 1}
 
 

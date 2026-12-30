@@ -42,6 +42,7 @@
     { id: "pick-model", view: "chat", on: ["focus:model-select"], when: f => f.models > 1 && Boolean(pcLine(f)), text: pcLine },
     { id: "creativity", view: "chat", on: ["focus:temp"], when: () => true, text: "Low creativity suits facts and code. High creativity suits stories and ideas." },
     { id: "arena", view: "chat", when: () => true, text: "Can't decide between two models or characters? Arena asks both the same question, side by side." },
+    { id: "web", view: "chat", when: () => true, text: "Need something recent? Turn on Web, and your model can search the web while it answers." },
     // Characters and libraries
     { id: "characters", view: "characters", on: ["view:characters"], when: () => true, text: "Click a character to start a chat. Import also reads SillyTavern cards." },
     { id: "about-you", view: "characters", when: () => true, text: "Fill in About you once, and your characters know your name and a little about you." },

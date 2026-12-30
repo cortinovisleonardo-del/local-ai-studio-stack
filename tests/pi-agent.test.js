@@ -31,7 +31,11 @@ const assert = require("node:assert/strict");
   assert.match((await call("edit", { path: "a" })).reason, /Call plan first/);
   assert.equal(asked, 0);
 
-  assert.match(await run("plan", { steps: [{ goal: "One", file: "a" }, { goal: "Two", file: "b" }] }), /step 1 of 2: One \(a\)/);
+  const good = { steps: [{ goal: "One", file: "README.md" }, { goal: "Two", file: "b", new: true }] };
+  await assert.rejects(run("plan", good), /Look first/);
+  on.tool_result({ toolName: "read", isError: false });
+  await assert.rejects(run("plan", { steps: [{ goal: "One", file: "made-up.js" }] }), /don't exist: made-up.js/);
+  assert.match(await run("plan", good), /step 1 of 2: One \(README.md\)/);
   assert.equal(await call("edit", { path: "a" }), undefined);
   answer = undefined; // closed or cancelled
   assert.equal((await call("write", { path: "a" })).block, true);

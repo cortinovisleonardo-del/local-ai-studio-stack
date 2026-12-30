@@ -1454,7 +1454,7 @@
         } else if (ev.type === "thinking_delta") reply.thinking = (reply.thinking || 0) + ev.delta.length;
         else if (ev.type === "tool_execution_start") { reply.thinking = 0; reply.log.push({ id: ev.toolCallId, name: ev.toolName, args: ev.args }); }
         else if (ev.type === "tool_execution_end" && call) {
-          if (ev.isError && ev.text.startsWith("Call plan first")) { reply.log.splice(reply.log.indexOf(call), 1); continue; } // it tries again after planning
+          if (ev.isError && (call.name === "plan" || ev.text.startsWith("Call plan first"))) { reply.log.splice(reply.log.indexOf(call), 1); continue; } // it tries again after planning
           Object.assign(call, { ask: "", done: true, failed: ev.isError, output: ev.text });
           if (!ev.isError && describeToolCall(call.name, call.args).kind === "edit") await reloadOpenFiles();
         } else if (ev.type === "extension_ui_request" && ev.statusKey === "map") {

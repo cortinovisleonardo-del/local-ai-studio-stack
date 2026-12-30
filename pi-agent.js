@@ -1,4 +1,5 @@
 // Tells the coding agent Pi about the models in SL Multitasker. The coding chat and `code-llm -agent` load it, so Pi's own settings stay as they are.
+import { existsSync } from "node:fs";
 import { relative, resolve } from "node:path";
 
 export default async function (pi) {
@@ -23,7 +24,7 @@ export default async function (pi) {
   if (!process.argv.includes("rpc")) return;
 
   // The progress map: the agent lists its steps once, then does them one file at a time.
-  let steps = [], at = 0;
+  let steps = [], at = 0, looked = false;
   const show = ctx => ctx.ui.setStatus("map", JSON.stringify({ steps, at }));
   const next = () => at < steps.length
     ? `Now do step ${at + 1} of ${steps.length}: ${steps[at].goal} (${steps[at].file}). Only work on this step. Call step_done when it is finished.`
@@ -42,9 +43,17 @@ export default async function (pi) {
       properties: { steps: { type: "array", minItems: 1, items: { type: "object", required: ["goal", "file"], properties: {
         goal: { type: "string", description: "What you will change, in a few plain words" },
         file: { type: "string", description: "Path of the file, from the project folder" },
+        new: { type: "boolean", description: "true if the file doesn't exist yet" },
       } } } },
     },
-    async execute(id, args, signal, onUpdate, ctx) { steps = args.steps; at = 0; show(ctx); return say(next()); },
+    // Small models like to plan with files they made up, so the map only takes real ones.
+    async execute(id, args, signal, onUpdate, ctx) {
+      if (!looked) throw new Error("Look first: find the code with grep, then read it. After that, call plan.");
+      const missing = args.steps.filter(s => !s.new && !existsSync(resolve(ctx.cwd, s.file))).map(s => s.file);
+      if (missing.length) throw new Error(`These files don't exist: ${missing.join(", ")}. Find the right ones with grep, find or read, then call plan again.`);
+      steps = args.steps; at = 0; show(ctx);
+      return say(next());
+    },
   });
   pi.registerTool({
     name: "step_done", label: "Step done",
@@ -56,6 +65,8 @@ export default async function (pi) {
 
   // Thinking set to Compact in the app
   pi.on("before_provider_request", ({ payload }) => pi.getThinkingLevel() === "low" ? { ...payload, thinking_budget_tokens: 512 } : undefined);
+
+  pi.on("tool_result", e => { if (!e.isError && (e.toolName === "read" || e.toolName === "grep")) looked = true; });
 
   // File tools stay inside the project. Everything except looking at files waits for a yes. The chat finds the details by the call's id.
   pi.on("tool_call", async (event, ctx) => {

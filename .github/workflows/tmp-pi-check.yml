@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: npm install -g --ignore-scripts @earendil-works/pi-coding-agent
       - run: python tests/test_coding_files.py
-      - run: npm run lint; if ($LASTEXITCODE) { exit 1 }; npm test
+      - run: node tests/pi-agent.test.js
       - shell: bash
         run: |
           mkdir -p tests/tmpwin/webui

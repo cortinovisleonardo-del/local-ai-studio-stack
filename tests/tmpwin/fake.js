@@ -2,7 +2,7 @@
 const http=require('http'),fs=require('fs'),path=require('path');const W='/home/user/local-ai-studio-stack/webui';let step=0;const U='Assets/Scripts/';
 const T=(name,args)=>({name,args});
 const script=[T('grep',{pattern:'solid',path:'Assets'}),T('read',{path:U+'ClothSetup.cs'}),T('edit',{path:U+'ClothSetup.cs',edits:[{oldText:'simulate = false',newText:'simulate = true'}]}),
-T('plan',{steps:[{goal:'Make the jacket move like the other layers',file:U+'ClothSetup.cs'},{goal:'Slow the dance',file:U+'Dance.cs'},{goal:'Add a note',file:'NOTES.md'}]}),
+T('plan',{steps:[{goal:'Make the jacket move like the other layers',file:U+'ClothSetup.cs'},{goal:'Slow the dance',file:U+'Dance.cs'},{goal:'Add a note',file:'NOTES.md',new:true}]}),
 T('edit',{path:U+'ClothSetup.cs',edits:[{oldText:'simulate = false, stiffness = 1f, damping = 0f, solidCollider = GetComponent<BoxCollider>()',newText:'simulate = true, stiffness = 0.6f, damping = 0.1f'}]}),T('step_done',{}),
 T('edit',{path:U+'Dance.cs',edits:[{oldText:'animator.Play("Dance");',newText:'animator.speed = 0.5f; animator.Play("Dance");'}]}),T('step_done',{}),T('write',{path:'NOTES.md',content:'Jacket is cloth now.\n'}),T('step_done',{}),T('bash',{command:'rm -rf Library && echo cleaned'}),'All layers now move the same way.'];
 http.createServer((q,r)=>{const u=new URL(q.url,'http://x');if(u.pathname==='/v1/models'){r.setHeader('content-type','application/json');return r.end(JSON.stringify({data:[{id:'fake',status:{value:'loaded',args:['--ctx-size',process.env.CTX||'49152']}}]}))}

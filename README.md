@@ -209,6 +209,22 @@ Open a project folder to get a file tree, a tabbed editor, text search, a live H
 
 You see a diff before a file is saved, and terminal commands ask before they run. The editor can only reach files inside the folder you opened. Terminal commands start in that folder but run with your normal Windows permissions, so read them before you confirm.
 
+### Coding agent
+
+**Agent** opens [Pi](https://pi.dev), a free coding agent, in its own window. It works on the open folder with the model you have loaded, or lets you pick one, and offers to install itself the first time. In a terminal, `code-llm -agent` does the same for the current folder.
+
+> [!WARNING]
+> Pi changes files and runs commands without asking each time, with your normal Windows permissions. Commit your work to Git first.
+
+What makes a local agent quick:
+
+- **A model that fits your graphics card completely.** On an 8 GB card, try [Ornith 1.5 9B](https://huggingface.co/ornith-ai/Ornith-1.5-9B-GGUF) (Q4_K_M, 5.8 GB).
+- **MTP.** Some models can guess their own next words. The app turns this on for each model that has it, if your llama.cpp build supports it.
+- **Short instructions.** Pi starts with about 1,500 tokens, and after that the model only reads what is new in each step.
+- **Less thinking.** Press `Shift+Tab` in Pi to change how much the model thinks.
+
+The agent needs a 48k context, so the app raises it for the model you use. If that makes a larger model slow, lower it again in Chat or use a smaller model.
+
 ### Cloud AIs in the coding chat
 
 The chat uses your local model unless you pick another AI above it. Click **Link AIs** to add one:
@@ -260,6 +276,7 @@ Run `code-llm -bench` to measure your own PC.
 | `code-llm -chat` | Starts the app, or reconnects to it, and opens its window |
 | `code-llm -code` | Does the same without opening a window |
 | `code-llm -restart` | Cleanly restarts the background server and local helper |
+| `code-llm -agent` | Opens the coding agent Pi in the current folder, on your local model |
 | `code-llm -bench` | Benchmarks GPU vs. CPU speed on a local model |
 | `code-llm -status` | Shows the current status (model, engine, flags, RAM, chat cache, helper, ComfyUI) |
 | `code-llm -doctor` | Runs environment diagnostics (Git, GitHub, Python, GPU DLLs, disk, ports, profile) |
@@ -336,6 +353,7 @@ Every update that people will notice gets an entry at the top of `webui/studio-c
 ├── desktop/                       The Windows app: window, tray icon, installer
 ├── studio.py                      Local helper: models, ComfyUI, coding, PC usage
 ├── coding_ai.py                   Cloud AI links for the Coding chat
+├── pi-agent.js                    Tells the coding agent Pi about your models
 ├── models_3d.py                   3D library and Poly Haven
 ├── server.js                      Development server for the interface
 ├── OLLAMA-HF-IMPORTER.bat         Menu for importing models

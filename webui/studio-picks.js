@@ -223,7 +223,7 @@
       label: "Coding",
       sort: "downloads",
       q: "coder",
-      tip: "Code-specialized GGUFs (Qwen2.5-Coder, Qwen3-Coder, DeepSeek) — enable Compact/Off thinking for fast diffs in Coding tab.",
+      tip: "Code-specialized GGUFs. For the Agent in Coding, search Ornith-1.5-9B (Q4_K_M is 5.8 GB) and look for FULL GPU. It has a built-in speed boost (MTP) that the app turns on.",
     },
     {
       id: "roleplay",

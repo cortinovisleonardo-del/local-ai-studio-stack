@@ -2005,6 +2005,9 @@
         });
       }
     });
+    $("cd-agent")?.addEventListener("click", async () => {
+      try { await helper("/code/agent", {}); toast("The agent opens in its own window."); } catch (err) { toast(err.message); }
+    });
     $("cd-quick-run")?.addEventListener("click", e => {
       const b = e.target.closest("button[data-qrun]"); if (!b) return;
       runScript(b.dataset.qrun);

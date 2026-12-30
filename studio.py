@@ -289,6 +289,12 @@ def _load_download_jobs():
 _load_download_jobs()
 
 
+def has_mtp(path):
+    """Whether a GGUF has an MTP head, with which a model guesses its own next words. Others fail to load with it on."""
+    with open(path, "rb") as f:  # the key, its type (4 = uint32), then the number of MTP layers
+        return re.search(rb"\.nextn_predict_layers\x04\0\0\0[^\0]", f.read(65536)) is not None
+
+
 def register(path):
     name = re.sub(r"[^A-Za-z0-9._ -]", "-", os.path.basename(path)[:-5])
     with ini_lock:
@@ -297,8 +303,10 @@ def register(path):
             with open(INI, encoding="utf-8") as f:
                 text = f.read()
         if f"[{name}]" not in text:
+            # start-llama.ps1 writes spec-draft-n-max only when the engine can do MTP
+            spec = "spec-type = draft-mtp,ngram-mod\n" if "spec-draft-n-max" in text and has_mtp(path) else ""
             with open(INI, "w", encoding="utf-8") as f:
-                f.write(f"{text.rstrip()}\n\n[{name}]\nmodel = {path}\n")
+                f.write(f"{text.rstrip()}\n\n[{name}]\nmodel = {path}\n{spec}")
     return name
 
 
@@ -9863,6 +9871,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, code_git_action(body))
             if route == "/code/exec/start":
                 return self.reply(200, code_exec_start(body.get("command", "")))
+            if route == "/code/agent":
+                return self.reply(200, code_agent_start())
             if route == "/code/exec/stop":
                 return self.reply(200, code_exec_stop(body.get("id", "")))
             if route == "/code/ai/link":
@@ -10290,6 +10300,15 @@ def code_exec_start(command):
         code_exec_jobs[jid] = job
     threading.Thread(target=_code_exec_worker, args=(job, cmd, root), daemon=True).start()
     return {"ok": True, "id": jid, "state": "running", "cwd": root}
+
+
+def code_agent_start():
+    root = _code_root()
+    if not root:
+        raise ValueError("Open a project folder first.")
+    subprocess.Popen(["powershell", "-NoExit", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(A.base, "start-llama.ps1"), "-agent"],
+                     cwd=root, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+    return {"ok": True}
 
 
 def code_exec_poll(jid):

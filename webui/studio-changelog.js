@@ -25,6 +25,14 @@
   "use strict";
   return [
     {
+      version: "2026-12-30.2",
+      title: "Local coding agents",
+      items: [
+        { title: "An agent for your project", text: "Open a folder in Coding and click Agent. Pi, a small and quick coding agent, reads and changes the files by itself, on your own model.", view: "coding", at: "#cd-agent" },
+        { title: "Faster replies from some models", text: "Models with a built-in speed boost (MTP), such as Ornith 1.5 9B, now use it in Chat, Coding and the agent. Restart the app once to turn it on.", view: "models" },
+      ],
+    },
+    {
       version: "2026-12-30.1",
       title: "Instructions you can read",
       items: [

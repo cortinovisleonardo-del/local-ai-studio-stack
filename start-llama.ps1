@@ -9,6 +9,7 @@ param(
     [switch]$update,
     [switch]$verbose,
     [switch]$bench,
+    [switch]$agent,
     [switch]$delete,
     [switch]$noUpdate,
     [switch]$systemBrowser,
@@ -970,7 +971,7 @@ function Start-HelperDaemon {
 
 function Get-LlamaCaps {
     param([string]$ExePath)
-    $caps = @{ noWarmup = $false; flashAttn = $false; slotSave = $false; specType = $false; ngramMod = $false; ngramSimple = $false; threadsBatch = $false }
+    $caps = @{ noWarmup = $false; flashAttn = $false; slotSave = $false; specType = $false; ngramMod = $false; ngramSimple = $false; mtp = $false; threadsBatch = $false }
     try {
         $helpText = (& $ExePath --help 2>&1 | Out-String)
         $caps.noWarmup     = $helpText -match '--no-warmup'
@@ -979,9 +980,25 @@ function Get-LlamaCaps {
         $caps.specType     = $helpText -match '--spec-type'
         $caps.ngramMod     = $helpText -match 'ngram-mod'
         $caps.ngramSimple  = $helpText -match 'ngram-simple'
+        $caps.mtp          = $helpText -match 'draft-mtp'
         $caps.threadsBatch = $helpText -match '--threads-batch|-tb\b'
     } catch {}
     return $caps
+}
+
+# Models with an MTP head can guess their own next words, which makes them write faster. Others fail to load with it.
+function Test-MtpModel {
+    param([string]$Path)
+    try {
+        $fs = [System.IO.File]::Open($Path, "Open", "Read", "ReadWrite")
+        try {
+            $buf = New-Object byte[] 65536
+            $n = $fs.Read($buf, 0, $buf.Length)
+        } finally { $fs.Dispose() }
+        # GGUF: the key, its type (4 = uint32), then the number of MTP layers
+        $head = [System.Text.Encoding]::GetEncoding(28591).GetString($buf, 0, $n)
+        return $head -cmatch '\.nextn_predict_layers\x04\x00\x00\x00[^\x00]'
+    } catch { return $false }
 }
 
 function Save-DaemonState {
@@ -1912,7 +1929,7 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
         if ($caps.slotSave)     { $serverArgs += "--slot-save-path", "`"$slotCacheDir`""; $activeFlags += "slot-cache" }
         if ($caps.specType) {
             $specKind = if ($caps.ngramMod) { "ngram-mod" } elseif ($caps.ngramSimple) { "ngram-simple" } else { $null }
-            if ($specKind) { $serverArgs += "--spec-type", $specKind; $activeFlags += $specKind }
+            if ($specKind) { $activeFlags += $specKind }
         }
         $gpuDll = Get-ChildItem $llamaDir -Filter "ggml-*.dll" | Where-Object { $_.Name -match "cuda|vulkan|sycl|hip|rocm|opencl" } | Select-Object -First 1
         if ($gpuDll) {
@@ -1932,7 +1949,11 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
                 elseif ($curSec -and $curSec -ne "*" -and $line -match '^\s*ctx-size\s*=\s*(\d+)\s*$') { $savedCtx[$curSec] = $Matches[1] }
             }
         }
+        # In the file, not on the command line, which would win over a model's own setting.
         $ini = "version = 1`n`n[*]`nctx-size = $ctxSize`n"
+        if ($specKind) { $ini += "spec-type = $specKind`n" }
+        if ($caps.mtp) { $ini += "spec-draft-n-max = 2`n" }  # studio.py also reads this line as "the engine can do MTP"
+        $mtpSpec = (@("draft-mtp", $specKind) | Where-Object { $_ }) -join ","
         $used = @{}
         foreach ($m in @($Models | Where-Object { $_.Type -eq "local" })) {
             $id = ($m.Name -replace '^\[GGUF\]\s*', '') -replace '[^A-Za-z0-9._ -]', '-'
@@ -1941,6 +1962,7 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
             if ($Selected -and $m.Path -eq $Selected.Path) { $cleanName = $id }
             $ini += "`n[$id]`nmodel = $($m.Path)`n"
             if ($savedCtx.ContainsKey($id)) { $ini += "ctx-size = $($savedCtx[$id])`n" }
+            if ($caps.mtp -and (Test-MtpModel $m.Path)) { $ini += "spec-type = $mtpSpec`n" }
         }
         [System.IO.File]::WriteAllText($iniPath, $ini, (New-Object System.Text.UTF8Encoding $false))
         $serverArgs += "--models-preset", "`"$iniPath`"", "--models-max", "1", "--cors-origins", "localhost"
@@ -2009,6 +2031,53 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
     }
 }
 
+# Opens the coding agent Pi in the current folder, on the loaded model.
+function Start-CodingAgent {
+    if (-not (Get-Command pi -ErrorAction SilentlyContinue)) {
+        Write-StatusLine -Kind INFO -Message "This uses Pi, a free coding agent from pi.dev. It can read and change files and run commands in this folder."
+        if ((Read-Host "  Install Pi now? (y/N)") -notmatch '^[yY]') { return }
+        powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://pi.dev/install.ps1 | iex"
+        $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+        if (-not (Get-Command pi -ErrorAction SilentlyContinue)) {
+            Write-StatusLine -Kind WARN -Message "Pi isn't ready yet. Open a new terminal in this folder and run: code-llm -agent"
+            return
+        }
+    }
+    if (-not (Test-ServerOnline)) { Start-UnifiedStudio -Models (Get-DiscoveredModels) -NoBrowser }
+
+    $api = "http://127.0.0.1:$port"
+    $list = @((Invoke-RestMethod -Uri "$api/v1/models" -TimeoutSec 5).data)
+    $model = $list | Where-Object { $_.status.value -eq "loaded" } | Select-Object -First 1
+    if (-not $model) {
+        $model = Read-InteractiveMenu -Title "Model for the agent" -Tone "Violet" -AllowEscape -Items @($list | ForEach-Object { @{ Label = $_.id; Value = $_ } })
+    }
+    if (-not $model) {
+        Write-StatusLine -Kind WARN -Message "No model chosen. You can download one in the Models tab."
+        return
+    }
+
+    # Pi shortens the chat once less than 16k is free and keeps the last 20k, so it needs more than 36k.
+    $need = 49152
+    $at = [array]::IndexOf(@($model.status.args), "--ctx-size")
+    if ($at -ge 0 -and [int]$model.status.args[$at + 1] -lt $need) {
+        $json = @{ model = $model.id; ctx = $need } | ConvertTo-Json
+        $saved = Invoke-RestMethod -Uri "http://127.0.0.1:$helperPort/context" -Method Post -ContentType "application/json" -Headers @{ Origin = "http://localhost:$port" } -Body $json -TimeoutSec 10
+        if (-not $saved) {
+            Write-StatusLine -Kind ERR -Message "Could not give $($model.id) more context. Run code-llm -restart and try again."
+            return
+        }
+        Invoke-RestMethod -Uri "$api/models/unload" -Method Post -ContentType "application/json" -Body (@{ model = $model.id } | ConvertTo-Json) -TimeoutSec 30 | Out-Null
+        for ($i = 0; $i -lt 60 -and (Get-LoadedModelName); $i++) { Start-Sleep -Milliseconds 250 }
+        Invoke-RestMethod -Uri "$api/models?reload=1" -TimeoutSec 30 | Out-Null
+        Write-StatusLine -Kind INFO -Message "$($model.id) now has 48k context, which the agent needs. You can change it in Chat."
+    }
+
+    $piArgs = @("-e", (Join-Path $llamaDir "pi-agent.js"), "--model", "sl-multitasker/$($model.id)")
+    # Pi's normal shell is Git Bash
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { $piArgs += "--tools", "read,powershell,edit,write" }
+    & pi @piArgs
+}
+
 # ============================================================================
 # Entry Point & Routing
 # ============================================================================
@@ -2028,6 +2097,11 @@ if ($status) {
 
 if ($doctor) {
     Invoke-Doctor
+    exit
+}
+
+if ($agent) {
+    Start-CodingAgent
     exit
 }
 

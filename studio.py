@@ -12,7 +12,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 _LOCAL_OPENER = build_opener(ProxyHandler({}))
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import coding_ai, models_3d
+import coding_ai, models_3d, web_search
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--base", default=os.path.dirname(os.path.abspath(__file__)))
@@ -1063,6 +1063,7 @@ def _save_config(cfg):
 
 coding_ai.configure(lambda: _load_config(), lambda cfg: _save_config(cfg), config_lock, A.port)
 models_3d.configure(A.base)
+web_search.configure(A.base)
 
 
 # ---------- OAuth 2.0 login (Civitai PKCE, Hugging Face PKCE, GitHub Device Flow) ----------
@@ -9505,6 +9506,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, slot_cache_info())
             if route == "/shutdown/status":
                 return self.reply(200, shutdown_status())
+            if route == "/web/status":
+                return self.reply(200, {"ready": web_search.ready()})
             if route == "/3d/library":
                 return self.reply(200, models_3d.library())
             if route == "/3d/file":
@@ -9695,6 +9698,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, slot_cache_save(body.get("model"), body.get("chat"), body.get("promptHash", "")))
             if route == "/slot-cache/restore":
                 return self.reply(200, slot_cache_restore(body.get("model"), body.get("chat"), body.get("promptHash", "")))
+            if route == "/web/install":
+                return self.reply(200, web_search.install())
+            if route == "/web/search":
+                return self.reply(200, web_search.search(body.get("query")))
+            if route == "/web/read":
+                return self.reply(200, web_search.read(body.get("url")))
             if route == "/slot-cache/clear":
                 return self.reply(200, slot_cache_clear())
             if route == "/comfy/start":

@@ -25,6 +25,13 @@
   "use strict";
   return [
     {
+      version: "2026-12-30.3",
+      title: "Web search in Chat",
+      items: [
+        { title: "Answers from the web", text: "Click Web under the message box, and your model can search the web and read pages while it answers. The reply shows what it looked up and its sources.", view: "chat", at: "#web-btn" },
+      ],
+    },
+    {
       version: "2026-12-30.2",
       title: "Local coding agents",
       items: [

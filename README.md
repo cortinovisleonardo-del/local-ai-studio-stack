@@ -31,7 +31,7 @@ SL Multitasker is a launcher and a browser interface for [llama.cpp](https://git
 
 | Tab | What you can do |
 | :--- | :--- |
-| **Chat** | Stream replies, set how much the model thinks, regenerate and switch between versions, and compare two setups side by side in the **Arena**. |
+| **Chat** | Stream replies, set how much the model thinks, regenerate and switch between versions, compare two setups side by side in the **Arena**, and let your model [search the web](#web-search-in-chat). |
 | **Characters** | Use the built-in characters or write your own. Import SillyTavern cards (`.png` or `.json`) and share character packs. |
 | **Libraries** | Attach text and code files to one character or to every chat. The app looks up the relevant parts for each message. |
 | **Images** | Generate, edit and enlarge images with ComfyUI, up to 4K, and animate them. See [Images](#images). |
@@ -101,6 +101,16 @@ Re-run the installer anytime to update (or pass `-Backend vulkan` / `-ForceReins
 The first time you open the app, a tour shows you around. You do each step yourself or skip it, and the advice fits your graphics card, memory and models. After an update, **What's new** opens once instead. To see either one again, click **What's new** in the top bar. In **Prefs** you can keep both from opening by themselves, until the next update or until you turn them back on. Tabby, the cat in the sidebar, gives tips: click it for another one, or turn it off there or in **Prefs**.
 
 GGUF models in Ollama, your Downloads folder and `C:\Tools\llama-cpp\models` are found automatically.
+
+## Web search in Chat
+
+Click **Web** under the message box. Your model then decides when to search and which pages to read, and the reply lists its searches and sources. It is off until you turn it on.
+
+- The first time, it downloads [ddgs](https://github.com/deedy5/ddgs) (about 10 MB, into the `web-search` folder), which asks several public search engines and needs no account. It needs Python 3.10 or newer.
+- Search engines sometimes block automatic searches for a while. The reply then says so, and trying again later usually helps.
+- The model has to support tools, as most recent ones do. Small models can still misread a page, so check the sources when it matters.
+- Up to about half of the context is kept free for web pages and the reply, so long chats are shortened sooner while **Web** is on.
+- Your model can only open pages from the search results or links you wrote yourself.
 
 ## Images
 
@@ -326,7 +336,7 @@ Start a model with `code-llm -code` and configure any OpenAI-compatible tool (Ze
 - Chats, characters, libraries and preferences are stored on your PC, in the browser profile of the app's window (`%LOCALAPPDATA%\io.github.slmultitasker` for the Windows app, `%LOCALAPPDATA%\SLMultitasker` for `code-llm`). Your default browser has its own separate data.
 - Keys and sign-ins for Hugging Face, Civitai and GitHub are optional. They are stored unencrypted in `studio-config.json` on your PC.
 - Keys and sign-ins for the cloud AIs in Coding are stored in the same file, encrypted by Windows so that only your Windows account on this PC can read them.
-- The app goes online to check for updates when it starts, and to search, look up and download models. **Find** in 3D loads its results and preview pictures from Poly Haven. Chats and prompts stay on your PC unless you connect the app to a cloud agent or to a server elsewhere, or pick a cloud AI in Coding. A cloud AI gets your question, that coding chat, the open file and any pinned files (and the Git diff for **Review diff**).
+- The app goes online to check for updates when it starts, and to search, look up and download models. **Find** in 3D loads its results and preview pictures from Poly Haven. With **Web** on in Chat, the search words your model writes go to search engines such as DuckDuckGo, Yahoo and Startpage, and the sites it reads see your IP address. Chats and prompts stay on your PC unless you connect the app to a cloud agent or to a server elsewhere, or pick a cloud AI in Coding. A cloud AI gets your question, that coding chat, the open file and any pinned files (and the Git diff for **Review diff**).
 
 ## Development
 
@@ -357,6 +367,7 @@ Every update that people will notice gets an entry at the top of `webui/studio-c
 ├── coding_ai.py                   Cloud AI links for the Coding chat
 ├── pi-agent.js                    Tells the coding agent Pi about your models
 ├── models_3d.py                   3D library and Poly Haven
+├── web_search.py                  Web search for Chat
 ├── server.js                      Development server for the interface
 ├── OLLAMA-HF-IMPORTER.bat         Menu for importing models
 ├── comfy_nodes/sl_relay/          Fast and Turbo engines, a node for ComfyUI
@@ -372,6 +383,7 @@ Every update that people will notice gets an entry at the top of `webui/studio-c
 │   ├── studio-sources.js          Civitai, Hugging Face and GitHub search
 │   ├── studio-comfy.js            Images tab and gallery
 │   ├── studio-3d.js               3D tab
+│   ├── studio-web.js              Web search in Chat
 │   ├── vendor/                    three.js, the 3D viewer (MIT), and its Draco decoder (Apache 2.0)
 │   ├── studio-comfy-families.js   Model types and prompting guides
 │   ├── studio-comfy-tools.js      Builds the ComfyUI workflows, reads PNG data
@@ -428,7 +440,7 @@ Click **Hard reload** in the top-right HUD bar to clear cached UI assets without
 
 ## Built with
 
-[llama.cpp](https://github.com/ggml-org/llama.cpp) · [ComfyUI](https://github.com/comfyanonymous/ComfyUI) · [Tauri](https://tauri.app/) · [aria2](https://aria2.github.io/) · [DMD2](https://github.com/tianweiy/DMD2) · [TAESDXL](https://github.com/madebyollin/taesd) · [three.js](https://threejs.org/) · [TRELLIS.2](https://github.com/microsoft/TRELLIS.2) · [Poly Haven](https://polyhaven.com) · [Hugging Face](https://huggingface.co/) · [Ollama](https://ollama.com/) (optional)
+[llama.cpp](https://github.com/ggml-org/llama.cpp) · [ComfyUI](https://github.com/comfyanonymous/ComfyUI) · [Tauri](https://tauri.app/) · [aria2](https://aria2.github.io/) · [DMD2](https://github.com/tianweiy/DMD2) · [TAESDXL](https://github.com/madebyollin/taesd) · [three.js](https://threejs.org/) · [TRELLIS.2](https://github.com/microsoft/TRELLIS.2) · [Poly Haven](https://polyhaven.com) · [ddgs](https://github.com/deedy5/ddgs) · [Hugging Face](https://huggingface.co/) · [Ollama](https://ollama.com/) (optional)
 
 ## License
 

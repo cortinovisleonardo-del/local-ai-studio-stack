@@ -817,7 +817,7 @@
     const replyReserve = Math.min(Math.max(64, maxTokens || 512), Math.max(512, Math.floor(ctx * 0.15)), 2048);
     const margin = Math.max(192, Math.floor(ctx * 0.04));
     const picTokens = (opts.picCount || 0) * IMG_TOKENS;
-    const defaultPromptBudget = Math.max(128, ctx - replyReserve - margin - picTokens);
+    const defaultPromptBudget = Math.max(128, Math.floor((ctx - replyReserve - margin - picTokens) * (opts.promptShare || 1)));
     const promptBudget = opts.maxPromptTokens ? Math.max(128, Math.min(defaultPromptBudget, Math.floor(opts.maxPromptTokens) - picTokens)) : defaultPromptBudget;
 
     const eff = effectiveUser(p);

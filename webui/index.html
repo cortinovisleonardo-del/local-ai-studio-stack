@@ -245,7 +245,9 @@
     .text pre button { position: sticky; left: 100%; float: right; font: 12px var(--display); padding: 2px 9px; }
     .think { color: var(--muted); font-size: 13px; margin-bottom: 8px; border-left: 2px solid var(--line); padding-left: 12px; }
     body:not([data-think-mode="off"]) .wait.hushed { display: none; }
-    .think summary { cursor: pointer; }
+    .think summary, .web-steps summary { cursor: pointer; }
+    .web-steps { color: var(--muted); font-size: 13px; margin: 4px 0 8px; overflow-wrap: anywhere; }
+    #web-btn[aria-pressed=true] { background: color-mix(in srgb, var(--mint) 11%, transparent); border-color: color-mix(in srgb, var(--mint) 40%, transparent); color: var(--mint); font-weight: 600; }
     .note-warn { color: var(--warn); font-size: 12.5px; margin-top: 4px; }
     .wait { display: inline-flex; gap: 5px; padding: 9px 0; }
     .wait i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: wait 1.1s infinite; }
@@ -1568,6 +1570,7 @@
               <button type="button" id="qol-tpl-open-chat" class="chipbtn" title="Insert or save prompt templates (Ctrl+Shift+T)">Templates</button>
               <button type="button" id="qol-arena-open-chat" class="chipbtn" title="Compare two setups side by side (Ctrl+Shift+A)">Arena</button>
               <button type="button" id="rp-look-btn" class="chipbtn" title="Customize how you look for this roleplay character" hidden>Your look</button>
+              <button type="button" id="web-btn" class="chipbtn" aria-pressed="false" title="Let your model search the web and read pages while it answers">Web</button>
               <button type="button" id="comfy-chat-btn" class="chipbtn" title="Generate an inline image with ComfyUI (or type /imagine ...)">Image</button>
               <span class="spacer" style="flex:1"></span>
               <span id="chat-tok-count" class="chat-tok-count" title="Estimated tokens in your draft message">0 tok</span>
@@ -2745,8 +2748,9 @@
       }
       const noteCls = m.note && /thinking cap/i.test(m.note) ? "note-warn" : "dim";
       const openAttr = live === "open" || (live && !m.content && live !== "collapsed") ? "open" : "";
-      return (m.reasoning ? `<details class="think" ${openAttr}><summary>Thinking</summary>${formatText(m.reasoning)}</details>` : "") +
-        (live && !m.content ? `<span class="wait ${m.reasoning ? "hushed" : ""}" aria-label="Writing"><i></i><i></i><i></i></span>` : formatText(m.content)) + (m.note ? `<div class="${noteCls}">${esc(m.note)}</div>` : "");
+      const web = m.web && window.SLMultitaskerWeb?.html(m, live);
+      return (m.reasoning ? `<details class="think" ${openAttr}><summary>Thinking</summary>${formatText(m.reasoning)}</details>` : "") + (web?.steps || "") +
+        (live && !m.content ? `<span class="wait ${m.reasoning ? "hushed" : ""}" aria-label="Writing"><i></i><i></i><i></i></span>` : formatText(m.content)) + (web?.sources || "") + (m.note ? `<div class="${noteCls}">${esc(m.note)}</div>` : "");
     }
 
     let pendingJumpMsgIdx = -1;
@@ -2878,7 +2882,7 @@
     function openChatWith(persona) { const c = chats.find(c => (c.persona || "default") === persona && started(c)); if (c) openChat(c.id); else { newChat(persona); goTo("chat"); $("prompt").focus(); } }
 
     let aborter = null, writing = null; // the request and the message being written
-    const version = m => ({ content: m.content, reasoning: m.reasoning, note: m.note });
+    const version = m => ({ content: m.content, reasoning: m.reasoning, note: m.note, web: m.web });
     let streamOptsOk = true, llamaSamplingOk = true, penaltyOk = true, thinkKwargsOk = true, reasoningBudgetOk = true;
     const antiRepeatOn = () => localStorage.getItem("sl_multitasker_antirepeat") !== "off";
     const loadThinkMode = () => {
@@ -2913,21 +2917,21 @@
         const max = parseInt($("max").value), rawHistory = chat.messages.slice(0, chat.messages.indexOf(m));
         const apiUrl = window.slApiUrl ? window.slApiUrl("/v1/chat/completions") : "/v1/chat/completions";
         const softCap = SLMultitasker.thinkCapFor ? SLMultitasker.thinkCapFor(turnThinkMode) : Infinity;
+        const web = window.SLMultitaskerWeb?.isOn() ? SLMultitaskerWeb.start(rawHistory, m) : null;
         const buildPayload = req => {
           const thinkCfg = SLMultitasker.applyThinkingMode
             ? SLMultitasker.applyThinkingMode(req.messages, turnThinkMode, { thinkKwargsOk, reasoningBudgetOk })
             : { messages: req.messages, extraBody: {} };
-          const p = { model: activeModel, messages: thinkCfg.messages, temperature: parseFloat($("temp").value), max_tokens: req.maxTokens, stream: true, ...thinkCfg.extraBody };
+          const p = { model: activeModel, messages: web ? [...thinkCfg.messages, ...web.messages] : thinkCfg.messages, temperature: parseFloat($("temp").value), max_tokens: req.maxTokens, stream: true, ...thinkCfg.extraBody };
+          if (web) Object.assign(p, web.body());
           if (streamOptsOk) p.stream_options = { include_usage: true };
-          if (antiRepeatOn()) {
+          if (antiRepeatOn() && !web) { // these penalties also punish copying an address, so links would come out wrong
             if (penaltyOk) { p.presence_penalty = 0.3; p.frequency_penalty = 0.2; }
             if (llamaSamplingOk) { p.repeat_penalty = 1.08; p.repeat_last_n = 128; p.dry_multiplier = 0.8; p.min_p = 0.05; }
           }
           return p;
         };
-        const sendAttempt = async (opts = {}) => {
-          const req = await SLMultitasker.prepareRequest(chat, rawHistory, max, opts);
-          lastReq = req;
+        const post = async req => {
           let r = await fetch(apiUrl, { method: "POST", headers: { "Content-Type": "application/json" }, signal: aborter.signal, body: JSON.stringify(buildPayload(req)) });
           for (let retry = 0; !r.ok && r.status === 400 && retry < 5; retry++) {
             const cloneMsg = (await r.clone().json().catch(() => null))?.error?.message || "";
@@ -2939,7 +2943,12 @@
             else break;
             r = await fetch(apiUrl, { method: "POST", headers: { "Content-Type": "application/json" }, signal: aborter.signal, body: JSON.stringify(buildPayload(req)) });
           }
-          return { res: r, req };
+          return r;
+        };
+        const sendAttempt = async (opts = {}) => {
+          const req = lastReq = await SLMultitasker.prepareRequest(chat, rawHistory, max, web ? { ...opts, promptShare: web.promptShare } : opts);
+          web?.setRoom(req.ctx - req.estPromptTokens);
+          return { res: await post(req), req };
         };
         let { res, req } = await sendAttempt();
         if (!res.ok) {
@@ -2957,7 +2966,9 @@
             throw new Error(errMsg);
           }
         }
+        for (;;) { // once, or again after each web search
         const reader = res.body.getReader(), decoder = new TextDecoder(); let buffer = "";
+        const calls = [], fromR = m.reasoning?.length || 0, fromC = m.content.length;
         while (true) {
           const { done, value } = await reader.read(); if (done) break;
           buffer += decoder.decode(value, { stream: true });
@@ -2967,13 +2978,14 @@
             let data; try { data = JSON.parse(trimmed.slice(5)); } catch { continue; }
             if (data.error) throw new Error(data.error.message || "server error");
             const actualPrompt = Number(data.usage?.prompt_tokens || data.timings?.prompt_n || 0);
-            if (actualPrompt >= 20 && !calibratedTurn && lastReq?.basePromptTokens) {
+            if (actualPrompt >= 20 && !calibratedTurn && !web && lastReq?.basePromptTokens) {
               calibratedTurn = true;
               SLMultitasker.recordCalibration?.(lastReq.basePromptTokens, actualPrompt, lastReq.totalChars);
             }
             const choice = data.choices?.[0], delta = choice?.delta || {};
             if (delta.reasoning_content) m.reasoning = (m.reasoning || "") + delta.reasoning_content;
             if (delta.content) m.content += delta.content;
+            if (web) SLMultitaskerWeb.addCalls(calls, delta.tool_calls);
             if (choice?.finish_reason === "length") m.note = "Reached the max reply limit. Raise Max reply if you want longer answers.";
             if (antiRepeatOn() && SLMultitasker.detectRepetitionLoop) {
               if (m.reasoning && m.reasoning.length >= 120 && m.reasoning.length - lastCheckR >= 40) {
@@ -2995,8 +3007,8 @@
                 break;
               }
             }
-            if (Number.isFinite(softCap) && m.reasoning && !m.content) {
-              const approxThinkTok = Math.ceil(m.reasoning.length / 4);
+            if (Number.isFinite(softCap) && m.reasoning && m.content.length === fromC) {
+              const approxThinkTok = Math.ceil((m.reasoning.length - fromR) / 4);
               if (approxThinkTok >= softCap) {
                 thinkCapStopped = true;
                 m.stopped = true;
@@ -3014,6 +3026,14 @@
           }
           if (loopStopped || thinkCapStopped) break;
         }
+        if (!calls.length || loopStopped || thinkCapStopped) break;
+        await web.answer(calls.filter(Boolean), m.content.slice(fromC), (m.reasoning || "").slice(fromR), aborter.signal, paint);
+        if (m.reasoning) m.reasoning += "\n\n";
+        if (m.content) m.content += "\n\n";
+        res = await post(req);
+        if (!res.ok) throw new Error((await res.json().catch(() => null))?.error?.message || "HTTP " + res.status);
+        }
+        if (web && !m.content.trim() && !m.stopped) m.note = "Your model searched but gave no answer. Try again, or ask it in another way.";
       } catch (e) {
         if (loopStopped) { m.stopped = true; m.note = "Stopped automatically: repetition loop detected."; }
         else if (thinkCapStopped) { m.stopped = true; }
@@ -3103,7 +3123,7 @@
     // Everything that follows the message box (token count, @file overlay, Clear) listens to its input event.
     function setPrompt(text) { $("prompt").value = text; $("prompt").dispatchEvent(new Event("input", { bubbles: true })); }
     function send() { if (writing) return aborter.abort(); if (say($("prompt").value.trim())) setPrompt(""); }
-    function pick(m, i) { m.alt = i; delete m.reasoning; delete m.note; Object.assign(m, m.alts[i]); saveChats(); renderMessages(); }
+    function pick(m, i) { m.alt = i; delete m.reasoning; delete m.note; delete m.web; Object.assign(m, m.alts[i]); saveChats(); renderMessages(); }
 
     $("messages").onclick = e => {
       const imgZoom = e.target.closest('img[data-do="img-zoom"]');
@@ -3150,7 +3170,7 @@
         saveChats(); render();
         return;
       }
-      else if (d.do === "again") { if (!ready()) return; m.alts ||= [version(m)]; m.alt = m.alts.push({}) - 1; m.content = ""; delete m.reasoning; delete m.note; delete m.stopped; generate(chat, m); }
+      else if (d.do === "again") { if (!ready()) return; m.alts ||= [version(m)]; m.alt = m.alts.push({}) - 1; m.content = ""; delete m.reasoning; delete m.note; delete m.web; delete m.stopped; generate(chat, m); }
       else if (d.do === "edit") { if (writing) return; box.querySelector(".body").innerHTML = `<textarea aria-label="Edit your message">${esc(m.content)}</textarea><div class="tools"><button class="quiet" data-do="cancel">Cancel</button><button class="quiet" data-do="resend">Save as branch &amp; send</button></div>`; box.querySelector("textarea").focus(); }
       else if (d.do === "cancel") renderMessages();
       else if (d.do === "resend") {
@@ -3536,7 +3556,7 @@
         if (window.caches?.keys) await Promise.all((await caches.keys()).map(k => caches.delete(k))).catch(() => {});
         if (navigator.serviceWorker?.getRegistrations) await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.unregister())).catch(() => {});
         try { sessionStorage.removeItem("sl_multitasker_ui_reloaded"); } catch {}
-        await Promise.all(["index.html", "studio-styles.css", "studio-markdown.js", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
+        await Promise.all(["index.html", "studio-styles.css", "studio-markdown.js", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-web.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
       } finally {
         const u = new URL(location.href);
         u.searchParams.set("v", String(Date.now()));
@@ -4500,7 +4520,7 @@
   </div>
 
   <script>
-    for (const file of ["studio-markdown.js", "studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"]) {
+    for (const file of ["studio-markdown.js", "studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-web.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"]) {
       const ext = document.createElement("script");
       ext.src = file + "?t=" + Date.now();
       ext.async = false; // keep this order

@@ -1,0 +1,17 @@
+# Temporary: shows which GitHub machines start. Removed in the next commit.
+name: runner check
+on:
+  push:
+    branches: ["claude/project-thread-q65nmy"]
+    paths: [.github/workflows/runner-check.yml]
+permissions: {}
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 3
+    steps:
+      - run: echo started

@@ -211,17 +211,19 @@ You see a diff before a file is saved, and terminal commands ask before they run
 
 ### Coding agent
 
-**Agent** opens [Pi](https://pi.dev), a free coding agent, in its own window. It works on the open folder with the model you have loaded, or lets you pick one, and offers to install itself the first time. In a terminal, `code-llm -agent` does the same for the current folder.
+With a folder open, the AI chat uses [Pi](https://pi.dev), a free coding agent, on the model you have loaded. Say what you want changed. Pi looks through the folder by itself and lists its steps in a progress map, one per file. Then it works on one file at a time, and the editor opens the one it is on. The chat shows each file change and command before it happens. Nothing is saved or run until you click **Save** or **Run**. The first time, the app offers to install Pi. To chat without the agent, pick **Local model, chat only** above the chat.
+
+In a terminal, `code-llm -agent` opens Pi for the current folder.
 
 > [!WARNING]
-> Pi changes files and runs commands without asking each time, with your normal Windows permissions. Commit your work to Git first.
+> In a terminal, Pi changes files and runs commands without asking each time. In both places, commands run with your normal Windows permissions. Commit your work to Git first.
 
 What makes a local agent quick:
 
 - **A model that fits your graphics card completely.** On an 8 GB card, try [Ornith 1.5 9B](https://huggingface.co/ornith-ai/Ornith-1.5-9B-GGUF) (Q4_K_M, 5.8 GB).
 - **MTP.** Some models can guess their own next words. The app turns this on for each model that has it, if your llama.cpp build supports it.
 - **Short instructions.** Pi starts with about 1,500 tokens, and after that the model only reads what is new in each step.
-- **Less thinking.** Press `Shift+Tab` in Pi to change how much the model thinks.
+- **Less thinking.** Set **Thinking** at the top to Off or Compact. In a terminal, press `Shift+Tab`.
 
 The agent needs a 48k context, so the app raises it for the model you use. If that makes a larger model slow, lower it again in Chat or use a smaller model.
 

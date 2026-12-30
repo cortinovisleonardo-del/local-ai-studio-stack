@@ -25,10 +25,19 @@
   "use strict";
   return [
     {
+      version: "2026-12-30.4",
+      title: "The agent moves into the app",
+      items: [
+        { title: "No more terminal window", text: "Open a folder in Coding and say what to change in the AI chat. The Pi agent finds the files itself. Restart the app once first.", view: "coding", at: "#cd-ai-input" },
+        { title: "A progress map", text: "Before it changes anything, the agent lists what it will do and in which files. Then it works on one file at a time, and the editor opens the one it is on.", view: "coding", at: "#cd-ai-input" },
+        { title: "It asks first", text: "You see each file change and each command in the chat, and nothing happens until you click Save or Run.", view: "coding", at: "#cd-ai-provider" },
+      ],
+    },
+    {
       version: "2026-12-30.2",
       title: "Local coding agents",
       items: [
-        { title: "An agent for your project", text: "Open a folder in Coding and click Agent. Pi, a small and quick coding agent, reads and changes the files by itself, on your own model.", view: "coding", at: "#cd-agent" },
+        { title: "An agent for your project", text: "Open a folder in Coding and click Agent. Pi, a small and quick coding agent, reads and changes the files by itself, on your own model.", view: "coding", at: "#cd-ai-provider" },
         { title: "Faster replies from some models", text: "Models with a built-in speed boost (MTP), such as Ornith 1.5 9B, now use it in Chat, Coding and the agent. Restart the app once to turn it on.", view: "models" },
       ],
     },

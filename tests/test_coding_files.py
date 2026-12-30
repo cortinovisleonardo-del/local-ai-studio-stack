@@ -39,6 +39,41 @@ class CodingFiles(unittest.TestCase):
         studio.code_write_file("b.txt", "one\n2\n")
         self.assertEqual(self.raw("b.txt"), b"one\n2\n")
 
+    def test_the_agent_starts_on_the_local_model_and_passes_events_on_once(self):
+        self.raw("fake_pi.py", b"""import json, sys
+say = lambda **r: print(json.dumps(r), flush=True)
+for line in sys.stdin:
+    r = json.loads(line)
+    if r["type"] == "set_model":
+        say(type="response", command="set_model", success=r["modelId"] == "mine", error="Model not found")
+    if r["type"] == "prompt":
+        say(type="turn_start")
+        say(type="message_update", assistantMessageEvent={"type": "text_delta", "delta": r["message"]})
+        say(type="agent_settled")
+""")
+        popen, which = subprocess.Popen, studio.shutil.which
+        self.addCleanup(setattr, subprocess, "Popen", popen)
+        self.addCleanup(setattr, studio.shutil, "which", which)
+        self.addCleanup(studio.code_pi_stop)
+        studio.shutil.which = lambda name, path=None: name
+        subprocess.Popen = lambda args, **kw: popen([sys.executable, os.path.join(self.root, "fake_pi.py")], **kw)
+
+        with self.assertRaisesRegex(RuntimeError, "Model not found"):
+            studio.code_pi_start("other")
+        run = studio.code_pi_start("mine")
+        with self.assertRaisesRegex(ValueError, "Unknown agent command"):
+            studio.code_pi_send(run["id"], {"type": "bash", "command": "dir"})
+        studio.code_pi_send(run["id"], {"type": "prompt", "message": "hi"})
+        seen, after = [], run["next"]
+        while not seen or seen[-1]["type"] != "agent_settled":
+            got = studio.code_pi_events(run["id"], after)
+            seen, after = seen + got["events"], got["next"]
+        self.assertEqual(seen, [{"type": "text_delta", "delta": "hi"}, {"type": "agent_settled"}])
+        self.assertEqual(studio.code_pi_events(run["id"], after, 0)["events"], [])
+        studio.code_pi_stop()
+        with self.assertRaisesRegex(ValueError, "restarted"):
+            studio.code_pi_events(run["id"], after)
+
     def test_saving_keeps_an_older_encoding(self):
         self.raw("a.txt", "café".encode("cp1252"))
         self.assertEqual(studio.code_read_file("a.txt")["content"], "café")

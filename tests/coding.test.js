@@ -249,4 +249,23 @@ assert.throws(() => applyUnifiedPatch("alpha\nbeta\ngamma", "@@ -1,3 +1,3 @@\n a
 // models often leave out the space that starts an empty context line
 assert.equal(applyUnifiedPatch("a\n\nb\nc", "@@ -1,4 +1,4 @@\n a\n\n-b\n+B\n c"), "a\n\nB\nc");
 
+// the agent's tool calls, as the chat shows them
+{
+  const { describeToolCall } = require("../webui/studio-coding.js");
+  const root = "C:\\Users\\me\\Game";
+  assert.deepEqual(describeToolCall("read", { path: "c:\\users\\me\\game\\Assets\\A.cs" }, root), { kind: "look", title: "Read Assets/A.cs" });
+  assert.equal(describeToolCall("read", { path: "C:\\Users\\me\\Game2\\A.cs" }, root).title, "Read C:/Users/me/Game2/A.cs"); // outside the project: the whole path
+  const edit = describeToolCall("edit", { path: "A.cs", edits: [{ oldText: "a\nb", newText: "a\nc" }, { oldText: "x", newText: "y" }] }, root);
+  assert.equal(edit.kind, "edit");
+  assert.equal(edit.body, " a\n-b\n+c\n⋯\n-x\n+y");
+  assert.equal(describeToolCall("write", { path: "n.txt", content: "a\nb" }, root).body, "+a\n+b");
+  assert.deepEqual(describeToolCall("bash", { command: "ls" }, root), { kind: "run", title: "Run a command", body: "ls" });
+  assert.equal(describeToolCall("other", null, root).kind, "run"); // anything unknown is shown and asked
+
+  const { projectOutline } = require("../webui/studio-coding.js");
+  const tree = [{ type: "dir", path: "Assets" }, { type: "dir", path: "Assets/Scripts" }, { type: "file", path: "r2.log" }, { type: "file", path: "Assets/Scripts/A.cs" }, { type: "file", path: "Assets/Scripts/B.cs" }];
+  assert.equal(projectOutline(tree, 1), "Folders: Assets/\nCode files (first 1 of 2): Assets/Scripts/A.cs");
+  assert.equal(projectOutline([]), "");
+}
+
 console.log("coding.test.js passed");

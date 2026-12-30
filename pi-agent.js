@@ -1,4 +1,6 @@
-// Tells the coding agent Pi about the models in SL Multitasker. `code-llm -agent` loads it, so Pi's own settings stay as they are.
+// Tells the coding agent Pi about the models in SL Multitasker. The coding chat and `code-llm -agent` load it, so Pi's own settings stay as they are.
+import { relative, resolve } from "node:path";
+
 export default async function (pi) {
   const { data } = await (await fetch("http://127.0.0.1:8080/v1/models")).json();
   pi.registerProvider("sl-multitasker", {
@@ -15,5 +17,58 @@ export default async function (pi) {
         compat: { thinkingFormat: "qwen-chat-template" },
       };
     }),
+  });
+
+  // The rest is for the coding chat in the app, which runs Pi in its "rpc" mode.
+  if (!process.argv.includes("rpc")) return;
+
+  // The progress map: the agent lists its steps once, then does them one file at a time.
+  let steps = [], at = 0;
+  const show = ctx => ctx.ui.setStatus("map", JSON.stringify({ steps, at }));
+  const next = () => at < steps.length
+    ? `Now do step ${at + 1} of ${steps.length}: ${steps[at].goal} (${steps[at].file}). Only work on this step. Call step_done when it is finished.`
+    : "Every step is done. Tell the user in one or two plain sentences what you changed.";
+  const say = text => ({ content: [{ type: "text", text }], details: {} });
+  pi.registerTool({
+    name: "plan", label: "Progress map",
+    promptSnippet: "Show the user which files you will change, before you change them",
+    promptGuidelines: [
+      "The user's project is the cwd. When they want something changed, look for it there yourself with grep, find and read before you ask them anything. Use paths relative to the cwd.",
+      "Then call plan, and work through its steps one file at a time. Call step_done after each step.",
+    ],
+    description: "Shows the user your progress map. Call it before you change anything, once you have found the files you need with grep, find and read. One step per file, in the order you will work.",
+    parameters: {
+      type: "object", required: ["steps"],
+      properties: { steps: { type: "array", minItems: 1, items: { type: "object", required: ["goal", "file"], properties: {
+        goal: { type: "string", description: "What you will change, in a few plain words" },
+        file: { type: "string", description: "Path of the file, from the project folder" },
+      } } } },
+    },
+    async execute(id, args, signal, onUpdate, ctx) { steps = args.steps; at = 0; show(ctx); return say(next()); },
+  });
+  pi.registerTool({
+    name: "step_done", label: "Step done",
+    description: "Marks the current step of the progress map as finished and gives you the next one.",
+    parameters: { type: "object", properties: {} },
+    async execute(id, args, signal, onUpdate, ctx) { at = Math.min(at + 1, steps.length); show(ctx); return say(next()); },
+  });
+  pi.on("before_agent_start", (event, ctx) => { if (at >= steps.length) { steps = []; at = 0; show(ctx); } }); // an unfinished map stays, for "go on"
+
+  // Thinking set to Compact in the app
+  pi.on("before_provider_request", ({ payload }) => pi.getThinkingLevel() === "low" ? { ...payload, thinking_budget_tokens: 512 } : undefined);
+
+  // File tools stay inside the project. Everything except looking at files waits for a yes. The chat finds the details by the call's id.
+  pi.on("tool_call", async (event, ctx) => {
+    if (event.toolName === "plan" || event.toolName === "step_done") return;
+    const files = ["read", "grep", "find", "ls", "edit", "write"].includes(event.toolName);
+    const path = event.input.path || ".";
+    if (files && (/^(~|file:)/i.test(path) || /^\.\.([\\/]|$)|^([\\/]|[A-Za-z]:)/.test(relative(ctx.cwd, resolve(ctx.cwd, path))))) {
+      return { block: true, reason: 'That is outside the project folder. Use paths that start at the project folder, such as "." for the folder itself.' };
+    }
+    if (["read", "grep", "find", "ls"].includes(event.toolName)) return;
+    if (["edit", "write"].includes(event.toolName) && at >= steps.length) return { block: true, reason: "Call plan first, with one step for each file you will change." };
+    if (await ctx.ui.select(event.toolCallId, ["yes", "no"]) !== "yes") {
+      return { block: true, reason: "The user said no to this. Stop and ask what they want instead." };
+    }
   });
 }

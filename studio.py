@@ -2,7 +2,7 @@
 
 Listens on 127.0.0.1 and only answers the SL Multitasker page (Host + Origin checks), so other sites can't start downloads.
 """
-import argparse, base64, csv, ctypes, glob, hashlib, hmac, html as html_mod, io, ipaddress, json, os, re, secrets, shutil, socket, struct, subprocess, sys, threading, time, uuid, webbrowser, winreg, zlib
+import argparse, base64, csv, ctypes, glob, hashlib, hmac, html as html_mod, io, ipaddress, json, os, re, secrets, shutil, socket, struct, subprocess, sys, tempfile, threading, time, uuid, webbrowser, winreg, zlib
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes as W
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -974,6 +974,7 @@ def shutdown_all(save_cache=True):
 
     stopped_code = 0
     try:
+        code_pi_stop()
         cres = code_exec_stop()
         stopped_code = int((cres or {}).get("stopped") or 0)
     except Exception:
@@ -9590,6 +9591,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, coding_ai.status())
             if route == "/code/ai/models":
                 return self.reply(200, coding_ai.models(qs.get("provider", [""])[0], qs.get("force", ["0"])[0] == "1"))
+            if route == "/code/pi":
+                return self.reply(200, code_pi_status())
+            if route == "/code/pi/events":
+                return self.reply(200, code_pi_events(qs.get("id", [""])[0], int(qs.get("after", ["0"])[0])))
             if route == "/code/tree":
                 return self.reply(200, code_tree())
             if route == "/code/search":
@@ -9871,8 +9876,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, code_git_action(body))
             if route == "/code/exec/start":
                 return self.reply(200, code_exec_start(body.get("command", "")))
-            if route == "/code/agent":
-                return self.reply(200, code_agent_start())
+            if route == "/code/pi/start":
+                return self.reply(200, code_pi_start(body.get("model")))
+            if route == "/code/pi/send":
+                return self.reply(200, code_pi_send(body.get("id"), body.get("record")))
+            if route == "/code/pi/stop":
+                return self.reply(200, code_pi_stop())
             if route == "/code/exec/stop":
                 return self.reply(200, code_exec_stop(body.get("id", "")))
             if route == "/code/ai/link":
@@ -10302,13 +10311,146 @@ def code_exec_start(command):
     return {"ok": True, "id": jid, "state": "running", "cwd": root}
 
 
-def code_agent_start():
+def _kill_tree(p):
+    if os.name == "nt":
+        subprocess.run(["taskkill.exe", "/f", "/t", "/pid", str(p.pid)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NOWIN, timeout=5)
+    else:
+        p.terminate()
+
+
+# ---------- the coding agent Pi, shown in the AI Coding Chat ----------
+# Pi runs hidden in its RPC mode (one JSON record per line). pi-agent.js makes it ask before it changes or runs anything.
+PI_COMMANDS = {"prompt", "abort", "set_thinking_level", "extension_ui_response"}
+pi_ready = threading.Condition()
+pi_start_lock = threading.Lock()
+pi_run = None
+
+
+def _pi_env():
+    """Adds folders that an installer put on the PATH after this program started."""
+    path = os.environ.get("PATH", "")
+    for hive, key in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"), (winreg.HKEY_CURRENT_USER, "Environment")):
+        try:
+            with winreg.OpenKey(hive, key) as k:
+                path += os.pathsep + os.path.expandvars(str(winreg.QueryValueEx(k, "Path")[0]))
+        except OSError:
+            pass
+    return {**os.environ, "PATH": path}
+
+
+def code_pi_status():
+    path = _pi_env()["PATH"]
+    return {"installed": bool(shutil.which("pi", path=path)), "npm": bool(shutil.which("npm", path=path))}
+
+
+def _pi_slim(r):
+    """What the chat needs from one of Pi's records, or None."""
+    kind = r.get("type")
+    if kind == "message_update":
+        e = r.get("assistantMessageEvent") or {}
+        return {"type": e["type"], "delta": e.get("delta", "")} if e.get("type") in ("text_delta", "thinking_delta") else None
+    if kind == "message_end":
+        m = r.get("message") or {}
+        return {"type": kind, "error": m.get("errorMessage") or "request failed"} if m.get("stopReason") == "error" else None
+    if kind == "tool_execution_end":
+        parts = (r.get("result") or {}).get("content") or []
+        text = "".join(str(c.get("text") or "") for c in parts if isinstance(c, dict))
+        return {"type": kind, "toolCallId": r.get("toolCallId"), "isError": bool(r.get("isError")), "text": text[-4000:]}
+    if kind == "response" and r.get("success") and r.get("command") != "set_model":
+        return None
+    return r if kind in ("tool_execution_start", "extension_ui_request", "agent_settled", "compaction_start", "response") else None
+
+
+def _pi_add(run, event):
+    with pi_ready:
+        run["events"].append(event)
+        pi_ready.notify_all()
+
+
+def _pi_read(run):
+    p = run["proc"]
+    with p:  # closes its pipes at the end
+        for line in p.stdout:
+            try:
+                event = _pi_slim(json.loads(line))
+            except (ValueError, AttributeError):
+                continue
+            if event:
+                _pi_add(run, event)
+    with run["err"] as f:
+        f.seek(0)
+        tail = f.read().decode("utf-8", "replace").strip()[-600:]
+    _pi_add(run, {"type": "exit", "error": tail or "Pi stopped."})
+
+
+def _pi_write(run, record):
+    with run["lock"]:
+        run["proc"].stdin.write(json.dumps(record).encode() + b"\n")
+        run["proc"].stdin.flush()
+
+
+def code_pi_stop():
+    global pi_run
+    run, pi_run = pi_run, None
+    if run is None or run["proc"].poll() is not None:
+        return {"ok": True, "stopped": 0}
+    _kill_tree(run["proc"])
+    return {"ok": True, "stopped": 1}
+
+
+def code_pi_start(model):
+    global pi_run
     root = _code_root()
     if not root:
         raise ValueError("Open a project folder first.")
-    subprocess.Popen(["powershell", "-NoExit", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", os.path.join(A.base, "start-llama.ps1"), "-agent"],
-                     cwd=root, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+    env = _pi_env()
+    exe = shutil.which("pi", path=env["PATH"])
+    if not exe:
+        raise ValueError("Pi isn't installed yet.")
+    with pi_start_lock:
+        code_pi_stop()
+        shell = "bash" if shutil.which("git", path=env["PATH"]) else "powershell"  # Pi's normal shell is Git Bash
+        err = tempfile.TemporaryFile()
+        p = subprocess.Popen(
+            [exe, "--mode", "rpc", "--no-session", "--no-extensions", "-e", os.path.join(A.base, "pi-agent.js"), "--tools", f"read,grep,find,ls,edit,write,plan,step_done,{shell}"],
+            cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, creationflags=NOWIN)
+        run = pi_run = {"id": uuid.uuid4().hex[:12], "proc": p, "err": err, "lock": threading.Lock(), "events": [], "dropped": 0}
+        threading.Thread(target=_pi_read, args=(run,), daemon=True).start()
+        # Pi may have a cloud model as its default, so nothing is asked before the local one is set.
+        _pi_write(run, {"type": "set_model", "provider": "sl-multitasker", "modelId": str(model or "")})
+        with pi_ready:
+            pi_ready.wait_for(lambda: any(e["type"] in ("response", "exit") for e in run["events"]), 60)
+            answer = next((e for e in run["events"] if e["type"] in ("response", "exit")), {"error": "Pi didn't answer."})
+        if not answer.get("success"):
+            code_pi_stop()
+            raise RuntimeError(f"Pi couldn't start: {answer.get('error')}")
+        return {"id": run["id"], "next": len(run["events"])}
+
+
+def _pi_get(run_id):
+    run = pi_run
+    if run is None or run["id"] != run_id:
+        raise ValueError("The agent was restarted. Send your message again.")
+    return run
+
+
+def code_pi_send(run_id, record):
+    if not isinstance(record, dict) or record.get("type") not in PI_COMMANDS:
+        raise ValueError("Unknown agent command")
+    _pi_write(_pi_get(run_id), record)
     return {"ok": True}
+
+
+def code_pi_events(run_id, after, wait=20):
+    """Waits for events past `after`. The page is the only reader, so what it has seen is dropped."""
+    run = _pi_get(run_id)
+    with pi_ready:
+        gone = max(0, min(after - run["dropped"], len(run["events"])))
+        del run["events"][:gone]
+        run["dropped"] += gone
+        pi_ready.wait_for(lambda: run["events"], wait)
+        return {"events": list(run["events"]), "next": run["dropped"] + len(run["events"])}
 
 
 def code_exec_poll(jid):
@@ -10336,11 +10478,7 @@ def code_exec_stop(jid=""):
         p = j.get("proc")
         if p is not None and j.get("state") == "running":
             try:
-                if os.name == "nt":
-                    subprocess.run(["taskkill.exe", "/f", "/t", "/pid", str(p.pid)],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NOWIN, timeout=5)
-                else:
-                    p.terminate()
+                _kill_tree(p)
                 stopped += 1
                 with code_lock:
                     j["state"] = "stopped"

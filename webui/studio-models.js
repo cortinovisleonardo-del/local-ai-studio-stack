@@ -1915,6 +1915,12 @@
     },
     getActiveModel: () => activeModel,
     isRouter: () => router,
+    // Reloads the active model when its context is smaller than this.
+    ensureContext: async min => {
+      if ((window.slServerCtx || 0) >= min) return;
+      await applyContext(min);
+      if ((window.slServerCtx || 0) < min) throw new Error(ctxStatus.textContent || "the model couldn't get a larger context");
+    },
     unloadActiveModel: async () => {
       if (!activeModel || !router) return false;
       const target = activeModel;

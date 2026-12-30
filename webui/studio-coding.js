@@ -245,6 +245,7 @@
   function buildCodingMessages({ question = "", history = [], activeFile = null, selection = "", extraFiles = [], gitDiff = "", limits = CONTEXT_LIMITS.local } = {}) {
     const sys = [
       "You are an expert senior software engineer inside SL Multitasker.",
+      "You can't open, search or change files yourself. If you need a file that isn't included, ask the user to open or pin it. Never answer with a made-up action or tool call.",
       "Give concise, accurate answers. When proposing edits to an existing file, prefer a clean unified diff inside a ```diff fenced block (with --- a/path, +++ b/path, and @@ hunks) OR a complete replacement code block tagged with the file path.",
       "Never fabricate file contents that were not provided.",
     ].join(" ");
@@ -269,6 +270,36 @@
     const userText = ctxParts.length ? `${ctxParts.join("\n\n")}\n\n---\n${question}` : question;
     msgs.push({ role: "user", content: userText });
     return msgs;
+  }
+
+  // What one of the agent's tool calls does, for its card in the chat: { kind, title, body }. Reading needs no card, only a line.
+  function describeToolCall(name, args = {}, root = "") {
+    const a = args && typeof args === "object" ? args : {};
+    const slash = p => String(p || "").replace(/\\/g, "/");
+    const base = `${slash(root).replace(/\/$/, "")}/`;
+    const full = slash(a.path);
+    const path = full.toLowerCase().startsWith(base.toLowerCase()) ? full.slice(base.length) : full.replace(/^\.\//, "");
+    if (name === "plan") return { kind: "look", path, title: "Made the progress map" };
+    if (name === "step_done") return { kind: "look", path, title: "Finished a step" };
+    if (name === "read") return { kind: "look", title: `Read ${path}` };
+    if (name === "ls") return { kind: "look", title: `Listed ${path || "the project folder"}` };
+    if (name === "grep" || name === "find") return { kind: "look", title: `Searched for ${a.pattern}` };
+    if (name === "bash" || name === "powershell") return { kind: "run", title: "Run a command", body: String(a.command || "") };
+    if (name === "write") return { kind: "edit", path, title: `Write ${path}`, body: String(a.content ?? "").split("\n").map(l => `+${l}`).join("\n") };
+    if (name === "edit") {
+      return { kind: "edit", path, title: `Change ${path}`, body: (Array.isArray(a.edits) ? a.edits : []).map(e => computeUnifiedDiff(e?.oldText, e?.newText, path).diff.split("\n").slice(3).join("\n")).join("\n⋯\n") };
+    }
+    return { kind: "run", title: `Use ${name}`, body: JSON.stringify(a, null, 2) };
+  }
+
+  // A short map of the project for the agent's first message, so it doesn't guess file names.
+  function projectOutline(tree = [], max = 80) {
+    const top = tree.filter(e => e.type === "dir" && !e.path.includes("/")).map(e => `${e.path}/`);
+    const code = tree.filter(e => e.type === "file" && detectLanguage(e.path) !== "text").map(e => e.path);
+    return [
+      top.length && `Folders: ${top.slice(0, 40).join(", ")}`,
+      code.length && `Code files${code.length > max ? ` (first ${max} of ${code.length})` : ""}: ${code.slice(0, max).join(", ")}`,
+    ].filter(Boolean).join("\n");
   }
 
   function safePreviewDoc(code = "", lang = "html") {
@@ -500,6 +531,8 @@
       createStreamParser,
       groupModels,
       CONTEXT_LIMITS,
+      describeToolCall,
+      projectOutline,
       safePreviewDoc,
     };
   }
@@ -523,10 +556,12 @@
     pinned: [],           // extra rel paths attached to AI chat
     git: { isGit: false, branch: "", branches: [], files: [] },
     diffView: { title: "", diff: "", added: 0, removed: 0 },
-    chat: [],             // [{ role, content, blocks }]
+    chat: [],             // [{ role, content, blocks, log }] — log: what the agent said and did, in order
     chatWriting: false,
     chatAbort: null,
-    ai: { providers: [], provider: "", models: [], picked: {}, loading: false, error: "" }, // provider "" = local model
+    ai: { providers: [], provider: "", models: [], picked: {}, loading: false, error: "" }, // provider "" = the agent, "local" = the local model without tools
+    pi: null,             // { id, next, key } of the running agent
+    map: { steps: [], at: 0 }, // the agent's progress map
     cmdHistory: [],
     cmdIdx: -1,
 
@@ -841,6 +876,10 @@
       });
       return;
     }
+    if (askingCall()) {
+      window.SLMultitaskerTasks.set("coding", { active: true, indet: true, label: "Your OK?", detail: "The agent is waiting for your answer in Coding" });
+      return;
+    }
     if (state.chatWriting) {
       const last = state.chat[state.chat.length - 1];
       const toks = last?.role === "assistant" ? Math.round((last.content || "").length / 3.8) : 0;
@@ -1150,17 +1189,41 @@
     if (now) { cancelAnimationFrame(chatFrame); chatFrame = 0; drawChat(); }
     else chatFrame ||= requestAnimationFrame(() => { chatFrame = 0; drawChat(); });
   }
+  const askingCall = () => state.chat.at(-1)?.log?.find(e => e.ask);
+  function drawAgentStep(e, mi, ei) {
+    if (e.text !== undefined) return e.text.trim() ? `<div class="cd-msg-text text">${prose(e.text.trim())}</div>` : "";
+    const d = describeToolCall(e.name, e.args, state.workspace.root);
+    if (d.kind === "look") return `<div class="cd-msg-by">${esc(d.title)}${e.failed ? " (didn't work)" : ""}</div>`;
+    const lang = d.kind === "edit" ? "diff" : "bash";
+    const risk = d.kind === "run" ? isRiskyCommand(d.body) : {};
+    const buttons = e.ask
+      ? `<button type="button" class="quiet" data-agent-no="${mi}:${ei}">Don't</button><button type="button" class="main-btn" data-agent-yes="${mi}:${ei}">${d.kind === "edit" ? "Save" : "Run"}</button>`
+      : `<span class="dim" style="font-size:11px">${esc(e.refused ? "Not done" : e.failed ? "Didn't work" : e.done ? "Done" : "Working…")}</span>`;
+    return `<div class="cd-code-card">
+      <div class="row"><span class="mono grow" style="font-size:11px">${esc(d.title)}</span>${buttons}</div>
+      ${e.ask && risk.risky ? `<div class="note-warn" role="alert">⚠ ${esc(risk.reason)}</div>` : ""}
+      <pre class="mono">${window.SLMultitaskerMarkdown ? window.SLMultitaskerMarkdown.highlight(d.body, lang) : esc(d.body)}</pre>
+      ${e.output && !e.refused && (d.kind === "run" || e.failed) ? `<pre class="mono dim">${esc(e.output)}</pre>` : ""}
+    </div>`;
+  }
   function drawChat() {
     const box = $("cd-ai-log");
     if (!box) return;
     const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
     if (!state.chat.length) {
-      box.innerHTML = `<div class="dim" style="font-size:12.5px;padding:10px">Ask about the open file, ask for a bug fix, or click a quick action. Suggested diffs get a <b>Preview Diff → Apply</b> button.</div>`;
+      box.innerHTML = `<div class="dim" style="font-size:12.5px;padding:10px">Say what you want changed or explained. The agent looks through the open folder by itself, and asks you before it saves a file or runs a command.</div>`;
       return;
     }
     box.innerHTML = state.chat.map((m, mi) => {
       if (m.role === "user") {
         return `<div class="cd-msg user"><div class="cd-msg-text">${esc(m.content)}</div></div>`;
+      }
+      const by = m.from ? `<div class="cd-msg-by">${esc(m.from)}</div>` : "";
+      const note = m.note ? `<div class="note-warn" role="alert">${esc(m.note)}</div>` : "";
+      if (m.log) {
+        const busy = state.chatWriting && mi === state.chat.length - 1 && !askingCall();
+        const now = m.status || (m.thinking ? `Thinking… ~${Math.ceil(m.thinking / 4)} tokens` : "Working…");
+        return `<div class="cd-msg assistant">${by}${m.log.map((e, ei) => drawAgentStep(e, mi, ei)).join("")}${busy ? `<div class="dim">${esc(now)}</div>` : ""}${note}</div>`;
       }
       const blocks = parseCodeBlocks(m.content || "");
       const between = String(m.content || "").split(/```[^\n`]*\n[\s\S]*?```/);
@@ -1175,23 +1238,21 @@
           <pre class="mono">${window.SLMultitaskerMarkdown ? window.SLMultitaskerMarkdown.highlight(b.code, b.isDiff ? "diff" : b.lang) : esc(b.code)}</pre>
         </div>${text(between[bi + 1])}`).join("");
       const waiting = state.chatWriting && mi === state.chat.length - 1 && !m.content ? `<div class="dim">${m.thinking ? `Thinking… ~${Math.ceil(m.thinking / 4)} tokens` : `Waiting for ${esc(m.from || "the model")}…`}</div>` : "";
-      const by = m.from ? `<div class="cd-msg-by">${esc(m.from)}</div>` : "";
-      const note = m.note ? `<div class="note-warn" role="alert">${esc(m.note)}</div>` : "";
       return `<div class="cd-msg assistant">${by}${waiting}${blocksHtml}${note}</div>`;
     }).join("");
     if (atEnd) box.scrollTop = box.scrollHeight;
   }
 
-  // ---------- which AI answers: the local model, or a linked cloud provider ----------
+  // ---------- which AI answers: the agent, the local model alone, or a linked cloud provider ----------
   const cloudProvider = () => state.ai.providers.find(p => p.id === state.ai.provider && p.linked) || null;
 
   function renderAiPicker() {
     const prov = $("cd-ai-provider"), model = $("cd-ai-model"), note = $("cd-ai-note");
     if (!prov || !model || !note) return;
     const cloud = cloudProvider();
-    prov.innerHTML = `<option value="">Local model</option>` +
+    prov.innerHTML = `<option value="">Pi agent, on your local model</option><option value="local">Local model, chat only</option>` +
       state.ai.providers.filter(p => p.linked).map(p => `<option value="${esc(p.id)}">${esc(p.label)}</option>`).join("");
-    prov.value = cloud ? cloud.id : "";
+    prov.value = cloud ? cloud.id : state.ai.provider === "local" ? "local" : "";
     prov.disabled = state.chatWriting;
     model.hidden = !cloud;
     model.disabled = state.chatWriting || state.ai.loading || !state.ai.models.length;
@@ -1348,11 +1409,149 @@
     b.classList.toggle("main-btn", !state.chatWriting);
   }
 
+  // ---------- the coding agent Pi, which runs hidden in the helper ----------
+  const PI_CONTEXT = 49152; // Pi shortens the chat once less than 16k is free and keeps the last 20k, so it needs more than 36k
+  const piSend = record => helper("/code/pi/send", { id: state.pi?.id, record });
+  const answerPi = (e, yes) => { const id = e.ask; e.ask = ""; e.refused = !yes; renderChat(true); syncCodingTask(); return piSend({ type: "extension_ui_response", id, value: yes ? "yes" : "no" }); };
+
+  async function startPi(model, reply) {
+    if ((window.slServerCtx || 0) < PI_CONTEXT) {
+      reply.status = "Giving the model 48k context, which the agent needs…";
+      renderChat();
+      await window.SLMultitaskerModels.ensureContext(PI_CONTEXT);
+    }
+    const key = `${state.workspace.root}|${model}|${window.slServerCtx}`;
+    if (state.pi?.key === key) return false;
+    reply.status = "Starting Pi…";
+    renderChat();
+    state.pi = null;
+    state.pi = { ...await helper("/code/pi/start", { model }), key };
+    return true;
+  }
+
+  // Which files the agent will change, in order. The one it is on opens in the editor.
+  function renderMap() {
+    const box = $("cd-map"), { steps, at } = state.map;
+    box.hidden = !steps.length;
+    box.innerHTML = `<b>Progress map</b> <span class="dim">${at} of ${steps.length}</span><ol>${steps.map((s, i) =>
+      `<li class="${i < at ? "done" : i === at ? "now" : ""}"><span aria-hidden="true">${i < at ? "✓" : i === at ? "●" : "○"}</span> ${esc(s.goal)} <button type="button" class="quiet mono" data-map-file="${esc(s.file)}">${esc(s.file)}</button></li>`).join("")}</ol>`;
+  }
+  const projectPath = p => describeToolCall("edit", { path: p }, state.workspace.root).path;
+  const showFile = async p => { if (state.tree.some(e => e.type === "file" && e.path === projectPath(p))) await openFile(projectPath(p)); };
+
+  // Reads the agent's events until it is finished.
+  async function followPi(reply) {
+    for (;;) {
+      const got = await helper(`/code/pi/events?id=${state.pi.id}&after=${state.pi.next}`);
+      state.pi.next = got.next;
+      for (const ev of got.events) {
+        const call = ev.toolCallId && reply.log.find(e => e.id === ev.toolCallId);
+        if (ev.type !== "extension_ui_request") reply.status = "";
+        if (ev.type === "text_delta") {
+          if (reply.log.at(-1)?.text === undefined) reply.log.push({ text: "" });
+          reply.log.at(-1).text += ev.delta;
+          reply.content += ev.delta;
+        } else if (ev.type === "thinking_delta") reply.thinking = (reply.thinking || 0) + ev.delta.length;
+        else if (ev.type === "tool_execution_start") { reply.thinking = 0; reply.log.push({ id: ev.toolCallId, name: ev.toolName, args: ev.args }); }
+        else if (ev.type === "tool_execution_end" && call) {
+          if (ev.isError && ev.text.startsWith("Call plan first")) { reply.log.splice(reply.log.indexOf(call), 1); continue; } // it tries again after planning
+          Object.assign(call, { ask: "", done: true, failed: ev.isError, output: ev.text });
+          if (!ev.isError && describeToolCall(call.name, call.args).kind === "edit") await reloadOpenFiles();
+        } else if (ev.type === "extension_ui_request" && ev.statusKey === "map") {
+          state.map = JSON.parse(ev.statusText);
+          renderMap();
+          if (state.map.steps[state.map.at]) await showFile(state.map.steps[state.map.at].file);
+        } else if (ev.type === "extension_ui_request" && ev.method === "select") {
+          const asked = reply.log.find(e => e.id === ev.title);
+          if (asked) asked.ask = ev.id;
+          if (asked?.args?.path) await showFile(asked.args.path);
+          if (!asked || state.chatAbort?.signal.aborted) await answerPi(asked || { ask: ev.id }, false);
+        } else if (ev.type === "compaction_start") reply.status = "Shortening the earlier chat…";
+        else if (ev.type === "message_end") reply.note = `Error: ${ev.error}`;
+        else if (ev.type === "response" && !ev.success) throw new Error(ev.error);
+        else if (ev.type === "exit") { state.pi = null; throw new Error(ev.error); }
+        else if (ev.type === "agent_settled") return;
+      }
+      renderChat();
+      syncCodingTask();
+    }
+  }
+
+  async function askPi(q) {
+    const model = window.SLMultitaskerModels?.getActiveModel?.() || "";
+    if (!model) { toast("Choose a model at the top first."); return false; }
+    const unsaved = unsavedTabs();
+    if (unsaved.length) { toast(`Save ${unsaved[0].path} first, so the agent works on what you see.`); return false; }
+    let pi;
+    try { pi = await helper("/code/pi"); } catch (err) { toast(err.message); return false; }
+    if (!pi.installed) {
+      toast("The agent needs Pi, a free program. Install it once, then send your message again.");
+      $("cd-term").hidden = false;
+      askConfirmCommand(pi.npm ? "npm install -g --ignore-scripts @earendil-works/pi-coding-agent" : 'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://pi.dev/install.ps1 | iex"');
+      return false;
+    }
+    if (state.chatWriting) return false; // a second click while Pi was looked up
+    state.chatWriting = true;
+    const abort = state.chatAbort = new AbortController();
+    const asked = { role: "user", content: q }, reply = { role: "assistant", content: "", log: [], from: "Pi" };
+    const stop = () => {
+      reply.log.filter(e => e.ask).forEach(e => answerPi(e, false).catch(() => {}));
+      if (state.pi) piSend({ type: "abort" }).catch(() => {});
+    };
+    abort.signal.addEventListener("abort", stop);
+    let failed = false;
+    try {
+      state.chat.push(asked, reply);
+      syncSendButton(); renderAiPicker(); syncCodingTask(); renderChat(true);
+      const isNew = await startPi(model, reply);
+      if (abort.signal.aborted) return true;
+      const tab = activeTab(), ta = $("cd-editor");
+      const selection = tab && ta && ta.selectionEnd > ta.selectionStart ? ta.value.slice(ta.selectionStart, ta.selectionEnd).slice(0, CONTEXT_LIMITS.local.selection) : "";
+      const about = [
+        isNew && projectOutline(state.tree),
+        tab && !tab.scratch && `Open in the editor: ${tab.path}`,
+        state.pinned.length && `Pinned files: ${state.pinned.join(", ")}`,
+        selection && `Selected lines:\n\`\`\`\n${selection}\n\`\`\``,
+      ].filter(Boolean).join("\n");
+      await piSend({ type: "set_thinking_level", level: { off: "off", full: "high" }[document.body.dataset.thinkMode] || "low" });
+      await piSend({ type: "prompt", message: about ? `${q}\n\n${about}` : q });
+      await followPi(reply);
+      if (!reply.log.length && !reply.note) reply.note = "The model sent an empty reply.";
+    } catch (err) {
+      if (!abort.signal.aborted) { failed = true; reply.note = `Error: ${err.message}`; }
+      if (/agent was restarted/.test(err.message)) state.pi = null;
+    } finally {
+      if (abort.signal.aborted) reply.note = "Stopped.";
+      if (!reply.content) asked.failed = reply.failed = true;
+      reply.log.forEach(e => { e.ask = ""; });
+      state.chatWriting = false;
+      state.chatAbort = null;
+      syncSendButton(); renderAiPicker(); renderChat(true);
+      syncCodingTask(failed ? "error" : "done");
+      if (reply.log.some(e => e.done && !e.failed && describeToolCall(e.name, e.args).kind !== "look")) await reloadOpenFiles();
+    }
+    return true;
+  }
+
+  async function reloadOpenFiles() {
+    for (const t of state.tabs.filter(t => !t.scratch && !t.dirty)) {
+      try {
+        const { content } = await helper(`/code/file?path=${encodeURIComponent(t.path)}`);
+        if (!t.dirty) t.content = t.original = content;
+      } catch {} // deleted meanwhile: the tab keeps its text
+    }
+    renderEditor();
+    await refreshTree();
+    await refreshGit();
+  }
+
+  // Returns false when nothing was sent, so the question can go back into the box.
   async function askCodingAI(question, action = "") {
     if (state.chatWriting) return;
     const q = String(question || "").trim();
     if (!q) return;
     const cloud = cloudProvider();
+    if (!cloud && state.ai.provider !== "local" && state.helperOnline && state.workspace.root) return askPi(q);
     let model;
     if (cloud) {
       model = $("cd-ai-model")?.value || "";
@@ -1915,6 +2114,9 @@
       if (state.chatWriting || !state.chat.length) return;
       const old = state.chat;
       state.chat = [];
+      state.map = { steps: [], at: 0 };
+      renderMap();
+      if (state.pi) { state.pi = null; helper("/code/pi/stop", {}).catch(() => {}); } // a new chat starts the agent afresh
       renderChat();
       window.SLMultitaskerQoL?.pushUndo?.({ label: "Cleared the coding chat", onUndo: () => { state.chat = old; renderChat(); } });
     });
@@ -1924,7 +2126,7 @@
       const q = $("cd-ai-input").value.trim();
       if (!q) return;
       $("cd-ai-input").value = "";
-      askCodingAI(q);
+      askCodingAI(q).then(sent => { if (sent === false && !$("cd-ai-input").value) $("cd-ai-input").value = q; });
     });
     $("cd-ai-quick")?.addEventListener("click", e => {
       const b = e.target.closest("button"); if (!b) return;
@@ -1943,9 +2145,18 @@
       state.pinned = state.pinned.filter(p => p !== b.dataset.unpin);
       renderRail(); renderChatContext();
     });
+    $("cd-map")?.addEventListener("click", e => { const f = e.target.closest("[data-map-file]")?.dataset.mapFile; if (f) showFile(f); });
     $("cd-ai-log")?.addEventListener("click", async e => {
       const b = e.target.closest("button"); if (!b) return;
       if (b.dataset.do === "code") { navigator.clipboard?.writeText(b.nextElementSibling.textContent).then(() => toast("Copied")).catch(() => {}); return; }
+      if (b.dataset.agentYes || b.dataset.agentNo) {
+        const [mi, ei] = (b.dataset.agentYes || b.dataset.agentNo).split(":").map(Number);
+        const step = state.chat[mi]?.log?.[ei];
+        const clash = b.dataset.agentYes && step?.args?.path && unsavedTabs().find(t => t.path === projectPath(step.args.path));
+        if (clash) { toast(`You changed ${clash.path} in the editor. Save it first.`); return; }
+        if (step?.ask) answerPi(step, Boolean(b.dataset.agentYes)).catch(err => toast(err.message));
+        return;
+      }
       if (b.dataset.copyBlk) {
         const [mi, bi] = b.dataset.copyBlk.split(":").map(Number);
         const blk = parseCodeBlocks(state.chat[mi]?.content || "")[bi];
@@ -2004,9 +2215,6 @@
           },
         });
       }
-    });
-    $("cd-agent")?.addEventListener("click", async () => {
-      try { await helper("/code/agent", {}); toast("The agent opens in its own window."); } catch (err) { toast(err.message); }
     });
     $("cd-quick-run")?.addEventListener("click", e => {
       const b = e.target.closest("button[data-qrun]"); if (!b) return;

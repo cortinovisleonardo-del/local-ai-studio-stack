@@ -13,7 +13,7 @@ export default async function (pi) {
       return {
         id, name: id, reasoning: true, input: ["text"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow, maxTokens: contextWindow,
+        contextWindow, maxTokens: Math.min(contextWindow, 8192), // a small model that starts repeating itself has to stop
         compat: { thinkingFormat: "qwen-chat-template" },
       };
     }),

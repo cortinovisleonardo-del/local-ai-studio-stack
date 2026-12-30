@@ -56,7 +56,7 @@ for line in sys.stdin:
         self.addCleanup(setattr, studio.shutil, "which", which)
         self.addCleanup(studio.code_pi_stop)
         studio.shutil.which = lambda name, path=None: name
-        subprocess.Popen = lambda args, **kw: popen([sys.executable, os.path.join(self.root, "fake_pi.py")], **kw)
+        subprocess.Popen = lambda args, **kw: popen([sys.executable, os.path.join(self.root, "fake_pi.py")] if args[0] == "pi" else args, **kw)
 
         with self.assertRaisesRegex(RuntimeError, "Model not found"):
             studio.code_pi_start("other")

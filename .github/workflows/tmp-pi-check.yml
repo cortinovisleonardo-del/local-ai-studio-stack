@@ -20,3 +20,4 @@ jobs:
           node tests/tmpwin/fake.js & sleep 2
           PYTHONIOENCODING=utf-8 timeout 240 python -u tests/tmpwin/drive.py
 # 2
+# 3

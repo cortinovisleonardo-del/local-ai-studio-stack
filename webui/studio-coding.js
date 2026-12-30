@@ -1434,7 +1434,7 @@
     const box = $("cd-map"), { steps, at } = state.map;
     box.hidden = !steps.length;
     box.innerHTML = `<b>Progress map</b> <span class="dim">${at} of ${steps.length}</span><ol>${steps.map((s, i) =>
-      `<li class="${i < at ? "done" : i === at ? "now" : ""}"><span aria-hidden="true">${i < at ? "✓" : i === at ? "●" : "○"}</span> ${esc(s.goal)} <button type="button" class="quiet mono" data-map-file="${esc(s.file)}">${esc(s.file)}</button></li>`).join("")}</ol>`;
+      `<li class="${i < at ? "done" : i === at ? "now" : ""}"><span aria-hidden="true">${i < at ? (s.changed ? "✓" : "–") : i === at ? "●" : "○"}</span> ${esc(s.goal)}${i < at && !s.changed ? " (no edit)" : ""} <button type="button" class="quiet mono" data-map-file="${esc(s.file)}">${esc(s.file)}</button></li>`).join("")}</ol>`;
   }
   const projectPath = p => describeToolCall("edit", { path: p }, state.workspace.root).path;
   const showFile = async p => { if (state.tree.some(e => e.type === "file" && e.path === projectPath(p))) await openFile(projectPath(p)); };

@@ -28,7 +28,7 @@ export default async function (pi) {
   const show = ctx => ctx.ui.setStatus("map", JSON.stringify({ steps, at }));
   const next = () => at < steps.length
     ? `Now do step ${at + 1} of ${steps.length}: ${steps[at].goal} (${steps[at].file}). Only work on this step. Call step_done when it is finished.`
-    : "Every step is done. Tell the user in one or two plain sentences what you changed.";
+    : `That was the last step. Tell the user in one or two plain sentences what you changed.${steps.filter(s => !s.changed).map(s => ` You changed nothing for "${s.goal}", so say that too.`).join("")}`;
   const say = text => ({ content: [{ type: "text", text }], details: {} });
   pi.registerTool({
     name: "plan", label: "Progress map",
@@ -59,14 +59,18 @@ export default async function (pi) {
     name: "step_done", label: "Step done",
     description: "Marks the current step of the progress map as finished and gives you the next one.",
     parameters: { type: "object", properties: {} },
-    async execute(id, args, signal, onUpdate, ctx) { at = Math.min(at + 1, steps.length); show(ctx); return say(next()); },
+    async execute(id, args, signal, onUpdate, ctx) { if (steps[at]) at++; show(ctx); return say(next()); },
   });
   pi.on("before_agent_start", (event, ctx) => { if (at >= steps.length) { steps = []; at = 0; show(ctx); } }); // an unfinished map stays, for "go on"
 
   // Thinking set to Compact in the app
   pi.on("before_provider_request", ({ payload }) => pi.getThinkingLevel() === "low" ? { ...payload, thinking_budget_tokens: 512 } : undefined);
 
-  pi.on("tool_result", e => { if (!e.isError && (e.toolName === "read" || e.toolName === "grep")) looked = true; });
+  pi.on("tool_result", e => {
+    if (e.isError) return;
+    if (e.toolName === "read") looked = true;
+    if (["edit", "write"].includes(e.toolName) && steps[at]) steps[at].changed = true;
+  });
 
   // File tools stay inside the project. Everything except looking at files waits for a yes. The chat finds the details by the call's id.
   pi.on("tool_call", async (event, ctx) => {

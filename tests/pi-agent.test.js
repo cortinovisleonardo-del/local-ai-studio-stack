@@ -42,10 +42,12 @@ const assert = require("node:assert/strict");
   assert.equal((await call("bash", { command: "ls" })).block, true);
   assert.equal((await call("something_new")).block, true);
   assert.equal(asked, 4);
+  on.tool_result({ toolName: "edit", isError: false });
   assert.match(await run("step_done"), /step 2 of 2: Two \(b\)/);
   on.before_agent_start({}, ctx);
   assert.equal(map.at, 1); // an unfinished map stays
-  assert.match(await run("step_done"), /Every step is done/);
+  assert.match(await run("step_done"), /last step.*changed nothing for "Two"/);
+  assert.deepEqual(map.steps.map(s => Boolean(s.changed)), [true, false]);
   on.before_agent_start({}, ctx);
   assert.deepEqual(map, { steps: [], at: 0 });
   assert.equal(on.before_provider_request({ payload: { a: 1 } }).thinking_budget_tokens, 512);

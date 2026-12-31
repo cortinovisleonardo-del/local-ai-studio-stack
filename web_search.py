@@ -20,22 +20,26 @@ def ready():
 
 def install():
     with _lock:
-        if ready():
-            return {"ready": True}
-        if sys.version_info < (3, 10):
-            raise ValueError("Web search needs Python 3.10 or newer. Install it from python.org, then restart the app.")
-        tmp = folder + ".part"
-        shutil.rmtree(tmp, ignore_errors=True)
-        try:
-            p = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--only-binary", ":all:", "--target", tmp, *PACKAGES],
-                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=600,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except subprocess.TimeoutExpired:
-            raise ValueError("The download took too long. Check your connection and try again.") from None
-        if p.returncode:
-            raise ValueError("Web search couldn't be installed: " + ((p.stdout or "").strip().splitlines() or ["pip failed"])[-1][:300])
-        os.replace(tmp, folder)
+        if not ready():
+            pip_install(folder, PACKAGES, "Web search")
         return {"ready": True}
+
+
+def pip_install(target, packages, what):
+    """Installs packages into a folder of their own, which only appears when all of them are in it."""
+    if sys.version_info < (3, 10):
+        raise ValueError(f"{what} needs Python 3.10 or newer. Install it from python.org, then restart the app.")
+    tmp = target + ".part"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        p = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-input", "--only-binary", ":all:", "--target", tmp, *packages],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=600,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        raise ValueError("The download took too long. Check your connection and try again.") from None
+    if p.returncode:
+        raise ValueError(f"{what} couldn't be installed: " + ((p.stdout or "").strip().splitlines() or ["pip failed"])[-1][:300])
+    os.replace(tmp, target)
 
 
 def _module(name):

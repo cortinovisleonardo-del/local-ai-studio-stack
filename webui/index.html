@@ -379,6 +379,8 @@
     dialog { margin: auto; background: var(--panel); color: var(--text); border: 1px solid var(--line-strong); border-radius: 14px; padding: 0; width: min(880px, 94vw); max-height: 90vh; box-shadow: 0 24px 64px #000b; }
     dialog::backdrop { background: #04060ac8; backdrop-filter: blur(6px); }
     dialog h1 { font: 650 22px var(--display); }
+    #mem-box { width: min(560px, 94vw); } #mem-form { padding: 22px; display: flex; flex-direction: column; gap: 14px; } #mem-list { display: flex; flex-direction: column; gap: 14px; max-height: 45vh; overflow-y: auto; } .mem-row { display: flex; gap: 8px; align-items: center; }
+    .cite { background: none; border: 0; padding: 0 1px; color: var(--accent); font: inherit; font-size: .85em; vertical-align: 2px; }
     #me-box, #srv-box, #ctx-box { width: min(460px, 94vw); } #stop-box { width: min(500px, 94vw); } #rp-look-box { width: min(560px, 94vw); } #me-form, #srv-form, #ctx-form, #stop-form, #rp-look-form { padding: 22px; display: flex; flex-direction: column; gap: 14px; }
     #srv-status, #ctx-status { min-height: 18px; font-size: 12.5px; }
     #stop-status { font-size: 12.5px; margin-top: 0; }
@@ -1580,7 +1582,9 @@
             <div id="voice-bar" hidden><i aria-hidden="true"></i><span id="voice-state" role="status"></span><span id="voice-words"></span><select id="voice-pick" aria-label="Voice" title="This character's voice"><option value="0">High voice 1</option><option value="1">High voice 2</option><option value="2">High voice 3</option><option value="3">High voice 4</option><option value="4">High voice 5</option><option value="5">Low voice 1</option><option value="6">Low voice 2</option><option value="7">Low voice 3</option><option value="8">Low voice 4</option><option value="9">Low voice 5</option></select><button type="button" id="voice-end" class="quiet">End</button></div>
             <textarea id="prompt" rows="1" aria-label="Message"></textarea>
             <div class="tray">
-              <details class="pop menu" id="chat-more"><summary class="chipbtn" aria-label="More for this chat" title="Templates, images and Arena"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12"/></svg></summary><div>
+              <details class="pop menu" id="chat-more"><summary class="chipbtn" aria-label="More for this chat" title="Documents, memory, templates, images and Arena"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12"/></svg></summary><div>
+                <button type="button" id="doc-btn" title="PDF, Word, Excel, PowerPoint, e-books or text">Add documents</button>
+                <button type="button" id="mem-btn" title="See, change or delete what your models remember about you">Memory</button>
                 <button type="button" id="qol-tpl-open-chat" title="Insert or save prompt templates (Ctrl+Shift+T)">Insert a template</button>
                 <button type="button" id="comfy-chat-btn" title="Generate an inline image with ComfyUI (or type /imagine ...)">Make an image</button>
                 <button type="button" id="qol-arena-open-chat" title="Compare two setups side by side (Ctrl+Shift+A)">Compare in Arena</button>
@@ -1601,7 +1605,7 @@
       <aside id="profile" hidden></aside>
     </div>
     <div id="view-characters" class="view page" hidden>
-      <div class="row"><h1 class="grow">Characters<span id="c-count" class="page-cnt"></span></h1><button id="c-me">About you</button><label class="filebtn" style="padding:6px 13px"><input id="c-file" class="sr" type="file" multiple accept=".json,.png">Import</label><button id="c-export-pack" title="Export custom characters as a shareable pack">Export pack</button><button id="c-backup" title="Save all characters and libraries to a file">Back up</button></div>
+      <div class="row"><h1 class="grow">Characters<span id="c-count" class="page-cnt"></span></h1><button id="c-me">About you</button><button id="c-mem">Memory</button><label class="filebtn" style="padding:6px 13px"><input id="c-file" class="sr" type="file" multiple accept=".json,.png">Import</label><button id="c-export-pack" title="Export custom characters as a shareable pack">Export pack</button><button id="c-backup" title="Save all characters and libraries to a file">Back up</button></div>
       <div class="row"><input id="c-q" type="text" class="grow page-q" placeholder="Search characters" aria-label="Search characters"><div id="c-cats" class="row"></div></div>
       <div id="c-grid"></div>
     </div>
@@ -2661,6 +2665,13 @@
     <label class="field">Anything they should know<textarea id="me-about" rows="4" maxlength="1000"></textarea></label>
     <div class="row" style="justify-content:flex-end"><button type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="main-btn">Save</button></div>
   </form></dialog>
+  <dialog id="mem-box" aria-labelledby="mem-title"><form id="mem-form" method="dialog">
+    <h1 id="mem-title">Memory</h1><span class="dim">Your models note lasting facts you mention and use them in later chats. Characters in the Roleplay, Companions and Adventure categories each keep their own. All of it stays on this PC.</span>
+    <label class="switch"><input type="checkbox" id="mem-on"><i></i>Remember things about me</label>
+    <div id="mem-list"></div>
+    <div class="mem-row"><input id="mem-new" type="text" class="grow" maxlength="200" placeholder="Add something to remember" aria-label="Add something to remember"><button id="mem-add">Add</button></div>
+    <div class="row" style="justify-content:flex-end"><button class="main-btn">Done</button></div>
+  </form></dialog>
   <dialog id="rp-look-box" aria-labelledby="rp-look-title"><form id="rp-look-form">
     <div class="row" style="flex-wrap:nowrap">
       <h1 id="rp-look-title" class="grow">Your look</h1>
@@ -2780,9 +2791,19 @@
     const goTo = view => document.querySelector(`#views [data-view=${view}]`).click();
 
     // Safe Markdown (studio-markdown.js), with links to the library files a message names.
-    const formatText = text => SLMultitaskerMarkdown.toHtml(text, {
-      inline: html => window.SLMultitasker?.highlightChatRefs ? window.SLMultitasker.highlightChatRefs(html, currentChat()) : html
+    const formatText = (text, sources = []) => SLMultitaskerMarkdown.toHtml(text, {
+      inline: html => (window.SLMultitasker?.highlightChatRefs ? window.SLMultitasker.highlightChatRefs(html, currentChat()) : html)
+        .replace(/\[(\d{1,2}(?:, ?\d{1,2})*)\]/g, (all, list) => list.split(",").every(n => sources[n - 1]) ? list.split(",").map(n => citeHTML(+n, sources[n - 1])).join("") : all)
     });
+    const sourceName = s => `${s.file}${s.page ? `, page ${s.page}` : ""}`;
+    const citeHTML = (n, s) => `<button class="cite" data-do="source" data-n="${n - 1}" title="${esc(sourceName(s))}">[${n}]</button>`;
+    // The passages a reply names, or every passage the model was given when it names none.
+    function sourcesHTML(m) {
+      const named = new Set([...m.content.matchAll(/\[(\d{1,2}(?:, ?\d{1,2})*)\]/g)].flatMap(x => x[1].split(",").map(Number)));
+      const all = m.sources.map((s, i) => [i + 1, s]), used = all.filter(([n]) => named.has(n));
+      return `<details class="web-steps"><summary>${used.length ? "From" : "Looked in"} your files (${(used.length ? used : all).length})</summary>${(used.length ? used : all).map(([n, s]) => `<div>${citeHTML(n, s)} ${esc(sourceName(s))}</div>`).join("")}</details>`;
+    }
+    const learnedHTML = l => `<div class="web-steps">${[...l.added.map(x => `Remembered: ${esc(x.text)}`), ...l.forgot.map(x => `Forgot: ${esc(x.text)}`)].join("<br>")} <button class="quiet" data-do="mem-undo">Undo</button></div>`;
     function msgHTML(m, live) {
       if (m.comfyImage) {
         if (m.comfyImage.pending) return `<div class="cm-img-bubble"><div class="cm-img-wait">${esc(m.comfyImage.status || "Generating image…")}</div></div>`;
@@ -2794,7 +2815,7 @@
       const openAttr = live === "open" || (live && !m.content && live !== "collapsed") ? "open" : "";
       const web = m.web && window.SLMultitaskerWeb?.html(m, live);
       return (m.reasoning ? `<details class="think" ${openAttr}><summary>Thinking</summary>${formatText(m.reasoning)}</details>` : "") + (web?.steps || "") +
-        (live && !m.content ? `<span class="wait ${m.reasoning ? "hushed" : ""}" aria-label="Writing"><i></i><i></i><i></i></span>` : formatText(m.content)) + (web?.sources || "") + (m.note ? `<div class="${noteCls}">${esc(m.note)}</div>` : "");
+        (live && !m.content ? `<span class="wait ${m.reasoning ? "hushed" : ""}" aria-label="Writing"><i></i><i></i><i></i></span>` : formatText(m.content, m.sources)) + (web?.sources || "") + (!live && m.sources?.length ? sourcesHTML(m) : "") + (!live && m.learned ? learnedHTML(m.learned) : "") + (m.note ? `<div class="${noteCls}">${esc(m.note)}</div>` : "");
     }
 
     let pendingJumpMsgIdx = -1;
@@ -2831,7 +2852,7 @@
       if (!box) return;
       const chat = currentChat();
       const p = who(chat);
-      const libs = SLMultitasker.usedLibs ? SLMultitasker.usedLibs(p) : [];
+      const libs = SLMultitasker.usedLibs ? SLMultitasker.usedLibs(p, chat) : [];
       if (!libs.length) { box.hidden = true; box.innerHTML = ""; return; }
       const muted = new Set(Array.isArray(chat?.mutedLibs) ? chat.mutedLibs : []);
       box.hidden = false;
@@ -2872,7 +2893,7 @@
       $("messages").scrollTop = fresh ? 0 : $("messages").scrollHeight;
       $("prompt").placeholder = plain ? "Ask anything" : `Message ${p.name}`;
       $("who").innerHTML = `${SLMultitasker.face(p)}<span>${esc(p.name)}</span>`;
-      const libs = SLMultitasker.usedLibs(p); $("lib-count").textContent = libs.length ? `${libs.length} ${libs.length === 1 ? "library" : "libraries"}` : "Libraries";
+      const libs = SLMultitasker.usedLibs(p, c); $("lib-count").textContent = libs.length ? `${libs.length} ${libs.length === 1 ? "library" : "libraries"}` : "Libraries";
       const lookBtn = $("rp-look-btn");
       lookBtn.hidden = !isRp;
       if (isRp) {
@@ -2926,7 +2947,7 @@
     function openChatWith(persona) { const c = chats.find(c => (c.persona || "default") === persona && started(c)); if (c) openChat(c.id); else { newChat(persona); goTo("chat"); $("prompt").focus(); } }
 
     let aborter = null, writing = null; // the request and the message being written
-    const version = m => ({ content: m.content, reasoning: m.reasoning, note: m.note, web: m.web });
+    const version = m => ({ content: m.content, reasoning: m.reasoning, note: m.note, web: m.web, sources: m.sources });
     let streamOptsOk = true, llamaSamplingOk = true, penaltyOk = true, thinkKwargsOk = true, reasoningBudgetOk = true;
     const antiRepeatOn = () => localStorage.getItem("sl_multitasker_antirepeat") !== "off";
     const loadThinkMode = () => {
@@ -2942,6 +2963,7 @@
     // A summary covers the first messages of a chat. Once one of those changes, it no longer fits.
     const dropStaleSummary = (chat, i) => { if ((chat.summaryUpTo || 0) > i) { delete chat.summary; delete chat.summaryUpTo; delete chat.summaryMode; } };
     async function generate(chat, m) {
+      SLMultitasker.stopLearning();
       writing = m; delete m.stopped; delete m.heard; aborter = new AbortController(); render();
       const talking = window.SLMultitaskerVoice?.isOn(), turnThinkMode = talking ? "off" : thinkMode; // thinking would be a long silence
       $("messages").scrollTop = $("messages").scrollHeight;
@@ -2992,6 +3014,7 @@
         };
         const sendAttempt = async (opts = {}) => {
           const req = lastReq = await SLMultitasker.prepareRequest(chat, rawHistory, max, web ? { ...opts, promptShare: web.promptShare } : opts);
+          m.sources = req.sources?.length ? req.sources : undefined;
           web?.setRoom(req.ctx - req.estPromptTokens);
           return { res: await post(req), req };
         };
@@ -3092,6 +3115,14 @@
       else { render(); if (!atEnd) pane.scrollTop = top; }
       SLMultitasker.measureContext?.(currentChat(), parseInt($("max").value), $("prompt").value);
       if (!loopStopped && !thinkCapStopped && !m.stopped) SLMultitasker.saveSlot?.(chat);
+      if (!m.note) SLMultitasker.learnSoon(chat, m, () => {
+        saveChats();
+        const box = m.learned && currentChat() === chat && $("messages").querySelector(`[data-i="${chat.messages.indexOf(m)}"]`), pane = $("messages");
+        if (!box || box.querySelector("textarea")) return;
+        const atEnd = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80;
+        box.outerHTML = bubble(chat, m, chat.messages.indexOf(m));
+        if (atEnd) pane.scrollTop = pane.scrollHeight;
+      });
     }
     function ready() {
       if (writing) return false;
@@ -3166,9 +3197,14 @@
       chat.messages.push({ role: "user", content: text }, m); saveChats(); generate(chat, m); return true;
     }
     // Everything that follows the message box (token count, @file overlay, Clear) listens to its input event.
+    $("doc-btn").onclick = () => {
+      const pick = Object.assign(document.createElement("input"), { type: "file", multiple: true });
+      pick.onchange = () => SLMultitasker.addToChat([...pick.files]);
+      pick.click();
+    };
     function setPrompt(text) { $("prompt").value = text; $("prompt").dispatchEvent(new Event("input", { bubbles: true })); }
     function send() { if (writing) return aborter.abort(); if (say($("prompt").value.trim())) setPrompt(""); }
-    function pick(m, i) { m.alt = i; delete m.reasoning; delete m.note; delete m.web; delete m.heard; Object.assign(m, m.alts[i]); saveChats(); renderMessages(); }
+    function pick(m, i) { m.alt = i; delete m.reasoning; delete m.note; delete m.web; delete m.sources; delete m.heard; Object.assign(m, m.alts[i]); saveChats(); renderMessages(); }
 
     $("messages").onclick = e => {
       const imgZoom = e.target.closest('img[data-do="img-zoom"]');
@@ -3185,6 +3221,8 @@
       const box = b.closest(".msg"); if (!box) return;
       const i = +box.dataset.i, m = chat.messages[i];
       if (d.do === "copy") navigator.clipboard?.writeText(m.content).then(() => SLMultitasker.toast("Copied")).catch(() => {});
+      else if (d.do === "source") SLMultitasker.showSource(m.sources?.[+d.n]);
+      else if (d.do === "mem-undo") { SLMultitasker.undoLearned(m); saveChats(); renderMessages(); }
       else if (d.do === "img-save" && m.comfyImage) {
         b.disabled = true;
         window.SLMultitaskerComfy?.saveToOutputs?.(m.comfyImage)

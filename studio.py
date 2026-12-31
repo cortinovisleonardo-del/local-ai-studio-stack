@@ -12,7 +12,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 _LOCAL_OPENER = build_opener(ProxyHandler({}))
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import coding_ai, models_3d, speedup, voice_chat, web_search
+import coding_ai, documents, models_3d, speedup, voice_chat, web_search
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--base", default=os.path.dirname(os.path.abspath(__file__)))
@@ -982,6 +982,7 @@ def shutdown_all(save_cache=True):
 
     def _teardown():
         time.sleep(0.25)
+        documents.stop()
         _kill_ui_port_pids()
         _remove_daemon_state()
         srv = globals().get("server")
@@ -9396,6 +9397,19 @@ class Handler(BaseHTTPRequestHandler):
         except OSError as e:
             return self.reply(502, {"error": f"The model couldn't be saved: {e.strerror or e}"})
 
+    def _receive_document(self):
+        self.close_connection = True
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+            if not 0 < size <= documents.MAX_FILE:
+                raise ValueError(f"That file is empty or larger than {documents.MAX_FILE >> 20} MB.")
+            name = parse_qs(urlparse(self.path).query).get("name", [""])[0]
+            return self.reply(200, documents.read(name, self.rfile.read(size)))
+        except ValueError as e:
+            return self.reply(400, {"error": str(e)})
+        except Exception as e:
+            return self.reply(502, {"error": str(e)})
+
     def _stream_chat(self, run):
         self.send_response(200)
         self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
@@ -9548,6 +9562,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, voice_chat.status())
             if route == "/web/status":
                 return self.reply(200, {"ready": web_search.ready()})
+            if route == "/docs/status":
+                return self.reply(200, documents.status())
             if route == "/3d/library":
                 return self.reply(200, models_3d.library())
             if route == "/3d/file":
@@ -9664,6 +9680,8 @@ class Handler(BaseHTTPRequestHandler):
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if route == "/3d/save" and self.allowed() and ctype == "model/gltf-binary":
             return self._receive_model3d()
+        if route == "/docs/read" and self.allowed() and ctype == "application/octet-stream":
+            return self._receive_document()
         if not self.allowed() or ctype != "application/json":
             return self.reply(403, {"error": "forbidden"})
         try:
@@ -9756,6 +9774,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, voice_chat.stop())
             if route == "/voice/install":
                 return self.reply(200, voice_chat.install())
+            if route == "/docs/install":
+                return self.reply(200, documents.install())
+            if route == "/docs/embed":
+                return self.reply(200, documents.embed(body.get("texts")))
             if route == "/web/install":
                 return self.reply(200, web_search.install())
             if route == "/web/search":
@@ -10572,6 +10594,7 @@ def watchdog():
 
 
 speedup.configure(types.SimpleNamespace(**globals()))
+documents.configure(types.SimpleNamespace(**globals()))
 
 
 if __name__ == "__main__":

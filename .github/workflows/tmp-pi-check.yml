@@ -1,0 +1,23 @@
+# Temporary: runs the rewind check on real Windows. Removed before this reaches main.
+name: pi check
+on:
+  push:
+    branches: ["claude/project-thread-q65nmy"]
+    paths: [.github/workflows/tmp-pi-check.yml, tests/tmpwin/**]
+permissions: { contents: read }
+jobs:
+  pi:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm install -g --ignore-scripts @earendil-works/pi-coding-agent
+      - run: python tests/test_coding_files.py
+      - run: node tests/pi-agent.test.js
+      - run: npm install --no-save playwright; npx playwright install chromium
+      - shell: bash
+        run: |
+          mkdir -p tests/tmpwin/ws/game; python -c "open('tests/tmpwin/ws/game/a.txt','w',newline='').write(''.join(f'line {i}\r\n' for i in range(20)))"
+          R=$(pwd -W); node tests/tmpwin/fake.js "$R/webui" & 
+          R=$(pwd -W); python tests/tmpwin/helper.py "$R" "$R/tests/tmpwin/ws/cfg.json" "$R/tests/tmpwin/ws/game" > h.log 2>&1 &
+          sleep 8; timeout 240 node tests/tmpwin/e2e.js "$(pwd -W)/tests/tmpwin/ws/game" | tee out.log; tail -5 h.log; grep -q "E2E OK" out.log

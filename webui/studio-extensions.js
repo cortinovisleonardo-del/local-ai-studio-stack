@@ -84,7 +84,7 @@
     const text = (v, n) => typeof v === "string" ? v.slice(0, n) : "", list = (v, n) => (Array.isArray(v) ? v : []).filter(x => typeof x === "string" && x.trim()).map(x => x.slice(0, n));
     return { id: text(p.id, 60) || "p_" + Date.now() + Math.random().toString(36).slice(2, 7), name: text(p.name, 80).trim() || "Unnamed", tagline: text(p.tagline, 200), category: text(p.category, 30).trim() || "Assistants",
       hue: num(p.hue, [...text(p.name, 80)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7), 0, 360), avatar: IMAGE.test(p.avatar || "") ? p.avatar : "", prompt: text(p.prompt, 60000), lore: text(p.lore, 40000), greeting: text(p.greeting, 8000),
-      altGreetings: list(p.altGreetings, 8000).slice(0, 20), exampleMessages: cleanExampleMessages(p.exampleMessages), starters: list(p.starters, 200).slice(0, 6), libs: list(p.libs, 60), temp: num(p.temp, 0.7, 0, 2), max: num(p.max, 2048, 64, 8192) };
+      altGreetings: list(p.altGreetings, 8000).slice(0, 20), exampleMessages: cleanExampleMessages(p.exampleMessages), starters: list(p.starters, 200).slice(0, 6), libs: list(p.libs, 60), temp: num(p.temp, 0.7, 0, 2), max: num(p.max, 2048, 64, 8192), theme: text(p.theme, 80) };
   }
   // Character cards (the V1, V2 and V3 formats used by SillyTavern, Chub and others): JSON, or hidden inside a PNG.
   function fromCard(card) {
@@ -1282,6 +1282,8 @@
       window.dispatchEvent(new Event("sl-people"));
       return true;
     },
+    // A name in the Music library, or "" for none.
+    setCharacterTheme: (id, name) => { const p = people.find(x => x.id === id); if (p) { p.theme = name; savePeople(); renderPeople(); } },
     sliders, toast, usedLibs, edit: id => edit(get(id)), list: () => people, me: () => me
   };
 
@@ -1333,7 +1335,7 @@
     if (cntEl) cntEl.textContent = (q || category !== "All") ? `${shown.length} / ${people.length}` : `${people.length}`;
     $("c-grid").innerHTML = (q ? "" : `<button class="person make" id="c-make"><span class="plus">+</span><b>Create a character</b><span>Write one, or let your model draft it</span></button>`) + shown.map(p => {
       const pinned = pinnedChars.includes(p.id);
-      return `<article class="person" style="--hue:${p.hue}">${face(p)}<div class="who"><b>${esc(p.name)}</b><span>${esc(fill(p.tagline, p.name, me.name))}</span></div><button class="open" data-chat="${esc(p.id)}" aria-label="Chat with ${esc(p.name)}"></button><button class="pin" data-pin="${esc(p.id)}" aria-pressed="${pinned}" aria-label="${pinned ? "Unpin" : "Pin"} ${esc(p.name)}">${pinned ? "Pinned" : "Pin"}</button><button class="edit" data-edit="${esc(p.id)}" aria-label="Edit ${esc(p.name)}">Edit</button></article>`;
+      return `<article class="person" style="--hue:${p.hue}">${face(p)}<div class="who"><b>${esc(p.name)}</b><span>${esc(fill(p.tagline, p.name, me.name))}</span></div><button class="open" data-chat="${esc(p.id)}" aria-label="Chat with ${esc(p.name)}"></button><button class="pin" data-pin="${esc(p.id)}" aria-pressed="${pinned}" aria-label="${pinned ? "Unpin" : "Pin"} ${esc(p.name)}">${pinned ? "Pinned" : "Pin"}</button><button class="edit" data-edit="${esc(p.id)}" aria-label="Edit ${esc(p.name)}">Edit</button>${p.theme ? `<button class="tune" data-tune="${esc(p.theme)}" aria-pressed="${Boolean(window.SLMultitaskerMusic?.isPlaying(p.theme))}" aria-label="Play the theme of ${esc(p.name)}" title="Play their theme">♪</button>` : ""}</article>`;
     }).join("") +
       (shown.length ? "" : `<div class="dim" style="grid-column:1/-1;display:flex;align-items:center;gap:10px;padding:12px 0"><span>${category === "Pinned" ? "No pinned characters yet." : `No character matches “${esc(q)}”.`}</span><button type="button" class="quiet" data-clear-chars="1">Show all</button></div>`);
   }
@@ -1345,6 +1347,7 @@
     if (b.id === "c-make") edit(null);
     else if (b.dataset.pin) { const id = b.dataset.pin; pinnedChars = pinnedChars.includes(id) ? pinnedChars.filter(x => x !== id) : [...pinnedChars, id]; savePinnedChars(); renderPeople(); }
     else if (b.dataset.edit) edit(get(b.dataset.edit));
+    else if (b.dataset.tune) window.SLMultitaskerMusic.toggleTheme(b.dataset.tune);
     else openChatWith(b.dataset.chat);
   };
   $("c-me").onclick = () => { $("me-name").value = me.name; $("me-about").value = me.about; $("me-box").showModal(); };

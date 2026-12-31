@@ -12,7 +12,7 @@
 //       {
 //         title: "The change, in a few words",
 //         text: "What people can do now, and where. One or two sentences.",
-//         view: "images",               // chat, characters, libraries, images, 3d, coding, models or usage. Leave out for the whole app.
+//         view: "images",               // chat, characters, libraries, images, 3d, music, coding, models or usage. Leave out for the whole app.
 //         at: "#cm-engine",             // optional: the element that Show me points at. Without it, Show me points at the tab. With neither, there is no Show me.
 //       },
 //     ],
@@ -24,6 +24,15 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
   return [
+    {
+      version: "2026-12-31.4",
+      title: "Make music",
+      items: [
+        { title: "A Music tab", text: "Describe the music, choose a length and click Make music. Add lyrics if you want singing. Restart the app once first.", view: "music", at: "#mu-text" },
+        { title: "A theme for each character", text: "Choose a character before you make the music. Their card in Characters then has a ♪ button that plays it.", view: "music", at: "#mu-who" },
+        { title: "Soundtracks for your videos", text: "Open a video in Images and click Add music. You get a copy of the video with music of the same length.", view: "images" },
+      ],
+    },
     {
       version: "2026-12-31.3",
       title: "A calmer Chat tab",

@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-31.3" />
+  <meta name="sl-ui-version" content="2026-12-31.4" />
   <script>
     (() => {
       // New here? Decide before anything else is stored: new users get the tour, everyone else what's new (studio-guide.js).
@@ -73,7 +73,7 @@
       if (p.density) document.documentElement.dataset.density = p.density;
     } catch {}
   </script>
-  <link rel="stylesheet" href="studio-styles.css?v=2026-12-31.3" />
+  <link rel="stylesheet" href="studio-styles.css?v=2026-12-31.4" />
   <style>
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215; }
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito-ext.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+1E00-1E9F, U+1EF2-1EFF; }
@@ -81,7 +81,7 @@
       --bg-code: #120e17; --hud-bg: #120f17; --hud-h: 38px;
       --mono: "Cascadia Code", Consolas, ui-monospace, monospace; --display: "Gabarito", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
       /* One colour per workspace: the sidebar, the running-job fills and the main button of each tab share it. */
-      --ws-chat: #ff9471; --ws-characters: #ff8ab8; --ws-libraries: #f3c04e; --ws-images: #c8de5e; --ws-3d: #85b2ff; --ws-coding: #67d3ea; --ws-models: #bba6ff; --ws-usage: #78dba0; --ws-ink: #1c1022; }
+      --ws-chat: #ff9471; --ws-characters: #ff8ab8; --ws-libraries: #f3c04e; --ws-images: #c8de5e; --ws-3d: #85b2ff; --ws-music: #f29bf0; --ws-coding: #67d3ea; --ws-models: #bba6ff; --ws-usage: #78dba0; --ws-ink: #1c1022; }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     [hidden] { display: none !important; }
     body { display: flex; height: 100vh; overflow: hidden; padding-top: var(--hud-h); background: var(--bg); color: var(--text); font: 14px/1.5 var(--font-ui); -webkit-font-smoothing: antialiased; }
@@ -333,6 +333,8 @@
     .person .edit { position: absolute; top: 10px; right: 10px; background: #07090cc4; border-color: transparent; font-size: 12.5px; padding: 3px 11px; opacity: 0; }
     .person .pin { position: absolute; top: 10px; left: 10px; background: #07090cc4; border-color: transparent; font-size: 12.5px; padding: 3px 9px; opacity: 0; color: var(--muted); }
     .person .pin[aria-pressed=true] { opacity: 1; color: var(--mint); }
+    .person .tune { position: absolute; top: 46px; right: 10px; background: #07090cc4; border-color: transparent; padding: 3px 11px; }
+    .person .tune[aria-pressed=true] { background: var(--mint); color: var(--mint-ink); }
     .person:hover .edit, .person .edit:focus-visible, .person:hover .pin, .person .pin:focus-visible { opacity: 1; }
     @media (hover: none) { .person .edit, .person .pin, .chat-item .x, .msg .tools { opacity: 1 !important; margin-bottom: 0; } }
     .make { border: 1.5px dashed var(--line-strong); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; text-align: center; padding: 18px; }
@@ -1515,6 +1517,7 @@
       <button role="tab" data-view="libraries" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M5 4h4v16H5zM9 4h4v16H9zM14.500 5l3.800-1 4 15-3.800 1z"/></svg>Libraries</button>
       <button role="tab" data-view="images" aria-selected="false"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M3 17l5-5 4 4 3-3 6 6"/></svg>Images</button>
       <button role="tab" data-view="3d" aria-selected="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12c3 2.700 15 2.700 18 0M12 3c-4.500 4-4.500 14 0 18M12 3c4.500 4 4.500 14 0 18"/></svg>3D</button>
+      <button role="tab" data-view="music" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M9 18V6l11-2v12"/><circle cx="6.500" cy="18" r="2.500"/><circle cx="17.500" cy="16" r="2.500"/></svg>Music</button>
       <button role="tab" data-view="coding" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14"/></svg>Coding</button>
       <button role="tab" data-view="models" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M12 3l8 4.500v9L12 21l-8-4.500v-9zM4 7.500l8 4.500 8-4.500M12 12v9"/></svg>Models</button>
       <button role="tab" data-view="usage" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M3 13h4l3-8 4 14 3-6h4"/></svg>PC usage</button>
@@ -2146,6 +2149,33 @@
         <div class="t3-export-row"><button type="button" data-as="obj">OBJ</button><span>The shape only. For older programs.</span></div>
         <form method="dialog"><button>Cancel</button></form>
       </dialog>
+    </div>
+    <div id="view-music" class="view" hidden>
+      <div id="mu-panel">
+        <h1>Music</h1>
+        <label>Describe the music<textarea id="mu-text" rows="5" maxlength="1500" placeholder="Slow piano and soft strings, a little sad at first, hopeful at the end"></textarea></label>
+        <label id="mu-for">Make it the theme of<select id="mu-who"></select></label>
+        <label id="mu-length">Length<select id="mu-seconds"><option value="15">15 seconds</option><option value="30" selected>30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="180">3 minutes</option><option value="300">5 minutes</option></select></label>
+        <div id="mu-video" hidden><p id="mu-video-text"></p><button type="button" id="mu-video-off" class="quiet">Don't use the video</button></div>
+        <details><summary>Lyrics</summary><textarea id="mu-lyrics" rows="7" maxlength="2500" aria-label="Lyrics" placeholder="[Verse]&#10;…&#10;[Chorus]&#10;…"></textarea><p class="dim">Leave this empty for music without singing.</p></details>
+        <div id="mu-setup" hidden>
+          <p id="mu-setup-text"></p>
+          <button type="button" id="mu-get" class="main-btn" hidden>Download</button>
+          <p id="mu-terms" class="dim" hidden>By downloading it, you accept <a href="https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE" target="_blank" rel="noopener">its license</a>. For example, don't imitate a real singer without their permission.</p>
+        </div>
+        <button type="button" id="mu-make" class="main-btn" disabled>Make music</button>
+        <div id="mu-job" hidden>
+          <p id="mu-job-text" role="status"></p>
+          <div class="t3-bar"><i id="mu-job-bar"></i></div>
+          <button type="button" id="mu-stop" class="quiet danger">Stop</button>
+        </div>
+        <p class="dim">Made on your PC with <a href="https://acemusic.ai" target="_blank" rel="noopener">ACE Music</a>.</p>
+      </div>
+      <div id="mu-main">
+        <div class="row"><h2 class="grow">Your music</h2><button type="button" id="mu-folder" class="quiet">Open the folder</button></div>
+        <p id="mu-note" class="dim"></p>
+        <div id="mu-list"></div>
+      </div>
     </div>
     <div id="view-coding" class="view" hidden>
       <div id="cd-topbar">
@@ -3568,7 +3598,7 @@
         if (window.caches?.keys) await Promise.all((await caches.keys()).map(k => caches.delete(k))).catch(() => {});
         if (navigator.serviceWorker?.getRegistrations) await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.unregister())).catch(() => {});
         try { sessionStorage.removeItem("sl_multitasker_ui_reloaded"); } catch {}
-        await Promise.all(["index.html", "studio-styles.css", "studio-markdown.js", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-web.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
+        await Promise.all(["index.html", "studio-styles.css", "studio-markdown.js", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-music.js", "studio-web.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
       } finally {
         const u = new URL(location.href);
         u.searchParams.set("v", String(Date.now()));
@@ -4059,7 +4089,7 @@
   <div id="cm-tag-pop" hidden role="listbox" aria-label="Tag suggestions"></div>
   <script>
     (() => {
-      const NAMES = { chat: "Chat", images: "Images", "3d": "3D", coding: "Coding", models: "Models" };
+      const NAMES = { chat: "Chat", images: "Images", "3d": "3D", music: "Music", coding: "Coding", models: "Models" };
       const state = {};
       let curView = "chat";
       let chatWasGen = false;
@@ -4532,7 +4562,7 @@
   </div>
 
   <script>
-    for (const file of ["studio-markdown.js", "studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-web.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"]) {
+    for (const file of ["studio-markdown.js", "studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-music.js", "studio-web.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"]) {
       const ext = document.createElement("script");
       ext.src = file + "?t=" + Date.now();
       ext.async = false; // keep this order

@@ -1957,7 +1957,7 @@ dialog.qol-keys-wide { width: min(620px, 95vw); }
 
 /* ---------- One colour per tab (accent "tabs", the default) ---------- */
 :root:is([data-style="yorha"], [data-style="editorial"], [data-style="manga"]) {
-  --ws-chat: #b23c14; --ws-characters: #b02463; --ws-libraries: #855c00; --ws-images: #55690a; --ws-3d: #1f5bbd;
+  --ws-chat: #b23c14; --ws-characters: #b02463; --ws-libraries: #855c00; --ws-images: #55690a; --ws-3d: #1f5bbd; --ws-music: #92278f;
   --ws-coding: #0b6b80; --ws-models: #5f41c4; --ws-usage: #1c7043; --ws-ink: #ffffff;
   --hover-to: black;
   --good: #1a6e3c; --warn: #8a5300; --bad: #b3261e; --info: #0b5f8a;
@@ -1973,6 +1973,7 @@ dialog.qol-keys-wide { width: min(620px, 95vw); }
 :root:is([data-accent="tabs"], :not([data-accent])):is([data-style="studio"], :not([data-style]), [data-accent-override="1"])[data-view="libraries"] { --mint: var(--ws-libraries); }
 :root:is([data-accent="tabs"], :not([data-accent])):is([data-style="studio"], :not([data-style]), [data-accent-override="1"])[data-view="images"] { --mint: var(--ws-images); }
 :root:is([data-accent="tabs"], :not([data-accent])):is([data-style="studio"], :not([data-style]), [data-accent-override="1"])[data-view="3d"] { --mint: var(--ws-3d); }
+:root:is([data-accent="tabs"], :not([data-accent])):is([data-style="studio"], :not([data-style]), [data-accent-override="1"])[data-view="music"] { --mint: var(--ws-music); }
 :root:is([data-accent="tabs"], :not([data-accent])):is([data-style="studio"], :not([data-style]), [data-accent-override="1"])[data-view="coding"] { --mint: var(--ws-coding); }
 :root:is([data-accent="tabs"], :not([data-accent])):is([data-style="studio"], :not([data-style]), [data-accent-override="1"])[data-view="models"] { --mint: var(--ws-models); }
 :root:is([data-accent="tabs"], :not([data-accent])):is([data-style="studio"], :not([data-style]), [data-accent-override="1"])[data-view="usage"] { --mint: var(--ws-usage); }
@@ -1981,6 +1982,7 @@ dialog.qol-keys-wide { width: min(620px, 95vw); }
 :root:is([data-accent="tabs"], :not([data-accent])):is([data-style="studio"], :not([data-style]), [data-accent-override="1"]) #views [data-view="libraries"] { --ws: var(--ws-libraries); }
 :root:is([data-accent="tabs"], :not([data-accent])):is([data-style="studio"], :not([data-style]), [data-accent-override="1"]) #views [data-view="images"] { --ws: var(--ws-images); }
 :root:is([data-accent="tabs"], :not([data-accent])):is([data-style="studio"], :not([data-style]), [data-accent-override="1"]) #views [data-view="3d"] { --ws: var(--ws-3d); }
+:root:is([data-accent="tabs"], :not([data-accent])):is([data-style="studio"], :not([data-style]), [data-accent-override="1"]) #views [data-view="music"] { --ws: var(--ws-music); }
 :root:is([data-accent="tabs"], :not([data-accent])):is([data-style="studio"], :not([data-style]), [data-accent-override="1"]) #views [data-view="coding"] { --ws: var(--ws-coding); }
 :root:is([data-accent="tabs"], :not([data-accent])):is([data-style="studio"], :not([data-style]), [data-accent-override="1"]) #views [data-view="models"] { --ws: var(--ws-models); }
 :root:is([data-accent="tabs"], :not([data-accent])):is([data-style="studio"], :not([data-style]), [data-accent-override="1"]) #views [data-view="usage"] { --ws: var(--ws-usage); }
@@ -2074,13 +2076,13 @@ dialog.qol-keys-wide { width: min(620px, 95vw); }
 @media (max-height: 560px) { #buddy { display: none; } }
 
 /* ---------- 3D (studio-3d.js) ---------- */
-#view-3d { flex-direction: row; overflow: hidden; }
+#view-3d, #view-music { flex-direction: row; overflow: hidden; }
 #t3-tint { color: var(--mint); }
-#t3-panel { width: 292px; flex: none; display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 20px; overflow-y: auto; border-right: 1px solid var(--line); }
-#t3-panel h1 { font: 700 28px/1.1 var(--display); letter-spacing: -.02em; }
+#t3-panel, #mu-panel { width: 292px; flex: none; display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 20px; overflow-y: auto; border-right: 1px solid var(--line); }
+#t3-panel h1, #mu-panel h1 { font: 700 28px/1.1 var(--display); letter-spacing: -.02em; }
 #t3-panel h2 { font: 600 15px/1.25 var(--display); margin-top: 6px; }
 #t3-panel section { display: flex; flex-direction: column; gap: 10px; }
-#t3-panel a { color: var(--mint); }
+#t3-panel a, #mu-panel a { color: var(--mint); }
 .t3-seg { display: flex; gap: 3px; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 3px; }
 .t3-seg button { flex: 1; background: transparent; border: 0; border-radius: 6px; padding: 5px 9px; font-size: 13px; color: var(--muted); }
 .t3-seg button:hover:not(:disabled) { color: var(--text); background: var(--raise); }
@@ -2089,13 +2091,13 @@ dialog.qol-keys-wide { width: min(620px, 95vw); }
 #t3-pic img { max-width: 100%; max-height: 170px; border-radius: 6px; }
 #t3-pic span { font-size: 12.5px; color: var(--muted); }
 #t3-by-text:not([hidden]) { display: flex; flex-direction: column; gap: 8px; }
-#t3-create label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
-#t3-create select { width: 100%; min-width: 0; }
+#t3-create label, #mu-panel label:not([hidden]) { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+#t3-create select, #mu-panel select, #mu-panel textarea { width: 100%; min-width: 0; }
 #t3-text-note { margin: 0; font-size: 12.5px; }
 #t3-source button { padding-inline: 4px; }
 #t3-drawn { max-width: 100%; max-height: 170px; align-self: center; border-radius: 6px; }
-#t3-setup { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; background: var(--raise); border-radius: 9px; font-size: 13px; }
-#t3-job { display: flex; flex-direction: column; gap: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+#t3-setup, #mu-setup:not([hidden]), #mu-video:not([hidden]) { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; background: var(--raise); border-radius: 9px; font-size: 13px; }
+#t3-job, #mu-job:not([hidden]) { display: flex; flex-direction: column; gap: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .t3-bar { height: 5px; border-radius: 99px; background: var(--line); overflow: hidden; }
 .t3-bar i { display: block; height: 100%; width: 0; background: var(--mint); transition: width .4s ease; }
 #t3-shapes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
@@ -2137,6 +2139,17 @@ dialog.qol-keys-wide { width: min(620px, 95vw); }
 .t3-export-row button { width: 64px; flex: none; }
 #t3-mm { width: 76px; padding: 3px 6px; }
 @media (max-width: 860px) {
-  #view-3d { flex-direction: column; }
-  #t3-panel { width: auto; max-height: 44%; border-right: 0; border-bottom: 1px solid var(--line); }
+  #view-3d, #view-music { flex-direction: column; }
+  #t3-panel, #mu-panel { width: auto; max-height: 44%; border-right: 0; border-bottom: 1px solid var(--line); }
 }
+
+/* ---------- Music (studio-music.js) ---------- */
+#mu-main { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 18px 20px; }
+#mu-main h2 { font: 600 18px/1.25 var(--display); }
+#mu-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 10px; }
+.mu-item { min-width: 0; display: flex; flex-direction: column; gap: 9px; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; }
+.mu-item b { overflow-wrap: anywhere; }
+.mu-item audio { width: 100%; height: 36px; }
+.mu-item select { flex: 1; min-width: 0; }
+#mu-panel details { font-size: 13px; }
+#mu-panel details textarea { margin-top: 8px; }

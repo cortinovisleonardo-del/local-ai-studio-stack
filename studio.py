@@ -12,7 +12,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 _LOCAL_OPENER = build_opener(ProxyHandler({}))
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import coding_ai, models_3d, speedup, web_search
+import coding_ai, models_3d, music, speedup, web_search
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--base", default=os.path.dirname(os.path.abspath(__file__)))
@@ -1064,6 +1064,7 @@ def _save_config(cfg):
 
 coding_ai.configure(lambda: _load_config(), lambda cfg: _save_config(cfg), config_lock, A.port)
 models_3d.configure(A.base)
+music.configure(A.base)
 web_search.configure(A.base)
 
 
@@ -5116,6 +5117,7 @@ def comfy_status():
             out["schedulers"] = schedulers
     except Exception:
         pass
+    out["checkpoints"] = [x for x in out["checkpoints"] if not re.search(r"(^|[\\/])ace_music_", x, re.I)]  # makes music, not images
     return out
 
 
@@ -5187,6 +5189,12 @@ _COMFY_NODE_LABELS = {
     "BakeTextureFromVoxel": "Painting the textures",
     "BakeNormalMapFromMesh": "Keeping the fine detail",
     "SaveGLB": "Saving the 3D model",
+    "AceMusicFlashGenerateABC": "Writing the melody",
+    "TextEncodeAceMusicFlash": "Composing the music",
+    "VAEDecodeAudio": "Turning it into sound",
+    "SaveAudioMP3": "Saving the music",
+    "LoadVideo": "Opening the video",
+    "ConcatenateVideo": "Putting the music on the video",
     "VideoLinearCFGGuidance": "Applying video CFG guidance",
     "ADE_LoadAnimateDiffModel": "Loading AnimateDiff motion module",
     "ADE_AnimateDiffLoaderGen1": "Applying AnimateDiff motion",
@@ -6267,10 +6275,11 @@ _3D_FILES = {
 }
 
 
-def model3d_status():
+def _own_models_status(wanted, check):
+    """Which of our model files are there, and whether this ComfyUI can use them: check() asks it about its nodes."""
     disc = discover_comfyui(force=False)
     files = {}
-    for key, (folders, pattern) in _3D_FILES.items():
+    for key, (folders, pattern) in wanted.items():
         found = []
         for sub in folders:
             for root in [os.path.join(disc.get("modelsDir") or "", sub) if disc.get("modelsDir") else "", *(disc.get("extraModelDirs") or {}).get(sub, [])]:
@@ -6280,33 +6289,64 @@ def model3d_status():
     reachable, supported = _check_comfy_http() is not None, None
     if reachable:
         try:
-            # The newest node the workflow uses, with the option it needs.
-            supported = "Trellis2ShapeStage" in _comfy_json("GET", "/object_info/Trellis2ShapeStage", timeout=5) \
-                and '"solid"' in json.dumps(_comfy_json("GET", "/object_info/RemeshMesh", timeout=5))
+            supported = check()
         except Exception:
             supported = None
     return {"installed": bool(disc.get("installed")), "reachable": reachable, "supported": supported, "files": files}
 
 
-def model3d_collect(body):
-    """Move the model that a finished job made from ComfyUI's output folder to the library."""
+def model3d_status():
+    # The newest node the workflow uses, with the option it needs.
+    return _own_models_status(_3D_FILES, lambda: "Trellis2ShapeStage" in _comfy_json("GET", "/object_info/Trellis2ShapeStage", timeout=5)
+                              and '"solid"' in json.dumps(_comfy_json("GET", "/object_info/RemeshMesh", timeout=5)))
+
+
+def _job_outputs(body):
     pid = str(body.get("promptId") or "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{6,80}", pid):
         raise ValueError("Invalid prompt id")
-    outputs = (_comfy_json("GET", f"/history/{pid}").get(pid) or {}).get("outputs") or {}
+    return (_comfy_json("GET", f"/history/{pid}").get(pid) or {}).get("outputs") or {}
+
+
+def _take_output(filename, save):
+    """Hand a file in ComfyUI's output folder to save(response), then remove it there."""
+    qs = urlencode({"filename": filename, "subfolder": "", "type": "output"})
+    with _LOCAL_OPENER.open(_comfy_base_url() + "/view?" + qs, timeout=60) as resp:
+        saved = save(resp)
+    out_dir, _ = _comfy_media_dirs()
+    try:
+        os.remove(os.path.join(out_dir, filename))
+    except OSError:
+        pass  # a copy stays in ComfyUI's output folder
+    return saved
+
+
+def model3d_collect(body):
+    """Move the model that a finished job made from ComfyUI's output folder to the library."""
+    outputs = _job_outputs(body)
     made = next((f for o in outputs.values() if isinstance(o, dict) for f in o.get("3d") or [] if isinstance(f, dict)
                  and re.fullmatch(r"slm3d_[0-9a-f]{12}_\d+_\.glb", str(f.get("filename") or ""))), None)
     if not made:
         raise ValueError("ComfyUI finished without a 3D model. Try a picture with one clear subject.")
-    qs = urlencode({"filename": made["filename"], "subfolder": "", "type": "output"})
-    with _LOCAL_OPENER.open(_comfy_base_url() + "/view?" + qs, timeout=60) as resp:
-        saved = models_3d.save(body.get("name"), resp.read, int(resp.headers["Content-Length"]))
-    out_dir, _ = _comfy_media_dirs()
-    try:
-        os.remove(os.path.join(out_dir, made["filename"]))
-    except OSError:
-        pass  # a copy stays in ComfyUI's output folder
-    return saved
+    return _take_output(made["filename"], lambda resp: models_3d.save(body.get("name"), resp.read, int(resp.headers["Content-Length"])))
+
+
+# ---------- music (ACE Music v1 Flash in ComfyUI) ----------
+_MUSIC_FILES = {"flash": (("checkpoints",), r"ace_music_v1_flash")}
+
+
+def music_status():
+    return _own_models_status(_MUSIC_FILES, lambda: "TextEncodeAceMusicFlash" in _comfy_json("GET", "/object_info/TextEncodeAceMusicFlash", timeout=5))
+
+
+def music_collect(body):
+    """Move the music that a finished job made to the library. The video that carries it, if any, stays unsaved like other new videos."""
+    outputs = _job_outputs(body)
+    made = next((f for f in (outputs.get("song") or {}).get("audio") or [] if re.fullmatch(r"slmusic_[0-9a-f]{12}_\d+_\.mp3", str(f.get("filename") or ""))), None)
+    if not made:
+        raise ValueError("ComfyUI finished without any music. Try again.")
+    video = _output_images({"video": outputs.get("video")})
+    return {**_take_output(made["filename"], lambda resp: music.save(body.get("name"), resp.read(music.MAX_BYTES + 1))), "video": video[0] if video else None}
 
 
 # ---------- external source search & download (HF, civitai.red, GitHub) ----------
@@ -9341,6 +9381,46 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _reply_media(self, raw_bytes, ctype):
+        """Send a file. Players ask for a part of it when people skip ahead."""
+        rng = self.headers.get("Range")
+        if rng and ctype.startswith(("video/", "audio/")):
+            m_rng = re.match(r"bytes=(\d*)-(\d*)", rng.strip())
+            if m_rng and (m_rng.group(1) or m_rng.group(2)):
+                total = len(raw_bytes)
+                if not m_rng.group(1) and m_rng.group(2):
+                    suffix = int(m_rng.group(2))
+                    s_b = max(0, total - suffix)
+                    e_b = total - 1
+                else:
+                    s_b = int(m_rng.group(1))
+                    e_b = int(m_rng.group(2)) if m_rng.group(2) else total - 1
+                    e_b = min(e_b, total - 1)
+                if total <= 0 or s_b >= total or s_b > e_b or s_b < 0:
+                    self.send_response(416)
+                    if self.headers.get("Origin") in ORIGINS:
+                        self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+                        self.send_header("Access-Control-Allow-Private-Network", "true")
+                        self.send_header("Vary", "Origin")
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes */{total}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return None
+                chunk = raw_bytes[s_b:e_b + 1]
+                self.send_response(206)
+                if self.headers.get("Origin") in ORIGINS:
+                    self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+                    self.send_header("Access-Control-Allow-Private-Network", "true")
+                    self.send_header("Vary", "Origin")
+                self.send_header("Content-Type", ctype)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Range", f"bytes {s_b}-{e_b}/{total}")
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                return self.wfile.write(chunk)
+        return self._reply_bytes(200, raw_bytes, ctype, {"Accept-Ranges": "bytes"} if ctype.startswith(("video/", "audio/")) else None)
+
     def _send_model3d(self, path):
         with open(path, "rb") as f:
             self.send_response(200)
@@ -9393,6 +9473,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self._reply_bytes(200, f.read(), "image/jpeg")
             except OSError:
                 return self.reply(404, {"error": "not found"})
+        if route == "/music/file":
+            if self.headers.get("Host") not in HOSTS:
+                return self.reply(403, {"error": "forbidden"})
+            try:
+                with open(music.path_of(qs.get("name", [""])[0]), "rb") as f:
+                    return self._reply_media(f.read(), "audio/mpeg")
+            except (OSError, ValueError):
+                return self.reply(404, {"error": "not found"})
         if route == "/comfy/view":
             # Media elements don't send Origin header; validate Host strictly + path/type sanitization
             if self.headers.get("Host") not in HOSTS:
@@ -9432,43 +9520,7 @@ class Handler(BaseHTTPRequestHandler):
                         if not (ctype.startswith("image/") or ctype.startswith("video/")):
                             return self.reply(400, {"error": "unexpected content type"})
                         raw_bytes = resp.read(120 * 1024 * 1024)
-                rng = self.headers.get("Range")
-                if rng and ctype.startswith("video/"):
-                    m_rng = re.match(r"bytes=(\d*)-(\d*)", rng.strip())
-                    if m_rng and (m_rng.group(1) or m_rng.group(2)):
-                        total = len(raw_bytes)
-                        if not m_rng.group(1) and m_rng.group(2):
-                            suffix = int(m_rng.group(2))
-                            s_b = max(0, total - suffix)
-                            e_b = total - 1
-                        else:
-                            s_b = int(m_rng.group(1))
-                            e_b = int(m_rng.group(2)) if m_rng.group(2) else total - 1
-                            e_b = min(e_b, total - 1)
-                        if total <= 0 or s_b >= total or s_b > e_b or s_b < 0:
-                            self.send_response(416)
-                            if self.headers.get("Origin") in ORIGINS:
-                                self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
-                                self.send_header("Access-Control-Allow-Private-Network", "true")
-                                self.send_header("Vary", "Origin")
-                            self.send_header("Accept-Ranges", "bytes")
-                            self.send_header("Content-Range", f"bytes */{total}")
-                            self.send_header("Content-Length", "0")
-                            self.end_headers()
-                            return None
-                        chunk = raw_bytes[s_b:e_b + 1]
-                        self.send_response(206)
-                        if self.headers.get("Origin") in ORIGINS:
-                            self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
-                            self.send_header("Access-Control-Allow-Private-Network", "true")
-                            self.send_header("Vary", "Origin")
-                        self.send_header("Content-Type", ctype)
-                        self.send_header("Accept-Ranges", "bytes")
-                        self.send_header("Content-Range", f"bytes {s_b}-{e_b}/{total}")
-                        self.send_header("Content-Length", str(len(chunk)))
-                        self.end_headers()
-                        return self.wfile.write(chunk)
-                return self._reply_bytes(200, raw_bytes, ctype, {"Accept-Ranges": "bytes"} if ctype.startswith("video/") else None)
+                return self._reply_media(raw_bytes, ctype)
             except Exception as e:
                 return self.reply(404, {"error": str(e)})
         m_cb = re.fullmatch(r"/auth/callback/(civitai|hf|github)/?", route)
@@ -9521,6 +9573,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_model3d(models_3d.path_of(qs.get("name", [""])[0]))
             if route == "/3d/status":
                 return self.reply(200, model3d_status())
+            if route == "/music/library":
+                return self.reply(200, music.library())
+            if route == "/music/status":
+                return self.reply(200, music_status())
             if route == "/3d/find":
                 return self.reply(200, models_3d.find(qs.get("q", [""])[0], int(qs.get("page", ["0"])[0])))
             if route == "/comfy/discover":
@@ -9654,6 +9710,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, models_3d.get(body.get("id")))
             if route == "/3d/collect":
                 return self.reply(200, model3d_collect(body))
+            if route == "/music/rename":
+                return self.reply(200, music.rename(body.get("name"), body.get("to")))
+            if route == "/music/delete":
+                return self.reply(200, music.delete(body.get("name")))
+            if route == "/music/collect":
+                return self.reply(200, music_collect(body))
+            if route == "/music/folder":
+                os.makedirs(music.folder, exist_ok=True)
+                os.startfile(music.folder)
+                return self.reply(200, {"ok": True})
             if route == "/3d/folder":
                 os.makedirs(models_3d.folder, exist_ok=True)
                 os.startfile(models_3d.folder)

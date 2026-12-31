@@ -9,7 +9,7 @@
 
   const KEY = "sl_multitasker_guide_v1";
   const MODES = ["on", "next", "off"]; // opens by itself, stays off until the next update, stays off
-  const VIEWS = ["chat", "characters", "libraries", "images", "3d", "coding", "models", "usage"];
+  const VIEWS = ["chat", "characters", "libraries", "images", "3d", "music", "coding", "models", "usage"];
   const latest = changelog[0].version;
 
   // Each stop can hold plain values or functions of the facts from studio-buddy.js, so it fits this PC and changes while people look at it.
@@ -19,7 +19,7 @@
   const short = s => s.length > 36 ? s.slice(0, 35) + "…" : s;
   const TOUR = [
     { title: "Hi, I'm Tabby", text: "I'll show you around SL Multitasker. You try things as we go, and you can skip anything you like." },
-    { at: ["#views"], title: "Eight tabs, each with its own colour",
+    { at: ["#views"], title: "Nine tabs, each with its own colour",
       text: "A tab that is working fills up like a progress bar, so you can chat while a model downloads. Let's start where the models are.",
       task: { text: "Click Models", click: '#views [data-view="models"]' } },
     { view: "models", at: ["#m-llm-picks", "#view-models"],
@@ -55,6 +55,8 @@
     { view: "3d", at: ["#t3-shapes", "#t3-panel"], lead: { title: "Now in 3D", text: "Build, open and collect 3D models here." },
       title: "Start with a shape", text: "Click an object to move, turn, resize or color it. Library keeps your models, Find has free ones, and Create also makes models from an image or a text.",
       task: { text: "Add a shape", click: "#t3-shapes [data-shape]", stay: true } },
+    { view: "music", at: ["#mu-panel"], lead: { title: "Add some music", text: "ComfyUI makes the music too." },
+      title: "Say how it should sound", text: "Choose a character to give them a theme. For a soundtrack, click Add music under a video in Images. The music you make stays in the list next to this." },
     { view: "coding", at: ["#cd-open-ws"], lead: { title: "Work on code", text: "An editor, a terminal, a live preview, Git and an AI that knows your project." },
       title: f => f.project ? `${short(f.project)} is open` : "Open a project",
       text: f => (f.project ? "Click Open Folder to switch to another project." : "Choose a folder with code in it.") + " The AI chat on the right suggests changes, and you see each one before you apply it.",

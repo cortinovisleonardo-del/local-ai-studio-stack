@@ -1097,7 +1097,7 @@
         const nowErr = !info.active && Boolean(info.error);
         const prevActive = Boolean(prev?.active);
         if (prevActive && (nowDone || nowErr) && offTab) {
-          const names = { chat: "Chat", images: "Images", "3d": "3D", coding: "Coding", models: "Models" };
+          const names = { chat: "Chat", images: "Images", "3d": "3D", music: "Music", coding: "Coding", models: "Models" };
           const label = names[view] || view;
           if (prefs.notifySound) playChime(nowErr);
           sendDesktopNote(`SL Multitasker · ${label} ${nowErr ? "failed" : "finished"}`, info.detail || (nowErr ? "Check the tab for details." : "Ready to view."));
@@ -1194,6 +1194,7 @@
         { title: "Go to Libraries", subtitle: "Knowledge files & references", category: "Navigate", keywords: "tab rag docs", run: go("libraries") },
         { title: "Go to Images", subtitle: "ComfyUI Studio & Node Graph", category: "Navigate", keywords: "tab comfy art generate", run: go("images") },
         { title: "Go to 3D", subtitle: "Build, import & find 3D models", category: "Navigate", keywords: "tab model mesh glb stl obj blender print", run: go("3d") },
+        { title: "Go to Music", subtitle: "Themes for characters & soundtracks for videos", category: "Navigate", keywords: "tab song audio sound theme soundtrack ace", run: go("music") },
         { title: "Go to Coding", subtitle: "Editor, Git, terminal & preview", category: "Navigate", keywords: "tab code ide", run: go("coding") },
         { title: "Go to Models", subtitle: "Local LLMs, HF, Civitai, GitHub", category: "Navigate", keywords: "tab download gguf lora", run: go("models") },
         { title: "Go to PC usage", subtitle: "Live CPU, GPU, VRAM & sparklines", category: "Navigate", keywords: "tab stats monitor", run: go("usage") },

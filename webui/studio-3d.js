@@ -95,9 +95,9 @@
   const TEXT_NEGATIVE = "cropped, out of frame, multiple views, busy background, text, watermark";
 
   // A long error from ComfyUI in words that help.
-  function explain(message) {
+  function explain(message, advice = "Choose a faster setting") {
     const text = String(message || "");
-    if (/out of memory|OutOfMemory|not enough memory|alloc/i.test(text)) return "Your graphics card ran out of memory. Choose a faster setting, or press Free VRAM and try again.";
+    if (/out of memory|OutOfMemory|not enough memory|alloc/i.test(text)) return `Your graphics card ran out of memory. ${advice}, or press Free VRAM and try again.`;
     const said = text.match(/exception_message['"]?: ?['"]([^'"]{3,200})/);
     return said ? `ComfyUI stopped: ${said[1].replace(/\\n/g, " ").trim()}` : text || "Something went wrong.";
   }
@@ -788,16 +788,20 @@
     $("t3-job").hidden = !job;
   }
 
-  async function downloadFiles() {
-    $("t3-setup-get").disabled = true;
+  // Also used by the Music tab, like watchJob and cancel.
+  async function getFiles(files) {
     try {
-      for (const f of missingFiles(status?.files, model3d())) {
+      for (const f of files) {
         const payload = { source: "hf", url: `${HF}${f.repo}/resolve/main/${f.folder || f.subfolder}/${f.filename}`, filename: f.filename, subfolder: f.subfolder, repo: f.repo };
         try { Models.recordDownloadIntent?.(await helper("/download/ext", payload), "ext", payload); }
         catch (err) { if (!/already (installed|downloading)/i.test(err.message || "")) throw err; }
       }
       await Models.pollDownloads?.();
     } catch (err) { toast(err.message || "The download couldn't start."); }
+  }
+  async function downloadFiles() {
+    $("t3-setup-get").disabled = true;
+    await getFiles(missingFiles(status?.files, model3d()));
     $("t3-setup-get").disabled = false;
     drawCreate();
   }
@@ -863,33 +867,39 @@
       await follow(mine);
     } catch (err) { endJob(mine, err); }
   }
-  // Also picks up a job that was running when the page closed.
-  async function follow(mine) {
+  // Waits for a job in ComfyUI and shows how far it is. Gives the time it started, or 0 if it was stopped here.
+  async function watchJob(mine, current, show) {
     const from = mine.from || 8;
     let quiet = 0, best = from, startedAt = 0;
-    while (job === mine) {
+    while (current()) {
       let p = null;
       try { p = await helper(`/comfy/progress?id=${encodeURIComponent(mine.promptId)}`); quiet = 0; }
       catch (err) { if (++quiet > 20) throw new Error(`ComfyUI stopped answering: ${err.message}`); }
-      if (job !== mine) return;
+      if (!current()) return 0;
       if (p?.error) throw new Error(explain(p.error));
       if (p?.done) break;
       if (p) {
         // ComfyUI forgets its queue when it restarts
-        if (p.phase !== "queued" && !p.totalNodes && Date.now() - mine.at > 6e4 && ++mine.lost > 20) throw new Error("ComfyUI was restarted, so this model wasn't finished.");
+        if (p.phase !== "queued" && !p.totalNodes && Date.now() - mine.at > 6e4 && ++mine.lost > 20) throw new Error("ComfyUI was restarted, so this wasn't finished.");
         mine.phase = p.phase;
         if (p.phase !== "queued") startedAt ||= Date.now();
         const part = p.maxSteps ? p.step / p.maxSteps : 0;
         if (p.totalNodes) best = Math.max(best, from + (98 - from) * (p.completedNodes + part) / p.totalNodes);
         const s = Math.round((Date.now() - mine.at) / 1000);
-        setJob(`${p.nodeLabel || "Working"}${p.maxSteps > 1 ? ` (${p.step} of ${p.maxSteps})` : ""} · ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`, Math.round(best));
+        show(`${p.nodeLabel || "Working"}${p.maxSteps > 1 ? ` (${p.step} of ${p.maxSteps})` : ""} · ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`, Math.round(best));
       }
       await new Promise(r => setTimeout(r, 1500));
     }
-    if (job !== mine) return;
+    return current() ? startedAt || Date.now() : 0;
+  }
+  // Also picks up a job that was running when the page closed.
+  async function follow(mine) {
+    const startedAt = await watchJob(mine, () => job === mine, setJob);
+    if (!startedAt) return;
     setJob("Adding it to your library…", 99);
     const { name } = await helper("/3d/collect", { promptId: mine.promptId, name: mine.name });
-    if (startedAt) { prefs.seconds[`${mine.model} ${mine.quality}`] = Math.round((Date.now() - startedAt) / 1000); store(PREFS, prefs); }
+    prefs.seconds[`${mine.model} ${mine.quality}`] = Math.round((Date.now() - startedAt) / 1000);
+    store(PREFS, prefs);
     endJob(mine);
     await refreshLibrary();
     try {
@@ -1037,5 +1047,5 @@
     follow(job).catch(err => endJob(job, err));
   }
 
-  return { ...shared, usePicture, pictureName, dropped, isDirty };
+  return { ...shared, usePicture, pictureName, dropped, isDirty, watchJob, cancel, getFiles, esc, mb, load, store };
 });

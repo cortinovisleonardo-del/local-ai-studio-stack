@@ -65,6 +65,10 @@
     { id: "3d-text", view: "3d", on: ["focus:t3-text"], when: () => true, text: "Name one thing, its colors and what it's made of. Not happy with the picture? Press Stop, change the words and try again." },
     { id: "3d-model", view: "3d", on: ["focus:t3-model"], when: () => true, text: "Try the same picture with another 3D model if the first one gets it wrong. Each one is a separate download." },
     { id: "3d-print", view: "3d", when: () => true, text: "Want to print it? Export has STL, and you choose the size in millimetres." },
+    // Music
+    { id: "music-words", view: "music", on: ["view:music", "focus:mu-text"], when: () => true, text: "Name the instruments, the speed and the mood. You can also say how the music changes from start to end." },
+    { id: "music-theme", view: "music", on: ["focus:mu-who"], when: () => true, text: "A character with a theme gets a ♪ button on their card in Characters." },
+    { id: "music-video", view: "music", when: () => true, text: "Want music under a video? Open the video in Images and click Add music. The music gets the same length." },
     // Coding
     { id: "open-folder", view: "coding", on: ["view:coding"], when: f => !f.project, text: "Click Open Folder and choose a project to see its files here." },
     { id: "code-ai", view: "coding", on: ["focus:cd-ai-input"], when: () => true, text: "Say what to change. The Pi agent finds the files itself, and asks you before it saves a file or runs a command." },

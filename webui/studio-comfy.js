@@ -467,7 +467,7 @@
     const adSegm = merge(lastStatus?.ultralyticsSegm, adScan.segm);
     const samModels = merge(lastStatus?.samModels, adScan.sams);
     const adOther = merge(lastStatus?.adetailerOther, adScan.other);
-    const rawCheckpoints = merge(lastStatus?.checkpoints, off.checkpoints);
+    const rawCheckpoints = merge(lastStatus?.checkpoints, off.checkpoints).filter(x => !/(^|[\\/])ace_music_/i.test(x));   // makes music, not images
     const rawCkptSet = new Set(rawCheckpoints.map(x => x.toLowerCase()));
     const unetModels = merge(lastStatus?.unetModels, [...(off.diffusion_models || []), ...(off.unet || [])]).filter(x => !/(^|[\\/])(trellis_?2|pixal3d)_/i.test(x));   // these make 3D models, not images
     const unetOnly = unetModels.filter(x => !rawCkptSet.has(x.toLowerCase()));
@@ -2619,6 +2619,7 @@
           ${canMakeLarge(im) ? `<button type="button" id="cm-prev-4k-btn" title="Add detail and enlarge this image to 4K with Turbo">Make 4K</button>` : ""}
           ${!isAnimatedItem(im) ? `<button type="button" id="cm-prev-anim-btn">Animate</button>` : ""}
           ${!isAnimatedItem(im) ? `<button type="button" id="cm-prev-3d-btn" title="Turn this image into a 3D model">Make 3D</button>` : ""}
+          ${isVid && !im.localClipId ? `<button type="button" id="cm-prev-music-btn" title="Make music as long as this video">Add music</button>` : ""}
           <button type="button" id="cm-prev-dl-btn">Download</button>
           <button type="button" id="cm-prev-zoom-btn">Expand</button>
         </div>
@@ -2653,6 +2654,11 @@
     });
     $("cm-prev-4k-btn")?.addEventListener("click", () => makeLargeFromButton(im));
     $("cm-prev-3d-btn")?.addEventListener("click", () => window.SLMultitasker3D?.usePicture(url, window.SLMultitasker3D.pictureName(im)));
+    $("cm-prev-music-btn")?.addEventListener("click", async () => {
+      try { if (im.type === "slm") await saveToOutputs(im); }   // ComfyUI can't see joined clips until they are saved
+      catch (err) { return toast(err.message); }
+      window.SLMultitaskerMusic?.useVideo(im);
+    });
     $("cm-prev-anim-btn")?.addEventListener("click", () => loadGalleryItemIntoAnimate(im));
     $("cm-prev-dl-btn")?.addEventListener("click", () => downloadImage(im).catch(err => toast(err.message)));
     $("cm-prev-zoom-btn")?.addEventListener("click", () => openLightbox(im));
@@ -6153,6 +6159,12 @@
     handleDroppedImage,
     openTagManager: () => openTagManagerFn?.(),
     getGallery: () => gallery,
+    addToGallery: item => {
+      gallery = [item, ...gallery].slice(0, 60);
+      saveGallery();
+      renderGallery();
+      return renderPreviewMedia(item);
+    },
     ensureReady: onStatus => ensureComfyReady(onStatus, true),
     refresh: refreshDiscovery,
     getState: () => ({ disc: lastDisc, status: lastStatus, settings }),

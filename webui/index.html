@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-31.3" />
+  <meta name="sl-ui-version" content="2026-12-31.5" />
   <script>
     (() => {
       // New here? Decide before anything else is stored: new users get the tour, everyone else what's new (studio-guide.js).
@@ -73,7 +73,7 @@
       if (p.density) document.documentElement.dataset.density = p.density;
     } catch {}
   </script>
-  <link rel="stylesheet" href="studio-styles.css?v=2026-12-31.3" />
+  <link rel="stylesheet" href="studio-styles.css?v=2026-12-31.5" />
   <style>
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215; }
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito-ext.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+1E00-1E9F, U+1EF2-1EFF; }
@@ -147,7 +147,7 @@
     #views button.is-err:not([aria-selected=true]) svg { color: var(--bad); }
     #chat-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
     #new-chat { display: flex; align-items: center; justify-content: center; gap: 9px; padding: 10px 14px; border-radius: 11px; font: 600 15px/1.35 var(--display); }
-    #new-chat svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
+    #new-chat svg, #chat-more summary svg, #voice-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
     .chat-item { display: flex; align-items: center; border-radius: 8px; }
     .chat-item.active, .chat-item:hover { background: var(--raise); }
     .chat-item .pickchat { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; background: none; border: 0; padding: 7px 4px 7px 9px; text-align: left; }
@@ -165,6 +165,7 @@
     :root:not([data-view="chat"], [data-view="coding"]) #reply-ctl { display: none; }
     #model-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
     #reply-ctl { flex: none; }
+    .pop.menu > div { width: 200px; padding: 6px; gap: 2px; }
     .pop.down > div { bottom: auto; top: calc(100% + 8px); left: auto; right: 0; z-index: 11; }
     .pop > summary { border-radius: 9px; background: var(--raise); padding: 6px 13px; white-space: nowrap; user-select: none; }
     .pop > summary::-webkit-details-marker { display: none; }
@@ -178,7 +179,7 @@
     #topbar label { color: var(--muted); display: flex; align-items: center; gap: 7px; }
     #topbar label span { color: var(--text); font-variant-numeric: tabular-nums; min-width: 24px; }
     #topbar input[type=range] { width: 84px; }
-    #think-ctl { display: flex; align-items: center; gap: 7px; color: var(--muted); }
+    #think-ctl { display: flex; align-items: center; justify-content: space-between; gap: 7px; font-weight: 600; }
     #think-mode { display: inline-flex; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 2px; gap: 2px; }
     #think-mode button { background: none; border: 1px solid transparent; border-radius: 7px; padding: 3px 9px; font-size: 12.5px; color: var(--muted); line-height: 1.35; }
     #think-mode button:hover:not(:disabled) { color: var(--text); background: var(--raise); border-color: transparent; }
@@ -190,6 +191,8 @@
     /* chat */
     #view-chat { flex-direction: row; --accent: hsl(var(--hue) 78% 74%); }
     #view-chat.plain { --accent: var(--mint); }
+    #view-chat.plain .msg .face { display: none; }
+    #view-chat.plain .msg .name { position: absolute; clip-path: inset(50%); }
     #talk { flex: 1; min-width: 0; display: flex; flex-direction: column; }
     #messages { flex: 1; overflow-y: auto; padding: 26px 24px 10px; display: flex; flex-direction: column; gap: 20px; }
     #messages > * { width: 100%; max-width: 780px; margin: 0 auto; }
@@ -236,7 +239,7 @@
     .msg .tools { display: flex; align-items: center; gap: 2px; margin: 5px 0 0 -9px; font-size: 12.5px; color: var(--muted); min-height: 27px; }
     .msg.user .tools { margin: 3px 0 0; }
     .msg .tools button { font-size: 12.5px; padding: 2px 9px; }
-    .msg:not(.last) .tools { opacity: 0; transition: opacity .12s; }
+    .msg:not(.last) .tools { opacity: 0; transition: opacity .12s; margin-bottom: -14px; }
     .msg:hover .tools, .msg:focus-within .tools { opacity: 1; }
     .msg textarea { width: min(560px, 60vw); min-height: 84px; }
     .text pre { position: relative; background: var(--bg-code); border: 1px solid var(--line); border-radius: 10px; padding: 13px 15px; margin: 8px 0; overflow-x: auto; white-space: pre; font-size: 13px; line-height: 1.5; }
@@ -247,7 +250,7 @@
     body:not([data-think-mode="off"]) .wait.hushed { display: none; }
     .think summary, .web-steps summary { cursor: pointer; }
     .web-steps { color: var(--muted); font-size: 13px; margin: 4px 0 8px; overflow-wrap: anywhere; }
-    #web-btn[aria-pressed=true] { background: color-mix(in srgb, var(--mint) 11%, transparent); border-color: color-mix(in srgb, var(--mint) 40%, transparent); color: var(--mint); font-weight: 600; }
+    #web-btn[aria-pressed=true], #voice-btn[aria-pressed=true] { background: color-mix(in srgb, var(--mint) 11%, transparent); border-color: color-mix(in srgb, var(--mint) 40%, transparent); color: var(--mint); font-weight: 600; }
     .note-warn { color: var(--warn); font-size: 12.5px; margin-top: 4px; }
     .wait { display: inline-flex; gap: 5px; padding: 9px 0; }
     .wait i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: wait 1.1s infinite; }
@@ -260,6 +263,14 @@
     #dock-inner:focus-within { border-color: var(--accent); }
     #prompt { width: 100%; display: block; border: 0; background: none; resize: none; padding: 9px 10px; max-height: 200px; field-sizing: content; outline: none; font-size: 15.5px; }
     .tray { display: flex; align-items: center; gap: 6px; }
+    #voice-bar:not([hidden]) { display: flex; align-items: center; gap: 9px; padding: 2px 4px 8px 8px; font-size: 13px; }
+    #voice-bar i { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); transition: background .15s, box-shadow .15s; }
+    #voice-bar[data-state=listening] i { background: var(--mint); }
+    #voice-bar[data-state=hearing] i { background: var(--mint); box-shadow: 0 0 0 5px color-mix(in srgb, var(--mint) 28%, transparent); }
+    #voice-bar[data-state=speaking] i { background: var(--accent); box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 28%, transparent); }
+    #voice-state { flex: none; font-weight: 600; }
+    #voice-words { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; unicode-bidi: plaintext; }
+    #voice-pick { flex: none; width: auto; font-size: 12.5px; padding: 3px 8px; }
     .tray .chipbtn { display: flex; align-items: center; gap: 7px; background: none; border-color: transparent; color: var(--muted); padding: 5px 9px; border-radius: 10px; max-width: 230px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .tray .chipbtn:hover { color: var(--text); background: var(--raise); }
     .tray .face { width: 23px; height: 23px; }
@@ -331,7 +342,7 @@
     .person .pin { position: absolute; top: 10px; left: 10px; background: #07090cc4; border-color: transparent; font-size: 12.5px; padding: 3px 9px; opacity: 0; color: var(--muted); }
     .person .pin[aria-pressed=true] { opacity: 1; color: var(--mint); }
     .person:hover .edit, .person .edit:focus-visible, .person:hover .pin, .person .pin:focus-visible { opacity: 1; }
-    @media (hover: none) { .person .edit, .person .pin, .chat-item .x, .msg .tools { opacity: 1 !important; } }
+    @media (hover: none) { .person .edit, .person .pin, .chat-item .x, .msg .tools { opacity: 1 !important; margin-bottom: 0; } }
     .make { border: 1.5px dashed var(--line-strong); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; text-align: center; padding: 18px; }
     .make span { color: var(--muted); font-size: 12.5px; }
     .make .plus { font-size: 34px; line-height: 1; color: var(--mint); margin-bottom: 6px; }
@@ -1487,7 +1498,6 @@
       #topbar { padding: 8px 14px; }
       #topbar > div:first-child { flex: 1 1 100%; }
       #model-select { flex: 1; width: 0; max-width: none; }
-      #think-ctl > span { display: none; }
       #topbar { position: relative; }
       #reply-ctl { flex-wrap: wrap; flex: 1 1 100%; }
       #reply-pop { position: static; }
@@ -1495,7 +1505,9 @@
       #view-images { padding: 4px 14px 14px; }
       #cm-mode { order: 3; overflow-x: auto; max-width: 100%; }
       #cm-aspects { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-      .tray { flex-wrap: wrap; }
+      .tray { flex-wrap: wrap; gap: 2px; }
+      #chat-tok-count, #chat-clear-prompt { display: none; } /* Context at the top counts the draft too */
+      #who > span { position: absolute; clip-path: inset(50%); }
     }
     @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
   </style>
@@ -1538,20 +1550,22 @@
         <button id="menu" aria-label="Open the menu">☰</button>
         <span id="conn-dot" title="Connection to the model server" style="color:var(--good)">●</span>
         <select id="model-select" aria-label="Loaded model" disabled><option>Connecting...</option></select>
-        <button id="model-eject" title="Unload the model and free its memory" hidden>Unload</button>
-        <button id="srv-btn" class="quiet" title="Connect to a custom OpenAI-compatible or llama.cpp server">Server</button>
+        <details class="pop down menu" id="model-more"><summary aria-label="Model options" title="Unload the model, or connect to another server">⋯</summary><div>
+          <button id="model-eject" title="Unload the model and free its memory" hidden>Unload model</button>
+          <button id="srv-btn" title="Connect to a custom OpenAI-compatible or llama.cpp server">Server</button>
+        </div></details>
         <span id="model-state" class="dim" role="status"></span>
       </div>
       <div id="reply-ctl">
-        <div id="think-ctl" title="How many tokens a reasoning model may spend thinking">
-          <span>Thinking</span>
-          <div id="think-mode" role="group" aria-label="Thinking mode">
-            <button type="button" data-mode="off" aria-pressed="false" title="Ask the model not to think and enforce a low safety cap">Off</button>
-            <button type="button" data-mode="compact" aria-pressed="true" title="Keep thinking brief (budget + soft cap)">Compact</button>
-            <button type="button" data-mode="full" aria-pressed="false" title="Allow full reasoning (loop guard still active)">Full</button>
+        <details class="pop down" id="reply-pop"><summary title="Thinking, creativity and reply length">Reply settings</summary><div>
+          <div id="think-ctl" title="How many tokens a reasoning model may spend thinking">
+            <span>Thinking</span>
+            <div id="think-mode" role="group" aria-label="Thinking mode">
+              <button type="button" data-mode="off" aria-pressed="false" title="Ask the model not to think and enforce a low safety cap">Off</button>
+              <button type="button" data-mode="compact" aria-pressed="true" title="Keep thinking brief (budget + soft cap)">Compact</button>
+              <button type="button" data-mode="full" aria-pressed="false" title="Allow full reasoning (loop guard still active)">Full</button>
+            </div>
           </div>
-        </div>
-        <details class="pop down" id="reply-pop"><summary title="Creativity and reply length">Reply settings</summary><div>
           <label>Creativity <span id="temp-val">0.7</span><input id="temp" type="range" min="0" max="2" step="0.1" value="0.7"><small>Low stays focused, high gets inventive.</small></label>
           <label>Longest reply <span id="max-val">2048</span><input id="max" type="range" min="256" max="8192" step="256" value="2048"><small>In tokens. The model stops by itself when it is done, so this is only a limit.</small></label>
         </div></details>
@@ -1563,18 +1577,22 @@
         <section id="messages" aria-live="off"></section>
         <footer id="dock">
           <div id="dock-inner">
+            <div id="voice-bar" hidden><i aria-hidden="true"></i><span id="voice-state" role="status"></span><span id="voice-words"></span><select id="voice-pick" aria-label="Voice" title="This character's voice"><option value="0">High voice 1</option><option value="1">High voice 2</option><option value="2">High voice 3</option><option value="3">High voice 4</option><option value="4">High voice 5</option><option value="5">Low voice 1</option><option value="6">Low voice 2</option><option value="7">Low voice 3</option><option value="8">Low voice 4</option><option value="9">Low voice 5</option></select><button type="button" id="voice-end" class="quiet">End</button></div>
             <textarea id="prompt" rows="1" aria-label="Message"></textarea>
             <div class="tray">
+              <details class="pop menu" id="chat-more"><summary class="chipbtn" aria-label="More for this chat" title="Templates, images and Arena"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12"/></svg></summary><div>
+                <button type="button" id="qol-tpl-open-chat" title="Insert or save prompt templates (Ctrl+Shift+T)">Insert a template</button>
+                <button type="button" id="comfy-chat-btn" title="Generate an inline image with ComfyUI (or type /imagine ...)">Make an image</button>
+                <button type="button" id="qol-arena-open-chat" title="Compare two setups side by side (Ctrl+Shift+A)">Compare in Arena</button>
+                <button type="button" id="rp-look-btn" title="Customize how you look for this roleplay character" hidden>Your look</button>
+              </div></details>
               <button id="who" class="chipbtn" title="Choose a character"></button>
               <details class="pop"><summary class="chipbtn" id="lib-count">Libraries</summary><div id="lib-menu"></div></details>
-              <button type="button" id="qol-tpl-open-chat" class="chipbtn" title="Insert or save prompt templates (Ctrl+Shift+T)">Templates</button>
-              <button type="button" id="qol-arena-open-chat" class="chipbtn" title="Compare two setups side by side (Ctrl+Shift+A)">Arena</button>
-              <button type="button" id="rp-look-btn" class="chipbtn" title="Customize how you look for this roleplay character" hidden>Your look</button>
               <button type="button" id="web-btn" class="chipbtn" aria-pressed="false" title="Let your model search the web and read pages while it answers">Web</button>
-              <button type="button" id="comfy-chat-btn" class="chipbtn" title="Generate an inline image with ComfyUI (or type /imagine ...)">Image</button>
               <span class="spacer" style="flex:1"></span>
-              <span id="chat-tok-count" class="chat-tok-count" title="Estimated tokens in your draft message">0 tok</span>
+              <span id="chat-tok-count" class="chat-tok-count" title="Estimated tokens in your draft message" hidden>0 tok</span>
               <button type="button" id="chat-clear-prompt" class="quiet" hidden title="Clear draft message">Clear</button>
+              <button type="button" id="voice-btn" class="chipbtn" aria-pressed="false" aria-label="Voice" title="Talk with your model. Speak at any time to interrupt it."><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a2 2 0 0 1 2 2v4a2 2 0 0 1-4 0v-4a2 2 0 0 1 2-2zM3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5"/></svg></button>
               <button id="send">Send</button>
             </div>
           </div>
@@ -2831,7 +2849,7 @@
         (fresh && !plain && p.starters.length ? `<div id="starters">${p.starters.map(s => `<button data-say="${esc(s)}">${esc(s)}</button>`).join("")}</div>` : "");
       $("messages").scrollTop = fresh ? 0 : $("messages").scrollHeight;
       $("prompt").placeholder = plain ? "Ask anything" : `Message ${p.name}`;
-      $("who").innerHTML = SLMultitasker.face(p) + esc(p.name);
+      $("who").innerHTML = `${SLMultitasker.face(p)}<span>${esc(p.name)}</span>`;
       const libs = SLMultitasker.usedLibs(p); $("lib-count").textContent = libs.length ? `${libs.length} ${libs.length === 1 ? "library" : "libraries"}` : "Libraries";
       const lookBtn = $("rp-look-btn");
       lookBtn.hidden = !isRp;
@@ -2902,8 +2920,8 @@
     // A summary covers the first messages of a chat. Once one of those changes, it no longer fits.
     const dropStaleSummary = (chat, i) => { if ((chat.summaryUpTo || 0) > i) { delete chat.summary; delete chat.summaryUpTo; delete chat.summaryMode; } };
     async function generate(chat, m) {
-      writing = m; delete m.stopped; aborter = new AbortController(); render();
-      const turnThinkMode = thinkMode;
+      writing = m; delete m.stopped; delete m.heard; aborter = new AbortController(); render();
+      const talking = window.SLMultitaskerVoice?.isOn(), turnThinkMode = talking ? "off" : thinkMode; // thinking would be a long silence
       $("messages").scrollTop = $("messages").scrollHeight;
       let painting = 0;
       const paint = () => { painting ||= requestAnimationFrame(paintNow); };
@@ -2918,7 +2936,7 @@
       };
       let lastReq = null, calibratedTurn = false, loopStopped = false, thinkCapStopped = false, lastCheckR = 0, lastCheckC = 0;
       try {
-        const max = parseInt($("max").value), rawHistory = chat.messages.slice(0, chat.messages.indexOf(m));
+        const max = parseInt($("max").value), rawHistory = window.SLMultitaskerVoice.history(chat.messages.slice(0, chat.messages.indexOf(m)));
         const apiUrl = window.slApiUrl ? window.slApiUrl("/v1/chat/completions") : "/v1/chat/completions";
         const softCap = SLMultitasker.thinkCapFor ? SLMultitasker.thinkCapFor(turnThinkMode) : Infinity;
         const web = window.SLMultitaskerWeb?.isOn() ? SLMultitaskerWeb.start(rawHistory, m) : null;
@@ -2926,6 +2944,7 @@
           const thinkCfg = SLMultitasker.applyThinkingMode
             ? SLMultitasker.applyThinkingMode(req.messages, turnThinkMode, { thinkKwargsOk, reasoningBudgetOk })
             : { messages: req.messages, extraBody: {} };
+          if (talking) SLMultitaskerVoice.brief(thinkCfg.messages);
           const p = { model: activeModel, messages: web ? [...thinkCfg.messages, ...web.messages] : thinkCfg.messages, temperature: parseFloat($("temp").value), max_tokens: req.maxTokens, stream: true, ...thinkCfg.extraBody };
           if (web) Object.assign(p, web.body());
           if (streamOptsOk) p.stream_options = { include_usage: true };
@@ -3127,7 +3146,7 @@
     // Everything that follows the message box (token count, @file overlay, Clear) listens to its input event.
     function setPrompt(text) { $("prompt").value = text; $("prompt").dispatchEvent(new Event("input", { bubbles: true })); }
     function send() { if (writing) return aborter.abort(); if (say($("prompt").value.trim())) setPrompt(""); }
-    function pick(m, i) { m.alt = i; delete m.reasoning; delete m.note; delete m.web; Object.assign(m, m.alts[i]); saveChats(); renderMessages(); }
+    function pick(m, i) { m.alt = i; delete m.reasoning; delete m.note; delete m.web; delete m.heard; Object.assign(m, m.alts[i]); saveChats(); renderMessages(); }
 
     $("messages").onclick = e => {
       const imgZoom = e.target.closest('img[data-do="img-zoom"]');
@@ -3535,6 +3554,7 @@
       if (tc) {
         tc.textContent = `${tok} tok`;
         tc.classList.toggle("is-warn", tok >= 1500);
+        tc.hidden = !val.length;
       }
       const clr = $("chat-clear-prompt");
       if (clr) clr.hidden = !val.length;
@@ -3560,7 +3580,7 @@
         if (window.caches?.keys) await Promise.all((await caches.keys()).map(k => caches.delete(k))).catch(() => {});
         if (navigator.serviceWorker?.getRegistrations) await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.unregister())).catch(() => {});
         try { sessionStorage.removeItem("sl_multitasker_ui_reloaded"); } catch {}
-        await Promise.all(["index.html", "studio-styles.css", "studio-markdown.js", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-web.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
+        await Promise.all(["index.html", "studio-styles.css", "studio-markdown.js", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-web.js", "studio-voice.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
       } finally {
         const u = new URL(location.href);
         u.searchParams.set("v", String(Date.now()));
@@ -4524,7 +4544,7 @@
   </div>
 
   <script>
-    for (const file of ["studio-markdown.js", "studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-web.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"]) {
+    for (const file of ["studio-markdown.js", "studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-web.js", "studio-voice.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"]) {
       const ext = document.createElement("script");
       ext.src = file + "?t=" + Date.now();
       ext.async = false; // keep this order

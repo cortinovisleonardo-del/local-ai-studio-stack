@@ -25,10 +25,28 @@
   "use strict";
   return [
     {
-      version: "2026-12-31.3",
+      version: "2026-12-31.5",
       title: "Look inside any app",
       items: [
         { title: "Ask how a program works", text: "In Coding, click Look inside an app, paste the path of a program and ask your question. The Pi agent uses REA, a free tool, to read it on your PC. Restart the app once first.", view: "coding", at: "#cd-ai-quick" },
+      ],
+    },
+    {
+      version: "2026-12-31.4",
+      title: "Talk with your models",
+      items: [
+        { title: "Voice conversations", text: "Click the microphone next to Send and just talk, in English, Italian or many other languages. The answer is read aloud while your model still writes it. Restart the app once first.", view: "chat", at: "#voice-btn" },
+        { title: "Interrupt at any time", text: "Speak over a reply and it stops. Your model knows how much of it you heard. A quick “yeah” or “mhm” doesn't cut it off.", view: "chat", at: "#voice-btn" },
+        { title: "A voice for each character", text: "Pick from ten voices above the message box while voice is on. Each character keeps its own.", view: "chat", at: "#voice-btn" },
+      ],
+    },
+    {
+      version: "2026-12-31.3",
+      title: "A calmer Chat tab",
+      items: [
+        { title: "One + button", text: "Templates, images, Arena and Your look are now behind + in the message box. Characters, libraries and Web stay beside it.", view: "chat", at: "#chat-more" },
+        { title: "Thinking is in Reply settings", text: "Set how much the model thinks there, next to creativity and reply length.", view: "chat", at: "#reply-pop" },
+        { title: "Unload moved", text: "Click ⋯ next to the model's name to unload it or connect to another server.", view: "chat", at: "#model-more" },
       ],
     },
     {

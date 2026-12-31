@@ -32,14 +32,14 @@
       task: { text: "Try another category, such as Coding", click: "[data-llm-pick-cat]", stay: true } },
     { view: "chat", at: ["#model-select"], lead: { title: "Back to Chat", text: "This is where you use your models." },
       title: "Choose who answers",
-      text: f => f.active ? `${short(f.active)} is loaded and ready. Switch to another model here, or click Unload to free its memory.`
+      text: f => f.active ? `${short(f.active)} is loaded and ready. Switch to another model here, or click ⋯ and Unload model to free its memory.`
         : f.loading ? "Your model is loading. That can take a minute, so let's go on."
         : f.models ? "Your models are listed here. Loading one can take a minute, and you can go on in the meantime."
         : "Once you've downloaded a model, it's listed here. Pick it to load it.",
       task: f => f.models && f.router && !f.active && !f.loading ? { text: "Pick a model to load it", when: now => now.loading || Boolean(now.active) } : null },
     { view: "chat", at: ["#dock-inner"], after: ["#talk"], focus: "#prompt",
       title: "Write a message",
-      text: "The buttons below the text choose a character, add your files, insert a saved prompt, compare two setups, search the web or make an image.",
+      text: "The buttons below the text choose a character, add your files, search the web or start a voice conversation. Click + to insert a saved prompt, make an image or compare two setups.",
       task: f => f.active ? { text: "Ask something and press Enter", when: now => now.generating, stay: true, done: "Your model is answering" }
         : { text: f.loading ? "Write something while the model loads" : "Write something. You can send it once a model is loaded", when: () => document.getElementById("prompt").value.trim().length > 2, stay: true } },
     { view: "characters", at: ["#c-grid"], lead: { title: "Someone to talk to", text: "Every character has its own personality and its own chats." },

@@ -25,6 +25,13 @@
   "use strict";
   return [
     {
+      version: "2026-12-31.1",
+      title: "Speed up your models",
+      items: [
+        { title: "Find each model's fastest settings", text: "In Models, click Speed up on a model, or Speed up all. The app looks for a small add-on that writes ahead for it, tests it on your PC, and keeps it only if replies get faster. Restart the app once first.", view: "models", at: "#m-local" },
+      ],
+    },
+    {
       version: "2026-12-30.4",
       title: "The agent moves into the app",
       items: [

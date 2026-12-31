@@ -971,7 +971,7 @@ function Start-HelperDaemon {
 
 function Get-LlamaCaps {
     param([string]$ExePath)
-    $caps = @{ noWarmup = $false; flashAttn = $false; slotSave = $false; specType = $false; ngramMod = $false; ngramSimple = $false; mtp = $false; threadsBatch = $false }
+    $caps = @{ noWarmup = $false; flashAttn = $false; slotSave = $false; specType = $false; ngramMod = $false; ngramSimple = $false; mtp = $false; threadsBatch = $false; specNames = @() }
     try {
         $helpText = (& $ExePath --help 2>&1 | Out-String)
         $caps.noWarmup     = $helpText -match '--no-warmup'
@@ -981,6 +981,7 @@ function Get-LlamaCaps {
         $caps.ngramMod     = $helpText -match 'ngram-mod'
         $caps.ngramSimple  = $helpText -match 'ngram-simple'
         $caps.mtp          = $helpText -match 'draft-mtp'
+        $caps.specNames    = @([regex]::Matches($helpText, '\b(draft|ngram)-[a-z0-9-]+') | ForEach-Object { $_.Value }) + 'none'
         $caps.threadsBatch = $helpText -match '--threads-batch|-tb\b'
     } catch {}
     return $caps
@@ -1942,11 +1943,16 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
 
         # Unified router mode: serves both the Web UI and OpenAI-compatible /v1 API simultaneously.
         $savedCtx = @{}
+        $savedSpec = @{}  # what the speed test in the Models tab chose (speedup.py)
         if (Test-Path $iniPath) {
             $curSec = ""
             foreach ($line in Get-Content $iniPath) {
                 if ($line -match '^\[(.+)\]$') { $curSec = $Matches[1] }
                 elseif ($curSec -and $curSec -ne "*" -and $line -match '^\s*ctx-size\s*=\s*(\d+)\s*$') { $savedCtx[$curSec] = $Matches[1] }
+                elseif ($curSec -and $curSec -ne "*" -and $line -match '^\s*(spec-type|spec-draft-n-max|spec-draft-model)\s*=\s*(.+?)\s*$') {
+                    if (-not $savedSpec[$curSec]) { $savedSpec[$curSec] = @{} }
+                    $savedSpec[$curSec][$Matches[1]] = $Matches[2]
+                }
             }
         }
         # In the file, not on the command line, which would win over a model's own setting.
@@ -1962,7 +1968,12 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
             if ($Selected -and $m.Path -eq $Selected.Path) { $cleanName = $id }
             $ini += "`n[$id]`nmodel = $($m.Path)`n"
             if ($savedCtx.ContainsKey($id)) { $ini += "ctx-size = $($savedCtx[$id])`n" }
-            if ($caps.mtp -and (Test-MtpModel $m.Path)) { $ini += "spec-type = $mtpSpec`n" }
+            # A model doesn't load with a kind the engine doesn't know, or with an add-on that is gone.
+            $spec = $savedSpec[$id]
+            $usable = $spec -and $spec["spec-type"] -and -not @($spec["spec-type"] -split "," | Where-Object { $caps.specNames -notcontains $_ }).Count
+            if ($usable -and $spec["spec-draft-model"]) { $usable = Test-Path -LiteralPath $spec["spec-draft-model"] }
+            if ($usable) { foreach ($k in $spec.Keys) { $ini += "$k = $($spec[$k])`n" } }
+            elseif ($caps.mtp -and (Test-MtpModel $m.Path)) { $ini += "spec-type = $mtpSpec`n" }
         }
         [System.IO.File]::WriteAllText($iniPath, $ini, (New-Object System.Text.UTF8Encoding $false))
         $serverArgs += "--models-preset", "`"$iniPath`"", "--models-max", "1", "--cors-origins", "localhost"

@@ -231,7 +231,7 @@ In a terminal, `code-llm -agent` opens Pi for the current folder.
 What makes a local agent quick:
 
 - **A model that fits your graphics card completely.** On an 8 GB card, try [Ornith 1.5 9B](https://huggingface.co/ornith-ai/Ornith-1.5-9B-GGUF) (Q4_K_M, 5.8 GB).
-- **MTP.** Some models can guess their own next words. The app turns this on for each model that has it, if your llama.cpp build supports it.
+- **MTP.** Some models can guess their own next words. The app turns this on for each model that has it, if your llama.cpp build supports it. **Speed up** in Models finds [the fastest settings for any model](#speed-up-a-model).
 - **Short instructions.** Pi starts with about 1,500 tokens, and after that the model only reads what is new in each step.
 - **Less thinking.** Set **Thinking** at the top to Off or Compact. In a terminal, press `Shift+Tab`.
 
@@ -279,6 +279,19 @@ Measured on a laptop with an RTX 5050 (8 GB), Core 7 240H and 16 GB RAM, plugged
 | CPU only | ~5.6 tok/s | ~27 tok/s |
 
 Run `code-llm -bench` to measure your own PC.
+
+### Speed up a model
+
+In **Models**, click **Speed up** on a model, or **Speed up all**. The app tries each way to write several words ahead, times it on your PC, and keeps the fastest. Your model still checks every word, so the quality stays the same. You can stop the test at any time, and nothing changes for the model being tested.
+
+| Way to write ahead | Which models | What to expect |
+| :--- | :--- | :--- |
+| **DFlash, DSpark or Eagle3 add-on** | Models that have one on Hugging Face. A finetune can use its original's add-on, with a smaller gain. | The largest gain, if the add-on also fits on your graphics card |
+| **MTP** | Models with it built in | A good gain, with no download |
+| **A small model** | Large models, when you also have a much smaller one with the same word list | Varies |
+| **Repeated text** | Every model | Helps only when a reply repeats earlier text, such as code being edited |
+
+If nothing is faster, the model keeps its normal settings. Add-ons are saved in `models/speed-ups` and are deleted when no model uses them.
 
 ## Commands
 
@@ -366,6 +379,7 @@ Every update that people will notice gets an entry at the top of `webui/studio-c
 ├── studio.py                      Local helper: models, ComfyUI, coding, PC usage
 ├── coding_ai.py                   Cloud AI links for the Coding chat
 ├── pi-agent.js                    Tells the coding agent Pi about your models
+├── speedup.py                     Speed test that finds the fastest settings for a model
 ├── models_3d.py                   3D library and Poly Haven
 ├── web_search.py                  Web search for Chat
 ├── server.js                      Development server for the interface

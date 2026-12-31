@@ -25,6 +25,15 @@
   "use strict";
   return [
     {
+      version: "2026-12-31.5",
+      title: "Your documents, and a memory",
+      items: [
+        { title: "Ask about a PDF or Office file", text: "In Chat, click + and Add documents, or drop the file on the chat. The reply shows which page it used, and a click on the number opens it there. Restart the app once first.", view: "chat", at: "#chat-more" },
+        { title: "Found by meaning", text: "Your files are searched by what they say, not only by their words, even if you ask in another language. It takes one download and no graphics memory.", view: "libraries", at: "#l-body" },
+        { title: "Models that remember you", text: "Mention something lasting about yourself and later chats know it. You see each new memory under the reply, with Undo. Story characters keep their own.", view: "characters", at: "#c-mem" },
+      ],
+    },
+    {
       version: "2026-12-31.4",
       title: "Talk with your models",
       items: [

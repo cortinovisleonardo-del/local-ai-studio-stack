@@ -27,7 +27,7 @@
   }
   const speakable = text => text
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/https?:\/\/\S+/g, "").replace(/^\s*(?:[-+*]|#+|>)\s+/gm, "")
-    .replace(/[*_`~|#]+/g, "").replace(/[\p{Extended_Pictographic}\u200d\ufe0f]/gu, "").replace(/\s+/g, " ").trim();
+    .replace(/ ?\[\d{1,2}(?:, ?\d{1,2})*\]/g, "").replace(/[*_`~|#]+/g, "").replace(/[\p{Extended_Pictographic}\u200d\ufe0f]/gu, "").replace(/\s+/g, " ").trim();
   const canSay = text => /[\p{L}\p{N}]/u.test(text);
 
   const words = text => String(text || "").toLowerCase().match(/[\p{L}\p{N}']+/gu) || [];

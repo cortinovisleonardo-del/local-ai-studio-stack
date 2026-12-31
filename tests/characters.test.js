@@ -1,5 +1,5 @@
 // node tests/characters.test.js
-const assert = require("node:assert"), { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, formatFileRef, parseFileRefs, resolveLibraryRefs, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta, thinkCapFor, applyThinkingMode, isRoleplayCategory, cleanExampleMessages, formatExampleMessages, buildLoreLibrary, computeCharacterTokens, resolveUserLook } = require("../webui/studio-extensions.js");
+const assert = require("node:assert"), { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, formatFileRef, parseFileRefs, resolveLibraryRefs, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, passages, lookupText, memoryOwner, pickMemories, readLearned, createTokenChunkCache, buildSlotMeta, thinkCapFor, applyThinkingMode, isRoleplayCategory, cleanExampleMessages, formatExampleMessages, buildLoreLibrary, computeCharacterTokens, resolveUserLook } = require("../webui/studio-extensions.js");
 
 // a character card hidden in a PNG, with non-English text
 const card = { spec: "chara_card_v2", data: { name: "Åsa", description: "{{char}} è una pilota.", personality: "calm", scenario: "", first_mes: "Ciao {{user}} ☕", mes_example: "", system_prompt: "", creator_notes: "<b>A pilot</b>\nmore", alternate_greetings: ["Hey"] } };
@@ -28,10 +28,35 @@ const capped = retrieve(libs, "zebra", 400); assert.ok(capped.length > 0 && capp
 
 // deduplicated retrieval skips repeated paragraphs within and across turns
 const dupLibs = [{ name: "D", files: [{ name: "a.txt", text: "The cobalt engine runs at 900 RPM.\n\nSecond unique fact about turbines." }, { name: "b.txt", text: "The cobalt engine runs at 900 RPM." }] }];
+dupLibs[0].files.push({ name: "c.txt", text: dupLibs[0].files[1].text });
 const dd = retrieveDeduped(dupLibs, "cobalt engine turbines");
 assert.equal(dd.dedupedCount, 1); assert.ok(dd.savedChars > 0);
-const ddSeen = retrieveDeduped(dupLibs, "cobalt engine", Infinity, new Set([hashText("The cobalt engine runs at 900 RPM.")]));
+const ddSeen = retrieveDeduped([{ name: "D", files: [dupLibs[0].files[1]] }], "cobalt engine", Infinity, new Set([hashText("The cobalt engine runs at 900 RPM.")]));
 assert.ok(!ddSeen.text.includes("900 RPM") && ddSeen.dedupedCount >= 1);
+
+// passages: exact slices of the file, with the page of a PDF, cut between sentences
+const pdf = { name: "lease.pdf", text: "Intro. " + "Rent is due monthly. ".repeat(90) + "\fPets are welcome." }, cuts = passages(pdf);
+assert.deepEqual([...new Set(cuts.map(c => c.page))], [1, 2]); assert.ok(cuts.every(c => pdf.text.slice(c.start, c.end).trim() === c.raw && c.raw.length <= 1200));
+assert.ok(cuts[0].raw.endsWith("."));
+assert.equal(cuts.map(c => c.raw).join(" ").replace(/\s+/g, " "), pdf.text.replace(/\s+/g, " "));
+
+// search by meaning finds what shares no word, common words alone find nothing, and a file added to the chat is read whole if it fits
+const long = "The house has a garden and the tenant pays for the water. ".repeat(40), lease = [{ id: "l1", name: "Home", files: [{ name: "lease.pdf", text: long + "\f" + long + "\fEither party may terminate with notice." }] }];
+const last = passages(lease[0].files[0]).length - 1, near = (f, i) => i === last ? 0.4 : 0.1;
+assert.equal(retrieveDeduped(lease, "posso disdire?").text, "");
+const meant = retrieveDeduped(lease, "posso disdire?", Infinity, null, { meaning: near });
+assert.deepEqual(meant.hits.map(h => [h.lib, h.file, h.page]), [["l1", "lease.pdf", 3]]); assert.ok(meant.text.startsWith("[1] Home/lease.pdf, page 3\n"));
+assert.equal(retrieveDeduped(lease, "what is the weather today and tomorrow", Infinity, null, { meaning: () => 0.1 }).text, "");
+const whole = retrieveDeduped(lease, "summarize", Infinity, null, { whole: ["l1"], top: 3 }); assert.deepEqual(new Set(whole.hits.map(h => h.page)), new Set([1, 3])); // page 2 repeats page 1
+const partly = retrieveDeduped(lease, "terminate", 1800, null, { whole: ["l1"], top: 3 }); assert.deepEqual(partly.hits.map(h => h.page), [1, 3]);
+assert.equal(lookupText([{ role: "user", content: "How high is the rent for this flat, all included?" }, { role: "assistant", content: "850" }, { role: "user", content: "and heating?" }]), "How high is the rent for this flat, all included?\nand heating?");
+
+// memory: story characters keep their own, answers are checked, and the ones that fit the question come first
+assert.equal(memoryOwner({ id: "p1", category: "Roleplay" }), "p1"); assert.equal(memoryOwner({ id: "p2", category: "Writing" }), "");
+const mems = [{ id: "a", text: "The user is allergic to peanuts.", at: 1 }, { id: "b", text: "The user lives in Rome.", at: 2 }];
+assert.deepEqual(readLearned('```{"remember":["The user lives in Oslo."," the user LIVES in rome ", 5],"forget":[2,2,9,"x"]}```', mems), { add: ["The user lives in Oslo."], forget: [mems[1]] });
+assert.deepEqual(readLearned("sorry", mems), { add: [], forget: [] });
+assert.deepEqual(pickMemories(mems, "a snack with peanuts", 40).map(m => m.id), ["a"]); assert.deepEqual(pickMemories(mems, "hello", 40).map(m => m.id), ["b"]); assert.equal(pickMemories(mems, "", 999).length, 2);
 
 // context budgeting helpers
 assert.deepEqual(parseContextError("request (9078 tokens) exceeds the available context size (8192 tokens), try increasing it"), { requestedTokens: 9078, contextSize: 8192 });

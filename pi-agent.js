@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { relative, resolve } from "node:path";
 
 // REA (github.com/morluto/rea) looks inside programs. Its MCP server lists 288 tools, far too many for a 48k context, so the agent gets this short rule and uses REA's command line.
-const REA = `When the user asks how a program without source code works (an .exe, .dll, .asar, .apk or an installed app), look inside it with REA. REA only reads the program. Never start the program yourself. In the user's project (the cwd, where the shell starts), run mkdir rea, then one of these, with full paths in quotes:
+const REA = `When the user asks how a program without source code works (an .exe, .dll, .asar, .apk or an installed app), look inside it with REA. REA only reads the program. Never start the program yourself. The shell starts in the user's project. Stay there: never cd to the program. Run mkdir rea, then one of these, with full paths in quotes:
   - Electron app (it has resources/app.asar): npx -y rea-agents@7.2.0 extract-artifact "APP.ASAR" --output-root "$PWD/rea/app"
   - .NET program: npx -y rea-agents@7.2.0 inspect-managed-members "FILE" --detail complete > rea/members.txt
   - Any other file: npx -y rea-agents@7.2.0 inspect-file-strings "FILE" --min-length 8 --detail complete > rea/strings.txt

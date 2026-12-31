@@ -25,6 +25,14 @@
   "use strict";
   return [
     {
+      version: "2026-12-31.2",
+      title: "Choose your models in 3D",
+      items: [
+        { title: "Three 3D models", text: "Under Create in 3D, choose TRELLIS.2 Turbo, TRELLIS.2 or Pixal3D. Restart the app once first.", view: "3d", at: "#t3-model" },
+        { title: "Pick who draws", text: "Text to model now lets you choose the image model that draws the picture.", view: "3d", at: "#t3-source" },
+      ],
+    },
+    {
       version: "2026-12-31.1",
       title: "Speed up your models",
       items: [

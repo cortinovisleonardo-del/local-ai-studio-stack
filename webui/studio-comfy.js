@@ -469,7 +469,7 @@
     const adOther = merge(lastStatus?.adetailerOther, adScan.other);
     const rawCheckpoints = merge(lastStatus?.checkpoints, off.checkpoints);
     const rawCkptSet = new Set(rawCheckpoints.map(x => x.toLowerCase()));
-    const unetModels = merge(lastStatus?.unetModels, [...(off.diffusion_models || []), ...(off.unet || [])]);
+    const unetModels = merge(lastStatus?.unetModels, [...(off.diffusion_models || []), ...(off.unet || [])]).filter(x => !/(^|[\\/])(trellis_?2|pixal3d)_/i.test(x));   // these make 3D models, not images
     const unetOnly = unetModels.filter(x => !rawCkptSet.has(x.toLowerCase()));
     const unetOnlySet = new Set(unetOnly.map(x => x.toLowerCase()));
     const textEncoders = merge(lastStatus?.clipModels, [...(off.text_encoders || []), ...(off.clip || [])]);
@@ -6154,6 +6154,7 @@
     openTagManager: () => openTagManagerFn?.(),
     getGallery: () => gallery,
     ensureReady: onStatus => ensureComfyReady(onStatus, true),
+    refresh: refreshDiscovery,
     getState: () => ({ disc: lastDisc, status: lastStatus, settings }),
   };
 

@@ -63,6 +63,7 @@
     { id: "3d-start", view: "3d", on: ["view:3d"], when: () => true, text: "Drop a 3D file here to open it. Find has free models if you want something to play with." },
     { id: "3d-picture", view: "3d", when: f => f.comfy === true, text: "For a 3D model from a picture, use one clear subject that isn't cut off at the edges." },
     { id: "3d-text", view: "3d", on: ["focus:t3-text"], when: () => true, text: "Name one thing, its colors and what it's made of. Not happy with the picture? Press Stop, change the words and try again." },
+    { id: "3d-model", view: "3d", on: ["focus:t3-model"], when: () => true, text: "Try the same picture with another 3D model if the first one gets it wrong. Each one is a separate download." },
     { id: "3d-print", view: "3d", when: () => true, text: "Want to print it? Export has STL, and you choose the size in millimetres." },
     // Coding
     { id: "open-folder", view: "coding", on: ["view:coding"], when: f => !f.project, text: "Click Open Folder and choose a project to see its files here." },

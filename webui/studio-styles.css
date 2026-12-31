@@ -2089,6 +2089,8 @@ dialog.qol-keys-wide { width: min(620px, 95vw); }
 #t3-pic img { max-width: 100%; max-height: 170px; border-radius: 6px; }
 #t3-pic span { font-size: 12.5px; color: var(--muted); }
 #t3-by-text:not([hidden]) { display: flex; flex-direction: column; gap: 8px; }
+#t3-create label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+#t3-create select { width: 100%; min-width: 0; }
 #t3-text-note { margin: 0; font-size: 12.5px; }
 #t3-source button { padding-inline: 4px; }
 #t3-drawn { max-width: 100%; max-height: 170px; align-self: center; border-radius: 6px; }

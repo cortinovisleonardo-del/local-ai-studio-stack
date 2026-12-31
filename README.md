@@ -201,9 +201,15 @@ The code is in [`comfy_nodes/sl_relay`](comfy_nodes/sl_relay): `relay.py` is Fas
 - **Find:** search free CC0 models from [Poly Haven](https://polyhaven.com).
 - **Export:** GLB with colors and textures, STL with a size in millimetres, or OBJ with the shape only.
 - **Image to model:** choose a picture, or click **Make 3D** under an image in Images.
-- **Text to model:** describe one thing. Your model from Images draws it first, and that picture becomes the 3D model.
+- **Text to model:** describe one thing. The image model you choose draws it first, and that picture becomes the 3D model.
 
-Image to model and Text to model need a recent ComfyUI (0.45.5 or newer is recommended) and one download of about 9 GB, offered in the tab. It uses [TRELLIS.2 Turbo](https://huggingface.co/voyager-so/TRELLIS.2-Turbo), which makes the shape in 4 steps per pass.
+Image to model and Text to model need a recent ComfyUI (0.45.5 or newer is recommended) and a download of about 9 GB, offered in the tab. Another 3D model adds 5 to 7 GB, because they share some files.
+
+| 3D model | What it does |
+| --- | --- |
+| [TRELLIS.2 Turbo](https://huggingface.co/voyager-so/TRELLIS.2-Turbo) | The quickest: 4 steps for each pass of the shape. The default |
+| [TRELLIS.2](https://huggingface.co/Comfy-Org/TRELLIS.2) | The original, with up to 20 steps for each pass |
+| [Pixal3D](https://huggingface.co/Comfy-Org/Pixal3D) | Made to follow the picture closely. Needs the most memory |
 
 | Detail | What it does |
 | --- | --- |

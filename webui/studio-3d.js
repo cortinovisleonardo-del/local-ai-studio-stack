@@ -10,13 +10,22 @@
   const HF = "https://huggingface.co/";
   const DOWNLOADS = {
     // TRELLIS.2 trained to need 4 steps for the shape instead of 20 and 12
-    model: { repo: "voyager-so/TRELLIS.2-Turbo", folder: "comfyui", subfolder: "diffusion_models", filename: "trellis_2_turbo_int8_convrot.safetensors", bytes: 5253048176 },
+    turbo: { repo: "voyager-so/TRELLIS.2-Turbo", folder: "comfyui", subfolder: "diffusion_models", filename: "trellis_2_turbo_int8_convrot.safetensors", bytes: 5253048176 },
+    trellis: { repo: "Comfy-Org/TRELLIS.2", subfolder: "diffusion_models", filename: "trellis_2_int8_convrot.safetensors", bytes: 5253048192 },
+    pixal: { repo: "Comfy-Org/Pixal3D", subfolder: "diffusion_models", filename: "pixal3d_int8_convrot.safetensors", bytes: 5584555824 },
+    pixalVision: { repo: "Comfy-Org/Pixal3D", subfolder: "clip_vision", filename: "dino_v3_L_naf_fp32.safetensors", bytes: 1215214176 },
     vision: { repo: "Comfy-Org/TRELLIS.2", subfolder: "clip_vision", filename: "dino_v3_vit_l.safetensors", bytes: 1212559776 },
     shapeVae: { repo: "Comfy-Org/TRELLIS.2", subfolder: "vae", filename: "trellis_2_shape_vae_bf16.safetensors", bytes: 1095844024 },
     colourVae: { repo: "Comfy-Org/TRELLIS.2", subfolder: "vae", filename: "trellis_2_texture_vae_bf16.safetensors", bytes: 948461364 },
     background: { repo: "Comfy-Org/BiRefNet", subfolder: "background_removal", filename: "birefnet.safetensors", bytes: 444473596 },
   };
-  const missingFiles = (files = {}) => Object.keys(DOWNLOADS).filter(k => !files[k]).map(k => DOWNLOADS[k]);
+  // The keys are also the names in DOWNLOADS and in the helper's _3D_FILES.
+  const MODELS = {
+    turbo: { name: "TRELLIS.2 Turbo", note: "The quickest. It needs 4 steps for each pass of the shape." },
+    trellis: { name: "TRELLIS.2", note: "The original that Turbo was made from. It needs up to 20 steps for each pass, so it's slower." },
+    pixal: { name: "Pixal3D", vision: "pixalVision", note: "Made to follow your picture closely. Slower, and it needs the most memory." },
+  };
+  const missingFiles = (files = {}, model = "turbo") => [model, MODELS[model].vision || "vision", "shapeVae", "colourVae", "background"].filter(k => !files[k]).map(k => DOWNLOADS[k]);
   const QUALITY = {
     // Skips the detail pass, so it reads the picture's shape from the first small grid.
     // shortcut: ComfyUI only has the colour model for the 1024 grid, add the 512 one when ComfyUI does.
@@ -26,22 +35,23 @@
   };
   // ComfyUI's own TRELLIS.2 template (Pixal3D & TRELLIS.2: Image to Model), with fewer faces so the result stays easy to handle,
   // and with the steps from the Turbo model's workflow when that model is used.
-  function buildModelGraph({ image, files, quality = "standard", seed = 0, prefix }) {
+  function buildModelGraph({ image, files, model = "turbo", quality = "standard", seed = 0, prefix }) {
     const q = QUALITY[quality] || QUALITY.standard;
     const n = (class_type, inputs) => ({ class_type, inputs });
     const sample = (model, from, latent, steps, cfg, scheduler = "normal") => n("KSampler", {
       model: [model, 0], positive: [from, 0], negative: [from, 1], latent_image: latent, seed, steps, cfg, sampler_name: "euler", scheduler, denoise: 1,
     });
     const shapeSample = (from, steps, scheduler) => turbo ? sample("model", from, [from, 2], 4, 1, scheduler) : sample("shapeModel", from, [from, 2], steps, 7.5, scheduler);
-    const turbo = /turbo/i.test(files.model), detailed = q.grid > 512, stage = detailed ? "detailStart" : "shapeStart", latent = [detailed ? "detail" : "shape", 0];
+    const turbo = model === "turbo", pixal = model === "pixal", detailed = q.grid > 512, stage = detailed ? "detailStart" : "shapeStart", latent = [detailed ? "detail" : "shape", 0];
     return {
       image: n("LoadImage", { image }),
       cutter: n("LoadBackgroundRemovalModel", { bg_removal_name: files.background }),
       mask: n("RemoveBackground", { bg_removal_model: ["cutter", 0], image: ["image", 0] }),
-      crop: n("ImageCropToMask", { images: ["image", 0], masks: ["mask", 0], width: 1024, height: 1024, pad_factor: 1, grow_mask: 0, background: "#000000" }),
-      eyes: n("CLIPVisionLoader", { clip_name: files.vision }),
-      look: n("Trellis2Conditioning", { clip_vision_model: ["eyes", 0], image: ["crop", 0] }),
-      model: n("UNETLoader", { unet_name: files.model, weight_dtype: "default" }),
+      crop: n("ImageCropToMask", { images: ["image", 0], masks: ["mask", 0], width: 1024, height: 1024, pad_factor: pixal ? 1.1 : 1, grow_mask: 0, background: "#000000" }),
+      eyes: n("CLIPVisionLoader", { clip_name: files[pixal ? "pixalVision" : "vision"] }),
+      // shortcut: Pixal3D gets ComfyUI's default lens angle, add MoGe (one more download) if models look stretched in depth.
+      look: n(pixal ? "Pixal3DConditioning" : "Trellis2Conditioning", { clip_vision_model: ["eyes", 0], image: ["crop", 0], ...(pixal && { camera_angle_x: 49.13 }) }),
+      model: n("UNETLoader", { unet_name: files[model], weight_dtype: "default" }),
       shapeVae: n("VAELoader", { vae_name: files.shapeVae }),
       colourVae: n("VAELoader", { vae_name: files.colourVae }),
       // 1. A rough block shape
@@ -110,7 +120,7 @@
   // STL holds no unit and printers read millimetres: models that are already that large keep their size.
   const printLength = longest => longest >= 10 && longest <= 2000 ? Math.round(longest * 10) / 10 : 100;
 
-  const shared = { QUALITY, DOWNLOADS, buildModelGraph, textPrompt, missingFiles, explain, typeOf, plainName, findFile, printLength };
+  const shared = { QUALITY, DOWNLOADS, MODELS, buildModelGraph, textPrompt, missingFiles, explain, typeOf, plainName, findFile, printLength };
   if (typeof document === "undefined") return shared;
 
   // ---------- Page ----------
@@ -739,7 +749,8 @@
     } catch (err) { toast(err.message); }
   }
 
-  const downloading = () => (Models.getJobs?.() || []).filter(j => j.state === "downloading" && j.names?.some(n => Object.values(DOWNLOADS).some(d => d.filename === n)));
+  const model3d = () => MODELS[prefs.model] ? prefs.model : Object.keys(MODELS).find(k => status?.files?.[k]) || "turbo";
+  const downloading = () => (Models.getJobs?.() || []).filter(j => j.state === "downloading" && j.names?.some(n => missingFiles(status?.files, model3d()).some(d => d.filename === n)));
   async function refreshStatus() {
     if (asking) return;
     asking = true;
@@ -752,15 +763,17 @@
     document.querySelectorAll("#t3-source button").forEach(b => b.setAttribute("aria-pressed", (b.dataset.source === "text") === byText()));
     $("t3-pic").hidden = $("t3-from-images").hidden = byText();
     $("t3-by-text").hidden = !byText();
-    const painter = imageModel();
-    $("t3-text-note").textContent = `Describe one thing. ${painter ? `${plainName(painter)}, your model in Images,` : "Your image model"} draws it first, and that picture becomes the 3D model.`;
+    if ($("t3-painter").innerHTML !== $("cm-ckpt").innerHTML) $("t3-painter").innerHTML = $("cm-ckpt").innerHTML;
+    $("t3-painter").value = $("cm-ckpt").value;
+    $("t3-model").value = model3d();
+    $("t3-model-note").textContent = MODELS[model3d()].note + (smallCard() && model3d() === "pixal" ? " That can be tight on your graphics card, so start with Fast." : "");
     $("t3-drawn").hidden = !drawn;
     if (drawn) $("t3-drawn").src = drawn.dataUrl;
     document.querySelectorAll("#t3-quality button").forEach(b => b.setAttribute("aria-pressed", b.dataset.q === quality()));
-    const took = prefs.seconds[quality()];
+    const took = prefs.seconds[`${model3d()} ${quality()}`];
     $("t3-quality-note").textContent = { fast: "Less detail in the least time. Good for a first try.", standard: "Good detail for most things.", high: smallCard() ? "The most detail. Your graphics card probably doesn't have enough memory for it." : "The most detail. Needs the most time and graphics memory." }[quality()]
       + (took ? ` Last time it took ${took < 90 ? `${took} seconds` : `${Math.round(took / 60)} minutes`}.` : "");
-    const missing = missingFiles(status?.files), loading = downloading().length > 0;
+    const missing = missingFiles(status?.files, model3d()), loading = downloading().length > 0;
     const setup = !status ? "The app's local helper isn't answering, so models can't be made right now."
       : !status.installed && !status.reachable ? "This needs ComfyUI, the program that also makes your images. The app can't find it on this PC yet. Install it, then click Rescan PC in Images."
         : status.supported === false ? "Your ComfyUI is too old for this. Update ComfyUI, restart it, then come back here."
@@ -778,7 +791,7 @@
   async function downloadFiles() {
     $("t3-setup-get").disabled = true;
     try {
-      for (const f of missingFiles(status?.files)) {
+      for (const f of missingFiles(status?.files, model3d())) {
         const payload = { source: "hf", url: `${HF}${f.repo}/resolve/main/${f.folder || f.subfolder}/${f.filename}`, filename: f.filename, subfolder: f.subfolder, repo: f.repo };
         try { Models.recordDownloadIntent?.(await helper("/download/ext", payload), "ext", payload); }
         catch (err) { if (!/already (installed|downloading)/i.test(err.message || "")) throw err; }
@@ -819,7 +832,7 @@
   async function make() {
     const text = byText() ? $("t3-text").value.trim() : "";
     if (job || !(byText() ? text : picture)) return;
-    const mine = job = { name: text ? pictureName({ prompt: text }) : picture.name, quality: quality(), at: Date.now() };
+    const mine = job = { name: text ? pictureName({ prompt: text }) : picture.name, model: model3d(), quality: quality(), at: Date.now() };
     const stopped = () => { if (job !== mine) throw new Error("Stopped."); };
     let source = picture;
     if (text) drawn = null;
@@ -842,7 +855,7 @@
       const id = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
       const image = (await helper("/comfy/upload", { dataUrl: source.dataUrl, filename: `slm3d_${id}.png`, overwrite: true })).name;
       stopped();
-      const sent = await helper("/comfy/generate", { prompt: buildModelGraph({ image, files: status.files, quality: mine.quality, seed: Math.floor(Math.random() * 2 ** 32), prefix: `slm3d_${id}` }) });
+      const sent = await helper("/comfy/generate", { prompt: buildModelGraph({ image, files: status.files, model: mine.model, quality: mine.quality, seed: Math.floor(Math.random() * 2 ** 32), prefix: `slm3d_${id}` }) });
       if (!sent.promptId) throw new Error(sent.error || "ComfyUI didn't accept the job.");
       if (job !== mine) { cancel(sent.promptId); throw new Error("Stopped."); }
       mine.promptId = sent.promptId;
@@ -876,7 +889,7 @@
     if (job !== mine) return;
     setJob("Adding it to your library…", 99);
     const { name } = await helper("/3d/collect", { promptId: mine.promptId, name: mine.name });
-    if (startedAt) { prefs.seconds[mine.quality] = Math.round((Date.now() - startedAt) / 1000); store(PREFS, prefs); }
+    if (startedAt) { prefs.seconds[`${mine.model} ${mine.quality}`] = Math.round((Date.now() - startedAt) / 1000); store(PREFS, prefs); }
     endJob(mine);
     await refreshLibrary();
     try {
@@ -945,6 +958,10 @@
   $("t3-tabs").onclick = e => { const b = e.target.closest("[data-t3]"); if (b) openPanel(b.dataset.t3); };
   $("t3-source").onclick = e => { const b = e.target.closest("[data-source]"); if (b) { setSource(b.dataset.source); drawCreate(); } };
   $("t3-text").oninput = drawCreate;
+  $("t3-model").innerHTML = Object.entries(MODELS).map(([k, m]) => `<option value="${k}">${esc(m.name)}</option>`).join("");
+  $("t3-model").onchange = e => { prefs.model = e.target.value; store(PREFS, prefs); drawCreate(); };
+  // Images keeps the choice, with the steps and extra files that belong to it.
+  $("t3-painter").onchange = e => { $("cm-ckpt").value = e.target.value; $("cm-ckpt").dispatchEvent(new Event("change")); };
   $("t3-pic").onclick = () => choose("image/png,image/jpeg,image/webp", false, ([f]) => setPicture(f, f.name).catch(err => toast(err.message)));
   $("t3-from-images").onclick = chooseImage;
   $("t3-quality").onclick = e => { const b = e.target.closest("[data-q]"); if (b) { prefs.quality = b.dataset.q; store(PREFS, prefs); drawCreate(); } };
@@ -1000,8 +1017,10 @@
     if (e.detail !== "3d") return;
     engine().then(fit).catch(() => {});
     refreshStatus();
+    if (!Comfy.getState().disc) Comfy.refresh(false).catch(() => {});
     refreshLibrary();
   });
+  root.addEventListener("sl-comfy-state", drawCreate);
   let wasLoading = false;
   root.addEventListener("sl-downloads-update", () => {
     const loading = downloading().length > 0;

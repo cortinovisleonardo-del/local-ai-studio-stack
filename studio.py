@@ -5175,6 +5175,7 @@ _COMFY_NODE_LABELS = {
     "SVD_img2vid_Conditioning": "Conditioning SVD video motion",
     "LoadBackgroundRemovalModel": "Loading background remover",
     "RemoveBackground": "Cutting out the subject",
+    "Pixal3DConditioning": "Looking at the picture",
     "Trellis2Conditioning": "Looking at the picture",
     "VaeDecodeStructureTrellis2": "Building the rough shape",
     "Trellis2UpsampleStage": "Adding detail",
@@ -6255,8 +6256,11 @@ def comfy_progress(prompt_id):
 # ---------- 3D models from a picture (TRELLIS.2 in ComfyUI) ----------
 # What the 3D tab needs in ComfyUI's models folder. The file name patterns also accept the other sizes of the same model.
 _3D_FILES = {
-    "model": (("diffusion_models", "unet"), r"trellis_?2_(turbo_)?(int8|bf16|fp)"),
+    "turbo": (("diffusion_models", "unet"), r"trellis_?2_turbo_(int8|bf16|fp)"),
+    "trellis": (("diffusion_models", "unet"), r"trellis_?2_(int8|bf16|fp)"),
+    "pixal": (("diffusion_models", "unet"), r"pixal3d_(int8|bf16|fp)"),
     "vision": (("clip_vision",), r"dino_?v3_(vit_)?l"),
+    "pixalVision": (("clip_vision",), r"dino_?v3_(vit_)?l_naf"),
     "shapeVae": (("vae",), r"trellis_?2_shape"),
     "colourVae": (("vae",), r"trellis_?2_texture"),
     "background": (("background_removal",), r"birefnet"),
@@ -6272,7 +6276,7 @@ def model3d_status():
             for root in [os.path.join(disc.get("modelsDir") or "", sub) if disc.get("modelsDir") else "", *(disc.get("extraModelDirs") or {}).get(sub, [])]:
                 for d, _, names in os.walk(root) if root else ():
                     found += [os.path.relpath(os.path.join(d, n), root) for n in names if n.lower().endswith(".safetensors") and re.match(pattern, n, re.I)]
-        files[key] = min(found, key=lambda n: ("turbo" not in n.lower(), "int8" not in n.lower(), len(n)), default="")  # Turbo needs a third of the steps, int8 half the memory
+        files[key] = min(found, key=lambda n: ("int8" not in n.lower(), len(n)), default="")  # int8 needs half the memory
     reachable, supported = _check_comfy_http() is not None, None
     if reachable:
         try:

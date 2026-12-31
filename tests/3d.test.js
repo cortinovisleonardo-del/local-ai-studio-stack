@@ -1,18 +1,20 @@
 // The parts of the 3D tab that work without a page.
 const assert = require("assert"), t = require("../webui/studio-3d.js");
 
-const files = { model: "m", vision: "v", shapeVae: "s", colourVae: "c", background: "b" };
-for (const quality of Object.keys(t.QUALITY)) for (const model of ["trellis_2_turbo_int8_convrot.safetensors", "trellis_2_bf16.safetensors"]) {
-  const g = t.buildModelGraph({ image: "a.png", files: { ...files, model }, quality, seed: 7, prefix: "slm3d_0123456789ab" });
+const files = { turbo: "m", trellis: "t", pixal: "p", pixalVision: "n", vision: "v", shapeVae: "s", colourVae: "c", background: "b" };
+for (const quality of Object.keys(t.QUALITY)) for (const model of Object.keys(t.MODELS)) {
+  const g = t.buildModelGraph({ image: "a.png", files, model, quality, seed: 7, prefix: "slm3d_0123456789ab" });
   for (const [id, node] of Object.entries(g)) for (const v of Object.values(node.inputs)) if (Array.isArray(v)) assert.ok(g[v[0]], `${quality}: ${id} uses ${v[0]}, which isn't there`);
   assert.strictEqual(g.save.inputs.filename_prefix, "slm3d_0123456789ab");
-  assert.deepStrictEqual([g.shape.inputs.steps, g.shape.inputs.cfg], /turbo/.test(model) ? [4, 1] : [20, 7.5]);
+  assert.deepStrictEqual([g.model.inputs.unet_name, g.eyes.inputs.clip_name], [files[model], model === "pixal" ? "n" : "v"]);
+  assert.deepStrictEqual([g.shape.inputs.steps, g.shape.inputs.cfg], model === "turbo" ? [4, 1] : [20, 7.5]);
   assert.strictEqual("detail" in g, quality !== "fast");
 }
 
 assert.match(t.textPrompt("A red dragon. "), /^A red dragon, single subject/);
 assert.deepStrictEqual(t.missingFiles(files), []);
 assert.strictEqual(t.missingFiles().length, 5);
+assert.deepStrictEqual(t.missingFiles({ ...files, pixal: "", pixalVision: "" }, "pixal").map(f => f.repo), ["Comfy-Org/Pixal3D", "Comfy-Org/Pixal3D"]);
 assert.deepStrictEqual(t.missingFiles({ ...files, vision: "" }).map(f => f.subfolder), ["clip_vision"]);
 
 assert.match(t.explain("['execution_error', {'exception_message': 'Allocation on device', 'x': 1}]"), /ran out of memory/);

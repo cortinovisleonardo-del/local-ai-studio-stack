@@ -7,7 +7,6 @@
   "use strict";
 
   // ---------- Models from a picture ----------
-  const HF = "https://huggingface.co/";
   const DOWNLOADS = {
     // TRELLIS.2 trained to need 4 steps for the shape instead of 20 and 12
     turbo: { repo: "voyager-so/TRELLIS.2-Turbo", folder: "comfyui", subfolder: "diffusion_models", filename: "trellis_2_turbo_int8_convrot.safetensors", bytes: 5253048176 },
@@ -97,7 +96,7 @@
   // A long error from ComfyUI in words that help.
   function explain(message) {
     const text = String(message || "");
-    if (/out of memory|OutOfMemory|not enough memory|alloc/i.test(text)) return "Your graphics card ran out of memory. Choose a faster setting, or press Free VRAM and try again.";
+    if (/out of memory|OutOfMemory|not enough memory|alloc/i.test(text)) return "Your graphics card ran out of memory. Choose a smaller or faster setting, or press Free VRAM and try again.";
     const said = text.match(/exception_message['"]?: ?['"]([^'"]{3,200})/);
     return said ? `ComfyUI stopped: ${said[1].replace(/\\n/g, " ").trim()}` : text || "Something went wrong.";
   }
@@ -791,12 +790,7 @@
   async function downloadFiles() {
     $("t3-setup-get").disabled = true;
     try {
-      for (const f of missingFiles(status?.files, model3d())) {
-        const payload = { source: "hf", url: `${HF}${f.repo}/resolve/main/${f.folder || f.subfolder}/${f.filename}`, filename: f.filename, subfolder: f.subfolder, repo: f.repo };
-        try { Models.recordDownloadIntent?.(await helper("/download/ext", payload), "ext", payload); }
-        catch (err) { if (!/already (installed|downloading)/i.test(err.message || "")) throw err; }
-      }
-      await Models.pollDownloads?.();
+      await Models.downloadFiles(missingFiles(status?.files, model3d()));
     } catch (err) { toast(err.message || "The download couldn't start."); }
     $("t3-setup-get").disabled = false;
     drawCreate();

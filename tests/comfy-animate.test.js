@@ -204,4 +204,31 @@ assert.deepStrictEqual(
   { unload: true, label: "video model", reason: "engine-switch" }
 );
 
+// Ready-made models: complete graphs, sound, sizes and lengths
+const videoFiles = Object.fromEntries(Object.entries(anim.VIDEO_DOWNLOADS).map(([k, f]) => [k, f.filename]));
+for (const engine of Object.keys(anim.READY_MODELS)) {
+  for (const task of ["i2v", "t2v"]) {
+    const { workflow: g, frames } = anim.buildAnimateWorkflow({ engine, task, files: videoFiles, imageName: "a.png", prompt: "x", width: 512, height: 256, frames: 121 });
+    assert.strictEqual(frames, 121);
+    for (const [id, node] of Object.entries(g)) {
+      for (const [key, v] of Object.entries(node.inputs)) {
+        assert.ok(v !== undefined, `${engine} ${task} ${id}.${key} is empty`);
+        if (Array.isArray(v)) assert.ok(g[v[0]], `${engine} ${task} ${id}.${key} points at a missing node`);
+      }
+    }
+    assert.strictEqual("image" in g, task === "i2v");
+    assert.strictEqual(Boolean(g.video.inputs.audio), Boolean(anim.READY_MODELS[engine].sound));
+  }
+}
+const onlyVae = { ...videoFiles, ltxVae: null };
+assert.deepStrictEqual(anim.missingVideoFiles(onlyVae, "ltx25").map(f => f.subfolder), ["vae"]);
+assert.throws(() => anim.buildAnimateWorkflow({ engine: "ltx25", files: onlyVae, imageName: "a.png" }), /still needs ltx-2\.5-video-vae/);
+const readyCaps = { comfyReachable: true, videoFiles, installedNodes: Object.fromEntries(anim.READY_MODELS.ltx25.nodes.map(n => [n, true])) };
+assert.deepStrictEqual(anim.readyEngines(readyCaps).map(e => e.ready), [true, false, false], "an old ComfyUI without a model's nodes can't run it");
+const tall = anim.planVideoGeneration({ task: "i2v", engine: "ltx25", durationSec: 4, size: "medium", ratio: 9 / 16 });
+assert.ok(tall.height > tall.width && tall.width % 64 === 0 && tall.height % 64 === 0);
+assert.deepStrictEqual([tall.segmentCount, tall.framesPerSegment, tall.fps], [1, 97, 24]);
+const long = anim.planVideoGeneration({ task: "i2v", engine: "wan5bturbo", durationSec: 15, size: "small", ratio: 1 });
+assert.ok(long.segmentCount === 3 && long.framesPerSegment === 121 && Math.abs(long.actualSec - 15) < 0.5);
+
 console.log("comfy-animate tests ok");

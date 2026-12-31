@@ -250,39 +250,106 @@
     while (from < messages.length - 1 && messages[from].role !== "user") from++;
     return messages.slice(from);
   }
-  function retrieveDeduped(libs, query, maxChars = Infinity, seenHashes = null) {
-    const cleanQ = String(query || "").trim().toLowerCase();
-    const terms = [...new Set(cleanQ.split(/[^\p{L}\p{N}_]+/u).filter(w => w.length > 2))], scored = [];
-    for (const lib of libs) for (const f of lib.files) {
-      if (f.isImage) continue;
-      const nameLow = f.name.toLowerCase(), nameBonus = terms.reduce((n, t) => n + (nameLow.includes(t) ? 2 : 0), 0);
-      for (const para of f.text.split(/\n\s*\n/)) for (let i = 0; i < para.length; i += 1500) {
-        const text = para.slice(i, i + 1500).trim(), low = text.toLowerCase();
-        if (!text) continue;
-        let score = 0;
-        for (const t of terms) {
-          let hits = 0, pos = 0;
-          while (hits < 5 && (pos = low.indexOf(t, pos)) !== -1) { hits++; pos += t.length; }
-          if (hits) score += 1 + (hits - 1) * 0.25;
+  // Cuts a file into passages of up to 1200 characters, at a heading, a blank line or a sentence. Form feeds separate the pages of a PDF.
+  const passageCache = new WeakMap();
+  function passages(file) {
+    const text = file.text, hit = passageCache.get(file);
+    if (hit?.text === text) return hit.list;
+    const list = [], paged = text.includes("\f");
+    let start = 0;
+    text.split("\f").forEach((part, page) => {
+      const end = start + part.length;
+      while (start < end) {
+        let cut = end;
+        if (end - start > 1200) {
+          const room = text.slice(start, start + 1200), at = ["\n#", "\n\n", "\n", ". ", " "].map(mark => room.lastIndexOf(mark)).find(i => i > 500);
+          cut = start + (at ? at + 1 : 1200);
         }
-        if (cleanQ.length > 3 && low.includes(cleanQ)) score += 3;
-        if (score > 0) score += nameBonus;
-        if (score > 0 || f.text.length < 1500) scored.push({ score, raw: text, text: `[Source: ${lib.name}/${f.name}]\n${text}\n\n` });
+        const raw = text.slice(start, cut).trim();
+        if (raw) list.push({ raw, low: raw.toLowerCase(), start, end: cut, page: paged ? page + 1 : 0 });
+        start = cut;
       }
+      start = end + 1;
+    });
+    passageCache.set(file, { text, list });
+    return list;
+  }
+  // The passages that fit a question, best first. `meaning(file, i)` says how close passage i is in meaning (0 to 1), or undefined.
+  // Files of the libraries in `whole` are read from start to end when they fit.
+  const CLOSE = 0.22; // measured with the search model: unrelated text stays below this, and the same question in another language above it
+  function retrieveDeduped(libs, query, maxChars = Infinity, seenHashes = null, { meaning = null, whole = [], top = Infinity } = {}) {
+    const cleanQ = String(query || "").trim().toLowerCase();
+    const terms = [...new Set(cleanQ.split(/[^\p{L}\p{N}_]+/u).filter(w => w.length > 2))], all = [];
+    for (const lib of libs) for (const file of lib.files) {
+      if (!file.isImage) passages(file).forEach((p, i) => all.push({ ...p, lib, file, near: meaning?.(file, i) }));
     }
-    const ranked = scored.sort((a, b) => b.score - a.score);
-    const localSeen = new Set(seenHashes || []);
-    let out = "", dedupedCount = 0, savedChars = 0;
-    for (const c of ranked) {
-      const h = hashText(c.raw);
-      if (localSeen.has(h)) { dedupedCount++; savedChars += c.text.length; continue; }
-      if (out.length + c.text.length <= maxChars) { out += c.text; localSeen.add(h); }
+    // A word that is in every passage says little about which one to take.
+    const weight = new Map(terms.map(t => { const n = all.reduce((sum, p) => sum + p.low.includes(t), 0); return [t, Math.log(1 + (all.length - n + 0.5) / (n + 0.5))]; }));
+    const sum = [...weight.values()].reduce((x, y) => x + y, 0) || 1;
+    for (const p of all) {
+      let words = 0;
+      for (const t of terms) {
+        let hits = 0, pos = 0;
+        while (hits < 5 && (pos = p.low.indexOf(t, pos)) !== -1) { hits++; pos += t.length; }
+        if (hits) words += weight.get(t) * (0.8 + hits * 0.04);
+      }
+      words /= sum;
+      if (cleanQ.length > 3 && p.low.includes(cleanQ)) words += 1;
+      const fits = p.near >= CLOSE || words >= (p.near === undefined ? 0.12 : 0.35);
+      if (words && terms.some(t => p.file.name.toLowerCase().includes(t))) words += 0.2;
+      p.score = fits ? words + Math.max(0, p.near || 0) : 0;
     }
-    if (!out && ranked.length && Number.isFinite(maxChars) && maxChars > 200) {
-      const first = ranked.find(c => !seenHashes?.has(hashText(c.raw)));
-      if (first) out = first.text.slice(0, maxChars).trimEnd() + "\n\n";
+    const size = list => list.reduce((n, p) => n + p.raw.length + p.lib.name.length + p.file.name.length + 24, 0);
+    const full = all.filter(p => whole.includes(p.lib.id)), readAll = full.length > 0 && size(full) <= maxChars;
+    const best = all.reduce((x, p) => Math.max(x, p.score), 0);
+    const ranked = [
+      ...(readAll ? full : full.filter(p => p.start === 0)), // the start says what a long document is
+      ...all.filter(p => (p.score && p.score >= best / 2) || p.file.text.length < 1500).sort((a, b) => b.score - a.score).slice(0, top),
+    ];
+    const localSeen = new Set(seenHashes || []), hits = [];
+    let out = "", dedupedCount = 0, savedChars = 0, cut = false;
+    for (const p of new Set(ranked)) {
+      const h = hashText(p.raw), head = `[${hits.length + 1}] ${p.lib.name}/${p.file.name}${p.page ? `, page ${p.page}` : ""}\n`;
+      if (localSeen.has(h)) { dedupedCount++; savedChars += p.raw.length; continue; }
+      let text = head + p.raw + "\n\n";
+      if (out.length + text.length > maxChars) {
+        cut = true;
+        if (hits.length || maxChars <= 200) continue;
+        // Not even the best passage fits, so take the part of it with the rarest word.
+        const word = terms.filter(t => p.low.includes(t)).sort((x, y) => weight.get(y) - weight.get(x))[0];
+        text = (head + p.raw.slice(word ? Math.max(0, p.low.indexOf(word) - 100) : 0)).slice(0, maxChars).trimEnd() + "\n\n";
+      }
+      out += text;
+      localSeen.add(h);
+      hits.push({ lib: p.lib.id, file: p.file.name, page: p.page, start: p.start, end: p.end });
     }
-    return { text: out, dedupedCount, savedChars };
+    return { text: out, hits, cut, dedupedCount, savedChars };
+  }
+  // A short follow-up ("and the deposit?") only makes sense with the message before it.
+  function lookupText(messages) {
+    const said = messages.filter(m => m.role === "user").slice(-2).map(m => m.content);
+    return (said.at(-1) || "").length < 40 ? said.join("\n") : said.at(-1);
+  }
+
+  // ---------- memory across chats ----------
+  // What someone tells a character in a story stays with that character. Everyone else shares one list.
+  const STORY = ["roleplay", "companions", "adventure"];
+  const memoryOwner = p => STORY.includes(String(p?.category || "").trim().toLowerCase()) ? p.id : "";
+  function pickMemories(list, query, maxChars) {
+    const words = [...new Set(String(query || "").toLowerCase().split(/[^\p{L}\p{N}_]+/u).filter(w => w.length > 3))];
+    const ranked = list.map(m => ({ m, hits: words.filter(w => m.text.toLowerCase().includes(w)).length })).sort((a, b) => b.hits - a.hits || b.m.at - a.m.at);
+    let used = 0;
+    const kept = new Set(ranked.filter(x => (used += x.m.text.length + 3) <= maxChars).map(x => x.m));
+    return list.filter(m => kept.has(m));
+  }
+  // What the model answered, checked: at most three new facts, and only facts that are on the list can be forgotten.
+  function readLearned(answer, known) {
+    let d;
+    try { d = JSON.parse(answer.slice(answer.indexOf("{"), answer.lastIndexOf("}") + 1)); } catch { return { add: [], forget: [] }; }
+    const plain = t => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim(), have = new Set(known.map(m => plain(m.text)));
+    const add = (Array.isArray(d.remember) ? d.remember : []).filter(t => typeof t === "string").map(t => t.replace(/\s+/g, " ").trim().slice(0, 200))
+      .filter(t => t.length > 3 && !have.has(plain(t)) && have.add(plain(t))).slice(0, 3);
+    return { add, forget: [...new Set(Array.isArray(d.forget) ? d.forget : [])].map(n => known[n - 1]).filter(Boolean).slice(0, 3) };
   }
   function retrieve(libs, query, maxChars = Infinity) {
     return retrieveDeduped(libs, query, maxChars).text;
@@ -559,7 +626,7 @@
     };
   }
   if (typeof document === "undefined") {
-    module.exports = { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, formatFileRef, parseFileRefs, resolveLibraryRefs, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, createTokenChunkCache, buildSlotMeta, thinkCapFor, applyThinkingMode, isRoleplayCategory, cleanExampleMessages, formatExampleMessages, buildLoreLibrary, computeCharacterTokens, resolveUserLook };
+    module.exports = { clean, fromCard, cardFromPNG, trim, retrieve, retrieveDeduped, formatFileRef, parseFileRefs, resolveLibraryRefs, fill, estimateTokens, updateCalibration, safetyBias, compactFiller, hashText, isExcludedTurn, filterHistory, summarizeExtractive, truncateMiddle, fitTextToTokens, parseContextError, detectRepetitionLoop, chunkKey, passages, lookupText, memoryOwner, pickMemories, readLearned, createTokenChunkCache, buildSlotMeta, thinkCapFor, applyThinkingMode, isRoleplayCategory, cleanExampleMessages, formatExampleMessages, buildLoreLibrary, computeCharacterTokens, resolveUserLook };
     return;
   }
 
@@ -783,13 +850,14 @@
     return null;
   }
   const get = id => people.find(p => p.id === id) || people.find(p => p.id === "default") || people[0];
-  const usedLibs = p => libraries.filter(l => activeLibs.includes(l.id) || p.libs.includes(l.id));
+  const usedLibs = (p, chat) => libraries.filter(l => activeLibs.includes(l.id) || p.libs.includes(l.id) || chat?.libs?.includes(l.id));
   const activeLibsFor = (p, chat) => {
     const muted = new Set(Array.isArray(chat?.mutedLibs) ? chat.mutedLibs : []);
-    return usedLibs(p).filter(l => !muted.has(l.id));
+    return usedLibs(p, chat).filter(l => !muted.has(l.id));
   };
   const joinParts = (...parts) => parts.filter(Boolean).join("\n\n");
-  const NOTES_OPEN = "[Relevant library notes]\n", NOTES_CLOSE = "\n[/Relevant library notes]\n\n";
+  const NOTES_OPEN = "[Relevant library notes]\n", NOTES_CLOSE = "\n[/Relevant library notes]\nWhen you use a note above, put its number after the sentence, like [1].\n\n";
+  const MAX_PASSAGES = 10; // more makes small models slower and worse
 
   // Build a stable snapshot of context breakdown for both live typing previews and real requests.
   function computeContextBreakdown(chat, messages, maxTokens, draftText = "", opts = {}) {
@@ -850,7 +918,9 @@
     // Reserve stable prefix first so KV-cache stays intact across turns.
     const stableSystem = joinParts(instructions, summaryText && summaryHeader + summaryText);
     const sysTok = stableSystem ? countTok(stableSystem) + MSG_OVERHEAD : 0;
-    const availAfterSys = Math.max(0, promptBudget - sysTok);
+    const known = memoryOn() ? pickMemories(memories.filter(m => m.who === memoryOwner(p)), rawLastUser, Math.floor(promptBudget * 0.08 * 3)) : [];
+    const memoryBlock = known.length ? `[What you remember about the user from earlier chats. Use it only where it helps.]\n${known.map(m => "- " + m.text).join("\n")}\n[/What you remember]\n\n` : "";
+    const availAfterSys = Math.max(0, promptBudget - sysTok - (memoryBlock ? countTok(memoryBlock) : 0));
     const lastTok = countTok(rawLastUser) + MSG_OVERHEAD;
     const msgKeep = Math.min(Math.max(lastTok + 64, 512), Math.floor(availAfterSys * 0.6));
     const notesTokenBudget = Math.max(0, availAfterSys - msgKeep);
@@ -885,7 +955,7 @@
       while ((match = re.exec(m.content))) seenHashes.add(hashText(match[1]));
       if (m.content.length > 60) seenHashes.add(hashText(m.content));
     }
-    let notes = "", duplicatesSaved = 0, dedupedCount = 0;
+    let notes = "", duplicatesSaved = 0, dedupedCount = 0, sources = [];
     const recentUserTexts = cleanedMsgs.filter(m => m.role === "user").slice(-2).map(m => m.content);
     const loreLib = buildLoreLibrary(p, p.name, eff.name);
     const searchLibs = loreLib ? [loreLib, ...libs] : libs;
@@ -910,19 +980,19 @@
           const block = `${head}${body}\n\n`;
           blocks.push(block);
           usedNotesTok += countTok(block);
-          for (const para of pf.text.split(/\n\s*\n/)) if (para.trim().length > 24) seenHashes.add(hashText(para));
+          for (const part of passages({ text: pf.text })) seenHashes.add(hashText(part.raw));
         }
       }
       const remNotesTok = Math.max(0, targetNotesTok - usedNotesTok);
       if (remNotesTok > 64) {
-        const maxNotesChars = Math.max(200, Math.floor((remNotesTok / scale) * (cal.charsPerTok || 3.1)));
-        const hit = retrieveDeduped(searchLibs, rawLastUser, maxNotesChars + 1, seenHashes);
+        const maxNotesChars = Math.max(200, Math.floor(remNotesTok * 0.95 * (cal.samples ? cal.charsPerTok : 3.1)));
+        const hit = retrieveDeduped(searchLibs, lookupText(cleanedMsgs), maxNotesChars, seenHashes, { meaning: opts.meaning, whole: chat?.libs, top: MAX_PASSAGES });
         dedupedCount = hit.dedupedCount;
         duplicatesSaved = Math.ceil(estimateTokens("x".repeat(hit.savedChars)) * scale);
         if (hit.text) {
-          const wasCut = hit.text.length > maxNotesChars;
-          let autoNotes = wasCut ? retrieveDeduped(searchLibs, rawLastUser, maxNotesChars, seenHashes).text : hit.text;
-          autoNotes = compactFiller(autoNotes);
+          const wasCut = hit.cut;
+          sources = hit.hits;
+          let autoNotes = compactFiller(hit.text);
           if (autoNotes && countTok(autoNotes) > remNotesTok) {
             autoNotes = fitTextToTokens(autoNotes, remNotesTok, countTok, "\n\n[...library excerpt trimmed...]\n\n");
           }
@@ -936,7 +1006,7 @@
     }
 
     const finalSystem = joinParts(instructions, newSummary && summaryHeader + newSummary);
-    const notesBlock = notes ? NOTES_OPEN + notes + NOTES_CLOSE : "";
+    const notesBlock = memoryBlock + (notes ? NOTES_OPEN + notes + NOTES_CLOSE : "");
     const draftTok = draftCompact ? countTok(draftCompact) : 0;
     const msgTokBudget = Math.max(32, promptBudget - (finalSystem ? countTok(finalSystem) + MSG_OVERHEAD : 0) - (notesBlock ? countTok(notesBlock) : 0) - picTokens);
 
@@ -965,7 +1035,7 @@
     return {
       ctx, replyReserve, promptBudget, free: freeTok, scale, cal,
       instructionsText: instructions, finalSystem, newSummary, newSummaryUpTo, compactedTurns,
-      notesBlock, keptMsgs, dropped: from > 0, truncatedMsg, trimmedNote,
+      notesBlock, sources, keptMsgs, dropped: from > 0, truncatedMsg, trimmedNote,
       totalUsed, totalText, totalChars: totalText.length, basePromptTokens,
       segments: { instructions: instrTok, summary: summaryTok, library: libraryTok, history: historyTok, draft: draftTok, images: picTokens, reserve: replyReserve, free: freeTok },
       savings: { stoppedSkipped: skippedStopped, fillerSaved, duplicatesSaved, dedupedCount, compactedTurns }
@@ -1138,7 +1208,8 @@
     const pics = sees ? libs.flatMap(l => l.files.filter(f => f.isImage && f.dataUrl)) : [];
     if (!sees && libs.some(l => l.files.some(f => f.isImage && f.dataUrl))) toast("Pictures were left out: this model can only read text.");
 
-    let snap = computeContextBreakdown(chat, messages, maxTokens, "", { ...opts, ctxOverride: ctx, picCount: pics.length });
+    const meaning = libs.length ? await meaningOf(libs, lookupText(filterHistory(messages).kept)) : null;
+    let snap = computeContextBreakdown(chat, messages, maxTokens, "", { ...opts, meaning, ctxOverride: ctx, picCount: pics.length });
     // Persist rolling summary updates on the chat only when new turns actually roll off (keeps prefix frozen for KV cache).
     if (snap.compactedTurns > 0 && !opts.dryRun) {
       chat.summary = snap.newSummary;
@@ -1166,7 +1237,7 @@
       recordCalibration(snap.basePromptTokens, exactTotal, snap.totalChars, activeModel);
       if (exactTotal > snap.promptBudget) {
         const retryScale = (exactTotal / Math.max(1, snap.basePromptTokens)) * 1.06;
-        snap = computeContextBreakdown(chat, messages, maxTokens, "", { ...opts, ctxOverride: ctx, picCount: pics.length, tokenScale: retryScale });
+        snap = computeContextBreakdown(chat, messages, maxTokens, "", { ...opts, meaning, ctxOverride: ctx, picCount: pics.length, tokenScale: retryScale });
         estPromptTokens = snap.totalUsed;
         snap.trimmedNote ||= `Request trimmed to fit this model's ${compactTok(ctx)} token context.`;
       } else {
@@ -1203,7 +1274,7 @@
       messages: finalMessages, maxTokens: safeMaxTokens, ctx,
       estPromptTokens, basePromptTokens: snap.basePromptTokens, totalChars: snap.totalChars,
       trimmed: Boolean(snap.trimmedNote || snap.truncatedMsg || snap.dropped),
-      savings: snap.savings
+      savings: snap.savings, sources: snap.sources
     };
   }
   // For short helper tasks: a thinking model would spend the whole reply limit before it answers.
@@ -1240,6 +1311,169 @@
   async function prepare(chat, messages, maxTokens, opts) {
     return (await prepareRequest(chat, messages, maxTokens, opts)).messages;
   }
+
+  // ---------- documents: reading files and searching by meaning (documents.py) ----------
+  let docsReady = false;
+  const vectors = new WeakMap(); // file -> one vector per passage
+  const vectorKey = f => "vec:" + chunkKey("", f.text);
+  async function askDocs(path, options) {
+    const r = await origFetch(helperBase() + path, options), d = await r.json().catch(() => null);
+    if (!r.ok || !d) throw new Error(d?.error || "The app's helper didn't answer. Restart the app and try again.");
+    return d;
+  }
+  const embed = async (texts, ms) => (await helperJson("/docs/embed", { texts }, ms))?.vectors;
+  async function setUpDocs() {
+    if (docsReady) return true;
+    if ((await askDocs("/docs/status")).ready) { docsReady = true; indexFiles(); return true; }
+    if (!confirm("Read PDF, Word, Excel and PowerPoint files?\n\nThis needs one download of about 180 MB: a file reader, and a small model that finds the right passage by its meaning, even in another language. It runs on your processor, so it takes no graphics memory. Your files stay on this PC.")) return false;
+    const poll = setInterval(async () => { const s = await helperJson("/docs/status"); if (s?.step) toast(s.step + "…"); }, 2500);
+    try { await askDocs("/docs/install", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }); }
+    finally { clearInterval(poll); }
+    docsReady = true; indexFiles();
+    toast("Ready. Your documents can now be searched by meaning.");
+    return true;
+  }
+  let indexing = null;
+  function indexFiles() {
+    return indexing ||= (async () => {
+      for (let f; docsReady && (f = libraries.flatMap(l => l.files).find(x => !x.isImage && x.text.trim() && !vectors.has(x)));) {
+        const parts = passages(f), key = vectorKey(f);
+        let rows = await dbGet(key, "");
+        if (rows?.length !== parts.length) {
+          rows = [];
+          for (let i = 0; i < parts.length; i += 32) {
+            const got = await embed(parts.slice(i, i + 32).map(p => p.raw), 120000);
+            if (!got) return; // the helper is gone; the search by words still works
+            rows.push(...got.map(v => Float32Array.from(v)));
+          }
+          if (libraries.some(l => l.files.includes(f))) await dbPut(key, rows, "").catch(() => {});
+        }
+        vectors.set(f, rows);
+        renderLibs();
+      }
+    })().finally(() => { indexing = null; });
+  }
+  async function forgetVectors(files) {
+    const db = await dbReady, kept = new Set(libraries.flatMap(l => l.files).filter(f => !f.isImage).map(vectorKey));
+    if (db) for (const f of files) if (!f.isImage && !kept.has(vectorKey(f))) db.transaction("kv", "readwrite").objectStore("kv").delete(vectorKey(f));
+  }
+  async function meaningOf(libs, query) {
+    if (!docsReady || !query.trim() || !libs.some(l => l.files.some(f => vectors.has(f)))) return null;
+    const q = (await embed([query.slice(0, 2000)], 8000))?.[0];
+    return q ? (file, i) => vectors.get(file)?.[i]?.reduce((sum, x, n) => sum + x * q[n], 0) : null;
+  }
+  const DOCUMENT = /\.(pdf|docx?|xlsx?|pptx?|od[tsp]|rtf|epub|eml|msg)$/i;
+  async function readFile(f) {
+    if (/^image\/(?!svg)/.test(f.type)) return { name: f.name, isImage: true, dataUrl: await picture(f, 1024), text: "" };
+    if (DOCUMENT.test(f.name)) {
+      if (!await setUpDocs()) throw new Error(`${f.name} was not added. Reading it needs the download.`);
+      toast(`Reading ${f.name}…`);
+      return { name: f.name, isImage: false, text: (await askDocs(`/docs/read?name=${encodeURIComponent(f.name)}`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f })).text };
+    }
+    const text = await f.text();
+    if (text.slice(0, 4000).includes("\0") || /\.zip$/i.test(f.name)) throw new Error(`${f.name} isn't a kind of file that can be read here.`);
+    return { name: f.name, isImage: false, text: text.replace(/\f/g, "\n") };
+  }
+  async function readFiles(list) {
+    const got = []; let failed = "";
+    for (const f of list) try { got.push(await readFile(f)); } catch (e) { failed = e.message; }
+    return { got, failed };
+  }
+  const said = (got, where, failed) => toast([got.length && `Added ${got.length === 1 ? got[0].name : got.length + " files"}${where}.`, failed].filter(Boolean).join(" "));
+  // Files for one chat go into a library of their own, which only this chat reads.
+  async function addToChat(list) {
+    if (!currentChat()) newChat();
+    const chat = currentChat(), { got, failed } = await readFiles(list);
+    if (got.length) {
+      let l = libraries.find(x => x.id === chat.libs?.[0]);
+      if (!l) { l = { id: "lib_" + crypto.randomUUID(), name: got[0].name.replace(/\.[^.]+$/, "").slice(0, 100), files: [] }; libraries.push(l); chat.libs = [l.id]; }
+      l.files.push(...got); await saveLibs(); saveChats(); changed(); indexFiles();
+    }
+    said(got, " to this chat", failed);
+  }
+  // Opens the file that a source under a reply came from, at the passage.
+  function showSource(src) {
+    const l = libraries.find(x => x.id === src?.lib), i = l ? l.files.findIndex(f => f.name === src.file) : -1;
+    if (i < 0) return toast("That file is no longer in your libraries.");
+    openLib = l.id; openFile = i; fileQuery = ""; passage = src;
+    renderLibs(); goTo("libraries");
+    $("l-files").querySelector("mark")?.scrollIntoView({ block: "center" });
+  }
+
+  // ---------- memory across chats ----------
+  let memories = [], learnTimer = 0, learning = null;
+  const memoryOn = () => localStorage.getItem("sl_multitasker_memory") !== "off";
+  const saveMemories = () => { guard(dbPut("memories", memories, "sl_multitasker_memories")); renderMemories(); };
+  function stopLearning() { clearTimeout(learnTimer); learning?.abort(); learning = null; }
+  // A few seconds after a reply, the loaded model notes what is worth keeping. Writing again stops it, and the next pause catches up.
+  function learnSoon(chat, m, done) {
+    stopLearning();
+    if (memoryOn()) learnTimer = setTimeout(() => learn(chat, m).then(got => got && done()).catch(() => {}), 5000);
+  }
+  async function learn(chat, m) {
+    const busy = Object.values(window.SLMultitaskerTasks?.snapshot?.() || {}).some(t => t?.active);
+    const from = Math.min(chat.memUpTo || 0, chat.messages.length), fresh = chat.messages.slice(from);
+    if (!activeModel || window.slLoading || busy || telemetry.status === "GENERATING" || !fresh.some(x => x.role === "user")) return false;
+    const upTo = chat.messages.length, who = memoryOwner(get(chat.persona)), known = memories.filter(x => x.who === who).slice(-60);
+    const talk = fresh.filter(x => x.content && !x.comfyImage).map(x => x.role === "user" ? `User: ${x.content.slice(0, 1500)}` : `(Assistant: ${x.content.slice(-200)})`).join("\n").slice(-6000);
+    const ctrl = learning = new AbortController();
+    const r = await origFetch(apiUrl("/v1/chat/completions"), {
+      method: "POST", headers: { "Content-Type": "application/json" }, signal: ctrl.signal,
+      body: JSON.stringify({
+        model: activeModel, temperature: 0, max_tokens: 300,
+        response_format: { type: "json_schema", json_schema: { name: "memory", schema: { type: "object", properties: { remember: { type: "array", maxItems: 3, items: { type: "string", maxLength: 200 } }, forget: { type: "array", maxItems: 3, items: { type: "integer" } } }, required: ["remember", "forget"] } } },
+        ...answerOnly([
+          { role: "system", content: `You keep a short list of lasting facts about the user, for later chats.
+Answer with JSON: {"remember": [new facts], "forget": [numbers of facts that are no longer true]}.
+Remember only what the user says about themselves: name, people and pets, work, home, health, tastes, plans, projects, how they like answers, or anything they ask you to remember.
+Do not remember questions, tasks, general knowledge, text they pasted, or anything only the assistant said. Most messages hold nothing: then answer {"remember": [], "forget": []}.
+Write each fact as one short sentence that starts with "The user", in the user's language.
+Forget a fact only if the user now says something different or asks you to forget it.` },
+          { role: "user", content: `Facts you already have:\n${known.map((x, i) => `${i + 1}. ${x.text}`).join("\n") || "none"}\n\nNew messages:\n${talk}` }
+        ])
+      })
+    });
+    const d = await r.json().catch(() => null);
+    if (!r.ok || ctrl.signal.aborted) return false;
+    chat.memUpTo = upTo;
+    const { add, forget } = readLearned(stripThinking(d?.choices?.[0]?.message?.content), known);
+    const added = add.map(text => ({ id: "m_" + crypto.randomUUID(), text, who, at: Date.now() }));
+    if (added.length || forget.length) {
+      memories = memories.filter(x => !forget.includes(x)).concat(added);
+      m.learned = { added, forgot: forget };
+      saveMemories();
+    }
+    return true;
+  }
+  function undoLearned(m) {
+    const ids = new Set((m.learned?.added || []).map(x => x.id));
+    memories = memories.filter(x => !ids.has(x.id)).concat((m.learned?.forgot || []).filter(x => !memories.some(y => y.id === x.id)));
+    delete m.learned;
+    saveMemories();
+  }
+  function renderMemories() {
+    $("mem-on").checked = memoryOn();
+    const owners = [...new Set(["", ...memories.map(m => m.who)])];
+    $("mem-list").innerHTML = owners.map(who => {
+      const rows = memories.filter(m => m.who === who);
+      return `<div class="field">${who ? esc(people.find(p => p.id === who)?.name || "A deleted character") + " only" : "Everyone"}${rows.map(m => `<div class="mem-row"><input type="text" class="grow" data-mem="${esc(m.id)}" value="${esc(m.text)}" maxlength="200" aria-label="Memory"><button type="button" class="quiet danger" data-mem-del="${esc(m.id)}" aria-label="Forget ${esc(m.text)}">Forget</button></div>`).join("") || `<span class="dim">Nothing yet.</span>`}</div>`;
+    }).join("");
+  }
+  $("mem-box").onclick = e => { const id = e.target.dataset.memDel; if (id) { memories = memories.filter(m => m.id !== id); saveMemories(); } };
+  $("mem-box").onchange = e => {
+    if (e.target.id === "mem-on") { localStorage.setItem("sl_multitasker_memory", e.target.checked ? "on" : "off"); if (!e.target.checked) stopLearning(); return; }
+    const m = memories.find(x => x.id === e.target.dataset.mem), text = e.target.value.trim();
+    if (m) { if (text) m.text = text; else memories = memories.filter(x => x !== m); saveMemories(); }
+  };
+  $("mem-form").onsubmit = e => {
+    if (e.submitter?.id !== "mem-add") return;
+    e.preventDefault();
+    const text = $("mem-new").value.trim();
+    if (text) { memories.push({ id: "m_" + crypto.randomUUID(), text, who: "", at: Date.now() }); $("mem-new").value = ""; saveMemories(); }
+  };
+  const openMemory = () => { renderMemories(); $("mem-box").showModal(); };
+  $("c-mem").onclick = $("mem-btn").onclick = openMemory;
+
   let slidersFor = "";
   function sliders(p) { // choosing a character sets Temp and Max; moving a slider afterwards wins
     const key = [p.id, p.temp, p.max].join(); if (key === slidersFor) return; slidersFor = key;
@@ -1251,7 +1485,7 @@
     saveSlot, restoreSlot, getSlotCacheInfo, clearSlotCache, clearChunkCache, getShutdownStatus, shutdownStudio,
     thinkCapFor, applyThinkingMode, answerOnly, stripThinking,
     // Characters and libraries live in the browser's database, so a workspace backup asks for them here.
-    exportData: () => ({ personas: people, libraries, activeLibs }),
+    exportData: () => ({ personas: people, libraries, activeLibs, memories }),
     restoreData: async data => {
       const byId = (own, saved) => [...saved, ...own.filter(x => !saved.some(s => s.id === x.id))];
       if (Array.isArray(data?.personas)) { people = byId(people, data.personas.filter(p => p && typeof p === "object").map(clean)); await dbPut("characters", people, "studio_personas"); }
@@ -1261,12 +1495,16 @@
         libraries = byId(libraries, safe);
         await dbPut("libraries", libraries, "studio_libraries");
       }
+      if (Array.isArray(data?.memories)) {
+        memories = byId(memories, data.memories.filter(m => typeof m?.id === "string" && typeof m.text === "string" && typeof m.who === "string").map(m => ({ id: m.id.slice(0, 60), text: m.text.slice(0, 200), who: m.who.slice(0, 60), at: Number(m.at) || 0 })));
+        await dbPut("memories", memories, "sl_multitasker_memories");
+      }
       if (Array.isArray(data?.activeLibs)) { activeLibs = data.activeLibs.filter(x => typeof x === "string"); saveActive(); }
     },
     isRoleplayCategory, cleanExampleMessages, formatExampleMessages, buildLoreLibrary, computeCharacterTokens,
     resolveUserLook, getUserLook, setUserLook, effectiveUser,
     parseContextError, estimateTokens, compactFiller, isExcludedTurn, detectRepetitionLoop,
-    formatFileRef, parseFileRefs, resolveLibraryRefs, highlightChatRefs: (escaped, chat) => highlightRefsInEscaped(escaped, usedLibs(get(chat?.persona || "default"))),
+    formatFileRef, parseFileRefs, resolveLibraryRefs, highlightChatRefs: (escaped, chat) => highlightRefsInEscaped(escaped, usedLibs(get(chat?.persona || "default"), chat)),
     refreshRefMirrors: () => refreshAllRefMirrors(),
     setCharacterAvatar: async (id, blobOrUrl) => {
       const target = people.find(x => x.id === id);
@@ -1282,6 +1520,7 @@
       window.dispatchEvent(new Event("sl-people"));
       return true;
     },
+    addToChat, showSource, learnSoon, stopLearning, undoLearned, openMemory, DOCUMENT,
     sliders, toast, usedLibs, edit: id => edit(get(id)), list: () => people, me: () => me
   };
 
@@ -1932,7 +2171,7 @@
   });
 
   // ---------- libraries ----------
-  let openLib = null, openFile = null, libFilter = "All", libQuery = "", fileQuery = "";
+  let openLib = null, openFile = null, passage = null, libFilter = "All", libQuery = "", fileQuery = "";
   const chars = n => n >= 1000 ? Math.round(n / 1000) + "k characters" : n + " characters", files = l => `${l.files.length} ${l.files.length === 1 ? "file" : "files"}`;
   const everywhere = l => `<label class="switch"><input type="checkbox" data-use="${esc(l.id)}" ${activeLibs.includes(l.id) ? "checked" : ""}><i></i>Use in every chat</label>`;
   function countHits(text, q) {
@@ -1954,9 +2193,9 @@
       return { f, i, hit: nameHit || textHit.count > 0, ...textHit };
     }).filter(x => x.hit);
     box.innerHTML = list.length ? list.map(({ f, i, count, snippet }) =>
-      `<div class="f-row"><button class="quiet grow" data-see="${i}" aria-expanded="${openFile === i}">${esc(f.name)}${count ? ` <span class="dim">(${count >= 999 ? "999+" : count} ${count === 1 ? "match" : "matches"})</span>` : ""}</button><span class="dim">${f.isImage ? "Picture" : `${chars(f.text.length)} · ~${compactTok(estTokens(f.text.length))} tok`}</span><button class="quiet danger" data-remove="${i}" aria-label="Remove ${esc(f.name)}">Remove</button></div>` +
+      `<div class="f-row"><button class="quiet grow" data-see="${i}" aria-expanded="${openFile === i}">${esc(f.name)}${count ? ` <span class="dim">(${count >= 999 ? "999+" : count} ${count === 1 ? "match" : "matches"})</span>` : ""}</button><span class="dim">${f.isImage ? "Picture" : `${chars(f.text.length)} · ~${compactTok(estTokens(f.text.length))} tok${docsReady && f.text.trim() && !vectors.has(f) ? " · getting ready" : ""}`}</span><button class="quiet danger" data-remove="${i}" aria-label="Remove ${esc(f.name)}">Remove</button></div>` +
       (snippet && openFile !== i ? `<div class="dim" style="padding:2px 0 6px">${esc(snippet)}</div>` : "") +
-      (openFile === i ? (f.isImage ? `<img class="peek" src="${esc(f.dataUrl)}" alt="${esc(f.name)}">` : `<pre class="peek">${esc(f.text)}</pre>`) : "")).join("")
+      (openFile === i ? (f.isImage ? `<img class="peek" src="${esc(f.dataUrl)}" alt="${esc(f.name)}">` : `<pre class="peek">${passage?.file === f.name ? `${esc(f.text.slice(0, passage.start))}<mark class="chat-hit-mark">${esc(f.text.slice(passage.start, passage.end))}</mark>${esc(f.text.slice(passage.end))}` : esc(f.text)}</pre>`) : "")).join("")
       : `<div class="dim" style="padding:8px 0">${fq ? `No files match “${esc(fq)}”.` : "No files yet."}</div>`;
   }
   function renderLibs() {
@@ -1979,7 +2218,8 @@
       $("l-body").innerHTML = `<button class="quiet" data-back>Back to libraries</button><div class="row"><input id="l-name" type="text" class="title grow" value="${esc(l.name)}" aria-label="Library name" maxlength="100">${everywhere(l)}</div>
         <span class="dim">${files(l)} · ~${compactTok(totalTok)} tokens total</span>` +
         (totalTok > ctx ? `<div class="warn">This library (~${compactTok(totalTok)} tokens) is larger than the current model's ${compactTok(ctx)} token context. Relevant sections are retrieved automatically, and SL Multitasker will warn you before sending if a reply may exceed context.</div>` : "") +
-        `<label class="drop"><input type="file" multiple class="sr" data-add><b>Drop files here, or click to choose</b><span>Text, code, Markdown, CSV, JSON or pictures</span></label>` +
+        `<label class="drop"><input type="file" multiple class="sr" data-add><b>Drop files here, or click to choose</b><span>PDF, Word, Excel, PowerPoint, e-books, text, code or pictures</span></label>` +
+        (docsReady ? "" : `<div class="row"><span class="dim grow">Files are searched by their words. Search by meaning also finds passages that say it differently, or in another language.</span><button data-docs>Turn on search by meaning</button></div>`) +
         (l.files.length ? `<input id="l-f-q" type="text" placeholder="Search files or text inside this library" aria-label="Search files or text" value="${esc(fileQuery)}">` : "") +
         `<div id="l-files" class="files"></div>
         <button class="quiet danger" data-delete>Delete this library</button>`;
@@ -1997,26 +2237,18 @@
       $("l-body").innerHTML = `<label class="drop tall"><input type="file" multiple class="sr" data-add><b>Give your characters something to read</b><span>Drop notes, code or documents here to make your first library. They stay on this PC.</span></label>`;
     }
     const activeTok = estTokens(libraries.filter(x => activeLibs.includes(x.id)).reduce((n, x) => n + libChars(x), 0));
-    $("lib-menu").innerHTML = (libraries.length ? `<span class="dim">Used in every chat</span>` + libraries.map(x => `<label class="check"><input type="checkbox" data-use="${esc(x.id)}" ${activeLibs.includes(x.id) ? "checked" : ""}> <span class="grow">${esc(x.name)}</span><span class="dim">${files(x)}</span></label>`).join("") : `<span class="dim">No libraries yet.</span>`) +
+    const own = libraries.filter(x => currentChat()?.libs?.includes(x.id));
+    $("lib-menu").innerHTML = (own.length ? `<span class="dim">Only in this chat</span>` + own.map(x => `<div class="check"><span class="grow">${esc(x.name)}</span><button class="quiet" data-unlink="${esc(x.id)}">Remove</button></div>`).join("") : "") + (libraries.length ? `<span class="dim">Used in every chat</span>` + libraries.map(x => `<label class="check"><input type="checkbox" data-use="${esc(x.id)}" ${activeLibs.includes(x.id) ? "checked" : ""}> <span class="grow">${esc(x.name)}</span><span class="dim">${files(x)}</span></label>`).join("") : `<span class="dim">No libraries yet.</span>`) +
       (activeTok > ctx ? `<span class="warn" style="font-size:12px">Active libraries total ~${compactTok(activeTok)} tok (model context: ~${compactTok(ctx)}).</span>` : "") + `<button class="quiet" data-manage>Manage libraries</button>`;
   }
   async function addFiles(list) {
-    let l = libraries.find(x => x.id === openLib), n = 0, failed = "";
-    const got = [];
-    for (const f of list) try {
-      if (/^image\/(?!svg)/.test(f.type)) got.push({ name: f.name, isImage: true, dataUrl: await picture(f, 1024), text: "" });
-      else {
-        const text = await f.text();
-        if (text.slice(0, 4000).includes("\0") || /\.(pdf|docx?|xlsx?|pptx?|zip)$/i.test(f.name)) throw new Error(`${f.name} is not a text file. Save it as .txt or .md first.`);
-        got.push({ name: f.name, isImage: false, text });
-      }
-      n++;
-    } catch (e) { failed = e.message; }
-    if (n) {
+    const { got, failed } = await readFiles(list);
+    let l = libraries.find(x => x.id === openLib);
+    if (got.length) {
       if (!l) { l = { id: "lib_" + crypto.randomUUID(), name: "My library", files: [] }; libraries.push(l); activeLibs.push(l.id); saveActive(); openLib = l.id; }
-      l.files.push(...got); await saveLibs(); changed();
+      l.files.push(...got); await saveLibs(); changed(); indexFiles();
     }
-    toast([n && `Added ${n} ${n === 1 ? "file" : "files"}.`, failed].filter(Boolean).join(" "));
+    said(got, "", failed);
   }
   document.addEventListener("change", e => {
     const t = e.target, d = t.dataset || {};
@@ -2032,19 +2264,22 @@
   $("l-new").onclick = () => { const l = { id: "lib_" + crypto.randomUUID(), name: "Untitled library", files: [] }; libraries.push(l); openLib = l.id; openFile = null; fileQuery = ""; saveLibs(); changed(); $("l-name").select(); };
   $("l-body").onclick = e => {
     const b = e.target.closest("button"); if (!b) return; const d = b.dataset, l = libraries.find(x => x.id === openLib);
+    if (d.see || d.lib || "back" in d) passage = null;
+    if ("docs" in d) { b.disabled = true; setUpDocs().catch(err => toast(err.message)).finally(renderLibs); return; }
     if ("back" in d) { openLib = null; fileQuery = ""; }
     else if (d.pinLib) { const id = d.pinLib; pinnedLibs = pinnedLibs.includes(id) ? pinnedLibs.filter(x => x !== id) : [...pinnedLibs, id]; savePinnedLibs(); }
     else if (d.lib) { openLib = d.lib; openFile = null; fileQuery = ""; }
     else if (d.see) openFile = openFile === +d.see ? null : +d.see;
-    else if (d.remove) { const target = l?.files?.[+d.remove]; if (!target || !confirm(`Remove ${target.name} from this library?`)) return; l.files.splice(+d.remove, 1); openFile = null; saveLibs(); }
+    else if (d.remove) { const target = l?.files?.[+d.remove]; if (!target || !confirm(`Remove ${target.name} from this library?`)) return; l.files.splice(+d.remove, 1); openFile = null; saveLibs(); forgetVectors([target]); }
     else if ("delete" in d) {
       if (!confirm(`Delete “${l.name}” and its ${files(l)}? This can't be undone.`)) return;
-      libraries = libraries.filter(x => x !== l); activeLibs = activeLibs.filter(x => x !== l.id); pinnedLibs = pinnedLibs.filter(x => x !== l.id); people.forEach(p => p.libs = p.libs.filter(x => x !== l.id)); openLib = null; saveActive(); savePinnedLibs(); saveLibs(); savePeople();
+      libraries = libraries.filter(x => x !== l); activeLibs = activeLibs.filter(x => x !== l.id); pinnedLibs = pinnedLibs.filter(x => x !== l.id); people.forEach(p => p.libs = p.libs.filter(x => x !== l.id)); openLib = null; saveActive(); savePinnedLibs(); saveLibs(); savePeople(); forgetVectors(l.files);
     }
     changed();
   };
   window.addEventListener("sl-model", renderLibs);
-  $("lib-menu").onclick = e => { if ("manage" in e.target.dataset) { e.target.closest("details").open = false; goTo("libraries"); } };
+  $("lib-menu").parentElement.addEventListener("toggle", renderLibs);
+  $("lib-menu").onclick = e => { const id = e.target.dataset.unlink; if (id) { const c = currentChat(); c.libs = c.libs.filter(x => x !== id); saveChats(); changed(); } if ("manage" in e.target.dataset) { e.target.closest("details").open = false; goTo("libraries"); } };
   document.addEventListener("click", e => document.querySelectorAll("details.pop[open]").forEach(d => { if (!e.composedPath().includes(d) || e.target.closest(".pop.menu > div > button")) d.open = false; }));
   document.addEventListener("keydown", e => { const d = e.key === "Escape" && e.target.closest?.("details.pop[open]"); if (d) { d.open = false; d.querySelector("summary").focus(); } });
   for (const [view, take] of [["characters", importFiles], ["libraries", addFiles]]) {
@@ -2056,6 +2291,7 @@
 
   // ---------- start ----------
   (async () => {
+    memories = (await dbGet("memories", "sl_multitasker_memories")) || [];
     const old = await dbGet("characters", "studio_personas"); libraries = (await dbGet("libraries", "studio_libraries")) || [];
     if (Array.isArray(old) && old.length) {
       people = old.map(p => clean({ ...BUILTIN.find(x => x.id === p.id), ...p, name: p.id === "default" && p.name === "Default" ? "Assistant" : p.name }));
@@ -2063,5 +2299,7 @@
     }
     if (!localStorage.getItem("sl_multitasker_seeded")) { people.push(...STARTERS.filter(s => !people.some(p => p.id === s.id)).map(clean)); await savePeople(); localStorage.setItem("sl_multitasker_seeded", "1"); }
     changed();
+    docsReady = Boolean((await helperJson("/docs/status"))?.ready);
+    if (docsReady) { renderLibs(); indexFiles(); }
   })();
 })();

@@ -12,7 +12,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 _LOCAL_OPENER = build_opener(ProxyHandler({}))
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import coding_ai, models_3d, speedup, voice_chat, web_search
+import coding_ai, documents, models_3d, speedup, voice_chat, web_search
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--base", default=os.path.dirname(os.path.abspath(__file__)))
@@ -982,6 +982,7 @@ def shutdown_all(save_cache=True):
 
     def _teardown():
         time.sleep(0.25)
+        documents.stop()
         _kill_ui_port_pids()
         _remove_daemon_state()
         srv = globals().get("server")
@@ -5172,6 +5173,9 @@ _COMFY_NODE_LABELS = {
     "LTXVConditioning": "Setting LTX frame timing",
     "LTXVScheduler": "Scheduling LTX-Video sigma curve",
     "EmptyLTXVLatentVideo": "Creating LTX latent canvas",
+    "LTXVLatentUpsampler": "Making the video larger",
+    "LTXVAudioVAEDecode": "Making the sound",
+    "Wan22ImageToVideoLatent": "Preparing the first frame",
     "ImageOnlyCheckpointLoader": "Loading SVD checkpoint",
     "SVD_img2vid_Conditioning": "Conditioning SVD video motion",
     "LoadBackgroundRemovalModel": "Loading background remover",
@@ -5776,7 +5780,25 @@ _VIDEO_NODE_PROBE = (
     "CreateVideo",
     "SaveVideo",
     "VHS_VideoCombine",
+    "LTXVDualCFGGuider",
+    "LTXVImgToVideoInplace",
+    "LTXVLatentUpsampler",
+    "LTXVAudioVAEDecode",
+    "Wan22ImageToVideoLatent",
 )
+
+# The files of the ready-made video models. The keys are also in VIDEO_DOWNLOADS in studio-comfy-animate.js.
+_VIDEO_FILES = {
+    "ltxModel": (("diffusion_models", "unet"), r"ltx-2\.5-22b-distilled-transformer"),
+    "ltxText": (("text_encoders", "clip"), r"gemma4-12b-with-proj-ltx-2\.5"),
+    "ltxVae": (("vae",), r"ltx-2\.5-video-vae"),
+    "ltxSound": (("vae",), r"ltx-2\.5-audio-vae"),
+    "ltxUpscale": (("latent_upscale_models",), r"ltx-2\.5-latent-spatial-upscaler-x2"),
+    "wanModel": (("diffusion_models", "unet"), r"wan2\.2_ti2v_5b_(fp|bf|int8)"),
+    "wanTurbo": (("loras",), r"wan22_ti2v_5b_turbo_lora"),
+    "wanText": (("text_encoders", "clip"), r"umt5_xxl_(int8|fp|bf)"),
+    "wanVae": (("vae",), r"wan2\.2_vae"),
+}
 
 
 def comfy_video_capabilities():
@@ -5873,7 +5895,7 @@ def comfy_video_capabilities():
     vaes = merge_unique(node_lists.get("VAELoader"), off.get("vae"))
     ad_models = merge_unique(node_lists.get("ADE_LoadAnimateDiffModel"), off.get("animatediff_models"))
 
-    wan_models = [x for x in unets + checkpoints if re.search(r"\bwan|i2v[-_ ]?(?:14b|1\.3b|480|720)|t2v[-_ ]?(?:14b|1\.3b|480|720)", x, re.I)]
+    wan_models = [x for x in unets + checkpoints if re.search(r"\bwan|i2v[-_ ]?(?:14b|1\.3b|480|720)|t2v[-_ ]?(?:14b|1\.3b|480|720)", x, re.I) and not re.search(r"ti2v[-_ ]?5b", x, re.I)]  # the 5B needs its own workflow
     wan_t2v_models = [x for x in wan_models if not re.search(r"i2v", x, re.I)]
     wan_i2v_models = [x for x in wan_models if not re.search(r"t2v", x, re.I)]
     ltxv_models = [x for x in checkpoints + unets if re.search(r"ltx[-_ ]?v|ltx[-_ ]?video|ltxv", x, re.I)]
@@ -6029,6 +6051,7 @@ def comfy_video_capabilities():
         "hasTiledVae": has_tiled_vae,
         "hasFfmpeg": has_ffmpeg,
         "installedNodes": installed_nodes,
+        "videoFiles": _find_model_files(disc, _VIDEO_FILES),
         "localAssets": {
             "wanModels": wan_models,
             "wanT2vModels": wan_t2v_models,
@@ -6128,8 +6151,11 @@ def comfy_stitch_videos(body):
         else:
             scale_flt = f"scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,fps={fps}"
         inputs_filter = "".join(f"[{i}:v]{scale_flt}[v{i}];" for i in range(n))
-        concat_inputs = "".join(f"[v{i}]" for i in range(n))
-        cmd.extend(["-filter_complex", f"{inputs_filter}{concat_inputs}concat=n={n}:v=1:a=0[vout]", "-map", "[vout]"])
+        sound = bool(body.get("sound"))
+        concat_inputs = "".join(f"[v{i}][{i}:a]" if sound else f"[v{i}]" for i in range(n))
+        cmd.extend(["-filter_complex", f"{inputs_filter}{concat_inputs}concat=n={n}:v=1:a={int(sound)}[vout]" + ("[aout]" if sound else ""), "-map", "[vout]"])
+        if sound:
+            cmd.extend(["-map", "[aout]"])
         if fmt == "webm":
             cmd.extend(["-c:v", "libvpx", "-b:v", "3500k", "-deadline", "good", out_path])
         else:
@@ -6268,16 +6294,21 @@ _3D_FILES = {
 }
 
 
-def model3d_status():
-    disc = discover_comfyui(force=False)
+def _find_model_files(disc, wanted):
     files = {}
-    for key, (folders, pattern) in _3D_FILES.items():
+    for key, (folders, pattern) in wanted.items():
         found = []
         for sub in folders:
             for root in [os.path.join(disc.get("modelsDir") or "", sub) if disc.get("modelsDir") else "", *(disc.get("extraModelDirs") or {}).get(sub, [])]:
                 for d, _, names in os.walk(root) if root else ():
                     found += [os.path.relpath(os.path.join(d, n), root) for n in names if n.lower().endswith(".safetensors") and re.match(pattern, n, re.I)]
-        files[key] = min(found, key=lambda n: ("int8" not in n.lower(), len(n)), default="")  # int8 needs half the memory
+        files[key] = min(found, key=lambda n: (not re.search("int8|w4a8", n, re.I), len(n)), default="")  # these need half the memory or less
+    return files
+
+
+def model3d_status():
+    disc = discover_comfyui(force=False)
+    files = _find_model_files(disc, _3D_FILES)
     reachable, supported = _check_comfy_http() is not None, None
     if reachable:
         try:
@@ -8590,7 +8621,7 @@ def _resolve_ext_target(subfolder, filename):
     if sf == "strata" or (not sf and ext == ".gguf"):
         os.makedirs(MODELS, exist_ok=True)
         return MODELS, clean_name, "strata"
-    if sf not in COMFY_SUBFOLDERS and sf not in ("vae_approx", "background_removal"):   # for Turbo and the 3D tab; not shown under Models
+    if sf not in COMFY_SUBFOLDERS and sf not in ("vae_approx", "background_removal", "latent_upscale_models"):   # for Turbo, the 3D tab and LTX-2.5; not shown under Models
         raise ValueError(f"Invalid target subfolder: {sf}")
     disc = discover_comfyui(force=False)
     base_models = disc.get("modelsDir") or ""
@@ -9366,6 +9397,19 @@ class Handler(BaseHTTPRequestHandler):
         except OSError as e:
             return self.reply(502, {"error": f"The model couldn't be saved: {e.strerror or e}"})
 
+    def _receive_document(self):
+        self.close_connection = True
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+            if not 0 < size <= documents.MAX_FILE:
+                raise ValueError(f"That file is empty or larger than {documents.MAX_FILE >> 20} MB.")
+            name = parse_qs(urlparse(self.path).query).get("name", [""])[0]
+            return self.reply(200, documents.read(name, self.rfile.read(size)))
+        except ValueError as e:
+            return self.reply(400, {"error": str(e)})
+        except Exception as e:
+            return self.reply(502, {"error": str(e)})
+
     def _stream_chat(self, run):
         self.send_response(200)
         self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
@@ -9518,6 +9562,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, voice_chat.status())
             if route == "/web/status":
                 return self.reply(200, {"ready": web_search.ready()})
+            if route == "/docs/status":
+                return self.reply(200, documents.status())
             if route == "/3d/library":
                 return self.reply(200, models_3d.library())
             if route == "/3d/file":
@@ -9634,6 +9680,8 @@ class Handler(BaseHTTPRequestHandler):
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if route == "/3d/save" and self.allowed() and ctype == "model/gltf-binary":
             return self._receive_model3d()
+        if route == "/docs/read" and self.allowed() and ctype == "application/octet-stream":
+            return self._receive_document()
         if not self.allowed() or ctype != "application/json":
             return self.reply(403, {"error": "forbidden"})
         try:
@@ -9726,6 +9774,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, voice_chat.stop())
             if route == "/voice/install":
                 return self.reply(200, voice_chat.install())
+            if route == "/docs/install":
+                return self.reply(200, documents.install())
+            if route == "/docs/embed":
+                return self.reply(200, documents.embed(body.get("texts")))
             if route == "/web/install":
                 return self.reply(200, web_search.install())
             if route == "/web/search":
@@ -10542,6 +10594,7 @@ def watchdog():
 
 
 speedup.configure(types.SimpleNamespace(**globals()))
+documents.configure(types.SimpleNamespace(**globals()))
 
 
 if __name__ == "__main__":

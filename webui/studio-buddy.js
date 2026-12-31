@@ -44,10 +44,12 @@
     { id: "arena", view: "chat", when: () => true, text: "Can't decide between two models or characters? Click + and Compare in Arena to ask both the same question, side by side." },
     { id: "voice", view: "chat", when: () => true, text: "Hands full? Click the microphone next to Send and talk with your model. You can interrupt it." },
     { id: "web", view: "chat", when: () => true, text: "Need something recent? Click Web under the message box, and your model can search the web while it answers." },
+    { id: "documents", view: "chat", when: () => true, text: "Drop a PDF on the chat and ask about it. The numbers in the reply open the page it used." },
+    { id: "memory", view: "characters", when: () => true, text: "Memory lists what your models know about you. Change or delete anything there, or turn it off." },
     // Characters and libraries
     { id: "characters", view: "characters", on: ["view:characters"], when: () => true, text: "Click a character to start a chat. Import also reads SillyTavern cards." },
     { id: "about-you", view: "characters", when: () => true, text: "Fill in About you once, and your characters know your name and a little about you." },
-    { id: "libraries", view: "libraries", on: ["view:libraries"], when: () => true, text: "A library can belong to one character, or be read in every chat. Text and code files work." },
+    { id: "libraries", view: "libraries", on: ["view:libraries"], when: () => true, text: "A library can belong to one character, or be read in every chat. PDF, Office, text and code files work." },
     // Images
     { id: "no-comfy", view: "images", on: ["view:images"], again: true, when: f => f.comfy === false, text: "I can't find ComfyUI, which draws the images. If it's on this PC, click Rescan PC at the top." },
     { id: "unsaved-many", view: "images", on: ["view:images", "image"], again: true, when: f => f.unsaved >= 8, text: f => `You have ${f.unsaved} unsaved images. ComfyUI deletes them when it restarts, so save the ones you like.` },

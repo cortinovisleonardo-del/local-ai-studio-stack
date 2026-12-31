@@ -403,7 +403,7 @@
     return [
       {
         role: "system",
-        content: `You refine image generation prompts for ${label}. ${hint}${quality} Keep the user's core subject and intent strictly unchanged. Reply ONLY with the enhanced prompt text — no quotes, no preamble, no explanations, no negative prompt.`,
+        content: `You refine ${familyInfo?.video ? "video" : "image"} generation prompts for ${label}. ${hint}${quality} Keep the user's core subject and intent strictly unchanged. Reply ONLY with the enhanced prompt text — no quotes, no preamble, no explanations, no negative prompt.`,
       },
       { role: "user", content: String(promptText || "").trim() },
     ];
@@ -1192,6 +1192,7 @@
         { title: "Go to Chat", subtitle: "Local chat & roleplay", category: "Navigate", keywords: "tab message", run: go("chat") },
         { title: "Go to Characters", subtitle: "Personas, avatars & packs", category: "Navigate", keywords: "tab persona", run: go("characters") },
         { title: "Go to Libraries", subtitle: "Knowledge files & references", category: "Navigate", keywords: "tab rag docs", run: go("libraries") },
+        { title: "Memory", subtitle: "What your models remember about you", category: "Chat", keywords: "remember forget facts about me", run: () => window.SLMultitasker?.openMemory?.() },
         { title: "Go to Images", subtitle: "ComfyUI Studio & Node Graph", category: "Navigate", keywords: "tab comfy art generate", run: go("images") },
         { title: "Go to 3D", subtitle: "Build, import & find 3D models", category: "Navigate", keywords: "tab model mesh glb stl obj blender print", run: go("3d") },
         { title: "Go to Coding", subtitle: "Editor, Git, terminal & preview", category: "Navigate", keywords: "tab code ide", run: go("coding") },
@@ -1586,7 +1587,7 @@
         if (v === "3d") return "Drop 3D files or a zip to import them · one picture to turn it into 3D";
         if (v === "coding") return "Drop text or code file to open in the editor";
         if (v === "characters") return "Drop character card (.png/.json) or character pack";
-        return "Drop text/code to attach to prompt · PNG/JSON to check character card or metadata";
+        return "Drop a PDF, Office file or text to ask about it · PNG/JSON to check character card or metadata";
       };
       const show = on => {
         if (!overlay) return;
@@ -1659,7 +1660,11 @@
             }
           } catch {}
         }
-        if (/\.(txt|md|js|ts|py|json|css|html|csv|log|yaml|yml)$/i.test(lower) && f.size <= 512 * 1024) {
+        const isText = /\.(txt|md|js|ts|py|json|css|html|csv|log|yaml|yml)$/i;
+        // A short text goes into the message. Documents, long texts and several files at once are read by the chat.
+        const docs = files.filter(x => window.SLMultitasker.DOCUMENT.test(x.name) || isText.test(x.name));
+        if (view === "chat" && docs.length && (docs.length > 1 || !isText.test(lower) || f.size > 40000)) { window.SLMultitasker.addToChat(docs); return; }
+        if (isText.test(lower) && f.size <= 512 * 1024) {
           const text = await f.text();
           const p = $("prompt");
           if (p) {

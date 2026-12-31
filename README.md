@@ -33,7 +33,7 @@ SL Multitasker is a launcher and a browser interface for [llama.cpp](https://git
 | :--- | :--- |
 | **Chat** | Stream replies, set how much the model thinks, regenerate and switch between versions, compare two setups side by side in the **Arena**, and let your model [search the web](#web-search-in-chat). |
 | **Characters** | Use the built-in characters or write your own. Import SillyTavern cards (`.png` or `.json`) and share character packs. |
-| **Libraries** | Attach text and code files to one character or to every chat. The app looks up the relevant parts for each message. |
+| **Libraries** | Attach PDF, Office, text and code files to one character or to every chat. The app [looks up the relevant parts](#documents-and-memory) for each message. |
 | **Images** | Generate, edit and enlarge images with ComfyUI, up to 4K, and animate them. See [Images](#images). |
 | **3D** | Make 3D models from an image, a text or shapes, import them, find free ones, and export for Blender or 3D printing. See [3D](#3d). |
 | **Coding** | Open a project folder with an editor, AI chat, terminal, preview and Git. See [Coding](#coding). |
@@ -123,6 +123,17 @@ Click the microphone next to **Send** and talk. The reply is read aloud while yo
 - The first time, it downloads about 650 MB into the `voice` folder: [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0), [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) for listening (CC BY 4.0) and [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) for speaking (OpenRAIL-M). It needs Python 3.10 or newer.
 - Thinking is off during a voice chat, because it would be a long silence. If the app interrupts itself, use headphones.
 
+## Documents and memory
+
+**Documents.** In Chat, click **+** and **Add documents**, or drop files on the chat. Only that chat reads them. To use them elsewhere, open **Libraries**, where they are kept.
+
+- PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB and email files work, as well as text and code. Scans don't, because they are pictures of text.
+- A short document is read whole. From a long one, the model gets up to 10 fitting passages for each message, so it can miss things when you ask for a summary of a whole book. A larger context helps.
+- Numbers in a reply, such as [1], open the passage it used. Small models sometimes leave them out. **Looked in your files** under the reply then lists everything the model was given.
+- The first PDF or Office file asks for one download of about 180 MB, into the `documents` folder: [Kreuzberg](https://pypi.org/project/kreuzberg/) to read files, and [Bekko](https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m), a small model that finds passages by meaning in over 100 languages. Bekko runs on the processor and leaves memory after 10 idle minutes. It needs Python 3.10 or newer.
+
+**Memory.** A few seconds after a reply, the loaded model notes lasting facts you mentioned about yourself, and later chats can use them. New ones show under the reply with **Undo**. **+ > Memory** lists them all, to change, delete, or turn off. Characters in the Roleplay, Companions and Adventure categories each keep their own.
+
 ## Images
 
 There are four ways to work: **Studio** (a normal form), **Animate / Video**, **Node Graph**, and **Workflow JSON**.
@@ -130,12 +141,26 @@ There are four ways to work: **Studio** (a normal form), **Animate / Video**, **
 - **Create and edit:** text to image, image to image, inpainting with a mask brush, LoRAs, ControlNet, upscaling, and ADetailer passes for faces and hands. ADetailer needs the ComfyUI Impact Pack and Impact Subpack.
 - **Help with prompts:** tag autocomplete once you add a tag list, a prompting guide and recommended settings for each model type, and **Enhance prompt**, which rewrites a short idea with your local language model.
 - **Compare and reuse:** a searchable gallery, a side-by-side slider, X/Y plots, and settings read back from ComfyUI images. Drop a PNG on the tab to load its settings, or hold **Shift** to use it as the starting image.
-- **Animate / Video:** simple camera motion in the browser, which needs no video model, or AI video with LTX-Video, Wan, Stable Video Diffusion or AnimateDiff.
+- **Animate / Video:** simple camera motion in the browser, which needs no video model, or AI video from a picture or a text, with sound. See [Video models](#video-models).
 
 The app recognises Illustrious, NoobAI, Pony, SDXL, Anima, MOSS Image, Krea 2, Flux, SD 3.5 and SD 1.5 models. Anima, MOSS Image and Krea 2 each need one specific text encoder. The app picks the matching file and won't use a wrong one.
 
 > [!IMPORTANT]
 > New images and videos are temporary until you click **Save**. ComfyUI deletes unsaved ones when it restarts. Saved files go to ComfyUI's `output` folder. To save several at once, use **Select**.
+
+### Video models
+
+Choose one under **Video engine** in **Animate / Video**. Its files are one download, offered there. The video follows the shape of your picture, and longer videos are made as scenes of up to 5 seconds that are joined.
+
+| Video model | What it does | Download |
+| --- | --- | --- |
+| [LTX-2.5](https://huggingface.co/Lightricks/LTX-2.5) | Makes the picture and the sound together | 26 GB |
+| [Wan 2.2 5B](https://huggingface.co/Comfy-Org/Wan-2.2) Turbo | 4 steps, no sound | 17 GB |
+| Wan 2.2 5B | The original, 20 steps, no sound | The same files, without the small Turbo one |
+
+They need a recent ComfyUI (tried with 0.50). These settings haven't been timed on a home PC yet. After your first video, the app shows about how long the next one takes. On cards with 8 GB, start with **Small**, and with 16 GB of memory, close other apps before you use LTX-2.5.
+
+You can still use your own files for LTX-Video, Wan, Stable Video Diffusion and AnimateDiff, under **With your own model files**.
 
 ### Engines
 
@@ -373,7 +398,7 @@ Start a model with `code-llm -code` and configure any OpenAI-compatible tool (Ze
 ## Privacy and data
 
 - The app, its helper and ComfyUI (when the app starts it) only accept connections from your own PC (`127.0.0.1`).
-- Chats, characters, libraries and preferences are stored on your PC, in the browser profile of the app's window (`%LOCALAPPDATA%\io.github.slmultitasker` for the Windows app, `%LOCALAPPDATA%\SLMultitasker` for `code-llm`). Your default browser has its own separate data.
+- Chats, memories, characters, libraries and preferences are stored on your PC, in the browser profile of the app's window (`%LOCALAPPDATA%\io.github.slmultitasker` for the Windows app, `%LOCALAPPDATA%\SLMultitasker` for `code-llm`). Your default browser has its own separate data.
 - Keys and sign-ins for Hugging Face, Civitai and GitHub are optional. They are stored unencrypted in `studio-config.json` on your PC.
 - Keys and sign-ins for the cloud AIs in Coding are stored in the same file, encrypted by Windows so that only your Windows account on this PC can read them.
 - The app goes online to check for updates when it starts, and to search, look up and download models. **Find** in 3D loads its results and preview pictures from Poly Haven. With **Web** on in Chat, the search words your model writes go to search engines such as DuckDuckGo, Yahoo and Startpage, and the sites it reads see your IP address. Chats and prompts stay on your PC unless you connect the app to a cloud agent or to a server elsewhere, or pick a cloud AI in Coding. A cloud AI gets your question, that coding chat, the open file and any pinned files (and the Git diff for **Review diff**).
@@ -409,6 +434,7 @@ Every update that people will notice gets an entry at the top of `webui/studio-c
 ├── speedup.py                     Speed test that finds the fastest settings for a model
 ├── models_3d.py                   3D library and Poly Haven
 ├── web_search.py                  Web search for Chat
+├── documents.py                   Reads documents and finds passages by meaning
 ├── voice_chat.py                  Listening and speaking for voice conversations
 ├── server.js                      Development server for the interface
 ├── OLLAMA-HF-IMPORTER.bat         Menu for importing models
@@ -418,7 +444,7 @@ Every update that people will notice gets an entry at the top of `webui/studio-c
 │   ├── fonts/                     Gabarito, the heading typeface (SIL Open Font License)
 │   ├── studio-styles.css          Visual styles
 │   ├── studio-markdown.js         Formats replies and colours code
-│   ├── studio-extensions.js       Characters, packs and libraries
+│   ├── studio-extensions.js       Characters, packs, libraries and memory
 │   ├── studio-models.js           Models, fit tags, downloads and PC usage
 │   ├── studio-picks.js            Recommended models
 │   ├── studio-safety.js           Labels for censored and uncensored models
@@ -487,4 +513,4 @@ Click **Hard reload** in the top-right HUD bar to clear cached UI assets without
 
 ## License
 
-[MIT](LICENSE). llama.cpp, ComfyUI, aria2, DMD2 and downloaded models have their own licenses. DMD2, which Turbo uses, is for non-commercial use only. The part of TRELLIS.2 that reads pictures, DINOv3, is under Meta's [DINOv3 License](https://ai.meta.com/resources/models-and-libraries/dinov3-license/).
+[MIT](LICENSE). llama.cpp, ComfyUI, aria2, DMD2 and downloaded models have their own licenses. DMD2, which Turbo uses, is for non-commercial use only. LTX-2.5 is under Lightricks' own license, which asks companies with a yearly revenue of $10 million or more for a paid one. Wan 2.2 is under Apache 2.0. The part of TRELLIS.2 that reads pictures, DINOv3, is under Meta's [DINOv3 License](https://ai.meta.com/resources/models-and-libraries/dinov3-license/).

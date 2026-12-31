@@ -25,12 +25,23 @@
   "use strict";
   return [
     {
-      version: "2026-12-31.5",
+      version: "2026-12-31.7",
+      title: "Look inside any app",
+      items: [
+        { title: "Ask how a program works", text: "In Coding, click Look inside an app, paste the path of a program and ask your question. The Pi agent uses REA, a free tool, to read it on your PC. Restart the app once first.", view: "coding", at: "#cd-ai-quick" },
+      ],
+    },
+    {
+      version: "2026-12-31.6",
       title: "Your documents, and a memory",
       items: [
         { title: "Ask about a PDF or Office file", text: "In Chat, click + and Add documents, or drop the file on the chat. The reply shows which page it used, and a click on the number opens it there. Restart the app once first.", view: "chat", at: "#chat-more" },
         { title: "Found by meaning", text: "Your files are searched by what they say, not only by their words, even if you ask in another language. It takes one download and no graphics memory.", view: "libraries", at: "#l-body" },
         { title: "Models that remember you", text: "Mention something lasting about yourself and later chats know it. You see each new memory under the reply, with Undo. Story characters keep their own.", view: "characters", at: "#c-mem" },
+      ],
+    },
+    {
+      version: "2026-12-31.5",
       title: "Videos with sound",
       items: [
         { title: "Animate a picture, with sound", text: "In Images, open Animate / Video and choose LTX-2.5. It makes the video and its sound together, from a picture or only a text. Restart the app once first.", view: "images", at: "#cm-anim-engine" },

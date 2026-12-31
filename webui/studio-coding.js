@@ -2138,6 +2138,14 @@
         review: "Review the current Git diff for bugs, security risks, or regressions.",
       };
       const act = b.dataset.quick;
+      if (act === "inside") {
+        if (state.ai.provider || !state.workspace.root) return toast("Open a folder and choose the Pi agent above the chat first.");
+        const box = $("cd-ai-input"), path = "C:\\path\\to\\app.exe";
+        box.value = `Use REA to look inside "${path}" and explain how it `;
+        box.focus();
+        box.setSelectionRange(box.value.indexOf(path), box.value.indexOf(path) + path.length); // so a pasted path replaces it
+        return;
+      }
       if (map[act]) askCodingAI(map[act], act);
     });
     $("cd-ai-ctx")?.addEventListener("click", e => {

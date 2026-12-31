@@ -279,6 +279,16 @@ What makes a local agent quick:
 
 The agent needs a 48k context, so the app raises it for the model you use. If that makes a larger model slow, lower it again in Chat or use a smaller model.
 
+### Look inside an app
+
+The agent can use [REA](https://github.com/morluto/rea), a free tool that reads programs without starting them. Open a folder, click **Look inside an app** above the chat, paste the path of the program and ask your question. REA runs on your PC, and the agent keeps what it finds in a `rea` folder in your project. You can also ask in `code-llm -agent`.
+
+- **What works right away.** Electron apps (their JavaScript), .NET programs (their classes and methods) and the text inside any other file.
+- **What needs more.** To turn machine code, such as most games, into readable code, REA needs [Ghidra](https://github.com/NationalSecurityAgency/ghidra) 12.2 or newer and a 64-bit JDK 25 or newer, both free. Then run `npx rea-agents@7.2.0 config --set GHIDRA_INSTALL_DIR=C:\path\to\ghidra`.
+- **Node.js.** REA needs version 22.23.4, 24.22.1, 26.12.1 or newer. The first use downloads REA from npm (about 200 MB on disk), which can take a few minutes.
+
+Only look inside programs you own or are allowed to examine.
+
 ### Cloud AIs in the coding chat
 
 The chat uses your local model unless you pick another AI above it. Click **Link AIs** to add one:

@@ -16,7 +16,10 @@ const assert = require("node:assert/strict");
 
   const terminal = await load();
   assert.equal(terminal.provider.models[0].contextWindow, 49152);
-  assert.deepEqual([terminal.tools, terminal.on], [{}, {}]);
+  assert.deepEqual([terminal.tools, Object.keys(terminal.on)], [{}, ["before_agent_start"]]);
+  const systemPromptOptions = { promptGuidelines: [] };
+  terminal.on.before_agent_start({ systemPromptOptions });
+  assert.match(systemPromptOptions.promptGuidelines[0], /look inside it with REA/);
 
   process.argv.push("rpc");
   const { tools, on } = await load();
@@ -40,6 +43,7 @@ const assert = require("node:assert/strict");
   answer = undefined; // closed or cancelled
   assert.equal((await call("write", { path: "a" })).block, true);
   assert.equal((await call("bash", { command: "ls" })).block, true);
+  assert.match((await call("bash", { command: 'cd "/apps/x" && npx -y rea-agents@7.2.0 extract-artifact a.asar' })).reason, /without cd/);
   assert.equal((await call("something_new")).block, true);
   assert.equal(asked, 4);
   on.tool_result({ toolName: "edit", isError: false });

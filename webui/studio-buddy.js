@@ -72,6 +72,7 @@
     { id: "open-folder", view: "coding", on: ["view:coding"], when: f => !f.project, text: "Click Open Folder and choose a project to see its files here." },
     { id: "code-ai", view: "coding", on: ["focus:cd-ai-input"], when: () => true, text: "Say what to change. The Pi agent finds the files itself, and asks you before it saves a file or runs a command." },
     { id: "agent", view: "coding", when: f => Boolean(f.project), text: "Commit to Git before you give the agent a big job. Then you can take back anything it changed." },
+    { id: "look-inside", view: "coding", when: f => Boolean(f.project), text: "Curious how a program works? Click Look inside an app, paste its path and ask. The program itself never runs." },
     { id: "terminal", view: "coding", on: ["focus:cd-term-cmd"], when: () => true, text: "Commands start in your project folder with your normal Windows permissions. Each one asks before it runs." },
     { id: "quick-open", view: "coding", on: ["view:coding"], when: f => Boolean(f.project), text: "Quick Open jumps to any file by name. Type # to jump to a function instead." },
     // Models

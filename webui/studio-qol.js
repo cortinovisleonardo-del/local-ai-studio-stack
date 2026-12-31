@@ -403,7 +403,7 @@
     return [
       {
         role: "system",
-        content: `You refine image generation prompts for ${label}. ${hint}${quality} Keep the user's core subject and intent strictly unchanged. Reply ONLY with the enhanced prompt text — no quotes, no preamble, no explanations, no negative prompt.`,
+        content: `You refine ${familyInfo?.video ? "video" : "image"} generation prompts for ${label}. ${hint}${quality} Keep the user's core subject and intent strictly unchanged. Reply ONLY with the enhanced prompt text — no quotes, no preamble, no explanations, no negative prompt.`,
       },
       { role: "user", content: String(promptText || "").trim() },
     ];

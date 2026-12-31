@@ -40,8 +40,134 @@
     return Math.max(min, Math.min(max, snapped));
   }
 
+  // ---------- Ready-made models: the app knows their files and settings ----------
+  const LTX = "unsloth/LTX-2.5-GGUF", LTX_SMALL = "Winnougan/ltx-2.5-w4a8-convrot-int4-convrot-Winnougan-Blessing", WAN = "Comfy-Org/Wan-2.2";
+  // The keys are also the names in the helper's _VIDEO_FILES.
+  const VIDEO_DOWNLOADS = {
+    ltxModel: { repo: LTX_SMALL, subfolder: "diffusion_models", filename: "ltx-2.5-22b-distilled-transformer-w4a8_convrot.safetensors", bytes: 12520292200 },
+    ltxText: { repo: LTX_SMALL, subfolder: "text_encoders", filename: "gemma4-12b-with-proj-ltx-2.5-w4a8_convrot.safetensors", bytes: 10604323186 },
+    ltxVae: { repo: LTX, subfolder: "vae", filename: "ltx-2.5-video-vae-conv-bf16.safetensors", bytes: 1452269922 },
+    ltxSound: { repo: LTX, subfolder: "vae", filename: "ltx-2.5-audio-vae-bf16.safetensors", bytes: 364866540 },
+    ltxUpscale: { repo: LTX, subfolder: "latent_upscale_models", filename: "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors", bytes: 995778752 },
+    wanModel: { repo: WAN, folder: "split_files/diffusion_models", subfolder: "diffusion_models", filename: "wan2.2_ti2v_5B_fp16.safetensors", bytes: 9999658848 },
+    wanTurbo: { repo: "Kijai/WanVideo_comfy", folder: "LoRAs/Wan22-Turbo", subfolder: "loras", filename: "Wan22_TI2V_5B_Turbo_lora_rank_64_fp16.safetensors", bytes: 332348584 },
+    wanText: { repo: WAN, folder: "split_files/text_encoders", subfolder: "text_encoders", filename: "umt5_xxl_int8_convrot.safetensors", bytes: 5690749617 },
+    wanVae: { repo: WAN, folder: "split_files/vae", subfolder: "vae", filename: "wan2.2_vae.safetensors", bytes: 1409400960 },
+  };
+  const SAVES = ["CreateVideo", "SaveVideo"];
+  const READY_MODELS = {
+    ltx25: {
+      name: "LTX-2.5", sound: true, multiple: 64, files: ["ltxModel", "ltxText", "ltxVae", "ltxSound", "ltxUpscale"],
+      nodes: ["LTXVDualCFGGuider", "LTXVImgToVideoInplace", "LTXVLatentUpsampler", "LTXVAudioVAEDecode", ...SAVES],
+      note: "Makes the picture and the sound together. Say in the prompt what should be heard. If your PC has 16 GB of memory or less, close other apps first.",
+      tip: "Write one flowing paragraph in the present tense: what moves and how, how the camera moves, and which sounds or spoken words are heard.",
+    },
+    wan5bturbo: {
+      name: "Wan 2.2 5B Turbo", multiple: 32, files: ["wanModel", "wanTurbo", "wanText", "wanVae"], nodes: ["Wan22ImageToVideoLatent", ...SAVES],
+      note: "Needs only 4 steps. No sound.",
+      tip: "Write two or three plain sentences: what moves and how, and how the camera moves.",
+    },
+    wan5b: {
+      name: "Wan 2.2 5B", multiple: 32, files: ["wanModel", "wanText", "wanVae"], nodes: ["Wan22ImageToVideoLatent", ...SAVES],
+      note: "The original that Turbo speeds up. It takes 20 steps, so it's much slower. No sound.",
+      tip: "Write two or three plain sentences: what moves and how, and how the camera moves.",
+    },
+  };
+  const READY_FPS = 24, READY_FRAMES = 121;   // what these models were made for: 5 seconds at 24 pictures a second
+  const CLIP_SIZES = { small: 0.15, medium: 0.4, large: 0.9 };   // megapixels
+  const missingVideoFiles = (files = {}, id = "ltx25") => (READY_MODELS[id]?.files || []).filter(k => !files?.[k]).map(k => VIDEO_DOWNLOADS[k]);
+
+  // The ready-made models in the form that the helper reports the other engines in.
+  function readyEngines(caps) {
+    return Object.entries(READY_MODELS).map(([id, m]) => {
+      const supported = !caps?.comfyReachable || m.nodes.every(n => caps.installedNodes?.[n]);
+      const ready = supported && !missingVideoFiles(caps?.videoFiles, id).length;
+      return { id, label: m.name, supported, ready, i2vReady: ready, t2vReady: ready };
+    });
+  }
+
+  // About this many megapixels in the shape of the picture.
+  function clipSize(size, ratio, multiple) {
+    const area = (CLIP_SIZES[size] || CLIP_SIZES.small) * 1e6, r = clampNum(ratio, 0.4, 2.5, 16 / 9);
+    const snap = v => Math.max(4, Math.round(v / multiple)) * multiple;
+    return { width: snap(Math.sqrt(area * r)), height: snap(Math.sqrt(area / r)) };
+  }
+
+  // ComfyUI's own templates for LTX-2.5 and Wan 2.2 5B, with the prompt enhancer left out.
+  function buildReadyWorkflow(params) {
+    const { engine, task, files = {}, width, height, frames, seed, prompt, negative, imageName } = params;
+    const n = (class_type, inputs) => ({ class_type, inputs });
+    const g = {
+      ...(task === "i2v" && {
+        image: n("LoadImage", { image: imageName }),
+        start: n("ImageScale", { image: ["image", 0], upscale_method: "lanczos", width, height, crop: "center" }),
+      }),
+    };
+    if (engine === "ltx25") {
+      const guide = () => n("LTXVDualCFGGuider", { model: ["model", 0], positive: ["timed", 0], negative: ["timed", 1], video_cfg: 1, audio_cfg: 1 });
+      const sample = (guider, noise, sigmas, latent) => n("SamplerCustomAdvanced", { noise: [noise, 0], guider: [guider, 0], sampler: ["sampler", 0], sigmas: [sigmas, 0], latent_image: [latent, 0] });
+      // Puts the picture in the first frame. A video from text goes on without it.
+      const begin = (latent, strength) => n("LTXVImgToVideoInplace", { vae: ["vae", 0], image: ["soft", 0], latent, strength, bypass: false });
+      const first = task === "i2v" ? ["begin", 0] : ["empty", 0], second = task === "i2v" ? ["beginLarge", 0] : ["larger", 0];
+      Object.assign(g, {
+        model: n("UNETLoader", { unet_name: files.ltxModel, weight_dtype: "default" }),
+        clip: n("CLIPLoader", { clip_name: files.ltxText, type: "ltxv", device: "default" }),
+        vae: n("VAELoader", { vae_name: files.ltxVae }),
+        soundVae: n("VAELoader", { vae_name: files.ltxSound }),
+        upscaler: n("LatentUpscaleModelLoader", { model_name: files.ltxUpscale }),
+        positive: n("CLIPTextEncode", { text: prompt, clip: ["clip", 0] }),
+        negative: n("CLIPTextEncode", { text: negative, clip: ["clip", 0] }),
+        timed: n("LTXVConditioning", { positive: ["positive", 0], negative: ["negative", 0], frame_rate: READY_FPS }),
+        sampler: n("KSamplerSelect", { sampler_name: "euler_ancestral" }),
+        // 1. Half the size
+        empty: n("EmptyLTXVLatentVideo", { width: width / 2, height: height / 2, length: frames, batch_size: 1 }),
+        emptySound: n("LTXVEmptyLatentAudio", { audio_vae: ["soundVae", 0], frames_number: frames, frame_rate: READY_FPS, batch_size: 1 }),
+        ...(task === "i2v" && { soft: n("LTXVPreprocess", { image: ["start", 0], img_compression: 18 }), begin: begin(["empty", 0], 0.7) }),
+        both: n("LTXVConcatAVLatent", { video_latent: first, audio_latent: ["emptySound", 0] }),
+        noise: n("RandomNoise", { noise_seed: seed }),
+        steps: n("ManualSigmas", { sigmas: "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0" }),
+        guide: guide(),
+        draft: sample("guide", "noise", "steps", "both"),
+        draftParts: n("LTXVSeparateAVLatent", { av_latent: ["draft", 0] }),
+        // 2. The full size
+        larger: n("LTXVLatentUpsampler", { samples: ["draftParts", 0], upscale_model: ["upscaler", 0], vae: ["vae", 0] }),
+        ...(task === "i2v" && { beginLarge: begin(["larger", 0], 1) }),
+        bothLarge: n("LTXVConcatAVLatent", { video_latent: second, audio_latent: ["draftParts", 1] }),
+        noiseLarge: n("RandomNoise", { noise_seed: seed + 1 }),
+        stepsLarge: n("ManualSigmas", { sigmas: "0.85, 0.7250, 0.4219, 0.0" }),
+        guideLarge: guide(),
+        final: sample("guideLarge", "noiseLarge", "stepsLarge", "bothLarge"),
+        parts: n("LTXVSeparateAVLatent", { av_latent: ["final", 0] }),
+        frames: n("VAEDecodeTiled", { samples: ["parts", 0], vae: ["vae", 0], tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 16 }),
+        sound: n("LTXVAudioVAEDecode", { samples: ["parts", 1], audio_vae: ["soundVae", 0] }),
+        video: n("CreateVideo", { images: ["frames", 0], audio: ["sound", 0], fps: READY_FPS }),
+      });
+    } else {
+      const turbo = engine === "wan5bturbo";
+      Object.assign(g, {
+        base: n("UNETLoader", { unet_name: files.wanModel, weight_dtype: "default" }),
+        ...(turbo && { fast: n("LoraLoaderModelOnly", { model: ["base", 0], lora_name: files.wanTurbo, strength_model: 1 }) }),
+        model: n("ModelSamplingSD3", { model: [turbo ? "fast" : "base", 0], shift: turbo ? 5 : 8 }),
+        clip: n("CLIPLoader", { clip_name: files.wanText, type: "wan", device: "default" }),
+        vae: n("VAELoader", { vae_name: files.wanVae }),
+        positive: n("CLIPTextEncode", { text: prompt, clip: ["clip", 0] }),
+        negative: n("CLIPTextEncode", { text: negative, clip: ["clip", 0] }),
+        latent: n("Wan22ImageToVideoLatent", { vae: ["vae", 0], width, height, length: frames, batch_size: 1, ...(task === "i2v" && { start_image: ["start", 0] }) }),
+        final: n("KSampler", { model: ["model", 0], positive: ["positive", 0], negative: ["negative", 0], latent_image: ["latent", 0], seed, steps: turbo ? 4 : 20, cfg: turbo ? 1 : 5, sampler_name: turbo ? "euler" : "uni_pc", scheduler: "simple", denoise: 1 }),
+        frames: n("VAEDecode", { samples: ["final", 0], vae: ["vae", 0] }),
+        video: n("CreateVideo", { images: ["frames", 0], fps: READY_FPS }),
+      });
+    }
+    g.save = n("SaveVideo", { video: ["video", 0], filename_prefix: "SLM_Video", format: "mp4", codec: "auto" });
+    return g;
+  }
+
   function clampFramesForEngine(frames, engineId) {
     const f = clampInt(frames, 8, 161, 41);
+    if (READY_MODELS[engineId]) {
+      // 8*n + 1 frames suits LTX-2.5 as well as Wan's 4*n + 1
+      return Math.min(READY_FRAMES, Math.max(1, Math.round((f - 1) / 8)) * 8 + 1);
+    }
     if (engineId === "ltxv") {
       // LTX-Video uses 8*n + 1 frames
       const n = Math.max(1, Math.round((f - 1) / 8));
@@ -86,9 +212,9 @@
     const engines = Array.isArray(c.engines) ? c.engines : [];
     const readyList = engines.filter(e => (task === "t2v" ? Boolean(e.t2vReady) : Boolean(e.i2vReady ?? e.ready)));
 
-    const preferredOrder = task === "t2v"
+    const preferredOrder = Object.keys(READY_MODELS).concat(task === "t2v"
       ? (tier === "high" ? ["wan", "ltxv", "animatediff"] : ["ltxv", "wan", "animatediff"])
-      : (tier === "high" ? ["wan", "ltxv", "svd", "animatediff"] : ["ltxv", "wan", "svd", "animatediff"]);
+      : (tier === "high" ? ["wan", "ltxv", "svd", "animatediff"] : ["ltxv", "wan", "svd", "animatediff"]));
 
     let readyEngine = null;
     for (const id of preferredOrder) {
@@ -96,7 +222,7 @@
       if (hit) { readyEngine = hit; break; }
     }
 
-    let recommendedEngine = readyEngine?.id || (tier === "high" ? "wan" : tier === "low" ? "canvas" : "ltxv");
+    let recommendedEngine = readyEngine?.id || (tier === "low" ? "canvas" : "ltx25");
     if (task === "t2v" && recommendedEngine === "svd") recommendedEngine = "ltxv";
     const safeFrames = clampFramesForEngine(safe.frames || 41, recommendedEngine === "canvas" ? "ltxv" : recommendedEngine);
     const gpuName = String(c.gpuName || "Detected GPU");
@@ -173,6 +299,20 @@
     const engine = (task === "t2v" && rawEng === "svd") ? "ltxv" : rawEng;
     const tier = caps?.tier || "entry";
     const durationSec = clampNum(params.durationSec, 1.5, 35, 3.0);
+    const ready = READY_MODELS[engine];
+    if (ready) {
+      const total = Math.round(durationSec * READY_FPS);
+      const segmentCount = Math.max(1, Math.ceil((total - 1) / (READY_FRAMES - 1)));
+      const framesPerSegment = clampFramesForEngine(total / segmentCount + 1, engine);
+      return {
+        task, engine, durationSec, fps: READY_FPS, segmentCount, framesPerSegment, useTiledVae: false,
+        ...clipSize(params.size, params.ratio, ready.multiple),
+        totalFrames: framesPerSegment * segmentCount,
+        actualSec: Number((framesPerSegment * segmentCount / READY_FPS).toFixed(1)),
+        beats: splitPromptBeats(params.prompt, segmentCount),
+        strategy: segmentCount > 1 ? `${segmentCount} scenes, joined` : "One scene",
+      };
+    }
     const fps = clampInt(params.fps, 6, 60, engine === "canvas" ? 24 : 16);
     const rawW = Number(params.width) || (caps?.safePreset?.width) || 640;
     const rawH = Number(params.height) || (caps?.safePreset?.height) || 384;
@@ -336,6 +476,13 @@
       ? "cinematic scene with smooth natural motion, soft lighting, high detail"
       : "smooth natural motion, gentle camera movement, high quality");
     const negative = String(params.negative || "").trim() || "low quality, blurry, jitter, static freeze, distorted";
+    if (READY_MODELS[engine]) {
+      const missing = missingVideoFiles(params.files, engine);
+      if (missing.length) throw new Error(`${READY_MODELS[engine].name} still needs ${missing[0].filename}.`);
+      const { width, height } = params, frames = clampFramesForEngine(params.frames || READY_FRAMES, engine);
+      const workflow = buildReadyWorkflow({ engine, task, files: params.files, width, height, frames, seed, prompt: positive, negative, imageName });
+      return { workflow, width, height, frames, seed, engine, task, useTiledVae: false };
+    }
     const fps = clampInt(params.fps, 6, 30, 16);
     const frames = clampFramesForEngine(params.frames || 41, engine);
     const steps = clampInt(params.steps, 4, 60, 20);
@@ -768,10 +915,11 @@
     }
   }
 
-  function createWebmRecorder(canvas, fps) {
-    const mimes = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+  function createWebmRecorder(canvas, fps, soundTrack = null) {
+    const mimes = ["vp9", "vp8"].map(c => `video/webm;codecs=${c}${soundTrack ? ",opus" : ""}`).concat("video/webm");
     const mimeType = mimes.find(m => MediaRecorder.isTypeSupported(m)) || "";
     const stream = canvas.captureStream(fps);
+    if (soundTrack) stream.addTrack(soundTrack);
     const rec = new MediaRecorder(stream, mimeType ? { mimeType, videoBitsPerSecond: 4500000 } : undefined);
     const chunks = [];
     rec.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
@@ -1059,7 +1207,10 @@
     if (!ctx) throw new Error("Canvas unavailable for stitching.");
 
     ctx.drawImage(first.el, 0, 0, width, height);
-    const { rec, donePromise } = createWebmRecorder(canvas, fps);
+    // The clips' own sound goes into the recording, not to the speakers.
+    const audio = opts.sound ? new AudioContext() : null;
+    const mixed = audio?.createMediaStreamDestination();
+    const { rec, donePromise } = createWebmRecorder(canvas, fps, mixed?.stream.getAudioTracks()[0]);
     rec.start(120);
 
     let totalDuration = 0;
@@ -1082,6 +1233,10 @@
       } else {
         const v = seg.el;
         v.currentTime = 0;
+        if (audio) {
+          v.muted = false;
+          audio.createMediaElementSource(v).connect(mixed);
+        }
         totalDuration += Number(v.duration) || 3;
         await new Promise(resolve => {
           let stopped = false;
@@ -1104,17 +1259,24 @@
 
     if (opts.signal?.aborted) {
       try { rec.stop(); } catch {}
+      audio?.close();
       throw new Error("Cancelled.");
     }
 
     rec.stop();
     const blob = await donePromise;
+    audio?.close();
     return { blob, width, height, fps, durationSec: Number(totalDuration.toFixed(1)) };
   }
 
   return {
     CAMERA_PRESETS,
     DURATION_TIERS,
+    READY_MODELS,
+    CLIP_SIZES,
+    VIDEO_DOWNLOADS,
+    missingVideoFiles,
+    readyEngines,
     alignDimension,
     clampFramesForEngine,
     splitPromptBeats,

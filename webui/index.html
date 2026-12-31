@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-31.4" />
+  <meta name="sl-ui-version" content="2026-12-31.5" />
   <script>
     (() => {
       // New here? Decide before anything else is stored: new users get the tour, everyone else what's new (studio-guide.js).
@@ -73,7 +73,7 @@
       if (p.density) document.documentElement.dataset.density = p.density;
     } catch {}
   </script>
-  <link rel="stylesheet" href="studio-styles.css?v=2026-12-31.4" />
+  <link rel="stylesheet" href="studio-styles.css?v=2026-12-31.5" />
   <style>
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215; }
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito-ext.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+1E00-1E9F, U+1EF2-1EFF; }
@@ -1894,13 +1894,36 @@
               <select id="cm-anim-engine">
                 <option value="canvas">Instant Browser Motion (0 VRAM)</option>
                 <option value="auto">AI Video · Auto-select best for my GPU</option>
-                <option value="ltxv">AI Video · LTX-Video (Fastest 6–12 GB)</option>
-                <option value="wan">AI Video · Wan 2.1 / 2.2 (1.3B &amp; 14B)</option>
-                <option value="svd">AI Video · Stable Video Diffusion (SVD XT)</option>
-                <option value="animatediff">AI Video · AnimateDiff (SD 1.5)</option>
+                <optgroup label="Ready to use">
+                  <option value="ltx25">LTX-2.5 · video with sound</option>
+                  <option value="wan5bturbo">Wan 2.2 5B Turbo · quick, no sound</option>
+                  <option value="wan5b">Wan 2.2 5B · slower, no sound</option>
+                </optgroup>
+                <optgroup label="With your own model files">
+                  <option value="ltxv">LTX-Video (Fastest 6–12 GB)</option>
+                  <option value="wan">Wan 2.1 / 2.2 (1.3B &amp; 14B)</option>
+                  <option value="svd">Stable Video Diffusion (SVD XT)</option>
+                  <option value="animatediff">AnimateDiff (SD 1.5)</option>
+                </optgroup>
               </select>
             </label>
             <div id="cm-anim-ready-note" class="cm-anim-card" hidden></div>
+            <div id="cm-anim-ready-opts" class="cm-grid2" hidden>
+              <label>Size
+                <select id="cm-anim-size">
+                  <option value="small">Small · quickest</option>
+                  <option value="medium">Medium</option>
+                  <option value="large">Large · 720p</option>
+                </select>
+              </label>
+              <label id="cm-anim-shape-row">Shape
+                <select id="cm-anim-shape">
+                  <option value="1.7778">Wide</option>
+                  <option value="1">Square</option>
+                  <option value="0.5625">Tall</option>
+                </select>
+              </label>
+            </div>
             <div id="cm-anim-cam-opts" style="display:flex;flex-direction:column;gap:8px">
               <label id="cm-anim-cam-preset-row">Camera motion style
                 <select id="cm-anim-cam-preset">
@@ -1954,10 +1977,10 @@
                 <input id="cm-anim-str" type="range" min="0.1" max="1.0" step="0.05" value="0.85">
               </label>
               <label class="cm-check"><input id="cm-anim-tiled-vae" type="checkbox" checked>Tiled VAE decode (saves VRAM on 5–12s &amp; 15+s)</label>
-              <div class="row">
-                <label class="grow">Seed<input id="cm-anim-seed" type="number" min="0" placeholder="Random"></label>
-                <button type="button" id="cm-anim-seed-rand" class="quiet" style="margin-top:16px">Random</button>
-              </div>
+            </div>
+            <div id="cm-anim-seed-row" class="row" hidden>
+              <label class="grow">Seed<input id="cm-anim-seed" type="number" min="0" placeholder="Random"></label>
+              <button type="button" id="cm-anim-seed-rand" class="quiet" style="margin-top:16px">Random</button>
             </div>
           </div>
           <div id="cm-json-fields" hidden style="display:flex;flex-direction:column;gap:8px">

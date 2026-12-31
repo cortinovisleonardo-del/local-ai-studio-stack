@@ -2,7 +2,7 @@
 
 Listens on 127.0.0.1 and only answers the SL Multitasker page (Host + Origin checks), so other sites can't start downloads.
 """
-import argparse, base64, csv, ctypes, glob, hashlib, hmac, html as html_mod, io, ipaddress, json, os, re, secrets, shutil, socket, struct, subprocess, sys, tempfile, threading, time, uuid, webbrowser, winreg, zlib
+import argparse, base64, csv, ctypes, glob, hashlib, hmac, html as html_mod, io, ipaddress, json, os, re, secrets, shutil, socket, struct, subprocess, sys, tempfile, threading, time, types, uuid, webbrowser, winreg, zlib
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes as W
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,7 +12,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 _LOCAL_OPENER = build_opener(ProxyHandler({}))
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import coding_ai, models_3d, web_search
+import coding_ai, models_3d, speedup, web_search
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--base", default=os.path.dirname(os.path.abspath(__file__)))
@@ -9499,6 +9499,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, stats())
             if route == "/info":
                 return self.reply(200, info())
+            if route == "/speedup":
+                return self.reply(200, speedup.status())
             if route == "/downloads":
                 with jobs_lock:
                     snap = [public(j) for j in jobs.values()]
@@ -9652,6 +9654,10 @@ class Handler(BaseHTTPRequestHandler):
                 os.makedirs(models_3d.folder, exist_ok=True)
                 os.startfile(models_3d.folder)
                 return self.reply(200, {"ok": True})
+            if route == "/speedup":
+                return self.reply(200, speedup.start(body.get("models")))
+            if route == "/speedup/stop":
+                return self.reply(200, speedup.stop())
             if route == "/download":
                 job = _start_hf_repo_download(body)
                 return self.reply(200, public(job))
@@ -9750,7 +9756,10 @@ class Handler(BaseHTTPRequestHandler):
                 names = body.get("names")
                 if not names and body.get("name"):
                     names = [body.get("name")]
-                return self.reply(200, delete_llm_models(names or []))
+                gone = delete_llm_models(names or [])
+                if not speedup.state["running"]:  # a running test tidies up when it ends
+                    speedup.tidy()
+                return self.reply(200, gone)
             if route == "/comfy/model-meta":
                 return self.reply(200, set_model_meta_override(
                     body.get("category"),
@@ -10513,6 +10522,9 @@ def watchdog():
             busy = any(j["state"] == "downloading" for j in jobs.values())
         misses = 0 if up or busy else misses + 1
     os._exit(0)
+
+
+speedup.configure(types.SimpleNamespace(**globals()))
 
 
 if __name__ == "__main__":

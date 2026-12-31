@@ -250,9 +250,11 @@
   // ---------- local model switcher ----------
   const sel = el("model-select"), eject = el("model-eject"), state = el("model-state");
   let local = [], router = false, busy = false;
+  const SPEED_TRIAL = "SL speed test"; // the section speedup.py tests with
+  let speed = { running: false, results: {} }, speedTimer = 0;
   async function refreshLocal() {
     try {
-      local = (await api(apiUrl("/v1/models"))).data || [];
+      local = ((await api(apiUrl("/v1/models"))).data || []).filter(m => m.id !== SPEED_TRIAL);
       el("conn-dot").style.color = "var(--good)";
     } catch { el("conn-dot").style.color = "var(--bad)"; state.textContent = "disconnected"; sel.disabled = true; return; }
     router = local.some(m => m.status);
@@ -1091,6 +1093,40 @@
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", applyCollapseState);
   else applyCollapseState();
 
+  // ---------- speed test: speedup.py finds the fastest way for a model to write ahead ----------
+  async function pollSpeed() {
+    clearTimeout(speedTimer);
+    const was = speed.running;
+    try { speed = await helper("/speedup"); } catch { if (was) speedTimer = setTimeout(pollSpeed, 3000); return; }
+    if (speed.running) {
+      if (!busy) { busy = "speed test"; lock(); state.textContent = busy; }
+      speedTimer = setTimeout(pollSpeed, 1500);
+      const line = el("m-speed");
+      if (was && line) { line.querySelector("span").textContent = speedLine(); return; }
+    } else if (was) {
+      if (busy === "speed test") busy = false;
+      toast(speed.error ? "Speed test stopped: " + speed.error : "Speed test finished");
+      await refreshLocal();
+    }
+    renderInstalled();
+  }
+  const speedLine = () => `Speeding up ${speed.model}. ${speed.step}${speed.left ? ` · ${speed.left} more after this` : ""}`;
+  function speedResult(id) {
+    const r = speed.results?.[id];
+    if (!r) return "";
+    const text = r.error ? `Speed test failed: ${r.error}`
+      : r.way ? `${r.before} → ${r.after} tokens per second with ${r.way}`
+      : `${r.before} tokens per second. ${r.tried ? "Nothing tested was faster." : "No add-on found. Only repeated text is sped up."}`;
+    return `<div class="m-local-meta" data-speed-result="1">${esc(text)}${r.note ? ` ${esc(r.note)}.` : ""}</div>`;
+  }
+  async function startSpeed(ids) {
+    if (busy || generating()) { toast("Wait for the current action to finish."); return; }
+    const many = ids.length > 1 ? `${ids.length} models` : ids[0];
+    if (!confirm(`Speed up ${many}?\n\nThe app looks on Hugging Face for a small add-on for each model and downloads it (often under 1 GB). It then loads the model a few times and keeps the fastest settings. This can take several minutes per model, and you can't chat meanwhile.`)) return;
+    try { await helper("/speedup", { models: ids }); } catch (e) { toast(e.message); }
+    await pollSpeed();
+  }
+
   function renderInstalled() {
     if (!started) return;
     const toHydrate = [];
@@ -1113,7 +1149,7 @@
     const loadedCount = local.filter(m => !router || m.status?.value === "loaded").length;
     const limitSel = `<label class="m-limit-ctl">Show <select id="m-local-limit" aria-label="How many installed LLMs to show">${[4, 6, 12, 24, 0].map(n => `<option value="${n}" ${localLimit === n ? "selected" : ""}>${n || "All"}</option>`).join("")}</select></label>`;
     const selToggleBtn = `<button type="button" class="quiet m-local-sel-toggle" data-llm-sel-toggle="1" aria-pressed="${llmSelectMode}" style="padding:2px 8px;font-size:11.5px">${llmSelectMode ? "Done" : "Select"}</button>`;
-    const summaryHtml = `<div class="m-local-summary"><span><b>${local.length}</b> ${local.length === 1 ? "model" : "models"} installed</span><span class="row" style="gap:8px;flex-wrap:wrap"><span>${loadedCount ? `${loadedCount} active in memory` : "Ready to load"}</span>${limitSel}${selToggleBtn}<button type="button" class="quiet" data-llm-fetch="1" style="padding:2px 8px;font-size:11.5px">Fetch info</button></span></div>`;
+    const summaryHtml = `<div class="m-local-summary"><span><b>${local.length}</b> ${local.length === 1 ? "model" : "models"} installed</span><span class="row" style="gap:8px;flex-wrap:wrap"><span>${loadedCount ? `${loadedCount} active in memory` : "Ready to load"}</span>${limitSel}${selToggleBtn}${router ? `<button type="button" class="quiet" id="m-speed-all" data-speed-all="1" style="padding:2px 8px;font-size:11.5px" ${busy || generating() ? "disabled" : ""}>Speed up all</button>` : ""}<button type="button" class="quiet" data-llm-fetch="1" style="padding:2px 8px;font-size:11.5px">Fetch info</button></span></div>${speed.running ? `<div class="m-local-summary" id="m-speed" role="status"><span>${esc(speedLine())}</span><button type="button" data-speed-stop="1">Stop</button></div>` : ""}`;
     const visibleLocal = localLimit > 0 ? local.slice(0, localLimit) : local;
     let bulkBarHtml = "";
     if (llmSelectMode) {
@@ -1159,12 +1195,14 @@
               <span class="m-local-state${on ? "" : " idle"}">${stateText}</span>
             </div>
             <div class="m-local-meta">${metaPartsHtml}</div>
+            ${speedResult(m.id)}
             <div class="m-local-id" title="${esc(m.id)}">${esc(effRepo || m.id)}</div>
           </div>
         </div>
         ${desc ? renderMDescBlock(desc, `llm:${m.id}`, "m-desc m-local-desc") : ""}
         <div class="m-local-foot">
-          ${router ? `<button type="button" class="${on ? "" : "main-btn"}" data-${on ? "unload" : "load"}="${esc(m.id)}" ${busy || generating() ? "disabled" : ""}>${on ? "Unload" : "Load"}</button>` : ""}
+          ${router ? `<button type="button" class="${on ? "" : "main-btn"}" data-${on ? "unload" : "load"}="${esc(m.id)}" ${busy || generating() ? "disabled" : ""}>${on ? "Unload" : "Load"}</button>
+          <button type="button" data-speed="${esc(m.id)}" ${busy || generating() ? "disabled" : ""}>${speed.results?.[m.id] ? "Test speed again" : "Speed up"}</button>` : ""}
           ${repoUrl ? `<a class="src-ext-link" href="${repoUrl}" target="_blank" rel="noopener" style="margin-left:auto;font-size:11.5px">Source</a>` : ""}
         </div>
       </article>`;
@@ -1224,6 +1262,13 @@
         renderInstalled();
         return;
       }
+      if (b.dataset.speed) { startSpeed([b.dataset.speed]); return; }
+      if (b.dataset.speedAll) {
+        const fresh = local.filter(m => { const r = speed.results?.[m.id]; return !r || r.error || r.note; });
+        startSpeed((fresh.length ? fresh : local).map(m => m.id));
+        return;
+      }
+      if (b.dataset.speedStop) { b.disabled = true; helper("/speedup/stop", {}).catch(e => toast(e.message)); return; }
       if (b.dataset.llmSelVis) {
         const vis = localLimit > 0 ? local.slice(0, localLimit) : local;
         for (const m of vis) llmSelected.add(m.id);
@@ -2049,5 +2094,5 @@
   document.addEventListener("visibilitychange", () => visible("usage") && sampleSoon());
   // The launcher may still be loading the model picked in the terminal.
   (async function boot() { const r = await refreshLocal(); if (!r || r.loading) setTimeout(boot, 1000); else renderInstalled(); })();
-  setTimeout(pollDownloads, 1500); // downloads keep running while the page is closed
+  setTimeout(() => { pollDownloads(); pollSpeed(); }, 1500); // downloads and speed tests keep running while the page is closed
 })();

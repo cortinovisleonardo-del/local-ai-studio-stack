@@ -15,6 +15,7 @@ LICENSE-LLVM-OpenMP
 code-llm.cmd
 hf-get.*
 studio-config.json
+speedups.json
 comfy.log
 node_modules/
 studio-config.json.*

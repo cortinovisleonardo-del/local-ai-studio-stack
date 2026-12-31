@@ -697,4 +697,27 @@ assert.throws(() => tools.compileStudioWorkflow({}), /checkpoint/i);
   assert.strictEqual(mossClip.inputs.type, "moss_image");
 }
 
+// Keep the look of: FLUX.2 klein draws a character's picture into a new one
+{
+  const { files, missing } = tools.findLookFiles({
+    model: ["flux-2-klein-base-4b.safetensors", "sub\\flux-2-klein-4b.safetensors", "flux-2-klein-4b-fp8.safetensors"],
+    encoder: ["qwen_3_06b_base.safetensors", "qwen3vl_4b_fp8_scaled.safetensors", "qwen_3_4b.safetensors"],
+    vae: ["flux2-vae_small.safetensors"],
+  });
+  assert.deepStrictEqual(files, { model: "flux-2-klein-4b-fp8.safetensors", encoder: "qwen_3_4b.safetensors", vae: "" });
+  assert.deepStrictEqual(missing.map(f => f.filename), ["flux2-vae.safetensors"]);
+  assert.ok(tools.LOOK_FILES.every(f => f.match.test(f.filename)), "each download is recognised once it's there");
+
+  assert.deepStrictEqual(tools.lookSize(832, 1216), { width: 832, height: 1216 });
+  const big = tools.lookSize(3840, 2160);
+  assert.ok(big.width * big.height < 1.7e6 && Math.abs(big.width / big.height - 16 / 9) < 0.02 && big.width % 16 === 0 && big.height % 16 === 0);
+
+  assert.match(tools.lookPrompt("in a café", "Mia"), /in a café.*Mia/);
+  assert.strictEqual(tools.lookPrompt("make it night"), "make it night");
+
+  const g = tools.buildLookGraph({ text: "t", image: "a.png", files: { model: "m", encoder: "e", vae: "v" }, width: 832, height: 1216, seed: 7, batchSize: 2 });
+  for (const [id, node] of Object.entries(g)) for (const v of Object.values(node.inputs)) if (Array.isArray(v)) assert.ok(g[v[0]], `${id} uses ${v[0]}, which isn't there`);
+  assert.deepStrictEqual([g.empty.inputs.batch_size, g.steps.inputs.steps, g.noise.inputs.noise_seed, g.picture.inputs.image], [2, 4, 7, "a.png"]);
+}
+
 console.log("comfy-tools.test.js: all checks passed");

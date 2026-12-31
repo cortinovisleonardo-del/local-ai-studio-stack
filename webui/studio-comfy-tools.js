@@ -198,6 +198,52 @@
     krea2: { label: "Krea 2", encoder: "Qwen3-VL 4B", clip: "qwen3vl_4b_fp8_scaled.safetensors", vae: "qwen_image_vae.safetensors" },
   };
 
+  // ---------- The same character in a new picture (FLUX.2 klein 4B) ----------
+  // The small versions of each file. ComfyUI loads them one after another, so the largest one has to fit, not all of them.
+  const LOOK_FILES = [
+    { key: "model", repo: "black-forest-labs/FLUX.2-klein-4b-fp8", subfolder: "diffusion_models", filename: "flux-2-klein-4b-fp8.safetensors", bytes: 4070624520, match: /(^|[\\/])flux-?2-klein-4b(-fp8)?\.safetensors$/i },
+    { key: "encoder", repo: "Comfy-Org/Flux-2-Klein-4B", folder: "split_files/text_encoders", subfolder: "text_encoders", filename: "qwen_3_4b_fp4_flux2.safetensors", bytes: 3848213998, match: /(^|[\\/])qwen_3_4b(_fp4_flux2|_fp8\w*)?\.safetensors$/i },
+    { key: "vae", repo: "Comfy-Org/Flux-2-Klein-4B", folder: "split_files/vae", subfolder: "vae", filename: "flux2-vae.safetensors", bytes: 336211292, match: /(^|[\\/])flux2-vae\.safetensors$/i },
+  ];
+  // The installed file for each part, the smallest version first, and what still has to be downloaded.
+  function findLookFiles({ model = [], encoder = [], vae = [] } = {}) {
+    const lists = { model, encoder, vae }, files = {};
+    for (const f of LOOK_FILES) {
+      const fits = lists[f.key].filter(n => f.match.test(n));
+      files[f.key] = fits.find(n => /fp[48]/i.test(n)) || fits[0] || "";
+    }
+    return { files, missing: LOOK_FILES.filter(f => !files[f.key]) };
+  }
+  // The shape that was asked for, at a size this model draws well.
+  function lookSize(width, height) {
+    const w = clampInt(width, 64, 4096, 1024), h = clampInt(height, 64, 4096, 1024);
+    const by = Math.min(1, Math.sqrt(1.6e6 / (w * h)));
+    return { width: Math.max(64, Math.round(w * by / 16) * 16), height: Math.max(64, Math.round(h * by / 16) * 16) };
+  }
+  const lookPrompt = (text, name = "") => name ? `Show the character from the reference image in a new picture: ${text}. ${name} is the character from the reference image. Keep the same face, hair and art style.` : text;
+  // ComfyUI's own template (Flux.2 Klein 4B: Image Edit), with a free size. Without guidance it needs no negative prompt.
+  function buildLookGraph({ text, image, files, width, height, seed = 0, batchSize = 1 }) {
+    const n = (class_type, inputs) => ({ class_type, inputs });
+    return {
+      model: n("UNETLoader", { unet_name: files.model, weight_dtype: "default" }),
+      encoder: n("CLIPLoader", { clip_name: files.encoder, type: "flux2", device: "default" }),
+      vae: n("VAELoader", { vae_name: files.vae }),
+      picture: n("LoadImage", { image }),
+      sized: n("ImageScaleToTotalPixels", { image: ["picture", 0], upscale_method: "lanczos", megapixels: 1, resolution_steps: 16 }),
+      seen: n("VAEEncode", { pixels: ["sized", 0], vae: ["vae", 0] }),
+      text: n("CLIPTextEncode", { clip: ["encoder", 0], text }),
+      look: n("ReferenceLatent", { conditioning: ["text", 0], latent: ["seen", 0] }),
+      guide: n("BasicGuider", { model: ["model", 0], conditioning: ["look", 0] }),
+      noise: n("RandomNoise", { noise_seed: seed }),
+      sampler: n("KSamplerSelect", { sampler_name: "euler" }),
+      steps: n("Flux2Scheduler", { steps: 4, width, height }),
+      empty: n("EmptyFlux2LatentImage", { width, height, batch_size: batchSize }),
+      draw: n("SamplerCustomAdvanced", { noise: ["noise", 0], guider: ["guide", 0], sampler: ["sampler", 0], sigmas: ["steps", 0], latent_image: ["empty", 0] }),
+      image: n("VAEDecode", { samples: ["draw", 0], vae: ["vae", 0] }),
+      save: n("SaveImage", { images: ["image", 0], filename_prefix: "slm_look" }),
+    };
+  }
+
   function resolvePipelineForCompile(params = {}) {
     const fams = getCompilerFamiliesApi();
     const ckpt = String(params.checkpoint || "").trim();
@@ -1432,6 +1478,7 @@
       TURBO_FAMILIES,
       turboFinalSize,
       findTurboLora,
+      LOOK_FILES, findLookFiles, lookSize, lookPrompt, buildLookGraph,
       turboBlocker,
       pointOnImage,
       fastFinalSize,
@@ -1478,6 +1525,7 @@
     TURBO_FAMILIES,
     turboFinalSize,
     findTurboLora,
+    LOOK_FILES, findLookFiles, lookSize, lookPrompt, buildLookGraph,
     turboBlocker,
     pointOnImage,
     fastFinalSize,

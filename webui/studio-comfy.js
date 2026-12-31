@@ -257,6 +257,8 @@
   const DEFAULT_SETTINGS = {
     mode: "simple", // simple | animate | graph | json
     prompt: "",
+    look: "", // keep someone's look: a character's id, "picture" for lookPicture, or ""
+    lookPicture: null, // { filename, subfolder, type } of an image in ComfyUI
     negative: "low quality, blurry, watermark, distorted, bad anatomy",
     checkpoint: "",
     vae: "default",
@@ -469,7 +471,8 @@
     const adOther = merge(lastStatus?.adetailerOther, adScan.other);
     const rawCheckpoints = merge(lastStatus?.checkpoints, off.checkpoints);
     const rawCkptSet = new Set(rawCheckpoints.map(x => x.toLowerCase()));
-    const unetModels = merge(lastStatus?.unetModels, [...(off.diffusion_models || []), ...(off.unet || [])]).filter(x => !/(^|[\\/])(trellis_?2|pixal3d)_/i.test(x));   // these make 3D models, not images
+    const allUnets = merge(lastStatus?.unetModels, [...(off.diffusion_models || []), ...(off.unet || [])]);
+    const unetModels = allUnets.filter(x => !/(^|[\\/])((trellis_?2|pixal3d)_|flux-?2-klein)/i.test(x));   // these make 3D models, or are used by Keep the look of
     const unetOnly = unetModels.filter(x => !rawCkptSet.has(x.toLowerCase()));
     const unetOnlySet = new Set(unetOnly.map(x => x.toLowerCase()));
     const textEncoders = merge(lastStatus?.clipModels, [...(off.text_encoders || []), ...(off.clip || [])]);
@@ -477,6 +480,7 @@
       checkpoints: [...rawCheckpoints, ...unetOnly],
       rawCheckpoints,
       rawCkptSet,
+      allUnets,
       unetModels,
       unetOnlySet,
       textEncoders,
@@ -508,6 +512,7 @@
     renderStatusBar();
     populateSelectors();
     renderEngineHint();
+    renderLook();
     renderLoraStack();
     renderAdetailerInventory();
     renderAdetailerPasses();
@@ -1813,26 +1818,114 @@
   }
 
   // Then another engine makes the image, and Turbo redraws it at 4K.
-  const wantsTurboPass = () => settings.mode === "simple" && settings.engine === "turbo" && settings.finalSize === "4k"
+  const wantsTurboPass = () => settings.mode === "simple" && !settings.look && settings.engine === "turbo" && settings.finalSize === "4k"
     && !(settings.img2imgEnabled && inpaintPad?.hasMask()) && Boolean(turboDirectBlocker())
     && turboState().ready && Boolean(pickFinisher(settings.checkpoint));
+
+  // ---------- Keep the look of a character or a picture ----------
+  const Tools = () => window.SLMultitaskerComfyTools;
+  const lookPeople = () => (window.SLMultitasker?.list?.() || []).filter(p => p.avatar);
+  let lookDownloading = false;
+  function lookFiles() {
+    const lists = mergedLists();
+    return Tools().findLookFiles({ model: lists.allUnets, encoder: lists.textEncoders, vae: lists.vaes });
+  }
+  // Why a look can't be kept right now, or "" when it can.
+  function lookBlocker() {
+    if (!lastStatus?.reachable && !lastDisc?.installed) return "This needs ComfyUI, which the app can't find on this PC yet.";
+    if (lastStatus?.clipTypes?.length && !lastStatus.clipTypes.includes("flux2")) return "Your ComfyUI is too old for this. Update ComfyUI, then restart it.";
+    return lookFiles().missing.length ? `This needs FLUX.2 klein, a free image model.${lookDownloading ? " It's downloading. Downloads at the top shows how far it is." : ""}` : "";
+  }
+  // Chat asks this too, often before the Images tab has looked for ComfyUI.
+  async function canKeepLook(id) {
+    if (!lastDisc && lookPeople().length) await refreshDiscovery(false);
+    return !lookBlocker() && lookPeople().some(p => p.id === id);
+  }
+  const lookOptions = () => lookPeople().map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("");
+  function renderLook() {
+    const sel = $("cm-look");
+    if (!sel) return;
+    const people = lookPeople(), who = people.find(p => p.id === settings.look), pic = settings.look === "picture" && settings.lookPicture;
+    sel.innerHTML = `<option value="">Nobody</option>${settings.lookPicture ? `<option value="picture">The chosen picture</option>` : ""}${lookOptions()}`;
+    // Characters load a little later than this tab, so a choice that isn't in the list yet stays saved.
+    sel.value = who ? who.id : pic ? "picture" : "";
+    const on = Boolean(who || pic), blocker = on ? lookBlocker() : "";
+    document.querySelector(".cm-controls").classList.toggle("look-on", on && settings.mode === "simple");
+    $("cm-look-face").hidden = !on;
+    if (on) $("cm-look-face").src = who ? who.avatar : viewUrl(settings.lookPicture);
+    $("cm-look-hint").hidden = !on && people.length > 0;
+    $("cm-look-hint").textContent = blocker || (who ? `Say where ${who.name} is and what happens, in plain words. FLUX.2 klein draws it from their picture.`
+      : pic ? "Say what to change, in plain words, such as: make it night. FLUX.2 klein redraws the picture."
+        : "Give a character a picture first, in Characters. Then you can put them in new pictures here.");
+    const { missing } = lookFiles(), get = $("cm-look-get");
+    get.hidden = !on || !missing.length || lookDownloading || !(lastStatus?.reachable || lastDisc?.installed);
+    get.textContent = `Download (${(missing.reduce((n, f) => n + f.bytes, 0) / 1e9).toFixed(1)} GB, once)`;
+  }
+  async function setLook(look, picture) {
+    if (picture) settings.lookPicture = { filename: picture.filename, subfolder: picture.subfolder || "", type: picture.type || "output" };
+    settings.look = look;
+    settings.mode = "simple";
+    saveSettings();
+    syncForm();
+    window.SLMultitaskerModels?.show("images");
+    $("cm-prompt").focus();
+  }
+  async function downloadLookFiles() {
+    lookDownloading = true;
+    renderLook();
+    try {
+      await requestDownloads(lookFiles().missing);
+      toast("Downloading FLUX.2 klein. Watch it under Models.");
+    } catch (err) {
+      lookDownloading = false;
+      renderLook();
+      toast(err.message || "Could not start the download.");
+    }
+  }
+  // The picture to draw from, as something ComfyUI can be sent.
+  async function lookSource(look) {
+    const who = lookPeople().find(p => p.id === look);
+    if (who) return { dataUrl: who.avatar, name: who.name };
+    if (look !== "picture" || !settings.lookPicture) throw new Error("This character has no picture any more. Choose another one under Keep the look of.");
+    const r = await fetch(viewUrl(settings.lookPicture)).catch(() => null);
+    if (!r?.ok) throw new Error("The chosen picture isn't there any more. Choose another one under Keep the look of.");
+    const blob = await r.blob();
+    return { name: "", dataUrl: await new Promise((done, fail) => { const f = new FileReader(); f.onload = () => done(f.result); f.onerror = () => fail(f.error); f.readAsDataURL(blob); }) };
+  }
+  async function lookWorkflow(look, text, size) {
+    const blocker = lookBlocker();
+    if (blocker) throw new Error(blocker);
+    if (!String(text || "").trim()) throw new Error("Write what should be in the picture first.");
+    const { files } = lookFiles(), source = await lookSource(look);
+    const { width, height } = Tools().lookSize(size?.width || settings.width, size?.height || settings.height);
+    const seed = settings.seed !== "" && Number(settings.seed) >= 0 ? Math.floor(Number(settings.seed)) : Math.floor(Math.random() * 2147483647);
+    const image = await uploadDataUrl(source.dataUrl, "look");
+    return {
+      workflow: Tools().buildLookGraph({ text: Tools().lookPrompt(text.trim(), source.name), image, files, width, height, seed, batchSize: size ? 1 : Math.max(1, Number(settings.batchSize) || 1) }),
+      params: { prompt: text.trim(), seed, width, height, checkpoint: files.model, family: "flux", look, ...(look === "picture" && { lookPicture: settings.lookPicture }) },
+    };
+  }
+
+  async function requestDownloads(files) {
+    for (const f of files) {
+      const payload = { source: "hf", url: `https://huggingface.co/${f.repo}/resolve/main/${f.folder ? `${f.folder}/` : ""}${f.filename}`, repo: f.repo, subfolder: f.subfolder, filename: f.filename };
+      try {
+        const job = await helper("/download/ext", payload);
+        window.SLMultitaskerModels?.recordDownloadIntent?.(job, "ext", payload);
+      } catch (err) {
+        if (!/already (installed|downloading)/i.test(err.message || "")) throw err;
+      }
+    }
+    window.SLMultitaskerModels?.pollDownloads?.();
+  }
 
   async function downloadTurboFiles() {
     if (turboDownloading) return;
     turboDownloading = true;
     renderEngineHint();
     try {
-      for (const f of turboState().missing) {
-        const payload = { source: "hf", url: `https://huggingface.co/${f.repo}/resolve/main/${f.filename}`, ...f };
-        try {
-          const job = await helper("/download/ext", payload);
-          window.SLMultitaskerModels?.recordDownloadIntent?.(job, "ext", payload);
-        } catch (err) {
-          if (!/already (installed|downloading)/i.test(err.message || "")) throw err;
-        }
-      }
+      await requestDownloads(turboState().missing);
       toast("Downloading the files for Turbo. Watch it under Models.");
-      window.SLMultitaskerModels?.pollDownloads?.();
     } catch (err) {
       turboDownloading = false;
       renderEngineHint();
@@ -1842,13 +1935,12 @@
 
   // Bring the button back if a download fails, is cancelled, or finishes.
   window.addEventListener("sl-downloads-update", e => {
-    if (!turboDownloading) return;
-    const names = TURBO_FILES.map(f => f.filename);
-    const mine = (Array.isArray(e.detail) ? e.detail : []).filter(j => j.names?.some(n => names.includes(n)));
-    if (mine.length && !mine.some(j => j.state === "downloading")) {
-      turboDownloading = false;
-      renderEngineHint();
-    }
+    const over = files => {
+      const mine = (Array.isArray(e.detail) ? e.detail : []).filter(j => j.names?.some(n => files.some(f => f.filename === n)));
+      return mine.length > 0 && !mine.some(j => j.state === "downloading");
+    };
+    if (turboDownloading && over(TURBO_FILES)) { turboDownloading = false; renderEngineHint(); }
+    if (lookDownloading && over(Tools().LOOK_FILES)) { lookDownloading = false; renderLook(); }
   });
 
   function renderTurboHint() {
@@ -1914,6 +2006,7 @@
 
   function syncToolBadges() {
     renderEngineHint();
+    renderLook();
     const loraCnt = $("cm-lora-count");
     if (loraCnt) {
       const enabled = (settings.loras || []).filter(l => l.enabled !== false).length;
@@ -2567,6 +2660,8 @@
       settings.engine = "fast";
       if (settings.finalSize === "4k") settings.finalSize = "auto";
     }
+    settings.look = im.look || "";
+    if (im.lookPicture) settings.lookPicture = im.lookPicture;
     settings.mode = "simple";
     saveSettings();
     syncForm();
@@ -2617,6 +2712,7 @@
           ${!isVid ? `<button type="button" id="cm-prev-i2i-btn" title="Load into Img2Img / Inpaint canvas">Inpaint</button>` : ""}
           ${!im.turbo && canMakeLarge(im) ? `<button type="button" id="cm-prev-up-btn" title="Enable upscale and re-run with this exact seed">Upscale</button>` : ""}
           ${canMakeLarge(im) ? `<button type="button" id="cm-prev-4k-btn" title="Add detail and enlarge this image to 4K with Turbo">Make 4K</button>` : ""}
+          ${!isAnimatedItem(im) ? `<button type="button" id="cm-prev-look-btn" title="Say what to change, in plain words">Edit with words</button>` : ""}
           ${!isAnimatedItem(im) ? `<button type="button" id="cm-prev-anim-btn">Animate</button>` : ""}
           ${!isAnimatedItem(im) ? `<button type="button" id="cm-prev-3d-btn" title="Turn this image into a 3D model">Make 3D</button>` : ""}
           <button type="button" id="cm-prev-dl-btn">Download</button>
@@ -2652,6 +2748,11 @@
       $("cm-gen")?.click();
     });
     $("cm-prev-4k-btn")?.addEventListener("click", () => makeLargeFromButton(im));
+    $("cm-prev-look-btn")?.addEventListener("click", () => {
+      if (im.width && im.height) { const s = Tools().lookSize(im.width, im.height); settings.width = s.width; settings.height = s.height; }
+      settings.prompt = "";
+      setLook("picture", im);
+    });
     $("cm-prev-3d-btn")?.addEventListener("click", () => window.SLMultitasker3D?.usePicture(url, window.SLMultitasker3D.pictureName(im)));
     $("cm-prev-anim-btn")?.addEventListener("click", () => loadGalleryItemIntoAnimate(im));
     $("cm-prev-dl-btn")?.addEventListener("click", () => downloadImage(im).catch(err => toast(err.message)));
@@ -3113,7 +3214,7 @@
     let genPhase = "prep";
     let genPhaseStart = 0;
     let lastLiveProg = null;
-    const estSteps = Math.max(1, Number(settings.steps) || 24);
+    const estSteps = opts.look ? 4 : Math.max(1, Number(settings.steps) || 24);
     const estBatch = Math.max(1, Number(settings.batchSize) || 1);
     const estTotalSec = Math.max(8, estSteps * 0.85 * Math.sqrt(estBatch));
 
@@ -3190,7 +3291,7 @@
         populateSelectors();
       }
       const uploaded = {};
-      if (settings.mode === "simple" && !opts.skipAttachments) {
+      if (settings.mode === "simple" && !opts.skipAttachments && !opts.look) {
         if (settings.img2imgEnabled && inpaintPad?.hasImage()) {
           setStage("Uploading init/mask image to ComfyUI…", 14);
           uploaded.img2img = await uploadDataUrl(inpaintPad.exportDataUrl(), "init");
@@ -3204,6 +3305,7 @@
       }
       const { workflow, params } = opts.workflowOverride
         ? { workflow: opts.workflowOverride, params: opts.paramsOverride || {} }
+        : opts.look ? await lookWorkflow(opts.look, opts.prompt ?? settings.prompt, opts.size)
         : buildWorkflowFromUI(opts.prompt, opts.size, uploaded, opts.paramOverrides || null);
       const targetPipelineKey = opts.pipelineKey || `simple:${params.checkpoint || settings.checkpoint || ""}:${params.textEncoder || ""}:${params.vae || "default"}`;
       const needsPendingFlush = Boolean(unloadTimer || pendingUnloadLabel);
@@ -3296,6 +3398,7 @@
             ...(params.vae ? { vae: params.vae } : {}),
             ...(Array.isArray(params.loras) ? { loras: params.loras.map(l => ({ ...l })) } : {}),
             turbo: Boolean(params.turbo),
+            ...(params.look ? { look: params.look, lookPicture: params.lookPicture } : {}),
             favorite: false,
             at: Date.now(),
           }));
@@ -4557,6 +4660,9 @@
     bindInput("cm-fix-hands", "fixHands");
     bindInput("cm-finisher", "finisher");
     $("cm-turbo-get")?.addEventListener("click", downloadTurboFiles);
+    $("cm-look").onchange = e => { settings.look = e.target.value; saveSettings(); renderLook(); };
+    $("cm-look-get").onclick = downloadLookFiles;
+    for (const type of ["sl-people", "sl-characters"]) window.addEventListener(type, renderLook);
     bindInput("cm-final-size", "finalSize");
     bindInput("cm-seed", "seed", true);
     bindInput("cm-denoise", "denoise", true);
@@ -5323,7 +5429,7 @@
         }
         const report = msg => { st.textContent = msg; };
         const made = [];
-        let im = await runImageJob({ onStatus: report, collect: made });
+        let im = await runImageJob({ onStatus: report, collect: made, look: settings.mode === "simple" ? $("cm-look").value : "" });
         await renderPreviewMedia(im);
         if (wantsTurboPass()) {
           for (const item of made) {
@@ -5898,13 +6004,19 @@
     syncForm();
   }
 
-  function openChatModal(initialPrompt = "") {
+  function openChatModal(initialPrompt = "", who = "") {
     const dlg = $("cm-chat-box");
     if (!dlg) return;
     $("cm-chat-prompt").value = initialPrompt;
     $("cm-chat-size").value = `${settings.width}x${settings.height}`;
+    $("cm-chat-look").innerHTML = `<option value="">Nobody</option>${lookOptions()}`;
+    $("cm-chat-look-row").hidden = true;
     dlg.showModal();
     $("cm-chat-prompt").focus();
+    canKeepLook(who).then(yes => {
+      $("cm-chat-look").value = yes ? who : "";
+      $("cm-chat-look-row").hidden = Boolean(lookBlocker()) || !lookPeople().length;
+    });
   }
 
   window.addEventListener("sl-view", e => {
@@ -6008,6 +6120,8 @@
     saveToOutputs,
     openLightbox,
     openChatModal,
+    setLook,
+    canKeepLook,
     sendToImages,
     shouldUnloadModelChange,
     openInImages: im => {

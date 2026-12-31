@@ -25,6 +25,13 @@
   "use strict";
   return [
     {
+      version: "2026-12-31.3",
+      title: "Look inside any app",
+      items: [
+        { title: "Ask how a program works", text: "In Coding, click Look inside an app, paste the path of a program and ask your question. The Pi agent uses REA, a free tool, to read it on your PC. Restart the app once first.", view: "coding", at: "#cd-ai-quick" },
+      ],
+    },
+    {
       version: "2026-12-31.2",
       title: "Choose your models in 3D",
       items: [

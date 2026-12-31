@@ -16,7 +16,10 @@ const assert = require("node:assert/strict");
 
   const terminal = await load();
   assert.equal(terminal.provider.models[0].contextWindow, 49152);
-  assert.deepEqual([terminal.tools, terminal.on], [{}, {}]);
+  assert.deepEqual([terminal.tools, Object.keys(terminal.on)], [{}, ["before_agent_start"]]);
+  const systemPromptOptions = { promptGuidelines: [] };
+  terminal.on.before_agent_start({ systemPromptOptions });
+  assert.match(systemPromptOptions.promptGuidelines[0], /look inside it with REA/);
 
   process.argv.push("rpc");
   const { tools, on } = await load();

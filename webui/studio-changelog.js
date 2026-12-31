@@ -25,12 +25,21 @@
   "use strict";
   return [
     {
-      version: "2026-12-31.4",
+      version: "2026-12-31.5",
       title: "Videos with sound",
       items: [
         { title: "Animate a picture, with sound", text: "In Images, open Animate / Video and choose LTX-2.5. It makes the video and its sound together, from a picture or only a text. Restart the app once first.", view: "images", at: "#cm-anim-engine" },
         { title: "One click gets the files", text: "The three new video models each have one Download button, which gets everything they need.", view: "images", at: "#cm-anim-engine" },
         { title: "The right shape", text: "With the new models, the video follows the shape of your picture. After your first one, you see about how long the next will take.", view: "images", at: "#cm-anim-engine" },
+      ],
+    },
+    {
+      version: "2026-12-31.4",
+      title: "Talk with your models",
+      items: [
+        { title: "Voice conversations", text: "Click the microphone next to Send and just talk, in English, Italian or many other languages. The answer is read aloud while your model still writes it. Restart the app once first.", view: "chat", at: "#voice-btn" },
+        { title: "Interrupt at any time", text: "Speak over a reply and it stops. Your model knows how much of it you heard. A quick “yeah” or “mhm” doesn't cut it off.", view: "chat", at: "#voice-btn" },
+        { title: "A voice for each character", text: "Pick from ten voices above the message box while voice is on. Each character keeps its own.", view: "chat", at: "#voice-btn" },
       ],
     },
     {

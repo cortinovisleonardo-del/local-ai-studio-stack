@@ -112,6 +112,17 @@ Click **Web** under the message box. Your model then decides when to search and 
 - Up to about half of the context is kept free for web pages and the reply, so long chats are shortened sooner while **Web** is on.
 - Your model can only open pages from the search results or links you wrote yourself.
 
+## Voice in Chat
+
+Click the microphone next to **Send** and talk. The reply is read aloud while your model still writes it, and everything you both say stays in the chat as text.
+
+- **Interrupt it by talking.** The reply stops, and your model is told how much of it you heard. Short sounds such as "yeah" or "mhm" don't stop it, and saying "stop" just makes it quiet. If you were only pausing, the two halves of your sentence become one message.
+- **Languages:** 24 European languages, including English and Italian. There is nothing to set, and you can switch in the middle of a chat.
+- **Voices:** ten, and each character remembers the one you pick.
+- Speech runs on the processor, so the graphics memory stays free for the chat model. It uses about 1 GB of RAM while voice is on. Your voice never leaves the PC.
+- The first time, it downloads about 650 MB into the `voice` folder: [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0), [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) for listening (CC BY 4.0) and [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) for speaking (OpenRAIL-M). It needs Python 3.10 or newer.
+- Thinking is off during a voice chat, because it would be a long silence. If the app interrupts itself, use headphones.
+
 ## Images
 
 There are four ways to work: **Studio** (a normal form), **Animate / Video**, **Node Graph**, and **Workflow JSON**.
@@ -402,6 +413,7 @@ Every update that people will notice gets an entry at the top of `webui/studio-c
 ├── speedup.py                     Speed test that finds the fastest settings for a model
 ├── models_3d.py                   3D library and Poly Haven
 ├── web_search.py                  Web search for Chat
+├── voice_chat.py                  Listening and speaking for voice conversations
 ├── server.js                      Development server for the interface
 ├── OLLAMA-HF-IMPORTER.bat         Menu for importing models
 ├── comfy_nodes/sl_relay/          Fast and Turbo engines, a node for ComfyUI
@@ -418,6 +430,7 @@ Every update that people will notice gets an entry at the top of `webui/studio-c
 │   ├── studio-comfy.js            Images tab and gallery
 │   ├── studio-3d.js               3D tab
 │   ├── studio-web.js              Web search in Chat
+│   ├── studio-voice.js            Voice conversations in Chat
 │   ├── vendor/                    three.js, the 3D viewer (MIT), and its Draco decoder (Apache 2.0)
 │   ├── studio-comfy-families.js   Model types and prompting guides
 │   ├── studio-comfy-tools.js      Builds the ComfyUI workflows, reads PNG data

@@ -12,7 +12,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 _LOCAL_OPENER = build_opener(ProxyHandler({}))
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import coding_ai, models_3d, speedup, web_search
+import coding_ai, models_3d, speedup, voice_chat, web_search
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--base", default=os.path.dirname(os.path.abspath(__file__)))
@@ -1065,6 +1065,7 @@ def _save_config(cfg):
 coding_ai.configure(lambda: _load_config(), lambda cfg: _save_config(cfg), config_lock, A.port)
 models_3d.configure(A.base)
 web_search.configure(A.base)
+voice_chat.configure(A.base)
 
 
 # ---------- OAuth 2.0 login (Civitai PKCE, Hugging Face PKCE, GitHub Device Flow) ----------
@@ -9543,6 +9544,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, slot_cache_info())
             if route == "/shutdown/status":
                 return self.reply(200, shutdown_status())
+            if route == "/voice/status":
+                return self.reply(200, voice_chat.status())
             if route == "/web/status":
                 return self.reply(200, {"ready": web_search.ready()})
             if route == "/3d/library":
@@ -9743,6 +9746,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, slot_cache_save(body.get("model"), body.get("chat"), body.get("promptHash", "")))
             if route == "/slot-cache/restore":
                 return self.reply(200, slot_cache_restore(body.get("model"), body.get("chat"), body.get("promptHash", "")))
+            if route == "/voice/hear":
+                return self.reply(200, voice_chat.hear(body.get("audio")))
+            if route == "/voice/say":
+                return self._reply_bytes(200, voice_chat.say(body.get("text"), body.get("voice")), "audio/wav")
+            if route == "/voice/start":
+                return self.reply(200, voice_chat.start())
+            if route == "/voice/stop":
+                return self.reply(200, voice_chat.stop())
+            if route == "/voice/install":
+                return self.reply(200, voice_chat.install())
             if route == "/web/install":
                 return self.reply(200, web_search.install())
             if route == "/web/search":

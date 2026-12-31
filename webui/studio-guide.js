@@ -39,7 +39,7 @@
       task: f => f.models && f.router && !f.active && !f.loading ? { text: "Pick a model to load it", when: now => now.loading || Boolean(now.active) } : null },
     { view: "chat", at: ["#dock-inner"], after: ["#talk"], focus: "#prompt",
       title: "Write a message",
-      text: "The buttons below the text choose a character, add your files or search the web. Click + to insert a saved prompt, make an image or compare two setups.",
+      text: "The buttons below the text choose a character, add your files, search the web or start a voice conversation. Click + to insert a saved prompt, make an image or compare two setups.",
       task: f => f.active ? { text: "Ask something and press Enter", when: now => now.generating, stay: true, done: "Your model is answering" }
         : { text: f.loading ? "Write something while the model loads" : "Write something. You can send it once a model is loaded", when: () => document.getElementById("prompt").value.trim().length > 2, stay: true } },
     { view: "characters", at: ["#c-grid"], lead: { title: "Someone to talk to", text: "Every character has its own personality and its own chats." },

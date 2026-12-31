@@ -25,6 +25,15 @@
   "use strict";
   return [
     {
+      version: "2026-12-31.4",
+      title: "Videos with sound",
+      items: [
+        { title: "Animate a picture, with sound", text: "In Images, open Animate / Video and choose LTX-2.5. It makes the video and its sound together, from a picture or only a text. Restart the app once first.", view: "images", at: "#cm-anim-engine" },
+        { title: "One click gets the files", text: "The three new video models each have one Download button, which gets everything they need.", view: "images", at: "#cm-anim-engine" },
+        { title: "The right shape", text: "With the new models, the video follows the shape of your picture. After your first one, you see about how long the next will take.", view: "images", at: "#cm-anim-engine" },
+      ],
+    },
+    {
       version: "2026-12-31.3",
       title: "A calmer Chat tab",
       items: [

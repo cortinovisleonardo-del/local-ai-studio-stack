@@ -5171,6 +5171,9 @@ _COMFY_NODE_LABELS = {
     "LTXVConditioning": "Setting LTX frame timing",
     "LTXVScheduler": "Scheduling LTX-Video sigma curve",
     "EmptyLTXVLatentVideo": "Creating LTX latent canvas",
+    "LTXVLatentUpsampler": "Making the video larger",
+    "LTXVAudioVAEDecode": "Making the sound",
+    "Wan22ImageToVideoLatent": "Preparing the first frame",
     "ImageOnlyCheckpointLoader": "Loading SVD checkpoint",
     "SVD_img2vid_Conditioning": "Conditioning SVD video motion",
     "LoadBackgroundRemovalModel": "Loading background remover",
@@ -5775,7 +5778,25 @@ _VIDEO_NODE_PROBE = (
     "CreateVideo",
     "SaveVideo",
     "VHS_VideoCombine",
+    "LTXVDualCFGGuider",
+    "LTXVImgToVideoInplace",
+    "LTXVLatentUpsampler",
+    "LTXVAudioVAEDecode",
+    "Wan22ImageToVideoLatent",
 )
+
+# The files of the ready-made video models. The keys are also in VIDEO_DOWNLOADS in studio-comfy-animate.js.
+_VIDEO_FILES = {
+    "ltxModel": (("diffusion_models", "unet"), r"ltx-2\.5-22b-distilled-transformer"),
+    "ltxText": (("text_encoders", "clip"), r"gemma4-12b-with-proj-ltx-2\.5"),
+    "ltxVae": (("vae",), r"ltx-2\.5-video-vae"),
+    "ltxSound": (("vae",), r"ltx-2\.5-audio-vae"),
+    "ltxUpscale": (("latent_upscale_models",), r"ltx-2\.5-latent-spatial-upscaler-x2"),
+    "wanModel": (("diffusion_models", "unet"), r"wan2\.2_ti2v_5b_(fp|bf|int8)"),
+    "wanTurbo": (("loras",), r"wan22_ti2v_5b_turbo_lora"),
+    "wanText": (("text_encoders", "clip"), r"umt5_xxl_(int8|fp|bf)"),
+    "wanVae": (("vae",), r"wan2\.2_vae"),
+}
 
 
 def comfy_video_capabilities():
@@ -5872,7 +5893,7 @@ def comfy_video_capabilities():
     vaes = merge_unique(node_lists.get("VAELoader"), off.get("vae"))
     ad_models = merge_unique(node_lists.get("ADE_LoadAnimateDiffModel"), off.get("animatediff_models"))
 
-    wan_models = [x for x in unets + checkpoints if re.search(r"\bwan|i2v[-_ ]?(?:14b|1\.3b|480|720)|t2v[-_ ]?(?:14b|1\.3b|480|720)", x, re.I)]
+    wan_models = [x for x in unets + checkpoints if re.search(r"\bwan|i2v[-_ ]?(?:14b|1\.3b|480|720)|t2v[-_ ]?(?:14b|1\.3b|480|720)", x, re.I) and not re.search(r"ti2v[-_ ]?5b", x, re.I)]  # the 5B needs its own workflow
     wan_t2v_models = [x for x in wan_models if not re.search(r"i2v", x, re.I)]
     wan_i2v_models = [x for x in wan_models if not re.search(r"t2v", x, re.I)]
     ltxv_models = [x for x in checkpoints + unets if re.search(r"ltx[-_ ]?v|ltx[-_ ]?video|ltxv", x, re.I)]
@@ -6028,6 +6049,7 @@ def comfy_video_capabilities():
         "hasTiledVae": has_tiled_vae,
         "hasFfmpeg": has_ffmpeg,
         "installedNodes": installed_nodes,
+        "videoFiles": _find_model_files(disc, _VIDEO_FILES),
         "localAssets": {
             "wanModels": wan_models,
             "wanT2vModels": wan_t2v_models,
@@ -6127,8 +6149,11 @@ def comfy_stitch_videos(body):
         else:
             scale_flt = f"scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,fps={fps}"
         inputs_filter = "".join(f"[{i}:v]{scale_flt}[v{i}];" for i in range(n))
-        concat_inputs = "".join(f"[v{i}]" for i in range(n))
-        cmd.extend(["-filter_complex", f"{inputs_filter}{concat_inputs}concat=n={n}:v=1:a=0[vout]", "-map", "[vout]"])
+        sound = bool(body.get("sound"))
+        concat_inputs = "".join(f"[v{i}][{i}:a]" if sound else f"[v{i}]" for i in range(n))
+        cmd.extend(["-filter_complex", f"{inputs_filter}{concat_inputs}concat=n={n}:v=1:a={int(sound)}[vout]" + ("[aout]" if sound else ""), "-map", "[vout]"])
+        if sound:
+            cmd.extend(["-map", "[aout]"])
         if fmt == "webm":
             cmd.extend(["-c:v", "libvpx", "-b:v", "3500k", "-deadline", "good", out_path])
         else:
@@ -6267,16 +6292,21 @@ _3D_FILES = {
 }
 
 
-def model3d_status():
-    disc = discover_comfyui(force=False)
+def _find_model_files(disc, wanted):
     files = {}
-    for key, (folders, pattern) in _3D_FILES.items():
+    for key, (folders, pattern) in wanted.items():
         found = []
         for sub in folders:
             for root in [os.path.join(disc.get("modelsDir") or "", sub) if disc.get("modelsDir") else "", *(disc.get("extraModelDirs") or {}).get(sub, [])]:
                 for d, _, names in os.walk(root) if root else ():
                     found += [os.path.relpath(os.path.join(d, n), root) for n in names if n.lower().endswith(".safetensors") and re.match(pattern, n, re.I)]
-        files[key] = min(found, key=lambda n: ("int8" not in n.lower(), len(n)), default="")  # int8 needs half the memory
+        files[key] = min(found, key=lambda n: (not re.search("int8|w4a8", n, re.I), len(n)), default="")  # these need half the memory or less
+    return files
+
+
+def model3d_status():
+    disc = discover_comfyui(force=False)
+    files = _find_model_files(disc, _3D_FILES)
     reachable, supported = _check_comfy_http() is not None, None
     if reachable:
         try:
@@ -8589,7 +8619,7 @@ def _resolve_ext_target(subfolder, filename):
     if sf == "strata" or (not sf and ext == ".gguf"):
         os.makedirs(MODELS, exist_ok=True)
         return MODELS, clean_name, "strata"
-    if sf not in COMFY_SUBFOLDERS and sf not in ("vae_approx", "background_removal"):   # for Turbo and the 3D tab; not shown under Models
+    if sf not in COMFY_SUBFOLDERS and sf not in ("vae_approx", "background_removal", "latent_upscale_models"):   # for Turbo, the 3D tab and LTX-2.5; not shown under Models
         raise ValueError(f"Invalid target subfolder: {sf}")
     disc = discover_comfyui(force=False)
     base_models = disc.get("modelsDir") or ""

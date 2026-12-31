@@ -119,12 +119,26 @@ There are four ways to work: **Studio** (a normal form), **Animate / Video**, **
 - **Create and edit:** text to image, image to image, inpainting with a mask brush, LoRAs, ControlNet, upscaling, and ADetailer passes for faces and hands. ADetailer needs the ComfyUI Impact Pack and Impact Subpack.
 - **Help with prompts:** tag autocomplete once you add a tag list, a prompting guide and recommended settings for each model type, and **Enhance prompt**, which rewrites a short idea with your local language model.
 - **Compare and reuse:** a searchable gallery, a side-by-side slider, X/Y plots, and settings read back from ComfyUI images. Drop a PNG on the tab to load its settings, or hold **Shift** to use it as the starting image.
-- **Animate / Video:** simple camera motion in the browser, which needs no video model, or AI video with LTX-Video, Wan, Stable Video Diffusion or AnimateDiff.
+- **Animate / Video:** simple camera motion in the browser, which needs no video model, or AI video from a picture or a text, with sound. See [Video models](#video-models).
 
 The app recognises Illustrious, NoobAI, Pony, SDXL, Anima, MOSS Image, Krea 2, Flux, SD 3.5 and SD 1.5 models. Anima, MOSS Image and Krea 2 each need one specific text encoder. The app picks the matching file and won't use a wrong one.
 
 > [!IMPORTANT]
 > New images and videos are temporary until you click **Save**. ComfyUI deletes unsaved ones when it restarts. Saved files go to ComfyUI's `output` folder. To save several at once, use **Select**.
+
+### Video models
+
+Choose one under **Video engine** in **Animate / Video**. Its files are one download, offered there. The video follows the shape of your picture, and longer videos are made as scenes of up to 5 seconds that are joined.
+
+| Video model | What it does | Download |
+| --- | --- | --- |
+| [LTX-2.5](https://huggingface.co/Lightricks/LTX-2.5) | Makes the picture and the sound together | 26 GB |
+| [Wan 2.2 5B](https://huggingface.co/Comfy-Org/Wan-2.2) Turbo | 4 steps, no sound | 17 GB |
+| Wan 2.2 5B | The original, 20 steps, no sound | The same files, without the small Turbo one |
+
+They need a recent ComfyUI (tried with 0.50). These settings haven't been timed on a home PC yet. After your first video, the app shows about how long the next one takes. On cards with 8 GB, start with **Small**, and with 16 GB of memory, close other apps before you use LTX-2.5.
+
+You can still use your own files for LTX-Video, Wan, Stable Video Diffusion and AnimateDiff, under **With your own model files**.
 
 ### Engines
 
@@ -464,4 +478,4 @@ Click **Hard reload** in the top-right HUD bar to clear cached UI assets without
 
 ## License
 
-[MIT](LICENSE). llama.cpp, ComfyUI, aria2, DMD2 and downloaded models have their own licenses. DMD2, which Turbo uses, is for non-commercial use only. The part of TRELLIS.2 that reads pictures, DINOv3, is under Meta's [DINOv3 License](https://ai.meta.com/resources/models-and-libraries/dinov3-license/).
+[MIT](LICENSE). llama.cpp, ComfyUI, aria2, DMD2 and downloaded models have their own licenses. DMD2, which Turbo uses, is for non-commercial use only. LTX-2.5 is under Lightricks' own license, which asks companies with a yearly revenue of $10 million or more for a paid one. Wan 2.2 is under Apache 2.0. The part of TRELLIS.2 that reads pictures, DINOv3, is under Meta's [DINOv3 License](https://ai.meta.com/resources/models-and-libraries/dinov3-license/).

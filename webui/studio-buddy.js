@@ -81,6 +81,7 @@
     { id: "usage-ram", view: "usage", on: ["view:usage"], when: f => Boolean(f.hw) && !(f.hw.vram > 0), text: "Keep an eye on RAM. When it's full, everything gets much slower." },
     // Anywhere
     { id: "palette", when: () => true, text: f => `${f.paletteKey} opens Commands. Type a few letters to find any tab, setting or character.` },
+    { id: "phone", when: () => true, text: "You can chat and make pictures from your phone while this PC does the work.", act: { label: "Use on your phone", run: () => root.SLMultitaskerPhone?.open() } },
     { id: "colours", when: () => true, text: "I change colour with the tab and the style. Prefs has 12 styles to try." },
     { id: "undo", when: () => true, text: "Deleted something by mistake? Click Undo in the message that appears." },
   ];

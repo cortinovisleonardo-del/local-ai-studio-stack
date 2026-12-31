@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-31.3" />
+  <meta name="sl-ui-version" content="2026-12-31.4" />
   <script>
     (() => {
       // New here? Decide before anything else is stored: new users get the tour, everyone else what's new (studio-guide.js).
@@ -73,7 +73,7 @@
       if (p.density) document.documentElement.dataset.density = p.density;
     } catch {}
   </script>
-  <link rel="stylesheet" href="studio-styles.css?v=2026-12-31.3" />
+  <link rel="stylesheet" href="studio-styles.css?v=2026-12-31.4" />
   <style>
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215; }
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito-ext.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+1E00-1E9F, U+1EF2-1EFF; }
@@ -1441,7 +1441,15 @@
     .qol-pal-main small { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #qol-pal-foot { display: flex; gap: 14px; padding: 8px 14px; border-top: 1px solid var(--line); font: 11px var(--mono); color: var(--muted); }
 
-    #qol-prefs-box, #qol-keys-box { width: min(520px, 94vw); }
+    #qol-prefs-box, #qol-keys-box, #phone-box { width: min(520px, 94vw); }
+    #phone-body, .phone-list { display: flex; flex-direction: column; gap: 14px; }
+    .phone-list { gap: 4px; border-top: 1px solid var(--line); padding-top: 10px; }
+    .phone-link { display: grid; grid-template-columns: 190px 1fr; gap: 18px; align-items: center; }
+    .phone-link svg { display: block; width: 100%; height: auto; border-radius: 10px; }
+    .phone-link p + p { margin-top: 8px; }
+    .phone-link b { color: var(--text); overflow-wrap: anywhere; user-select: all; }
+    .phone-code { font-size: 22px; letter-spacing: .06em; user-select: all; }
+    .phone-error { color: var(--bad); }
     #qol-tpl-box { width: min(620px, 94vw); }
     .qol-dlg-body { padding: 18px; display: flex; flex-direction: column; gap: 14px; }
     .qol-dlg-body h2 { font-size: 16px; margin: 0; }
@@ -3568,7 +3576,7 @@
         if (window.caches?.keys) await Promise.all((await caches.keys()).map(k => caches.delete(k))).catch(() => {});
         if (navigator.serviceWorker?.getRegistrations) await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.unregister())).catch(() => {});
         try { sessionStorage.removeItem("sl_multitasker_ui_reloaded"); } catch {}
-        await Promise.all(["index.html", "studio-styles.css", "studio-markdown.js", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-web.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
+        await Promise.all(["index.html", "studio-styles.css", "studio-markdown.js", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-web.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-phone.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
       } finally {
         const u = new URL(location.href);
         u.searchParams.set("v", String(Date.now()));
@@ -4327,6 +4335,10 @@
         <button type="button" id="app-update">Check for updates</button>
       </div>
       <div class="row" style="flex-wrap:wrap;gap:8px;border-top:1px solid var(--line);padding-top:12px">
+        <span class="dim grow">Chat and make pictures from your phone</span>
+        <button type="button" id="phone-open">Use on your phone</button>
+      </div>
+      <div class="row" style="flex-wrap:wrap;gap:8px;border-top:1px solid var(--line);padding-top:12px">
         <span class="dim grow">Workspace backup (chats, characters, libraries, prefs)</span>
         <button type="button" id="qol-snap-export">Export snapshot</button>
         <button type="button" id="qol-snap-import" class="quiet">Restore…</button>
@@ -4335,6 +4347,13 @@
     </div>
   </dialog>
   <div id="sl-glossary-pop" class="gl-pop" role="dialog" aria-label="Model term description" aria-live="polite" hidden></div>
+
+  <dialog id="phone-box" aria-label="Use on your phone">
+    <div class="qol-dlg-body">
+      <div class="row"><h2 class="grow">Use on your phone</h2><button type="button" id="phone-close" class="quiet">Close</button></div>
+      <div id="phone-body"></div>
+    </div>
+  </dialog>
 
   <dialog id="qol-tpl-box" aria-label="Prompt templates">
     <div class="qol-dlg-body">
@@ -4532,7 +4551,7 @@
   </div>
 
   <script>
-    for (const file of ["studio-markdown.js", "studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-web.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"]) {
+    for (const file of ["studio-markdown.js", "studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-web.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-phone.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"]) {
       const ext = document.createElement("script");
       ext.src = file + "?t=" + Date.now();
       ext.async = false; // keep this order

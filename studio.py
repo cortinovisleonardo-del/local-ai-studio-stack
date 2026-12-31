@@ -12,7 +12,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 _LOCAL_OPENER = build_opener(ProxyHandler({}))
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import coding_ai, models_3d, speedup, web_search
+import coding_ai, models_3d, phone, speedup, web_search
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--base", default=os.path.dirname(os.path.abspath(__file__)))
@@ -9513,6 +9513,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, slot_cache_info())
             if route == "/shutdown/status":
                 return self.reply(200, shutdown_status())
+            if route == "/phone":
+                return self.reply(200, phone.info())
             if route == "/web/status":
                 return self.reply(200, {"ready": web_search.ready()})
             if route == "/3d/library":
@@ -9658,6 +9660,14 @@ class Handler(BaseHTTPRequestHandler):
                 os.makedirs(models_3d.folder, exist_ok=True)
                 os.startfile(models_3d.folder)
                 return self.reply(200, {"ok": True})
+            if route == "/phone":
+                return self.reply(200, phone.turn_on() if body.get("on") else phone.turn_off())
+            if route == "/phone/code":
+                return self.reply(200, phone.new_code())
+            if route == "/phone/forget":
+                return self.reply(200, phone.forget(body.get("id")))
+            if route == "/phone/template":
+                return self.reply(200, phone.save_template(body))
             if route == "/speedup":
                 return self.reply(200, speedup.start(body.get("models")))
             if route == "/speedup/stop":
@@ -10529,10 +10539,12 @@ def watchdog():
 
 
 speedup.configure(types.SimpleNamespace(**globals()))
+phone.configure(types.SimpleNamespace(**globals()))
 
 
 if __name__ == "__main__":
     server = ThreadingHTTPServer(("127.0.0.1", A.port), Handler)
     if A.watchdog:
         threading.Thread(target=watchdog, daemon=True).start()
+    phone.resume()
     server.serve_forever()

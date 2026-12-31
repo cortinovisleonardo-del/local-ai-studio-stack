@@ -1210,6 +1210,7 @@
         { title: "Quick-Open file or symbol", subtitle: "Jump to file or #symbol in Coding", category: "Coding", keywords: "open file symbol fuzzy ctrl+p", run: () => { go("coding")(); setTimeout(() => window.SLMultitaskerCoding?.openQuickOpen?.(), 80); } },
         { title: "Search in coding files", subtitle: "Jump to text across workspace", category: "Coding", keywords: "grep find ctrl+shift+f", run: () => { go("coding")(); setTimeout(() => window.SLMultitaskerCoding?.openSearch?.(), 80); } },
         { title: "Open Preferences", subtitle: "Themes, density, sound, VRAM handoff", category: "Settings", keywords: "theme accent dark compact notify", run: () => openPrefs() },
+        { title: "Use on your phone", subtitle: "Chat and make pictures from your phone", category: "Settings", keywords: "mobile remote tailscale link qr", run: () => window.SLMultitaskerPhone?.open() },
         { title: "Prompt templates", subtitle: "Saved reusable prompts across tabs", category: "Action", keywords: "snippets saved preset", run: () => openTemplates() },
         { title: "What's new", subtitle: "What changed in each update", category: "Help", keywords: "changelog guide update version news", run: () => window.SLMultitaskerGuide?.openNews() },
         { title: "Take the tour", subtitle: "A short walk through every tab", category: "Help", keywords: "tutorial guide help start onboarding", run: () => window.SLMultitaskerGuide?.startTour() },

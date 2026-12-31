@@ -256,6 +256,18 @@ The chat uses your local model unless you pick another AI above it. Click **Link
 
 API keys are billed by each company, separately from subscriptions such as Claude Pro or Google AI Pro, which can't be used in other apps this way. The model list comes from the company itself, so new models show up without an app update.
 
+## Use it from your phone
+
+Chat with your models, make pictures and see what your PC is doing from your phone, at home or away. Your PC has to be awake with the app open.
+
+1. Install [Tailscale](https://tailscale.com/download) on your PC and your phone, and sign in to the same account on both. It connects your own devices privately.
+2. In the app, open **Prefs** → **Use on your phone** and click **Turn on**. The first time, Tailscale may ask you to allow HTTPS.
+3. Click **Link a phone** and point your phone's camera at the code.
+
+Pictures use the model and settings from **Images**, without the extra steps such as upscaling. Make one there first. They are temporary until you tap **Save on PC**.
+
+A linked phone gets a page of its own that can't reach your files, code, settings or downloads. Each phone needs a one-time code, and you can remove it in the same window. Phone chats are stored on the phone and don't appear on your PC.
+
 ## Fit tags
 
 | Tag | What it means |
@@ -351,7 +363,7 @@ Start a model with `code-llm -code` and configure any OpenAI-compatible tool (Ze
 
 ## Privacy and data
 
-- The app, its helper and ComfyUI (when the app starts it) only accept connections from your own PC (`127.0.0.1`).
+- The app, its helper and ComfyUI (when the app starts it) only accept connections from your own PC (`127.0.0.1`). If you turn on **Use on your phone**, Tailscale also passes a separate, smaller page on to your own devices, over HTTPS. Its certificate puts your PC's Tailscale name in a public list.
 - Chats, characters, libraries and preferences are stored on your PC, in the browser profile of the app's window (`%LOCALAPPDATA%\io.github.slmultitasker` for the Windows app, `%LOCALAPPDATA%\SLMultitasker` for `code-llm`). Your default browser has its own separate data.
 - Keys and sign-ins for Hugging Face, Civitai and GitHub are optional. They are stored unencrypted in `studio-config.json` on your PC.
 - Keys and sign-ins for the cloud AIs in Coding are stored in the same file, encrypted by Windows so that only your Windows account on this PC can read them.
@@ -387,6 +399,7 @@ Every update that people will notice gets an entry at the top of `webui/studio-c
 ├── pi-agent.js                    Tells the coding agent Pi about your models
 ├── speedup.py                     Speed test that finds the fastest settings for a model
 ├── models_3d.py                   3D library and Poly Haven
+├── phone.py                       Chat and pictures from your phone
 ├── web_search.py                  Web search for Chat
 ├── server.js                      Development server for the interface
 ├── OLLAMA-HF-IMPORTER.bat         Menu for importing models
@@ -404,13 +417,15 @@ Every update that people will notice gets an entry at the top of `webui/studio-c
 │   ├── studio-comfy.js            Images tab and gallery
 │   ├── studio-3d.js               3D tab
 │   ├── studio-web.js              Web search in Chat
-│   ├── vendor/                    three.js, the 3D viewer (MIT), and its Draco decoder (Apache 2.0)
+│   ├── vendor/                    three.js, the 3D viewer (MIT), its Draco decoder (Apache 2.0) and qrcode-generator (MIT)
 │   ├── studio-comfy-families.js   Model types and prompting guides
 │   ├── studio-comfy-tools.js      Builds the ComfyUI workflows, reads PNG data
 │   ├── studio-comfy-graph.js      Node Graph editor
 │   ├── studio-comfy-animate.js    Animate / Video
 │   ├── studio-coding.js           Coding tab
 │   ├── studio-qol.js              Command palette, styles, templates, shortcuts
+│   ├── studio-phone.js            Use on your phone, in Prefs
+│   ├── phone.html, phone.js       The page that opens on the phone
 │   ├── studio-changelog.js        What each update brings, shown in What's new
 │   ├── studio-buddy.js            Tabby the cat and its tips
 │   ├── studio-guide.js            What's new window and the tour

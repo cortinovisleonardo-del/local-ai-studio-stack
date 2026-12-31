@@ -25,6 +25,14 @@
   "use strict";
   return [
     {
+      version: "2026-12-31.4",
+      title: "Your PC from your phone",
+      items: [
+        { title: "Chat and make pictures from your phone", text: "Click Prefs, then Use on your phone, and link it with a code. Your PC does the work, and you can follow it. It needs the free Tailscale app on both. Restart the app once first.", at: "#qol-open-prefs" },
+        { title: "Only what you need", text: "A linked phone can't open your files, code or settings, and you can remove it at any time.", at: "#qol-open-prefs" },
+      ],
+    },
+    {
       version: "2026-12-31.3",
       title: "A calmer Chat tab",
       items: [

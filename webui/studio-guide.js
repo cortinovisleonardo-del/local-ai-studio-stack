@@ -64,7 +64,7 @@
       text: f => f.hw?.vram > 0 ? "Look here when something feels slow. GPU memory is the one to watch: when it's full, models and images get much slower."
         : "Look here when something feels slow. RAM is the one to watch: when it's full, everything gets much slower." },
     { at: ["#qol-side-bar"], keys: true, title: "Find anything",
-      text: "Commands finds any tab, setting or character by name. Free VRAM clears the graphics card's memory. Prefs has 12 styles, sounds and backups.",
+      text: "Commands finds any tab, setting or character by name. Free VRAM clears the graphics card's memory. Prefs has 12 styles, sounds, backups and Use on your phone.",
       task: f => ({ text: `Press ${f.paletteKey} or click Commands, then close it with Esc`, when: () => Boolean(document.getElementById("qol-pal-box").open) }) },
     { at: ["#buddy", "#hud-guide"], title: f => f.buddy ? "I'll be right here" : "You're ready",
       text: f => (f.buddy ? "I give a tip when it fits what you're doing. Click me for another one, or to turn me off. " : "") + "To take this tour again, click What's new at the top." },

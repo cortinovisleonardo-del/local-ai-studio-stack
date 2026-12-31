@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en" data-tab="chat">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#120f17">
+  <meta name="robots" content="noindex">
+  <title>SL Multitasker</title>
+  <link rel="icon" href="data:,">
+  <style>
+    @font-face { font-family: "Gabarito"; src: url("fonts/gabarito.woff2") format("woff2"); font-weight: 400 900; font-display: swap; }
+    /* The app's own colours (index.html): coral is Chat, lime is Images. */
+    :root { color-scheme: dark; --bg: #17131c; --panel: #1f1a26; --raise: #2b2434; --line: #372e42; --edge: #7d6c8e; --text: #f4eff7; --muted: #b7abc2; --bad: #ff8a8a; --ink: #1c1022;
+      --chat: #ff9471; --pictures: #c8de5e; --tab: var(--chat); --display: "Gabarito", system-ui, sans-serif; }
+    [data-tab=pictures] { --tab: var(--pictures); }
+    * { box-sizing: border-box; margin: 0; }
+    [hidden] { display: none !important; }
+    body { height: 100dvh; display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; -webkit-text-size-adjust: 100%;
+      padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+    button, select, textarea, input { font: inherit; color: inherit; }
+    button { min-height: 44px; padding: 0 16px; border: 0; border-radius: 11px; background: var(--raise); cursor: pointer; }
+    button:active { filter: brightness(1.2); }
+    button:disabled { opacity: .45; }
+    .main { background: var(--tab); color: var(--ink); font-weight: 600; }
+    :focus-visible { outline: 2px solid var(--tab); outline-offset: 2px; }
+    textarea, input, select { width: 100%; min-height: 44px; padding: 10px 12px; background: var(--bg); border: 1px solid var(--edge); border-radius: 11px; }
+    textarea { display: block; resize: none; max-height: 34dvh; field-sizing: content; }
+    ::placeholder { color: var(--muted); opacity: 1; }
+    h1 { font: 700 26px/1.2 var(--display); text-wrap: balance; }
+    .dim { color: var(--muted); font-size: 14px; }
+    .bad { color: var(--bad); }
+
+    #link { flex: 1; overflow-y: auto; display: flex; flex-direction: column; justify-content: center; gap: 16px; padding: 24px; max-width: 440px; margin: 0 auto; width: 100%; }
+    #code { font: 600 24px/1.3 ui-monospace, monospace; letter-spacing: .12em; text-transform: uppercase; }
+    #app { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    header { display: flex; gap: 8px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+    header select { flex: 1; min-width: 0; text-overflow: ellipsis; }
+    header button { flex: none; }
+    #work { background: var(--panel); border-bottom: 1px solid var(--line); padding: 8px 16px; display: grid; gap: 8px; }
+    #work div, #making div { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
+    #work span:first-child, #making span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    progress { appearance: none; display: block; width: 100%; height: 5px; border: 0; border-radius: 9px; overflow: hidden; background: var(--raise); }
+    progress::-webkit-progress-bar { background: var(--raise); }
+    progress::-webkit-progress-value { background: var(--pictures); }
+    progress::-moz-progress-bar { background: var(--pictures); }
+    progress:indeterminate::-moz-progress-bar { background: var(--line); }
+
+    main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    .scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; overscroll-behavior: contain; }
+    .empty { height: 100%; display: flex; flex-direction: column; justify-content: end; gap: 8px; padding-bottom: 8px; }
+    .msg { margin-bottom: 20px; overflow-wrap: anywhere; }
+    .msg.user { margin-left: 15%; width: fit-content; max-width: 85%; margin-inline: auto 0; background: var(--raise); border-radius: 16px 16px 4px 16px; padding: 10px 14px; white-space: pre-wrap; }
+    .msg :is(p, ul, ol, pre, blockquote, table, h1, h2, h3, h4) + * { margin-top: 10px; }
+    .msg :is(h1, h2, h3, h4) { font: 600 18px/1.3 var(--display); }
+    .msg :is(ul, ol) { padding-left: 22px; }
+    .msg pre { overflow-x: auto; background: #120e17; border-radius: 10px; padding: 12px; font-size: 14px; }
+    .msg :not(pre) > code { background: var(--raise); border-radius: 5px; padding: 1px 5px; font-size: .9em; }
+    .msg table { display: block; overflow-x: auto; border-collapse: collapse; }
+    .msg :is(td, th) { border: 1px solid var(--line); padding: 5px 9px; text-align: left; }
+    .msg a { color: var(--chat); }
+    .bar { display: flex; align-items: end; gap: 8px; padding: 8px 12px; background: var(--panel); border-top: 1px solid var(--line); }
+    #gallery:has(.empty) { height: 100%; }
+    figure { margin-bottom: 24px; }
+    figure img { display: block; width: 100%; height: auto; border-radius: 12px; background: var(--panel); }
+    figcaption { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
+    figcaption button { flex: none; }
+    #making { display: grid; gap: 8px; margin-bottom: 24px; }
+
+    nav { display: flex; gap: 8px; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); background: #120f17; }
+    nav button { flex: 1; background: none; color: var(--muted); }
+    nav button[aria-pressed=true] { background: var(--tab); color: var(--ink); font-weight: 600; }
+    @media (min-width: 700px) { .scroll > *, .bar > * { max-width: 680px; } .scroll > * { margin-inline: auto; } .msg.user { margin-right: max(0px, calc(50% - 340px)); } .bar { justify-content: center; } }
+  </style>
+</head>
+<body>
+  <form id="link" hidden>
+    <h1>Link this phone to your PC</h1>
+    <p>In SL Multitasker on your PC, open Prefs, then Use on your phone, and click Link a phone.</p>
+    <label for="code">Code from your PC</label>
+    <input id="code" type="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="9" required>
+    <p id="link-error" class="bad" role="alert" hidden></p>
+    <button class="main">Link this phone</button>
+  </form>
+
+  <div id="app" hidden>
+    <header>
+      <select id="model" aria-label="Model"></select>
+      <button type="button" id="new">New chat</button>
+    </header>
+    <div id="lost" class="bar bad" role="alert" hidden>Your PC isn't answering. It may be asleep, or the app is closed.</div>
+    <div id="work" aria-label="Running on your PC" hidden></div>
+    <main id="chat">
+      <div id="messages" class="scroll"></div>
+      <form class="bar" id="ask">
+        <textarea id="prompt" rows="1" aria-label="Message" placeholder="Message your model"></textarea>
+        <button class="main" id="send">Send</button>
+        <button type="button" id="stop" hidden>Stop</button>
+      </form>
+    </main>
+    <main id="pictures" hidden>
+      <div class="scroll">
+        <div id="making" hidden><div><span id="making-what"></span><span id="making-pct"></span></div><progress id="making-bar" max="100" aria-label="Picture progress"></progress></div>
+        <p id="picture-error" class="bad" role="alert" hidden></p>
+        <div id="gallery"></div>
+      </div>
+      <form class="bar" id="draw">
+        <textarea id="idea" rows="1" aria-label="Describe a picture" placeholder="Describe a picture"></textarea>
+        <button class="main" id="make">Make</button>
+        <button type="button" id="cancel" hidden>Stop</button>
+      </form>
+    </main>
+    <nav aria-label="Sections">
+      <button type="button" data-tab="chat" aria-pressed="true">Chat</button>
+      <button type="button" data-tab="pictures" aria-pressed="false">Pictures</button>
+    </nav>
+  </div>
+  <script src="studio-markdown.js"></script>
+  <script src="phone.js"></script>
+</body>
+</html>

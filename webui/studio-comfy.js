@@ -332,7 +332,7 @@
   let gallery = [];
   try { gallery = JSON.parse(localStorage.getItem(GALLERY_KEY) || "[]"); if (!Array.isArray(gallery)) gallery = []; } catch { gallery = []; }
 
-  const saveSettings = () => { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch {} };
+  const saveSettings = () => { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch {} leavePhoneTemplate(); };
   const savePresets = () => { try { localStorage.setItem(PRESETS_KEY, JSON.stringify(presets)); } catch {} };
   const saveGallery = () => { try { localStorage.setItem(GALLERY_KEY, JSON.stringify(gallery.slice(0, 60))); } catch {} };
 
@@ -364,6 +364,7 @@
     return url;
   }
 
+  let phoneTimer = 0, phoneTemplate = "";
   let lastDisc = null, lastStatus = null, bootState = null, generatingJob = false, activePromptId = "", timerTick = 0, jobStart = 0;
   let unloadTimer = 0, unloadInFlight = false, pendingUnloadLabel = "", loadedComfyPipeline = "";
   const MODEL_UNLOAD_LABELS = {
@@ -507,6 +508,7 @@
     try { lastStatus = await helper("/comfy/status"); } catch { lastStatus = null; }
     renderStatusBar();
     populateSelectors();
+    leavePhoneTemplate();
     renderEngineHint();
     renderLoraStack();
     renderAdetailerInventory();
@@ -2971,6 +2973,19 @@
       : "ComfyUI was not found. Start it on 127.0.0.1:8188 or click Rescan PC.");
   }
 
+  // Pictures started on a phone use the settings from here, so the helper keeps a workflow with a mark where the words go (phone.py).
+  function leavePhoneTemplate() {
+    clearTimeout(phoneTimer);
+    phoneTimer = setTimeout(() => {
+      if (!lastStatus?.reachable || !mergedLists().checkpoints.length) return;   // only a running ComfyUI says which engines it has
+      const { workflow, params } = buildWorkflowFromUI("SLPHONEPROMPT", null, {}, { plain: true, batchSize: 1, seed: 1234567 });
+      const body = { graph: workflow, model: params.checkpoint }, text = JSON.stringify(body);
+      if (text === phoneTemplate) return;
+      phoneTemplate = text;
+      helper("/phone/template", body).catch(() => { phoneTemplate = ""; });
+    }, 1500);
+  }
+
   function buildWorkflowFromUI(overridePrompt, overrideSize, uploaded = {}, paramOverrides = null) {
     const ov = paramOverrides && typeof paramOverrides === "object" ? paramOverrides : {};
     const plain = ov.plain === true;    // only the picture itself, whatever else is switched on in Images
@@ -3184,6 +3199,7 @@
       setStage("Checking ComfyUI connection…", 8);
       const st = await ensureComfyReady(wrapStatus);
       lastStatus = st;
+      leavePhoneTemplate();
       checkStopped();
       if (!settings.checkpoint && st.checkpoints?.length) {
         settings.checkpoint = st.checkpoints[0];

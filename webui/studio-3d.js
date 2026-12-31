@@ -784,7 +784,7 @@
     get.hidden = !status || status.supported === false || !missing.length || loading || !(status.installed || status.reachable);
     get.textContent = `Download (${mb(missing.reduce((n, f) => n + f.bytes, 0))})`;
     $("t3-make").hidden = Boolean(job);
-    $("t3-make").disabled = !(byText() ? $("t3-text").value.trim() : picture) || Boolean(setup);
+    $("t3-night").disabled = $("t3-make").disabled = !(byText() ? $("t3-text").value.trim() : picture) || Boolean(setup);
     $("t3-job").hidden = !job;
   }
 
@@ -863,6 +863,30 @@
       await follow(mine);
     } catch (err) { endJob(mine, err); }
   }
+  // The same model as Make 3D model would make, as a job for studio-night.js.
+  async function nightJob(onStatus) {
+    const text = byText() ? $("t3-text").value.trim() : "", source = picture;
+    if (!(byText() ? text : source)) throw new Error(byText() ? "Describe a 3D model first." : "Choose a picture first.");
+    const comfy = await Comfy.ensureReady(onStatus);
+    if (text && !imageModel() && !comfy?.checkpoints?.length) throw new Error("Text to model needs an image model to draw with. Get one in Models, under Hugging Face · Image.");
+    status = await helper("/3d/status");
+    drawCreate();
+    if (!$("t3-setup").hidden) throw new Error($("t3-setup-text").textContent);
+    const id = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+    const image = text ? "@picture" : (await helper("/comfy/upload", { dataUrl: source.dataUrl, filename: `slm3d_${id}.png`, overwrite: true })).name;
+    const graph = buildModelGraph({ image, files: status.files, model: model3d(), quality: quality(), seed: Math.floor(Math.random() * 2 ** 31), prefix: `slm3d_${id}` });
+    return {
+      kind: "3d", title: text ? pictureName({ prompt: text }) : source.name, meta: text ? { prompt: textPrompt(text) } : {},
+      steps: text ? [Comfy.plainGraph(textPrompt(text), { width: 1024, height: 1024 }, { negative: TEXT_NEGATIVE }), graph] : [graph],
+    };
+  }
+  // Opens a model that the night shift put into the library.
+  async function openModel(name) {
+    Models.show("3d");
+    await refreshLibrary();
+    await libraryAction(name, "open");
+  }
+
   // Also picks up a job that was running when the page closed.
   async function follow(mine) {
     const from = mine.from || 8;
@@ -1037,5 +1061,5 @@
     follow(job).catch(err => endJob(job, err));
   }
 
-  return { ...shared, usePicture, pictureName, dropped, isDirty };
+  return { ...shared, usePicture, pictureName, dropped, isDirty, nightJob, openModel };
 });

@@ -16,6 +16,7 @@ code-llm.cmd
 hf-get.*
 studio-config.json
 speedups.json
+night-shift.json
 comfy.log
 node_modules/
 studio-config.json.*

@@ -12,7 +12,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 _LOCAL_OPENER = build_opener(ProxyHandler({}))
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import coding_ai, models_3d, speedup, web_search
+import coding_ai, models_3d, night_shift, speedup, web_search
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--base", default=os.path.dirname(os.path.abspath(__file__)))
@@ -6063,7 +6063,7 @@ def comfy_stitch_videos(body):
     # Trim old stitched files over 25 to keep disk lean
     try:
         cached = sorted(
-            [os.path.join(SLM_STITCH_DIR, f) for f in os.listdir(SLM_STITCH_DIR)],
+            [os.path.join(SLM_STITCH_DIR, f) for f in os.listdir(SLM_STITCH_DIR) if not f.startswith("night_")],  # those belong to night_shift.py
             key=lambda p: os.path.getmtime(p),
         )
         for stale in cached[:-25]:
@@ -9505,6 +9505,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, info())
             if route == "/speedup":
                 return self.reply(200, speedup.status())
+            if route == "/night":
+                return self.reply(200, night_shift.status())
             if route == "/downloads":
                 with jobs_lock:
                     snap = [public(j) for j in jobs.values()]
@@ -9634,7 +9636,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed() or ctype != "application/json":
             return self.reply(403, {"error": "forbidden"})
         try:
-            big = ("/comfy/upload", "/comfy/tags/save", "/comfy/generate", "/code/file", "/code/ai/chat")
+            big = ("/comfy/upload", "/comfy/tags/save", "/comfy/generate", "/code/file", "/code/ai/chat", "/night/add")
             max_body = (30 << 20) if route in big else (2 << 20)
             try:
                 clen = max(0, int(self.headers.get("Content-Length") or 0))
@@ -9659,9 +9661,13 @@ class Handler(BaseHTTPRequestHandler):
                 os.startfile(models_3d.folder)
                 return self.reply(200, {"ok": True})
             if route == "/speedup":
+                if night_shift.state["running"]:
+                    raise ValueError("Night shift is running. Add the speed test to its list, or stop it first.")
                 return self.reply(200, speedup.start(body.get("models")))
             if route == "/speedup/stop":
                 return self.reply(200, speedup.stop())
+            if route.startswith("/night/"):
+                return self.reply(200, night_shift.act(route[len("/night/"):], body))
             if route == "/download":
                 job = _start_hf_repo_download(body)
                 return self.reply(200, public(job))
@@ -10529,6 +10535,7 @@ def watchdog():
 
 
 speedup.configure(types.SimpleNamespace(**globals()))
+night_shift.configure(types.SimpleNamespace(**globals()))
 
 
 if __name__ == "__main__":

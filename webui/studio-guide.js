@@ -66,6 +66,8 @@
     { at: ["#qol-side-bar"], keys: true, title: "Find anything",
       text: "Commands finds any tab, setting or character by name. Free VRAM clears the graphics card's memory. Prefs has 12 styles, sounds and backups.",
       task: f => ({ text: `Press ${f.paletteKey} or click Commands, then close it with Esc`, when: () => Boolean(document.getElementById("qol-pal-box").open) }) },
+    { at: ["#hud-night"], title: "Let it work while you're away",
+      text: "For tonight, in Images and 3D, puts a job on this list. Press Start before you leave, and the results are waiting here when you're back." },
     { at: ["#buddy", "#hud-guide"], title: f => f.buddy ? "I'll be right here" : "You're ready",
       text: f => (f.buddy ? "I give a tip when it fits what you're doing. Click me for another one, or to turn me off. " : "") + "To take this tour again, click What's new at the top." },
   ];

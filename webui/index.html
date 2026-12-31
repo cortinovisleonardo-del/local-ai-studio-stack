@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2026-12-31.3" />
+  <meta name="sl-ui-version" content="2026-12-31.4" />
   <script>
     (() => {
       // New here? Decide before anything else is stored: new users get the tour, everyone else what's new (studio-guide.js).
@@ -73,7 +73,7 @@
       if (p.density) document.documentElement.dataset.density = p.density;
     } catch {}
   </script>
-  <link rel="stylesheet" href="studio-styles.css?v=2026-12-31.3" />
+  <link rel="stylesheet" href="studio-styles.css?v=2026-12-31.4" />
   <style>
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215; }
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito-ext.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+1E00-1E9F, U+1EF2-1EFF; }
@@ -1505,7 +1505,7 @@
   </style>
 </head>
 <body>
-  <div id="hud"><div id="hud-info"></div><div id="hud-tasks" hidden aria-live="polite"></div><div id="hud-actions"><button type="button" id="hud-vram" class="hud-vram" hidden title="Live GPU memory — click to free VRAM"><span class="hud-vram-bar" aria-hidden="true"><i id="hud-vram-fill"></i></span><span id="hud-vram-txt" class="mono">0 / 0 GB</span></button><button type="button" id="hud-dl-btn" class="hud-dl-btn" aria-expanded="false" aria-controls="qol-dl-drawer" title="Downloads &amp; transfers"><span id="hud-dl-bar" class="hud-dl-bar" hidden aria-hidden="true"></span><span id="hud-dl-lbl">Downloads</span></button><button type="button" id="hud-update" title="A new version of SL Multitasker is ready" hidden>Install update</button><button type="button" id="hud-guide" title="What changed in each update, and the tour of the app">What's new</button><button type="button" id="hud-reload" title="Clear browser cache and reload the latest UI (keeps your chats, characters, and libraries)">Hard reload</button><button type="button" id="stop-btn" title="Safely shut down llama-server, ComfyUI, downloads, and studio.py">Shut down</button></div></div>
+  <div id="hud"><div id="hud-info"></div><div id="hud-tasks" hidden aria-live="polite"></div><div id="hud-actions"><button type="button" id="hud-vram" class="hud-vram" hidden title="Live GPU memory — click to free VRAM"><span class="hud-vram-bar" aria-hidden="true"><i id="hud-vram-fill"></i></span><span id="hud-vram-txt" class="mono">0 / 0 GB</span></button><button type="button" id="hud-dl-btn" class="hud-dl-btn" aria-expanded="false" aria-controls="qol-dl-drawer" title="Downloads &amp; transfers"><span id="hud-dl-bar" class="hud-dl-bar" hidden aria-hidden="true"></span><span id="hud-dl-lbl">Downloads</span></button><button type="button" id="hud-night" class="hud-dl-btn" title="Line up pictures, 3D models and speed tests to run while you're away">Night shift</button><button type="button" id="hud-update" title="A new version of SL Multitasker is ready" hidden>Install update</button><button type="button" id="hud-guide" title="What changed in each update, and the tour of the app">What's new</button><button type="button" id="hud-reload" title="Clear browser cache and reload the latest UI (keeps your chats, characters, and libraries)">Hard reload</button><button type="button" id="stop-btn" title="Safely shut down llama-server, ComfyUI, downloads, and studio.py">Shut down</button></div></div>
   <div id="qol-offline-bar" hidden role="alert"><span>The local helper is not answering, so models, ComfyUI and stats are paused. <span id="offline-help">Run <code>code-llm -restart</code> if needed.</span></span><button type="button" id="qol-offline-retry" class="quiet">Retry now</button></div>
   <aside id="sidebar">
     <button id="new-chat"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12"/></svg>New chat</button>
@@ -1976,6 +1976,7 @@
             </div>
             <div class="row">
               <button type="button" id="cm-gen" class="main-btn grow cm-gen-btn">Generate</button>
+              <button type="button" id="cm-night" title="Add this picture to Night shift, to make it later">For tonight</button>
               <button type="button" id="cm-stop-job" hidden>Stop</button>
             </div>
             <progress id="cm-prog-bar" value="0" max="100" hidden></progress>
@@ -2072,6 +2073,7 @@
             <button type="button" id="t3-setup-get" class="main-btn" hidden>Download</button>
           </div>
           <button type="button" id="t3-make" class="main-btn" disabled>Make 3D model</button>
+          <button type="button" id="t3-night" title="Add this model to Night shift, to make it later" disabled>For tonight</button>
           <div id="t3-job" hidden>
             <p id="t3-job-text" role="status"></p>
             <div class="t3-bar"><i id="t3-job-bar"></i></div>
@@ -3568,7 +3570,7 @@
         if (window.caches?.keys) await Promise.all((await caches.keys()).map(k => caches.delete(k))).catch(() => {});
         if (navigator.serviceWorker?.getRegistrations) await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.unregister())).catch(() => {});
         try { sessionStorage.removeItem("sl_multitasker_ui_reloaded"); } catch {}
-        await Promise.all(["index.html", "studio-styles.css", "studio-markdown.js", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-web.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
+        await Promise.all(["index.html", "studio-styles.css", "studio-markdown.js", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-night.js", "studio-web.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
       } finally {
         const u = new URL(location.href);
         u.searchParams.set("v", String(Date.now()));
@@ -4059,7 +4061,7 @@
   <div id="cm-tag-pop" hidden role="listbox" aria-label="Tag suggestions"></div>
   <script>
     (() => {
-      const NAMES = { chat: "Chat", images: "Images", "3d": "3D", coding: "Coding", models: "Models" };
+      const NAMES = { chat: "Chat", images: "Images", "3d": "3D", coding: "Coding", models: "Models", night: "Night shift" };
       const state = {};
       let curView = "chat";
       let chatWasGen = false;
@@ -4185,6 +4187,7 @@
         const b = e.target.closest("button[data-go]");
         if (!b) return;
         const v = b.dataset.go;
+        if (v === "night") return window.SLMultitaskerNight.open();
         if (window.SLMultitaskerModels?.show) window.SLMultitaskerModels.show(v);
         else document.querySelector(`#views button[data-view="${v}"]`)?.click();
       });
@@ -4501,6 +4504,24 @@
   <div id="qol-ctx-menu" class="qol-ctx-menu" role="menu" hidden></div>
   <div id="qol-undo-stack" class="qol-undo-stack" hidden></div>
 
+  <dialog id="night-box" aria-labelledby="night-title">
+    <div class="night-head"><h1 id="night-title">Night shift</h1><button type="button" id="night-close" class="quiet">Close</button></div>
+    <p class="dim">Your PC works through this list one job at a time, so nothing competes for the graphics card. You can close the window, but keep the PC plugged in and a laptop open. Your chat model is unloaded while it works.</p>
+    <p id="night-battery" class="night-bad" hidden>Your PC is on battery. Plug it in, or it may go to sleep.</p>
+    <ul id="night-list" class="night-rows"></ul>
+    <div id="night-speed" class="row" hidden><select id="night-model" class="grow" aria-label="Model for a speed test"></select><button type="button" id="night-add-speed" title="Finds the fastest settings for this model, like Speed up in Models">Add speed test</button></div>
+    <div id="night-now" hidden><p id="night-now-text" role="status"></p><div class="t3-bar"><i id="night-bar"></i></div></div>
+    <p id="night-note" role="status"></p>
+    <button type="button" id="night-start" class="main-btn" disabled>Start</button>
+    <button type="button" id="night-stop" hidden>Stop</button>
+    <section id="night-done" aria-labelledby="night-sum" hidden>
+      <h2 id="night-sum"></h2>
+      <div id="night-pics"></div>
+      <ul id="night-rows" class="night-rows"></ul>
+      <div class="row"><button type="button" id="night-save" class="main-btn" hidden>Save all</button><button type="button" id="night-clear" class="quiet" hidden>Clear finished</button></div>
+    </section>
+  </dialog>
+
   <dialog id="gd-news" aria-labelledby="gd-news-title">
     <div class="gd-news-head"><h1 id="gd-news-title">What's new</h1><button type="button" id="gd-news-tour">Take the tour</button></div>
     <div id="gd-news-body" tabindex="-1"></div>
@@ -4532,7 +4553,7 @@
   </div>
 
   <script>
-    for (const file of ["studio-markdown.js", "studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-web.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"]) {
+    for (const file of ["studio-markdown.js", "studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-night.js", "studio-web.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"]) {
       const ext = document.createElement("script");
       ext.src = file + "?t=" + Date.now();
       ext.async = false; // keep this order

@@ -8,7 +8,7 @@
   "use strict";
 
   const invoke = root.__TAURI__?.core?.invoke || null;
-  const NAMES = { chat: "Chat", images: "Images", "3d": "3D", coding: "Coding", models: "Models" };
+  const NAMES = { chat: "Chat", images: "Images", "3d": "3D", coding: "Coding", models: "Models", night: "Night shift" };
 
   // What would be lost if the app stopped now. The app (desktop/src/main.rs) asks for this before it quits, restarts or updates.
   // Older images don't count: ComfyUI may have cleared them long ago.

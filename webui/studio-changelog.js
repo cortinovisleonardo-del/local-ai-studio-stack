@@ -25,6 +25,14 @@
   "use strict";
   return [
     {
+      version: "2026-12-31.4",
+      title: "Night shift",
+      items: [
+        { title: "Let your PC work while you sleep", text: "Click For tonight in Images or 3D to put a picture or a model on a list, then press Start in Night shift at the top. Jobs run one at a time, also with the window closed. Restart the app once first.", at: "#hud-night" },
+        { title: "See what got done", text: "When you're back, Night shift shows your new pictures, 3D models and speed tests, and what went wrong if something did.", at: "#hud-night" },
+      ],
+    },
+    {
       version: "2026-12-31.3",
       title: "A calmer Chat tab",
       items: [

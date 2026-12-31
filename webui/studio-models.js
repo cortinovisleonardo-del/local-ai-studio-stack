@@ -1114,11 +1114,11 @@
   function speedResult(id) {
     const r = speed.results?.[id];
     if (!r) return "";
-    const text = r.error ? `Speed test failed: ${r.error}`
-      : r.way ? `${r.before} → ${r.after} tokens per second with ${r.way}`
-      : `${r.before} tokens per second. ${r.tried ? "Nothing tested was faster." : "No add-on found. Only repeated text is sped up."}`;
-    return `<div class="m-local-meta" data-speed-result="1">${esc(text)}${r.note ? ` ${esc(r.note)}.` : ""}</div>`;
+    return `<div class="m-local-meta" data-speed-result="1">${esc(speedText(r))}</div>`;
   }
+  const speedText = r => (r.error ? `Speed test failed: ${r.error}`
+    : r.way ? `${r.before} → ${r.after} tokens per second with ${r.way}`
+    : `${r.before} tokens per second. ${r.tried ? "Nothing tested was faster." : "No add-on found. Only repeated text is sped up."}`) + (r.note ? ` ${r.note}.` : "");
   async function startSpeed(ids) {
     if (busy || generating()) { toast("Wait for the current action to finish."); return; }
     const many = ids.length > 1 ? `${ids.length} models` : ids[0];
@@ -1945,6 +1945,7 @@
     clearFailedDownloads,
     getJobs: () => jobs.slice(),
     getLocal: () => local.slice(),
+    speedText, pollSpeed,
     getHw: () => hw,
     fitLimit,
     // Opens or closes the picks without changing what the person chose. Returns how it was.

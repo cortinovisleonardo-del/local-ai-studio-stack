@@ -2661,31 +2661,35 @@
   const canMakeLarge = im => !isAnimatedItem(im) && !((im.width || 0) * (im.height || 0) > 6.5e6);
 
   // Redraws an image of any model at 4K: Turbo adds detail and keeps the picture as it is.
+  function compileLarge(im, imageName, width, height) {
+    const checkpoint = pickFinisher(im.model);
+    return window.SLMultitaskerComfyTools.compileStudioWorkflow({
+      checkpoint,
+      family: ckptFamily(checkpoint),
+      turboLora: turboState().lora,
+      handDetector: settings.fixHands ? handDetector() : "",
+      prompt: im.prompt || "",
+      seed: im.seed,
+      clipSkip: settings.clipSkip,
+      loras: im.model === checkpoint && checkpoint === settings.checkpoint ? settings.loras : [],
+      img2img: { enabled: true, imageName, width, height },
+      denoise: TURBO_KEEP,
+      finalSize: "4k",
+    });
+  }
   async function makeLarge(im, onStatus) {
     if (generatingJob) throw new Error("An image is already generating. Click Stop first.");
     lastStatus = await ensureComfyReady(onStatus);
     const st = turboState();
     if (st.missing.length) throw new Error("4K needs a one-time download. Set Engine to Turbo to get it.");
     if (st.needsRestart) throw new Error("Restart ComfyUI once to turn on Turbo.");
-    const checkpoint = pickFinisher(im.model);
+    const checkpoint = pickFinisher(im.model);     // compileLarge uses the same one
     if (!checkpoint) throw new Error("4K needs an SDXL-type model, like Illustrious, NoobAI or Pony.");
     const pic = new Image();
     pic.src = viewUrl(im);
     await pic.decode().catch(() => { throw new Error(GONE_TEXT); });
     const { naturalWidth: width, naturalHeight: height } = pic;
-    const built = window.SLMultitaskerComfyTools.compileStudioWorkflow({
-      checkpoint,
-      family: ckptFamily(checkpoint),
-      turboLora: st.lora,
-      handDetector: settings.fixHands ? handDetector() : "",
-      prompt: im.prompt || "",
-      seed: im.seed,
-      clipSkip: settings.clipSkip,
-      loras: im.model === checkpoint && checkpoint === settings.checkpoint ? settings.loras : [],
-      img2img: { enabled: true, imageName: `${im.subfolder ? `${im.subfolder}/` : ""}${im.filename} [${im.type || "output"}]`, width, height },
-      denoise: TURBO_KEEP,
-      finalSize: "4k",
-    });
+    const built = compileLarge(im, `${im.subfolder ? `${im.subfolder}/` : ""}${im.filename} [${im.type || "output"}]`, width, height);
     if (built.width * built.height <= width * height) throw new Error("This image is already that large.");
     const out = await runImageJob({
       workflowOverride: built.graph,
@@ -3092,6 +3096,58 @@
     return res.name;
   }
 
+  async function uploadAttachments(setStage) {
+    const uploaded = {};
+    if (settings.mode !== "simple") return uploaded;
+    if (settings.img2imgEnabled && inpaintPad?.hasImage()) {
+      setStage("Uploading init/mask image to ComfyUI…", 14);
+      uploaded.img2img = await uploadDataUrl(inpaintPad.exportDataUrl(), "init");
+      uploaded.hasMask = inpaintPad.hasMask();
+      uploaded.initSize = inpaintPad.size();
+    }
+    if (settings.controlNetEnabled && cnImageDataUrl) {
+      setStage("Uploading ControlNet image to ComfyUI…", 16);
+      uploaded.controlNet = await uploadDataUrl(cnImageDataUrl, "cnet");
+    }
+    return uploaded;
+  }
+
+  // What the gallery keeps about a picture, besides its file.
+  function itemInfo(params, engine = "") {
+    const curMeta = activeCkptMeta?.() || {};
+    const tools = window.SLMultitaskerComfyTools;
+    const outInfo = tools?.computeExpectedOutputSize
+      ? tools.computeExpectedOutputSize(params)
+      : { baseWidth: params.width, baseHeight: params.height, width: params.width, height: params.height, scale: 1, upscaled: false, mode: "" };
+    const activeAdCount = params.adetailer?.enabled && Array.isArray(params.adetailer.passes)
+      ? params.adetailer.passes.filter(p => p && p.enabled !== false && p.model).length
+      : 0;
+    return {
+      prompt: params.prompt,
+      negative: params.negative,
+      seed: params.seed,
+      baseWidth: params.canvasWidth || outInfo.baseWidth,
+      baseHeight: params.canvasHeight || outInfo.baseHeight,
+      width: outInfo.width,
+      height: outInfo.height,
+      upscaleScale: outInfo.upscaled ? outInfo.scale : 0,
+      upscaleMode: outInfo.upscaled ? (outInfo.mode || "model") : "",
+      adetailerCount: activeAdCount,
+      steps: params.steps || null,
+      cfg: params.cfg || null,
+      sampler: params.sampler || "",
+      scheduler: params.scheduler || "",
+      frames: params.frames || null,
+      fps: params.fps || null,
+      model: params.checkpoint || params.modelName || settings.checkpoint || "",
+      family: params.family || engine || curMeta.family || "",
+      ...(params.clipSkip ? { clipSkip: params.clipSkip } : {}),
+      ...(params.vae ? { vae: params.vae } : {}),
+      ...(Array.isArray(params.loras) ? { loras: params.loras.map(l => ({ ...l })) } : {}),
+      turbo: Boolean(params.turbo),
+    };
+  }
+
   async function stopImageJob() {
     generatingJob = false;
     if (canvasAbort) canvasAbort.abort();
@@ -3189,19 +3245,7 @@
         settings.checkpoint = st.checkpoints[0];
         populateSelectors();
       }
-      const uploaded = {};
-      if (settings.mode === "simple" && !opts.skipAttachments) {
-        if (settings.img2imgEnabled && inpaintPad?.hasImage()) {
-          setStage("Uploading init/mask image to ComfyUI…", 14);
-          uploaded.img2img = await uploadDataUrl(inpaintPad.exportDataUrl(), "init");
-          uploaded.hasMask = inpaintPad.hasMask();
-          uploaded.initSize = inpaintPad.size();
-        }
-        if (settings.controlNetEnabled && cnImageDataUrl) {
-          setStage("Uploading ControlNet image to ComfyUI…", 16);
-          uploaded.controlNet = await uploadDataUrl(cnImageDataUrl, "cnet");
-        }
-      }
+      const uploaded = opts.skipAttachments ? {} : await uploadAttachments(setStage);
       const { workflow, params } = opts.workflowOverride
         ? { workflow: opts.workflowOverride, params: opts.paramsOverride || {} }
         : buildWorkflowFromUI(opts.prompt, opts.size, uploaded, opts.paramOverrides || null);
@@ -3264,41 +3308,8 @@
           setStage(fmt.shortLabel, fmt.pct, fmt.etaSec);
         }
         if (h.done && h.images?.length) {
-          const curMeta = activeCkptMeta?.() || {};
-          const tools = window.SLMultitaskerComfyTools;
-          const outInfo = tools?.computeExpectedOutputSize
-            ? tools.computeExpectedOutputSize(params)
-            : { baseWidth: params.width, baseHeight: params.height, width: params.width, height: params.height, scale: 1, upscaled: false, mode: "" };
-          const activeAdCount = params.adetailer?.enabled && Array.isArray(params.adetailer.passes)
-            ? params.adetailer.passes.filter(p => p && p.enabled !== false && p.model).length
-            : 0;
-          const added = h.images.map(img => ({
-            ...img,
-            prompt: params.prompt,
-            negative: params.negative,
-            seed: params.seed,
-            baseWidth: params.canvasWidth || outInfo.baseWidth,
-            baseHeight: params.canvasHeight || outInfo.baseHeight,
-            width: outInfo.width,
-            height: outInfo.height,
-            upscaleScale: outInfo.upscaled ? outInfo.scale : 0,
-            upscaleMode: outInfo.upscaled ? (outInfo.mode || "model") : "",
-            adetailerCount: activeAdCount,
-            steps: params.steps || null,
-            cfg: params.cfg || null,
-            sampler: params.sampler || "",
-            scheduler: params.scheduler || "",
-            frames: params.frames || null,
-            fps: params.fps || null,
-            model: params.checkpoint || params.modelName || settings.checkpoint || "",
-            family: params.family || (opts.workflowOverride ? params.engine : "") || curMeta.family || "",
-            ...(params.clipSkip ? { clipSkip: params.clipSkip } : {}),
-            ...(params.vae ? { vae: params.vae } : {}),
-            ...(Array.isArray(params.loras) ? { loras: params.loras.map(l => ({ ...l })) } : {}),
-            turbo: Boolean(params.turbo),
-            favorite: false,
-            at: Date.now(),
-          }));
+          const info = itemInfo(params, opts.workflowOverride ? params.engine : "");
+          const added = h.images.map(img => ({ ...img, ...info, favorite: false, at: Date.now() }));
           if (!opts.skipGalleryAppend) {
             gallery = [...added, ...gallery.filter(x => !added.some(a => a.filename === x.filename && a.subfolder === x.subfolder))].slice(0, 60);
             saveGallery();
@@ -3333,6 +3344,20 @@
         window.SLMultitaskerTasks?.clear("images");
       }
     }
+  }
+
+  // The same picture as Generate would make, as a job for studio-night.js. Several at once become several in a row.
+  async function nightJob(onStatus) {
+    if (settings.mode === "animate") throw new Error("Night shift can't make videos yet. Choose Studio to add a picture.");
+    lastStatus = await ensureComfyReady(onStatus, true);
+    const { workflow, params } = buildWorkflowFromUI(null, null, await uploadAttachments(onStatus), { batchSize: 1 });
+    const steps = [workflow], meta = itemInfo(params);
+    if (wantsTurboPass()) {
+      const large = compileLarge(meta, "@picture", params.width, params.height);
+      steps.push(large.graph);
+      Object.assign(meta, { width: large.width, height: large.height, upscaleScale: Number((large.width / params.width).toFixed(1)), upscaleMode: "Turbo" });
+    }
+    return { kind: "picture", title: params.prompt || "Picture", steps, meta, count: settings.mode === "simple" ? Number(settings.batchSize) || 1 : 1 };
   }
 
   let queueCheck = 0;
@@ -6002,6 +6027,15 @@
     parseImagineCommand,
     extractScenePrompt,
     runImageJob,
+    nightJob,
+    // Only the picture itself, whatever else is switched on in Images.
+    plainGraph: (prompt, size, overrides) => buildWorkflowFromUI(prompt, size, {}, { ...overrides, plain: true, batchSize: 1 }).workflow,
+    addToGallery: im => {
+      if (gallery.some(x => itemKey(x) === itemKey(im))) return;
+      gallery = [im, ...gallery].slice(0, 60);
+      saveGallery();
+      renderGallery();
+    },
     stopImageJob,
     downloadImage,
     isUnsaved,

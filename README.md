@@ -40,7 +40,7 @@ SL Multitasker is a launcher and a browser interface for [llama.cpp](https://git
 | **Models** | Search Hugging Face, Civitai and GitHub. Every result shows whether it [fits your PC](#fit-tags). Downloads can resume and are checked. |
 | **PC usage** | Watch CPU, RAM, GPU, VRAM, temperature, power, disk and tokens per second live. |
 
-Across all tabs you also get a command palette (`Ctrl+K`), prompt templates, drag and drop, 12 visual styles, a **Free VRAM** button, and progress for downloads and running jobs in the top bar. A tour lets new users try each tab, Tabby the cat gives tips on what you are doing, and **What's new** lists the changes after each update. Every tab has its own colour, and a tab that is working fills up in the sidebar, so you can see what is running from anywhere. Prefer one colour for everything? Pick it in **Prefs**.
+Across all tabs you also get a command palette (`Ctrl+K`), prompt templates, drag and drop, 12 visual styles, a **Free VRAM** button, progress for downloads and running jobs in the top bar, and a [night shift](#night-shift) that works through a list of jobs while you're away. A tour lets new users try each tab, Tabby the cat gives tips on what you are doing, and **What's new** lists the changes after each update. Every tab has its own colour, and a tab that is working fills up in the sidebar, so you can see what is running from anywhere. Prefer one colour for everything? Pick it in **Prefs**.
 
 ## Install
 
@@ -218,6 +218,20 @@ Image to model and Text to model need a recent ComfyUI (0.45.5 or newer is recom
 | **High** | Uses a finer grid. It probably needs more than 8 GB of graphics memory |
 
 These settings haven't been timed on a home PC yet. After your first model, the tab shows how long yours took. The sides that the picture doesn't show are guessed.
+
+## Night shift
+
+Line up pictures, 3D models and speed tests, and your PC works through them one at a time.
+
+1. Set up a picture in **Images** or a model in **3D**, then click **For tonight** instead of **Generate** or **Make 3D model**. ComfyUI starts if it isn't running yet.
+2. Open **Night shift** in the top bar. Choose how many versions of each you want, and add speed tests for your chat models.
+3. Press **Start**. When you're back, the same window shows what was made, how long it took and what failed.
+
+- Only one job uses the graphics card at a time. Your chat model is unloaded first, and image models that the next job doesn't need are cleared.
+- You can close the window. Don't quit the app or shut down the PC. If that happens anyway, the list and the finished results are kept, and **Start** goes on from there.
+- The app keeps Windows awake while it works. That doesn't work on battery or with a laptop's lid closed, so plug it in and leave it open.
+- Pictures stay in this list until you save them or clear it, also when ComfyUI restarts.
+- Videos can't be added yet.
 
 ## Coding
 

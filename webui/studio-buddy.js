@@ -59,6 +59,7 @@
     { id: "seed", view: "images", on: ["focus:cm-seed"], when: () => true, text: "The same seed with the same settings gives the same image. Leave it empty for a new one each time." },
     { id: "steps", view: "images", on: ["focus:cm-steps", "focus:cm-cfg"], when: () => true, text: "Not sure about these numbers? Tips and settings for this model has recommended ones." },
     { id: "drop-png", view: "images", when: () => true, text: "Drop a ComfyUI image here to load its settings. Hold Shift to use it as the starting image instead." },
+    { id: "night-pictures", view: "images", when: f => f.comfy === true, text: "Going to bed? Click For tonight, choose how many in Night shift at the top, and wake up to a page of versions." },
     // 3D
     { id: "3d-start", view: "3d", on: ["view:3d"], when: () => true, text: "Drop a 3D file here to open it. Find has free models if you want something to play with." },
     { id: "3d-picture", view: "3d", when: f => f.comfy === true, text: "For a 3D model from a picture, use one clear subject that isn't cut off at the edges." },

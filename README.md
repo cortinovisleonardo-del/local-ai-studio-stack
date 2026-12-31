@@ -239,7 +239,7 @@ What makes a local agent quick:
 - **A model that fits your graphics card completely.** On an 8 GB card, try [Ornith 1.5 9B](https://huggingface.co/ornith-ai/Ornith-1.5-9B-GGUF) (Q4_K_M, 5.8 GB).
 - **MTP.** Some models can guess their own next words. The app turns this on for each model that has it, if your llama.cpp build supports it. **Speed up** in Models finds [the fastest settings for any model](#speed-up-a-model).
 - **Short instructions.** Pi starts with about 1,500 tokens, and after that the model only reads what is new in each step.
-- **Less thinking.** Set **Thinking** at the top to Off or Compact. In a terminal, press `Shift+Tab`.
+- **Less thinking.** Open **Reply settings** at the top and set **Thinking** to Off or Compact. In a terminal, press `Shift+Tab`.
 
 The agent needs a 48k context, so the app raises it for the model you use. If that makes a larger model slow, lower it again in Chat or use a smaller model.
 

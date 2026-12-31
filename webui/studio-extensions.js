@@ -2045,7 +2045,8 @@
   };
   window.addEventListener("sl-model", renderLibs);
   $("lib-menu").onclick = e => { if ("manage" in e.target.dataset) { e.target.closest("details").open = false; goTo("libraries"); } };
-  document.addEventListener("click", e => document.querySelectorAll("details.pop[open]").forEach(d => { if (!e.composedPath().includes(d)) d.open = false; }));
+  document.addEventListener("click", e => document.querySelectorAll("details.pop[open]").forEach(d => { if (!e.composedPath().includes(d) || e.target.closest(".pop.menu > div > button")) d.open = false; }));
+  document.addEventListener("keydown", e => { const d = e.key === "Escape" && e.target.closest?.("details.pop[open]"); if (d) { d.open = false; d.querySelector("summary").focus(); } });
   for (const [view, take] of [["characters", importFiles], ["libraries", addFiles]]) {
     const v = $("view-" + view);
     v.ondragover = e => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); v.classList.add("over"); } };

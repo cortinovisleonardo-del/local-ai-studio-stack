@@ -25,6 +25,15 @@
   "use strict";
   return [
     {
+      version: "2026-12-31.3",
+      title: "A calmer Chat tab",
+      items: [
+        { title: "One + button", text: "Templates, images, Arena and Your look are now behind + in the message box. Characters, libraries and Web stay beside it.", view: "chat", at: "#chat-more" },
+        { title: "Thinking is in Reply settings", text: "Set how much the model thinks there, next to creativity and reply length.", view: "chat", at: "#reply-pop" },
+        { title: "Unload moved", text: "Click ⋯ next to the model's name to unload it or connect to another server.", view: "chat", at: "#model-more" },
+      ],
+    },
+    {
       version: "2026-12-31.2",
       title: "Choose your models in 3D",
       items: [

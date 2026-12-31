@@ -31,6 +31,11 @@
         { title: "Ask about a PDF or Office file", text: "In Chat, click + and Add documents, or drop the file on the chat. The reply shows which page it used, and a click on the number opens it there. Restart the app once first.", view: "chat", at: "#chat-more" },
         { title: "Found by meaning", text: "Your files are searched by what they say, not only by their words, even if you ask in another language. It takes one download and no graphics memory.", view: "libraries", at: "#l-body" },
         { title: "Models that remember you", text: "Mention something lasting about yourself and later chats know it. You see each new memory under the reply, with Undo. Story characters keep their own.", view: "characters", at: "#c-mem" },
+      title: "Videos with sound",
+      items: [
+        { title: "Animate a picture, with sound", text: "In Images, open Animate / Video and choose LTX-2.5. It makes the video and its sound together, from a picture or only a text. Restart the app once first.", view: "images", at: "#cm-anim-engine" },
+        { title: "One click gets the files", text: "The three new video models each have one Download button, which gets everything they need.", view: "images", at: "#cm-anim-engine" },
+        { title: "The right shape", text: "With the new models, the video follows the shape of your picture. After your first one, you see about how long the next will take.", view: "images", at: "#cm-anim-engine" },
       ],
     },
     {

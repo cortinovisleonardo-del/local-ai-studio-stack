@@ -316,6 +316,9 @@
     animCfg: 3.0,
     animStrength: 0.85,
     animSeed: "",
+    animSize: "", // small | medium | large; "" picks one for this graphics card
+    animShape: 16 / 9, // for videos from text
+    animTook: {}, // seconds that a second of video took, per ready-made model and size
     animCamPreset: "zoom-in",
     animCamFps: 24,
     animCamInt: 0.55,
@@ -534,6 +537,25 @@
     return rec?.readyEngine?.id || rec?.recommendedEngine || "ltxv";
   }
 
+  const readyModel = () => Anim()?.READY_MODELS?.[effectiveAnimEngine()] || null;
+  const clipSizeId = () => settings.animSize || (lastVideoCaps?.vramGB >= 10.5 ? "medium" : "small");
+  // Why the chosen ready-made model can't start yet, or "".
+  function videoSetup() {
+    const m = readyModel();
+    if (!m) return { text: "", missing: [] };
+    const caps = lastVideoCaps, missing = Anim().missingVideoFiles(caps?.videoFiles, effectiveAnimEngine());
+    const names = missing.map(f => f.filename);
+    const loading = (window.SLMultitaskerModels?.getJobs?.() || []).some(j => j.state === "downloading" && j.names?.some(n => names.includes(n)));
+    const found = caps?.comfyReachable || lastDisc?.installed;
+    const old = caps?.engines?.find(e => e.id === effectiveAnimEngine())?.supported === false;
+    const text = !caps ? "The app's local helper isn't answering, so videos can't be made right now."
+      : !found ? "This needs ComfyUI, the program that also makes your images. The app can't find it on this PC yet. Install it, then click Rescan PC."
+        : old ? "Your ComfyUI is too old for this. Update ComfyUI, restart it, then come back here."
+          : loading ? "Downloading the files. You can keep using the app, and Downloads at the top shows how far it is."
+            : missing.length ? `This needs ${missing.length === 1 ? "one file" : `${missing.length} files`} from Hugging Face, once.` : "";
+    return { text, missing: found && !old && !loading ? missing : [] };
+  }
+
   function currentVideoPlan() {
     const aMod = Anim();
     if (!aMod?.planVideoGeneration) return null;
@@ -549,6 +571,8 @@
       width: Number(settings.animWidth) || 640,
       height: Number(settings.animHeight) || 384,
       prompt: settings.prompt || animSource.prompt || "",
+      size: clipSizeId(),
+      ratio: task === "i2v" && animSource.height ? animSource.width / animSource.height : Number(settings.animShape),
       tiledVae: settings.animTiledVae !== false,
     }, {
       ...(lastVideoCaps || {}),
@@ -606,13 +630,18 @@
     const modeLabel = task === "t2v" ? "Text-to-Video" : "Image-to-Video";
     const engineMsg = readyList.length
       ? `Ready for ${modeLabel}: ${readyList.map(e => e.label).join(", ")}`
-      : `No local ${modeLabel} weights found yet — use Instant Browser Motion now or grab a lightweight model for your GPU.`;
+      : `No local ${modeLabel} weights found yet — use Instant Browser Motion now, or choose LTX-2.5 under Video engine to download one.`;
     const findSrc = (task === "i2v" && lastVideoCaps.recommendedI2vSource)
       ? lastVideoCaps.recommendedI2vSource
       : (lastVideoCaps.recommendedSource || { source: "hf", query: "Wan2.1 T2V 1.3B" });
     const stitchNote = lastVideoCaps.hasFfmpeg ? "FFmpeg MP4 stitcher ready" : "Browser WebM stitcher ready";
+    const gpuLine = `<div class="cm-anim-hw-title">${esc(lastVideoCaps.gpuName || "PC GPU")} · ${esc(vramTxt)}${esc(freeTxt)}</div>`;
+    if (readyModel()) {   // these bring their own settings
+      box.innerHTML = gpuLine;
+      return;
+    }
     box.innerHTML = `
-      <div class="cm-anim-hw-title">${esc(lastVideoCaps.gpuName || "PC GPU")} · ${esc(vramTxt)}${esc(freeTxt)}</div>
+      ${gpuLine}
       <div class="cm-anim-hw-sub">${esc(rec.tierLabel || "")} · Safe AI chunk: ${rec.safeWidth}×${rec.safeHeight}, ${rec.safeFrames}f @ ${rec.safeFps} fps · ${esc(stitchNote)}</div>
       <div class="cm-anim-hw-sub">${esc(engineMsg)}</div>
       <div class="row" style="gap:6px;flex-wrap:wrap">
@@ -645,7 +674,14 @@
     const isCam = eng === "canvas";
     if ($("cm-anim-cam-opts")) $("cm-anim-cam-opts").hidden = !isCam;
     if ($("cm-anim-cam-preset-row")) $("cm-anim-cam-preset-row").hidden = task === "t2v";
-    if ($("cm-anim-ai-opts")) $("cm-anim-ai-opts").hidden = isCam;
+    const ready = readyModel();
+    if ($("cm-anim-ai-opts")) $("cm-anim-ai-opts").hidden = isCam || Boolean(ready);
+    $("cm-anim-ready-opts").hidden = !ready;
+    $("cm-anim-shape-row").hidden = task === "i2v";
+    $("cm-anim-size").value = clipSizeId();
+    $("cm-anim-shape").value = String(settings.animShape);
+    if (!$("cm-anim-shape").value) $("cm-anim-shape").selectedIndex = 0;
+    $("cm-anim-seed-row").hidden = isCam;
     if ($("cm-gen")) {
       $("cm-gen").textContent = settings.mode === "animate"
         ? (isCam ? (task === "t2v" ? "Render Motion Clip" : "Render Camera Clip") : (task === "t2v" ? "Generate Video" : "Animate Image"))
@@ -656,6 +692,17 @@
     const noteBox = $("cm-anim-ready-note");
     if (isCam) {
       if (noteBox) noteBox.hidden = true;
+      return;
+    }
+    if (ready) {
+      const { text, missing } = videoSetup();
+      const took = settings.animTook[`${eng} ${clipSizeId()}`], guess = Math.round(took * (currentVideoPlan()?.actualSec || 0));
+      noteBox.hidden = false;
+      noteBox.innerHTML = `
+        <div class="cm-anim-hw-title">${esc(ready.name)}</div>
+        <div class="cm-anim-hw-sub">${esc(ready.note)}${took ? ` Going by your last video, this one takes about ${guess < 90 ? `${guess} seconds` : `${Math.round(guess / 60)} minutes`}.` : ""}</div>
+        ${text ? `<div class="cm-anim-hw-sub">${esc(text)}</div>` : ""}
+        ${missing.length ? `<button type="button" class="main-btn" data-anim-get style="align-self:flex-start">Download (${(missing.reduce((n, f) => n + f.bytes, 0) / 1e9).toFixed(1)} GB)</button>` : ""}`;
       return;
     }
 
@@ -694,9 +741,9 @@
       settings.animCkpt = pickFill("cm-anim-ckpt", lists.checkpoints, settings.animCkpt, "No SD 1.5 checkpoint found");
     }
     const vaeCandidates = eng === "ltxv"
-      ? [...(assets.vaes || []).filter(v => /ltx/i.test(v)), ...(assets.vaes || [])]
+      ? [...(assets.vaes || []).filter(v => /ltx(?!-2\.5)/i.test(v)), ...(assets.vaes || [])]
       : eng === "wan"
-        ? [...(assets.vaes || []).filter(v => /wan/i.test(v)), ...(assets.vaes || [])]
+        ? [...(assets.vaes || []).filter(v => /wan(?!2\.2_vae)/i.test(v)), ...(assets.vaes || [])]
         : (assets.vaes || []);
     settings.animVae = pickFill("cm-anim-vae", vaeCandidates, settings.animVae, "No VAE", eng === "ltxv" || eng === "svd" ? "Checkpoint built-in / auto" : "");
 
@@ -733,7 +780,8 @@
 
   async function refreshVideoCapabilities() {
     try {
-      lastVideoCaps = await helper("/comfy/video-capabilities");
+      const caps = await helper("/comfy/video-capabilities");
+      lastVideoCaps = { ...caps, engines: [...(Anim()?.readyEngines?.(caps) || []), ...(caps.engines || [])] };
     } catch {
       lastVideoCaps = null;
     }
@@ -786,6 +834,7 @@
     });
     animSource = { url: dataUrl, dataUrl, name: label, width: dims.w, height: dims.h, prompt: promptHint || "" };
     syncAnimateFrameUI();
+    renderDurationControls();
   }
 
   function syncAnimateFrameUI() {
@@ -2835,7 +2884,9 @@
     if (!model) { toast("Load a local LLM at the top first to enhance prompts."); return; }
     const btn = $("cm-enhance-btn");
     const meta = activeCkptMeta?.() || { family: "sdxl" };
-    const fam = Fams()?.getFamily?.(meta.family) || { label: "SDXL", promptStyle: "mixed" };
+    const video = settings.mode === "animate" && readyModel();
+    const fam = video ? { video: true, label: video.name, promptTip: video.tip }
+      : Fams()?.getFamily?.(meta.family) || { label: "SDXL", promptStyle: "mixed" };
     const messages = window.SLMultitaskerQoL?.buildPromptEnhanceMessages
       ? window.SLMultitaskerQoL.buildPromptEnhanceMessages(raw, fam)
       : [{ role: "system", content: `Refine this image prompt for ${fam.label}. Return only the refined prompt.` }, { role: "user", content: raw }];
@@ -4710,6 +4761,17 @@
     bindInput("cm-anim-str", "animStrength", true);
     bindInput("cm-anim-tiled-vae", "animTiledVae");
     bindInput("cm-anim-seed", "animSeed", true);
+    bindInput("cm-anim-size", "animSize");
+    bindInput("cm-anim-shape", "animShape", true);
+    ["cm-anim-size", "cm-anim-shape"].forEach(id => $(id)?.addEventListener("change", populateAnimateSelectors));
+    window.addEventListener("sl-comfy-state", () => { if (settings.mode === "animate") populateAnimateSelectors(); });
+    let videoLoading = false;
+    window.addEventListener("sl-downloads-update", () => {
+      const loading = videoSetup().text.startsWith("Downloading");
+      if (videoLoading && !loading) refreshVideoCapabilities();
+      else if (videoLoading !== loading) populateAnimateSelectors();
+      videoLoading = loading;
+    });
     ["cm-anim-width", "cm-anim-height", "cm-anim-fps", "cm-anim-cam-fps", "cm-anim-tiled-vae"].forEach(id => {
       $(id)?.addEventListener("change", () => renderDurationControls());
     });
@@ -4756,6 +4818,7 @@
       const prevCtx = buildComfyPipelineCtx();
       settings.animEngine = $("cm-anim-engine").value;
       saveSettings();
+      renderAnimateHwBanner();
       populateAnimateSelectors();
       renderFieldGuides();
       maybeUnloadPipelineTransition(prevCtx, buildComfyPipelineCtx());
@@ -4807,7 +4870,14 @@
         });
       }
     });
-    $("cm-anim-ready-note")?.addEventListener("click", e => {
+    $("cm-anim-ready-note")?.addEventListener("click", async e => {
+      if (e.target.closest("[data-anim-get]")) {
+        e.target.disabled = true;
+        try { await window.SLMultitaskerModels.downloadFiles(videoSetup().missing); }
+        catch (err) { toast(err.message || "The download couldn't start."); }
+        populateAnimateSelectors();
+        return;
+      }
       const btn = e.target.closest("[data-anim-find]");
       if (btn) {
         window.SLMultitaskerSources?.openSearch?.({
@@ -5045,7 +5115,17 @@
       const aMod = Anim();
       if (!aMod) throw new Error("Animate module not loaded.");
       const task = settings.animTask === "t2v" ? "t2v" : "i2v";
-      const eng = effectiveAnimEngine();
+      const eng = effectiveAnimEngine(), ready = readyModel();
+      if (ready) {
+        await refreshVideoCapabilities();
+        const { text } = videoSetup();
+        if (text) throw new Error(text);
+      }
+      if (task === "i2v" && !animSource.dataUrl) {
+        const usable = x => x && !isVideoItem(x) && !missingMedia.has(itemKey(x));
+        const fallback = usable(lastPreviewItem) ? lastPreviewItem : gallery.find(usable);
+        if (fallback) await setAnimateStartImageFromUrl(await ensureClipUrl(fallback), fallback.filename || "frame.png", fallback.prompt || "");
+      }
       const plan = currentVideoPlan() || aMod.planVideoGeneration({
         task,
         engine: eng,
@@ -5056,11 +5136,6 @@
         prompt: settings.prompt || "",
       }, lastVideoCaps || {});
 
-      if (task === "i2v" && !animSource.dataUrl) {
-        const usable = x => x && !isVideoItem(x) && !missingMedia.has(itemKey(x));
-        const fallback = usable(lastPreviewItem) ? lastPreviewItem : gallery.find(usable);
-        if (fallback) await setAnimateStartImageFromUrl(await ensureClipUrl(fallback), fallback.filename || "frame.png", fallback.prompt || "");
-      }
       if (task === "i2v" && !animSource.dataUrl) throw new Error("Choose a start image first (or switch to From Text (T2V)).");
 
       if (eng === "canvas") {
@@ -5135,7 +5210,8 @@
       const pool = eng === "wan"
         ? (task === "t2v" ? (assets.wanT2vModels || assets.wanModels) : (assets.wanI2vModels || assets.wanModels))
         : (assets[eng + "Models"] || []);
-      const modelName = settings.animModel || (pool || [])[0] || "";
+      const startedAt = Date.now();
+      const modelName = ready?.name || settings.animModel || (pool || [])[0] || "";
       const baseSeed = settings.animSeed !== "" && Number.isFinite(Number(settings.animSeed)) && Number(settings.animSeed) >= 0
         ? Math.floor(Number(settings.animSeed))
         : Math.floor(Math.random() * 2147483647);
@@ -5180,6 +5256,7 @@
             imageName: uploadedName,
             prompt: segPrompt,
             negative: settings.negative || "",
+            files: lastVideoCaps?.videoFiles,
             modelName: segModel,
             modelInCheckpoints: segInCkpt,
             checkpoint: settings.animCkpt || (assets.checkpoints || [])[0] || settings.checkpoint || "",
@@ -5232,9 +5309,15 @@
           }
         }
 
+        const hear = ready?.sound ? " · unmute to hear it" : "";
+        if (ready) {
+          settings.animTook[`${eng} ${clipSizeId()}`] = (Date.now() - startedAt) / 1000 / plan.actualSec;
+          saveSettings();
+          populateAnimateSelectors();
+        }
         if (segOutputs.length === 1) {
           await renderPreviewMedia(segOutputs[0]);
-          st.textContent = `Done · ${segOutputs[0].width}×${segOutputs[0].height} · ${plan.actualSec}s @ ${plan.fps} fps`;
+          st.textContent = `Done · ${segOutputs[0].width}×${segOutputs[0].height} · ${plan.actualSec}s @ ${plan.fps} fps${hear}`;
           return;
         }
 
@@ -5248,7 +5331,8 @@
           const stitchRes = await helper("/comfy/stitch", {
             segments: segOutputs.map(s => ({ filename: s.filename, subfolder: s.subfolder || "", type: s.type || "output" })),
             fps: plan.fps,
-            format: settings.animFormat === "webm" ? "webm" : "mp4",
+            sound: Boolean(ready?.sound),
+            format: !ready && settings.animFormat === "webm" ? "webm" : "mp4",
           });
           if (stitchRes?.ok && stitchRes.item) {
             finalItem = {
@@ -5273,6 +5357,7 @@
           const stitched = await aMod.stitchVideoSegmentsWebM({
             sources: segOutputs.map(s => ({ url: viewUrl(s), isVideo: isVideoItem(s) })),
             fps: plan.fps,
+            sound: Boolean(ready?.sound),
             signal: canvasAbort.signal,
             onProgress: (pct, idx, tot) => {
               if (pb) pb.value = Math.max(15, Math.min(99, pct));
@@ -5304,7 +5389,7 @@
         saveGallery();
         renderGallery();
         await renderPreviewMedia(finalItem);
-        st.textContent = `Done · ${finalItem.width}×${finalItem.height} · ${finalItem.durationSec || plan.actualSec}s @ ${finalItem.fps || plan.fps} fps`;
+        st.textContent = `Done · ${finalItem.width}×${finalItem.height} · ${finalItem.durationSec || plan.actualSec}s @ ${finalItem.fps || plan.fps} fps${hear}`;
       } finally {
         canvasAbort = null;
         if (btn) btn.disabled = false;
@@ -5318,7 +5403,8 @@
       st.textContent = "Preparing…";
       try {
         if (settings.mode === "animate") {
-          await runAnimateJob();
+          try { await runAnimateJob(); }
+          catch (err) { throw err.message === "Cancelled." ? err : new Error(window.SLMultitasker3D?.explain?.(err.message) || err.message); }
           return;
         }
         const report = msg => { st.textContent = msg; };

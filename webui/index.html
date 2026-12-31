@@ -1898,13 +1898,36 @@
               <select id="cm-anim-engine">
                 <option value="canvas">Instant Browser Motion (0 VRAM)</option>
                 <option value="auto">AI Video · Auto-select best for my GPU</option>
-                <option value="ltxv">AI Video · LTX-Video (Fastest 6–12 GB)</option>
-                <option value="wan">AI Video · Wan 2.1 / 2.2 (1.3B &amp; 14B)</option>
-                <option value="svd">AI Video · Stable Video Diffusion (SVD XT)</option>
-                <option value="animatediff">AI Video · AnimateDiff (SD 1.5)</option>
+                <optgroup label="Ready to use">
+                  <option value="ltx25">LTX-2.5 · video with sound</option>
+                  <option value="wan5bturbo">Wan 2.2 5B Turbo · quick, no sound</option>
+                  <option value="wan5b">Wan 2.2 5B · slower, no sound</option>
+                </optgroup>
+                <optgroup label="With your own model files">
+                  <option value="ltxv">LTX-Video (Fastest 6–12 GB)</option>
+                  <option value="wan">Wan 2.1 / 2.2 (1.3B &amp; 14B)</option>
+                  <option value="svd">Stable Video Diffusion (SVD XT)</option>
+                  <option value="animatediff">AnimateDiff (SD 1.5)</option>
+                </optgroup>
               </select>
             </label>
             <div id="cm-anim-ready-note" class="cm-anim-card" hidden></div>
+            <div id="cm-anim-ready-opts" class="cm-grid2" hidden>
+              <label>Size
+                <select id="cm-anim-size">
+                  <option value="small">Small · quickest</option>
+                  <option value="medium">Medium</option>
+                  <option value="large">Large · 720p</option>
+                </select>
+              </label>
+              <label id="cm-anim-shape-row">Shape
+                <select id="cm-anim-shape">
+                  <option value="1.7778">Wide</option>
+                  <option value="1">Square</option>
+                  <option value="0.5625">Tall</option>
+                </select>
+              </label>
+            </div>
             <div id="cm-anim-cam-opts" style="display:flex;flex-direction:column;gap:8px">
               <label id="cm-anim-cam-preset-row">Camera motion style
                 <select id="cm-anim-cam-preset">
@@ -1958,10 +1981,10 @@
                 <input id="cm-anim-str" type="range" min="0.1" max="1.0" step="0.05" value="0.85">
               </label>
               <label class="cm-check"><input id="cm-anim-tiled-vae" type="checkbox" checked>Tiled VAE decode (saves VRAM on 5–12s &amp; 15+s)</label>
-              <div class="row">
-                <label class="grow">Seed<input id="cm-anim-seed" type="number" min="0" placeholder="Random"></label>
-                <button type="button" id="cm-anim-seed-rand" class="quiet" style="margin-top:16px">Random</button>
-              </div>
+            </div>
+            <div id="cm-anim-seed-row" class="row" hidden>
+              <label class="grow">Seed<input id="cm-anim-seed" type="number" min="0" placeholder="Random"></label>
+              <button type="button" id="cm-anim-seed-rand" class="quiet" style="margin-top:16px">Random</button>
             </div>
           </div>
           <div id="cm-json-fields" hidden style="display:flex;flex-direction:column;gap:8px">

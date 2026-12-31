@@ -1711,6 +1711,15 @@
     }
     try { localStorage.setItem(DL_SPECS_KEY, JSON.stringify(savedDlSpecs)); } catch {}
   }
+  // Files that a tab needs from Hugging Face: { repo, folder (when it isn't the subfolder), subfolder, filename }
+  async function downloadFiles(files) {
+    for (const f of files) {
+      const payload = { source: "hf", url: `https://huggingface.co/${f.repo}/resolve/main/${f.folder || f.subfolder}/${f.filename}`, filename: f.filename, subfolder: f.subfolder, repo: f.repo };
+      try { recordDownloadIntent(await helper("/download/ext", payload), "ext", payload); }
+      catch (err) { if (!/already (installed|downloading)/i.test(err.message || "")) throw err; }
+    }
+    await pollDownloads();
+  }
   function recordDownloadIntent(job, kind, body) {
     if (!body || typeof body !== "object") return;
     const entry = { kind, body, ts: Date.now() };
@@ -1937,7 +1946,7 @@
     syncTabScope: () => { renderRepos(); },
     renderDiskHealth,
     openBulkDeleteModal,
-    recordDownloadIntent,
+    recordDownloadIntent, downloadFiles,
     hasRetryCapability,
     retryDownload,
     retryFailedDownloads,

@@ -43,6 +43,7 @@ const assert = require("node:assert/strict");
   answer = undefined; // closed or cancelled
   assert.equal((await call("write", { path: "a" })).block, true);
   assert.equal((await call("bash", { command: "ls" })).block, true);
+  assert.match((await call("bash", { command: 'cd "/apps/x" && npx -y rea-agents@7.2.0 extract-artifact a.asar' })).reason, /without cd/);
   assert.equal((await call("something_new")).block, true);
   assert.equal(asked, 4);
   on.tool_result({ toolName: "edit", isError: false });

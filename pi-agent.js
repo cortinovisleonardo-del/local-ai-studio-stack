@@ -92,6 +92,10 @@ export default async function (pi) {
     }
     if (["read", "grep", "find", "ls"].includes(event.toolName)) return;
     if (["edit", "write"].includes(event.toolName) && at >= steps.length) return { block: true, reason: "Call plan first, with one step for each file you will change." };
+    // Small models like to cd to the program first, and then REA's results land beside it instead of in the project.
+    if (/rea-agents/.test(event.input.command) && /(^|[\s;&|(])(cd|pushd|Set-Location)\s/i.test(event.input.command)) {
+      return { block: true, reason: 'Run REA from the project folder, without cd. Give the full path of the program, and use --output-root "$PWD/rea/app". The folder rea must exist and rea/app must not.' };
+    }
     if (await ctx.ui.select(event.toolCallId, ["yes", "no"]) !== "yes") {
       return { block: true, reason: "The user said no to this. Stop and ask what they want instead." };
     }

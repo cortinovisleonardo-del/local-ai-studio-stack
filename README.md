@@ -229,6 +229,8 @@ You see a diff before a file is saved, and terminal commands ask before they run
 
 With a folder open, the AI chat uses [Pi](https://pi.dev), a free coding agent, on the model you have loaded. Say what you want changed. Pi looks through the folder by itself and lists its steps in a progress map, one per file. Then it works on one file at a time, and the editor opens the one it is on. The chat shows each file change and command before it happens. Nothing is saved or run until you click **Save** or **Run**. The first time, the app offers to install Pi. To chat without the agent, pick **Local model, chat only** above the chat.
 
+**Rewind** on a step in the progress map, or on a change in the chat, puts the files back as they were before it. It takes back everything the agent changed from there on and keeps what you changed by hand. If you both changed the same lines, that file stays as it is and the chat says so. What the agent's commands did can't be rewound, and the steps are forgotten when you start a new chat, open another folder or close the app.
+
 In a terminal, `code-llm -agent` opens Pi for the current folder.
 
 > [!WARNING]

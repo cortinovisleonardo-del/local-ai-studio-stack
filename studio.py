@@ -2,7 +2,7 @@
 
 Listens on 127.0.0.1 and only answers the SL Multitasker page (Host + Origin checks), so other sites can't start downloads.
 """
-import argparse, base64, csv, ctypes, glob, hashlib, hmac, html as html_mod, io, ipaddress, json, os, re, secrets, shutil, socket, struct, subprocess, sys, tempfile, threading, time, types, uuid, webbrowser, winreg, zlib
+import argparse, base64, csv, ctypes, difflib, glob, hashlib, hmac, html as html_mod, io, ipaddress, json, os, re, secrets, shutil, socket, struct, subprocess, sys, tempfile, threading, time, types, uuid, webbrowser, winreg, zlib
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes as W
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -9634,7 +9634,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed() or ctype != "application/json":
             return self.reply(403, {"error": "forbidden"})
         try:
-            big = ("/comfy/upload", "/comfy/tags/save", "/comfy/generate", "/code/file", "/code/ai/chat")
+            big = ("/comfy/upload", "/comfy/tags/save", "/comfy/generate", "/code/file", "/code/rewind", "/code/ai/chat")
             max_body = (30 << 20) if route in big else (2 << 20)
             try:
                 clen = max(0, int(self.headers.get("Content-Length") or 0))
@@ -9892,6 +9892,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, code_write_file(body.get("path", ""), body.get("content", ""), create=body.get("create") is True))
             if route == "/code/file/delete":
                 return self.reply(200, code_delete_file(body.get("path", "")))
+            if route == "/code/rewind":
+                return self.reply(200, code_rewind(body.get("root"), body.get("edits")))
             if route == "/code/mkdir":
                 return self.reply(200, code_mkdir(body.get("path", "")))
             if route == "/code/git/action":
@@ -10142,6 +10144,55 @@ def code_write_file(rel_path, content, create=False):
         shutil.copymode(fp, tmp)
     os.replace(tmp, fp)
     return {"ok": True, "path": rel, "bytes": len(data)}
+
+
+def _take_back(now, after, before):
+    """Turns `after` back into `before` inside `now`, keeping what was changed by hand since. None when both changed the same lines."""
+    base = after.split("\n")
+    hand, back = ([(i1, i2, new[j1:j2]) for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, base, new).get_opcodes() if tag != "equal"]
+                  for new in (now.split("\n"), before.split("\n")))
+    if any(h[0] <= b[1] and b[0] <= h[1] for h in hand for b in back):
+        return None
+    for i1, i2, lines in sorted(hand + back, key=lambda c: c[0], reverse=True):
+        base[i1:i2] = lines
+    return "\n".join(base)
+
+
+def code_rewind(root, edits):
+    """Takes back the agent's edits, given oldest first as {path, before, after}; None means there was no file.
+    A file goes back as a whole or stays as it is. Returns what changed, in the same form, so that it can be taken back too."""
+    if not root or os.path.normcase(str(root)) != os.path.normcase(_code_root()):
+        raise ValueError("Those changes belong to another project folder.")
+    files = {}
+    for e in edits:
+        files.setdefault(_code_resolve(e["path"])[1], []).append(e)
+    changed, kept = [], []
+    for path, steps in files.items():
+        try:
+            now = code_read_file(path)["content"] if os.path.lexists(_code_resolve(path)[0]) else None
+            if not steps[0].get("lost") and now == steps[0]["before"]:
+                continue
+            text = now
+            for e in reversed(steps):
+                if e.get("lost"):
+                    raise ValueError("its earlier text wasn't saved")
+                before, after = e["before"], e["after"]
+                if text == after:
+                    text = before
+                elif text != before:
+                    text = None if None in (text, before, after) else _take_back(text, after, before)
+                    if text is None:
+                        raise ValueError("it was changed by hand in the same place")
+            if text == now:
+                continue
+            if text is None:
+                os.remove(_code_resolve(path)[0])
+            else:
+                code_write_file(path, text)
+            changed.append({"path": path, "before": now, "after": text})
+        except (ValueError, OSError) as err:
+            kept.append({"path": path, "why": str(err)})
+    return {"changed": changed, "kept": kept}
 
 
 def code_delete_file(rel_path):

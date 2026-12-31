@@ -562,6 +562,9 @@
     ai: { providers: [], provider: "", models: [], picked: {}, loading: false, error: "" }, // provider "" = the agent, "local" = the local model without tools
     pi: null,             // { id, next, key } of the running agent
     map: { steps: [], at: 0 }, // the agent's progress map
+    mapStart: 0,          // where this map's changes start in edits
+    edits: [],            // the agent's file changes, oldest first, for Rewind: { root, path, before, after, step, lost, undone }
+    rewound: [],          // files that were put back since the agent last read them
     cmdHistory: [],
     cmdIdx: -1,
 
@@ -1198,7 +1201,7 @@
     const risk = d.kind === "run" ? isRiskyCommand(d.body) : {};
     const buttons = e.ask
       ? `<button type="button" class="quiet" data-agent-no="${mi}:${ei}">Don't</button><button type="button" class="main-btn" data-agent-yes="${mi}:${ei}">${d.kind === "edit" ? "Save" : "Run"}</button>`
-      : `<span class="dim" style="font-size:11px">${esc(e.refused ? "Not done" : e.failed ? "Didn't work" : e.done ? "Done" : "Working…")}</span>`;
+      : `<span class="dim" style="font-size:11px">${esc(e.refused ? "Not done" : e.failed ? "Didn't work" : e.edit?.undone ? "Rewound" : e.done ? "Done" : "Working…")}</span>${rewindButton(state.edits.indexOf(e.edit))}`;
     return `<div class="cd-code-card">
       <div class="row"><span class="mono grow" style="font-size:11px">${esc(d.title)}</span>${buttons}</div>
       ${e.ask && risk.risky ? `<div class="note-warn" role="alert">⚠ ${esc(risk.reason)}</div>` : ""}
@@ -1412,7 +1415,88 @@
   // ---------- the coding agent Pi, which runs hidden in the helper ----------
   const PI_CONTEXT = 49152; // Pi shortens the chat once less than 16k is free and keeps the last 20k, so it needs more than 36k
   const piSend = record => helper("/code/pi/send", { id: state.pi?.id, record });
-  const answerPi = (e, yes) => { const id = e.ask; e.ask = ""; e.refused = !yes; renderChat(true); syncCodingTask(); return piSend({ type: "extension_ui_response", id, value: yes ? "yes" : "no" }); };
+  async function answerPi(e, yes) {
+    const id = e.ask;
+    e.ask = "";
+    if (yes && describeToolCall(e.name, e.args).kind === "edit") {
+      const path = projectPath(e.args.path);
+      e.edit = { root: state.workspace.root, path, step: state.map.at, lost: true }; // until the text after the change is known too
+      try { e.edit.before = await fileText(path); } catch { e.edit.unread = true; }
+      if (state.chatAbort?.signal.aborted) { yes = false; e.edit = null; }
+      else state.edits.push(e.edit);
+    }
+    e.refused = !yes;
+    renderChat(true);
+    syncCodingTask();
+    return piSend({ type: "extension_ui_response", id, value: yes ? "yes" : "no" });
+  }
+
+  // ---------- rewind: puts files back as they were before one of the agent's changes ----------
+  const fileText = path => helper(`/code/file?path=${encodeURIComponent(path)}`).then(f => f.content, err => { if (/not found/i.test(err.message)) return null; throw err; });
+
+  async function finishEdit(call, failed) {
+    const edit = call.edit;
+    if (!edit) return;
+    if (failed) { state.edits = state.edits.filter(e => e !== edit); call.edit = null; return; }
+    if (!edit.unread) try { edit.after = await fileText(edit.path); edit.lost = false; } catch {} // stays lost: rewind leaves the file alone and says so
+  }
+
+  const rewindButton = i => i >= 0 && !state.edits[i].undone && !state.chatWriting
+    ? `<button type="button" class="quiet" data-rewind="${i}" title="Put the files back as they were before this">Rewind</button>` : "";
+  const mapEdits = step => state.edits.filter((e, i) => i >= state.mapStart && e.step === step && !e.undone);
+
+  async function setMap(map) {
+    state.map = { ...map, steps: map.steps.map((s, i) => ({ ...s, changed: mapEdits(i).length > 0 })) };
+    renderMap();
+    if (state.pi) await piSend({ type: "prompt", message: `/map ${JSON.stringify(state.map)}` }).catch(() => { state.pi = null; }); // gone: the next message starts it again
+  }
+
+  async function rewind(from) {
+    if (state.chatWriting) return;
+    const edits = state.edits.slice(from).filter(e => !e.undone);
+    if (!edits.length) return;
+    const names = list => [...new Set(list.map(e => e.path))].join(", ");
+    const clash = unsavedTabs().find(t => edits.some(e => e.path === t.path));
+    if (clash) { toast(`Save ${clash.path} first, so your changes in it stay.`); return; }
+    const steps = state.chat.flatMap(m => m.log || []), first = steps.findIndex(e => e.edit === edits[0]);
+    const ran = steps.slice(first).some(e => e.done && !e.refused && describeToolCall(e.name, e.args).kind === "run");
+    if (!confirm(`Put these files back as they were before this step?\n\n${names(edits)}\n\nWhat you changed in them by hand stays.${ran ? " Commands that the agent ran since then can't be taken back." : ""}`)) return;
+    const { changed, kept } = await helper("/code/rewind", { root: edits[0].root, edits });
+    const back = edits.filter(e => !kept.some(k => k.path === e.path)), oldMap = state.map, oldRewound = state.rewound;
+    back.forEach(e => { e.undone = true; });
+    state.rewound = [...new Set([...oldRewound, ...back.map(e => e.path)])];
+    const note = { role: "assistant", failed: true, content: [
+      back.length && `Rewound: ${names(back)}`,
+      kept.length && `Left as they are:\n\n${kept.map(k => `- ${k.path}: ${k.why}`).join("\n")}`,
+    ].filter(Boolean).join("\n\n") };
+    state.chat.push(note);
+    if (state.map.steps.length) await setMap({ steps: state.map.steps, at: from >= state.mapStart ? state.edits[from].step : 0 });
+    renderChat(true);
+    await showDisk(changed);
+    if (!changed.length) return;
+    window.SLMultitaskerQoL?.pushUndo?.({
+      label: `Rewound ${names(changed)}`,
+      onUndo: () => takeBack().catch(err => toast(err.message)),
+    });
+    async function takeBack() {
+      if (state.chatWriting) { toast("Wait until the agent is done."); return; }
+      const undo = await helper("/code/rewind", { root: edits[0].root, edits: changed });
+      if (undo.kept.length) toast(`${names(undo.kept)} changed meanwhile, so it stays as it is.`);
+      back.filter(e => !undo.kept.some(k => k.path === e.path)).forEach(e => { e.undone = false; });
+      state.rewound = oldRewound;
+      state.chat = state.chat.filter(m => m !== note);
+      if (oldMap.steps.length) await setMap(oldMap);
+      renderChat(true);
+      await showDisk(undo.changed);
+    }
+  }
+
+  // Shows files as they are now. A tab whose file is gone closes, so that saving it can't bring the file back.
+  async function showDisk(changed) {
+    state.tabs = state.tabs.filter(t => t.dirty || !changed.some(c => c.path === t.path && c.after === null));
+    if (!state.tabs.some(t => t.path === state.activePath)) state.activePath = state.tabs[0]?.path || "";
+    await reloadOpenFiles();
+  }
 
   async function startPi(model, reply) {
     if ((window.slServerCtx || 0) < PI_CONTEXT) {
@@ -1434,8 +1518,9 @@
     const box = $("cd-map"), { steps, at } = state.map;
     box.hidden = !steps.length;
     box.innerHTML = `<b>Progress map</b> <span class="dim">${at} of ${steps.length}</span><ol>${steps.map((s, i) =>
-      `<li class="${i < at ? "done" : i === at ? "now" : ""}"><span aria-hidden="true">${i < at ? (s.changed ? "✓" : "–") : i === at ? "●" : "○"}</span> ${esc(s.goal)}${i < at && !s.changed ? " (no edit)" : ""} <button type="button" class="quiet mono" data-map-file="${esc(s.file)}">${esc(s.file)}</button></li>`).join("")}</ol>`;
+      `<li class="${i < at ? "done" : i === at ? "now" : ""}"><span aria-hidden="true">${i < at ? (s.changed ? "✓" : "–") : i === at ? "●" : "○"}</span> ${esc(s.goal)}${i < at && !s.changed ? " (no edit)" : ""} ${rewindButton(state.edits.indexOf(mapEdits(i)[0]))}<button type="button" class="quiet mono" data-map-file="${esc(s.file)}">${esc(s.file)}</button></li>`).join("")}</ol>`;
   }
+  const clearAgentMap = () => { Object.assign(state, { map: { steps: [], at: 0 }, mapStart: 0, edits: [], rewound: [] }); renderMap(); };
   const projectPath = p => describeToolCall("edit", { path: p }, state.workspace.root).path;
   const showFile = async p => { if (state.tree.some(e => e.type === "file" && e.path === projectPath(p))) await openFile(projectPath(p)); };
 
@@ -1455,6 +1540,8 @@
         else if (ev.type === "tool_execution_start") { reply.thinking = 0; reply.log.push({ id: ev.toolCallId, name: ev.toolName, args: ev.args }); }
         else if (ev.type === "tool_execution_end" && call) {
           if (ev.isError && (call.name === "plan" || ev.text.startsWith("Call plan first"))) { reply.log.splice(reply.log.indexOf(call), 1); continue; } // it tries again after planning
+          await finishEdit(call, ev.isError);
+          if (call.name === "plan" && !ev.isError) state.mapStart = state.edits.length;
           Object.assign(call, { ask: "", done: true, failed: ev.isError, output: ev.text });
           if (!ev.isError && describeToolCall(call.name, call.args).kind === "edit") await reloadOpenFiles();
         } else if (ev.type === "extension_ui_request" && ev.statusKey === "map") {
@@ -1502,7 +1589,7 @@
     let failed = false;
     try {
       state.chat.push(asked, reply);
-      syncSendButton(); renderAiPicker(); syncCodingTask(); renderChat(true);
+      syncSendButton(); renderAiPicker(); syncCodingTask(); renderMap(); renderChat(true);
       const isNew = await startPi(model, reply);
       if (abort.signal.aborted) return true;
       const tab = activeTab(), ta = $("cd-editor");
@@ -1511,10 +1598,12 @@
         isNew && projectOutline(state.tree),
         tab && !tab.scratch && `Open in the editor: ${tab.path}`,
         state.pinned.length && `Pinned files: ${state.pinned.join(", ")}`,
+        state.rewound.length && `The user put these files back as they were before your changes. Read them again before you change them: ${state.rewound.join(", ")}`,
         selection && `Selected lines:\n\`\`\`\n${selection}\n\`\`\``,
       ].filter(Boolean).join("\n");
       await piSend({ type: "set_thinking_level", level: { off: "off", full: "high" }[document.body.dataset.thinkMode] || "low" });
       await piSend({ type: "prompt", message: about ? `${q}\n\n${about}` : q });
+      state.rewound = [];
       await followPi(reply);
       if (!reply.log.length && !reply.note) reply.note = "The model sent an empty reply.";
     } catch (err) {
@@ -1526,7 +1615,7 @@
       reply.log.forEach(e => { e.ask = ""; });
       state.chatWriting = false;
       state.chatAbort = null;
-      syncSendButton(); renderAiPicker(); renderChat(true);
+      syncSendButton(); renderAiPicker(); renderMap(); renderChat(true);
       syncCodingTask(failed ? "error" : "done");
       if (reply.log.some(e => e.done && !e.failed && describeToolCall(e.name, e.args).kind !== "look")) await reloadOpenFiles();
     }
@@ -1666,6 +1755,7 @@
       e.preventDefault();
       const root = $("cd-ws-input").value.trim();
       if (!root) return;
+      if (state.chatWriting) { $("cd-ws-err").textContent = "The AI is still working in this folder. Stop it first."; return; }
       const unsaved = unsavedTabs();
       if (unsaved.length && !confirm(`Open another folder and lose the unsaved changes in ${unsaved.map(t => t.path).join(", ")}?`)) return;
       try {
@@ -1673,6 +1763,7 @@
         state.tabs = [];
         state.activePath = "";
         state.pinned = [];
+        clearAgentMap();
         $("cd-ws-box").close();
         await refreshWorkspace();
         toast("Project folder opened");
@@ -2112,13 +2203,12 @@
     wireAiLinks();
     $("cd-ai-new")?.addEventListener("click", () => {
       if (state.chatWriting || !state.chat.length) return;
-      const old = state.chat;
+      const { chat, map, mapStart, edits, rewound } = state;
       state.chat = [];
-      state.map = { steps: [], at: 0 };
-      renderMap();
+      clearAgentMap();
       if (state.pi) { state.pi = null; helper("/code/pi/stop", {}).catch(() => {}); } // a new chat starts the agent afresh
       renderChat();
-      window.SLMultitaskerQoL?.pushUndo?.({ label: "Cleared the coding chat", onUndo: () => { state.chat = old; renderChat(); } });
+      window.SLMultitaskerQoL?.pushUndo?.({ label: "Cleared the coding chat", onUndo: () => { Object.assign(state, { chat, map, mapStart, edits, rewound }); renderMap(); renderChat(); } });
     });
     $("cd-ai-form")?.addEventListener("submit", e => {
       e.preventDefault();
@@ -2145,10 +2235,16 @@
       state.pinned = state.pinned.filter(p => p !== b.dataset.unpin);
       renderRail(); renderChatContext();
     });
-    $("cd-map")?.addEventListener("click", e => { const f = e.target.closest("[data-map-file]")?.dataset.mapFile; if (f) showFile(f); });
+    $("cd-map")?.addEventListener("click", e => {
+      const i = e.target.closest("[data-rewind]")?.dataset.rewind;
+      if (i) return rewind(Number(i)).catch(err => toast(err.message));
+      const f = e.target.closest("[data-map-file]")?.dataset.mapFile;
+      if (f) showFile(f);
+    });
     $("cd-ai-log")?.addEventListener("click", async e => {
       const b = e.target.closest("button"); if (!b) return;
       if (b.dataset.do === "code") { navigator.clipboard?.writeText(b.nextElementSibling.textContent).then(() => toast("Copied")).catch(() => {}); return; }
+      if (b.dataset.rewind) { rewind(Number(b.dataset.rewind)).catch(err => toast(err.message)); return; }
       if (b.dataset.agentYes || b.dataset.agentNo) {
         const [mi, ei] = (b.dataset.agentYes || b.dataset.agentNo).split(":").map(Number);
         const step = state.chat[mi]?.log?.[ei];

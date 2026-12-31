@@ -25,6 +25,13 @@
   "use strict";
   return [
     {
+      version: "2026-12-31.4",
+      title: "Rewind the coding agent",
+      items: [
+        { title: "Go back to any step", text: "In Coding, click Rewind on a step in the progress map, or on a change in the AI chat. The files go back to how they were before it, and what you changed by hand stays. Restart the app once first.", view: "coding", at: "#cd-ai-input" },
+      ],
+    },
+    {
       version: "2026-12-31.3",
       title: "A calmer Chat tab",
       items: [

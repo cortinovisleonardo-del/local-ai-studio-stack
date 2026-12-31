@@ -74,6 +74,55 @@ for line in sys.stdin:
         with self.assertRaisesRegex(ValueError, "restarted"):
             studio.code_pi_events(run["id"], after)
 
+    def test_rewind_takes_back_the_agents_changes_and_keeps_changes_by_hand(self):
+        old = "".join(f"line {i}\n" for i in range(20))
+        one = old.replace("line 5\n", "agent 5\nagent extra\n")
+        two = one.replace("line 12", "agent 12")
+        edits = [{"path": "a.txt", "before": old, "after": one}, {"path": "a.txt", "before": one, "after": two}]
+        rewind = lambda e: studio.code_rewind(self.root, e)
+        crlf = lambda s: s.replace("\n", "\r\n").encode()
+
+        self.raw("a.txt", crlf("mine\n" + two.replace("line 18", "my 18").replace("line 9\n", "")))
+        mine = "mine\n" + old.replace("line 18", "my 18").replace("line 9\n", "")
+        result = rewind(edits)
+        self.assertEqual((self.raw("a.txt"), result["kept"]), (crlf(mine), []))
+        # Undo is the same call with the result
+        rewind(result["changed"])
+        self.assertIn(b"agent 12", self.raw("a.txt"))
+        rewind(edits[1:])
+        self.assertEqual(self.raw("a.txt").count(b"agent"), 2)
+        self.assertIn(b"my 18", self.raw("a.txt"))
+
+        # The same lines, or lines right next to them: the whole file stays, even though the other change could go back
+        for by_hand in ("agent 12 and me", "agent 12\nmy new line"):
+            self.raw("a.txt", two.replace("agent 12", by_hand).encode())
+            result = rewind(edits)
+            self.assertEqual((result["changed"], result["kept"][0]["path"]), ([], "a.txt"))
+            self.assertEqual(self.raw("a.txt"), two.replace("agent 12", by_hand).encode())
+
+        # Already back, not recorded, deleted by hand, another project
+        self.raw("a.txt", old.encode())
+        self.assertEqual(rewind(edits), {"changed": [], "kept": []})
+        self.assertEqual(len(rewind([{"path": "a.txt", "before": "x", "lost": True}])["kept"]), 1)
+        os.remove(os.path.join(self.root, "a.txt"))
+        self.assertEqual(len(rewind(edits)["kept"]), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "a.txt")))
+        with self.assertRaisesRegex(ValueError, "another project"):
+            studio.code_rewind(os.path.dirname(self.root), edits)
+        with self.assertRaisesRegex(ValueError, "escapes"):
+            rewind([{"path": "../x", "before": None, "after": "x"}])
+
+    def test_rewind_removes_a_new_file_only_while_it_is_the_agents(self):
+        edit = [{"path": "new.txt", "before": None, "after": "agent\n"}]
+        self.raw("new.txt", b"agent\nme\n")
+        self.assertEqual(len(studio.code_rewind(self.root, edit)["kept"]), 1)
+        self.assertEqual(self.raw("new.txt"), b"agent\nme\n")
+        self.raw("new.txt", b"agent\n")
+        result = studio.code_rewind(self.root, edit)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "new.txt")))
+        studio.code_rewind(self.root, result["changed"])
+        self.assertEqual(self.raw("new.txt"), b"agent\n")
+
     def test_saving_keeps_an_older_encoding(self):
         self.raw("a.txt", "café".encode("cp1252"))
         self.assertEqual(studio.code_read_file("a.txt")["content"], "café")

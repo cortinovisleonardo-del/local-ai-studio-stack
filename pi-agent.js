@@ -61,6 +61,8 @@ export default async function (pi) {
     parameters: { type: "object", properties: {} },
     async execute(id, args, signal, onUpdate, ctx) { if (steps[at]) at++; show(ctx); return say(next()); },
   });
+  // After a rewind, the app sends the map as it is now.
+  pi.registerCommand("map", { description: "Set the progress map", handler: async (args, ctx) => { ({ steps, at } = JSON.parse(args)); show(ctx); } });
   pi.on("before_agent_start", (event, ctx) => { if (at >= steps.length) { steps = []; at = 0; show(ctx); } }); // an unfinished map stays, for "go on"
 
   // Thinking set to Compact in the app

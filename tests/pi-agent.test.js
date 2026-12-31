@@ -8,6 +8,7 @@ const assert = require("node:assert/strict");
     await (await import("../pi-agent.js")).default({
       registerProvider: (name, p) => { got.provider = p; },
       registerTool: t => { got.tools[t.name] = t; },
+      registerCommand: (name, c) => { got.map = c.handler; },
       on: (name, fn) => { got.on[name] = fn; },
       getThinkingLevel: () => "low",
     });
@@ -19,7 +20,7 @@ const assert = require("node:assert/strict");
   assert.deepEqual([terminal.tools, terminal.on], [{}, {}]);
 
   process.argv.push("rpc");
-  const { tools, on } = await load();
+  const { tools, on, map: setMap } = await load();
   let answer = "yes", asked = 0, map;
   const ctx = { cwd: process.cwd(), ui: { select: async () => { asked++; return answer; }, setStatus: (key, text) => { map = JSON.parse(text); } } };
   const call = (toolName, input = {}) => on.tool_call({ toolName, input, toolCallId: "c1" }, ctx);
@@ -48,6 +49,11 @@ const assert = require("node:assert/strict");
   assert.equal(map.at, 1); // an unfinished map stays
   assert.match(await run("step_done"), /last step.*changed nothing for "Two"/);
   assert.deepEqual(map.steps.map(s => Boolean(s.changed)), [true, false]);
+  await setMap(JSON.stringify({ steps: map.steps, at: 1 }), ctx); // rewound to step 2
+  on.before_agent_start({}, ctx);
+  assert.equal(map.at, 1);
+  assert.equal(await call("edit", { path: "b" }).then(r => r.reason.startsWith("The user said no")), true); // no new plan needed
+  await run("step_done");
   on.before_agent_start({}, ctx);
   assert.deepEqual(map, { steps: [], at: 0 });
   assert.equal(on.before_provider_request({ payload: { a: 1 } }).thinking_budget_tokens, 512);

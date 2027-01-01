@@ -25,6 +25,14 @@
   "use strict";
   return [
     {
+      version: "2027-01-01.2",
+      title: "Video models in any style",
+      items: [
+        { title: "Find video models by style", text: "In Models, choose civitai.red, click Animation / Video and then a style: anime, realistic, 2.5D, 3D, cartoon and more. Restart the app once first.", view: "models", at: "#src-tabs" },
+        { title: "Give your videos a style", text: "In Animate / Video, Find styles shows the ones made for your video model. Download one, then choose it under Style.", view: "images", at: "#cm-anim-engine" },
+      ],
+    },
+    {
       version: "2027-01-01.1",
       title: "Videos find their files",
       items: [

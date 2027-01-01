@@ -15,6 +15,22 @@ class Video(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.studio = load_studio("--base", self.tmp.name)
 
+    def test_search_finds_videos_in_a_style(self):
+        asked = []
+
+        def civitai(path, timeout=12):
+            asked.append(path)
+            return {"ActiveBaseModel": ["Pony", "Wan Video 9", "LTXV 2.5"], "BaseModel": ["MiniMax H3", "MiniMax H3 Image"]} if path.endswith("/enums") else {"items": []}, "civitai.red"
+
+        def search(**more):
+            self.studio._sources_search({k: [v] for k, v in {"source": "civitai", "animation": "true", "tag": "2.5d", **more}.items()})
+            return parse_qs(urlparse(asked[-1]).query)
+        with mock.patch.object(self.studio, "_civitai_fetch", civitai):
+            got = search()
+            self.assertEqual((got["baseModels"], got["tag"]), (["LTXV 2.5", "MiniMax H3", "Wan Video 9"], ["2.5d"]))
+            self.assertEqual(search(baseModel="LTXV 2.5")["baseModels"], ["LTXV 2.5"])
+            self.assertNotIn("baseModels", search(type="MotionModule"))
+
     def test_every_download_is_found_again(self):
         with open(os.path.join(ROOT, "webui", "studio-comfy-animate.js"), encoding="utf-8") as f:
             wanted = {m[0]: (m[1], m[2]) for m in re.findall(r'^    (\w+): \{ repo: .*subfolder: "(\w+)", filename: "([^"]+)"', f.read(), re.M)}

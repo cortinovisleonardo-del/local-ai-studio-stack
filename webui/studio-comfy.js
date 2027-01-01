@@ -318,6 +318,7 @@
     animSeed: "",
     animSize: "", // small | medium | large; "" picks one for this graphics card
     animShape: 16 / 9, // for videos from text
+    animStyle: "", // a style add-on (LoRA) for the ready-made models
     animTook: {}, // seconds that a second of video took, per ready-made model and size
     animCamPreset: "zoom-in",
     animCamFps: 24,
@@ -538,6 +539,14 @@
   }
 
   const readyModel = () => Anim()?.READY_MODELS?.[effectiveAnimEngine()] || null;
+  function madeFor(lora) {
+    const meta = modelMetaMap()[`loras:${lora}`], guessed = meta?.matchType === "search";   // found by a similar name, so it may be another model
+    if (meta?.civitaiBase && !guessed) return meta.civitaiBase;
+    const family = Fams().resolveModelMeta("loras", lora, guessed ? {} : modelMetaMap()).family;
+    return family === "other" ? "" : family;
+  }
+  const videoStyles = () => readyModel() ? Anim().videoStyles(mergedLists().loras, effectiveAnimEngine(), madeFor) : [];
+  const videoStyle = () => videoStyles().find(x => x === settings.animStyle) || "";   // none when it was made for another model
   const clipSizeId = () => settings.animSize || (lastVideoCaps?.vramGB >= 10.5 ? "medium" : "small");
   // Why the chosen ready-made model can't start yet, or "".
   function videoSetup() {
@@ -681,6 +690,9 @@
     $("cm-anim-size").value = clipSizeId();
     $("cm-anim-shape").value = String(settings.animShape);
     if (!$("cm-anim-shape").value) $("cm-anim-shape").selectedIndex = 0;
+    $("cm-anim-style").innerHTML = `<option value="">None</option>` + videoStyles().map(x => `<option value="${esc(x)}">${esc(x.split(/[\\/]/).pop().replace(/\.[^.]+$/, ""))}</option>`).join("");
+    $("cm-anim-style").value = videoStyle();
+    renderTriggerChips();
     $("cm-anim-seed-row").hidden = isCam;
     if ($("cm-gen")) {
       $("cm-gen").textContent = settings.mode === "animate"
@@ -2314,6 +2326,10 @@
         out.push({ text: t, source: label });
       }
     };
+    if (settings.mode === "animate") {
+      addFrom("Style", lookup(videoStyle()));
+      return out.slice(0, 20);
+    }
     addFrom("Checkpoint", lookup(settings.checkpoint));
     for (const l of settings.loras || []) {
       if (l.enabled === false) continue;
@@ -4763,6 +4779,8 @@
     bindInput("cm-anim-seed", "animSeed", true);
     bindInput("cm-anim-size", "animSize");
     bindInput("cm-anim-shape", "animShape", true);
+    $("cm-anim-style")?.addEventListener("change", e => { settings.animStyle = e.target.value; saveSettings(); renderTriggerChips(); });
+    $("cm-anim-find-style")?.addEventListener("click", () => window.SLMultitaskerSources?.openSearch?.({ source: "civitai", videoBase: readyModel().civitai }));
     ["cm-anim-size", "cm-anim-shape"].forEach(id => $(id)?.addEventListener("change", populateAnimateSelectors));
     window.addEventListener("sl-comfy-state", () => { if (settings.mode === "animate") populateAnimateSelectors(); });
     let videoLoading = false;
@@ -5257,6 +5275,7 @@
             prompt: segPrompt,
             negative: settings.negative || "",
             files: lastVideoCaps?.videoFiles,
+            style: videoStyle(),
             modelName: segModel,
             modelInCheckpoints: segInCkpt,
             checkpoint: settings.animCkpt || (assets.checkpoints || [])[0] || settings.checkpoint || "",

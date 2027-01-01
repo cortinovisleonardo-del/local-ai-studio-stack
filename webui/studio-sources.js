@@ -3694,6 +3694,12 @@
       const q = String(opts.query || "").trim();
       activeSource = src;
       syncSourcePanels();
+      if (opts.videoBase) {   // styles for one video model
+        $("src-reset-filters").click();
+        $("src-civ-type").value = "LORA";
+        $("src-civ-base").value = opts.videoBase;
+        document.querySelector('#src-search-tags [data-qtag="style"]').click();
+      }
       if ($("src-q") && q) $("src-q").value = q;
       window.SLMultitaskerModels?.show?.("models");
       setTimeout(() => {

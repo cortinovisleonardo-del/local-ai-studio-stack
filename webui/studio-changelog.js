@@ -25,6 +25,14 @@
   "use strict";
   return [
     {
+      version: "2027-01-01.3",
+      title: "The best models for your PC come first",
+      items: [
+        { title: "What suits your PC is on top", text: "In Models, every search now starts with the models that run best on your graphics card and memory. Ones that are too big go last. Restart the app once first.", view: "models", at: "#src-tabs" },
+        { title: "Fit tags for images and video", text: "Image and video models now say whether they fit your PC, as chat models do. A style add-on goes by the model that it needs.", view: "models", at: "#src-tabs" },
+      ],
+    },
+    {
       version: "2027-01-01.2",
       title: "Video models in any style",
       items: [

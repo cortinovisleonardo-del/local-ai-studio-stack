@@ -143,6 +143,7 @@
         triggerWords: normalizeTriggerList(v.triggerWords, 20),
         thumbnail: safeUrl(v.thumbnail),
         files: Array.isArray(v.files) ? v.files : null,
+        sizes: Array.isArray(v.sizes) ? v.sizes : [],
       });
     }
     return out;
@@ -1365,8 +1366,9 @@
         const norm = (res?.items || []).map(x => normalizeSourceResult(x, "civitai"));
         if (norm.length) {
           notes.push("civitai.red");
-          for (const m of norm.slice(0, 6)) {
+          for (const m of norm) {
             results.push({
+              ...m,
               source: "civitai",
               id: m.id,
               title: m.title,
@@ -1387,17 +1389,18 @@
       if (!spec.hf) return;
       const p = new URLSearchParams({ sort: spec.hf.sort || "downloads", limit: "8", direction: "-1" });
       if (spec.hf.q) p.set("search", spec.hf.q);
-      for (const ex of ["downloads", "likes", "lastModified"]) p.append("expand[]", ex);
+      for (const ex of ["downloads", "likes", "lastModified", "tags", "pipeline_tag"]) p.append("expand[]", ex);
       try {
         const r = await fetch("https://huggingface.co/api/models?" + p.toString());
         if (!r.ok) return;
         const arr = await r.json();
         if (Array.isArray(arr) && arr.length) {
           notes.push("Hugging Face");
-          for (const m of arr.slice(0, 6)) {
+          for (const m of arr) {
             const id = String(m.id || "");
             if (!id) continue;
             results.push({
+              ...normalizeSourceResult({ id, tags: m.tags, type: m.pipeline_tag }, "hf"),
               source: "hf",
               id,
               repo: id,
@@ -1434,7 +1437,7 @@
       seen.add(k);
       dedup.push(item);
     }
-    const payload = { ts: Date.now(), items: dedup.slice(0, 8), sourceNote: [...new Set(notes)].join(" + ") };
+    const payload = { ts: Date.now(), items: dedup, sourceNote: [...new Set(notes)].join(" + ") };
     if (payload.items.length) invPicksCache.set(key, payload);
     return payload;
   }
@@ -1448,7 +1451,7 @@
     const hw = window.SLMultitaskerModels?.getHw?.() || null;
     const pcPlan = picksApi?.recommendComfyPicksForPc?.(cat, hw, localNames) || null;
     const rawItems = Array.isArray(payload?.items) ? payload.items : [];
-    const enriched = rawItems.map(p => ({
+    const enriched = fitFirst(rawItems).map(p => ({
       ...p,
       installed: picksApi?.isPickInstalled?.(p, localNames) || false,
     }));
@@ -1513,7 +1516,7 @@
           <div class="pick-body">
             <div class="pick-title-row">
               <b class="pick-title" title="${esc(p.title)}">${esc(p.title)}</b>
-              ${p.installed ? `<span class="pick-badge is-ok">Installed</span>` : `<span class="pick-badge">${esc(p.source === "hf" ? "HF" : "CIV")}</span>`}
+              ${p.installed ? `<span class="pick-badge is-ok">Installed</span>` : fitHTML(p) || `<span class="pick-badge">${esc(p.source === "hf" ? "HF" : "CIV")}</span>`}
             </div>
             <div class="pick-meta">${stats || esc(p.baseModel || spec.short)}</div>
             <div class="pick-acts">
@@ -2045,6 +2048,30 @@
     }
   }
 
+  // How well a result suits this PC. An add-on (LoRA) goes by the model it needs. "" for things that don't need a fit, such as a VAE.
+  const isAddon = m => /^(lora|locon|dora)$/i.test(m.type) || (m.source === "hf" && (/lora/i.test(m.title) || m.tags.some(t => /^lora$/i.test(t))));
+  function resultFit(m) {
+    const Models = window.SLMultitaskerModels, hw = Models?.getHw?.();
+    if (!hw || m.source === "github" || (m.source === "civitai" && !isAddon(m) && m.type !== "Checkpoint")) return "";
+    const ver = m.source === "civitai" ? getActiveVersion(m, details.get(`civitai:${m.id}`)) : null;
+    const family = ver ? ver.baseModel : `${m.tags.filter(t => t.startsWith("base_model:")).join(" ")} ${m.title}`;
+    return Models.mediaFit(isAddon(m) ? [] : ver ? ver.sizes : m.sizes, family, hw);
+  }
+  const fitFirst = list => window.SLMultitaskerModels.byFit(list, m => resultFit(m) || "UNKNOWN");
+  const fitHTML = m => (t => t && window.SLMultitaskerModels.tagHTML(t, isAddon(m) ? "For the model that this add-on needs: " : ""))(resultFit(m));
+  // Hugging Face doesn't put file sizes in its search results.
+  async function addHfSizes(list) {
+    const queue = list.filter(m => !isAddon(m));
+    await Promise.all(Array.from({ length: 6 }, async () => {
+      for (let m; (m = queue.shift());) {
+        try {
+          const r = await fetch(`https://huggingface.co/api/models/${m.id}/tree/main?recursive=true`);
+          if (r.ok) m.sizes = window.SLMultitaskerModels.mediaSizes(await r.json());
+        } catch {}
+      }
+    }));
+  }
+
   let searchSeq = 0;
   async function searchExt(more = false) {
     const mine = ++searchSeq; // a slow answer to an earlier search must not replace the newer one
@@ -2052,7 +2079,7 @@
     const msg = $("src-msg");
     if (!more) { items = []; nextCursor = ""; opened.clear(); window.SLMultitaskerSafety?.clearSafetyFilter?.(srcSafetyFilter); }
     msg.textContent = `Searching ${activeSource === "civitai" ? "civitai.red" : activeSource === "github" ? "GitHub" : "Hugging Face"}…`;
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({ limit: "40" });   // enough to choose the best fits from
     const src = activeSource === "civitai" ? "civitai" : activeSource === "github" ? "github" : "hf";
     params.set("source", src);
     const q = ($("src-q")?.value || "").trim();
@@ -2084,13 +2111,22 @@
     try {
       const res = await helper("/sources/search?" + params.toString());
       if (mine !== searchSeq) return;
-      const norm = (res.items || []).map(x => normalizeSourceResult(x, src));
+      if (!window.SLMultitaskerModels.getHw()) await window.SLMultitaskerModels.loadInfo();   // the order depends on the PC
+      if (mine !== searchSeq) return;
+      const before = more ? items : [];   // earlier pages stay where they are
+      const norm = fitFirst((res.items || []).map(x => normalizeSourceResult(x, src)));
       items = more ? [...items, ...norm.filter(n => !items.some(x => x.source === n.source && x.id === n.id))] : norm;
       nextCursor = res.next || "";
       const via = res.apiDomain && res.apiDomain !== "civitai.red" ? ` (via ${res.apiDomain} fallback)` : "";
       msg.textContent = items.length ? `${items.length} results${via}` : "No matching models found.";
       $("src-more").hidden = !nextCursor;
       renderResults();
+      if (src === "hf" && norm.length) {
+        await addHfSizes(norm);
+        if (mine !== searchSeq) return;
+        items = [...before, ...fitFirst(items.slice(before.length))];
+        renderResults();
+      }
     } catch (err) {
       if (mine !== searchSeq) return;
       msg.textContent = "Search failed: " + err.message;
@@ -2247,6 +2283,7 @@
           <div class="src-card-body">
             <div class="src-title-row">
               <b class="src-title grow">${esc(m.title)}</b>
+              ${fitHTML(m)}
               ${cls && s?.safetyBadgeHTML ? s.safetyBadgeHTML(cls) : ""}
             </div>
             ${verSelectHtml}

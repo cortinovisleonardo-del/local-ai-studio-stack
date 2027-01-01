@@ -156,8 +156,10 @@
       civitai: { type: "Checkpoint", baseModel: "Wan Video", sort: "Most Downloaded", period: "Month" },
       tip: "Full UNET / DiT video & Flux models require companion Text Encoders + VAEs. Pick 1.3B / LTX 2B FP8 / Q4 GGUF on ≤8 GB VRAM; 14B Wan Q4/FP8 shines on 12–24 GB VRAM.",
       pcRecs: [
-        { title: "LTX-Video 2B v0.9.5 (fp8 / Q4)", query: "LTX-Video 0.9.5 fp8", source: "hf", minVramGB: 6, tiers: ["low", "mid"], reason: "Fastest local I2V & T2V (~4–6 GB VRAM) — ideal 6–8 GB starter engine." },
-        { title: "Wan 2.1 T2V 1.3B (bf16 / fp8)", query: "Wan2.1-T2V-1.3B", source: "hf", minVramGB: 6, tiers: ["low", "mid"], reason: "Fits comfortably on 6–8 GB GPUs while rendering coherent 480p motion." },
+        { title: "LTX-2.5 (small version)", query: "ltx-2.5 w4a8", source: "hf", minVramGB: 8, tiers: ["mid", "high"], reason: "Makes the picture and the sound together. One click in Images, Animate / Video gets all its files (26 GB)." },
+        { title: "Wan 2.2 5B Turbo", query: "Wan2.2 TI2V 5B", source: "hf", minVramGB: 6, tiers: ["low", "mid"], reason: "Only 4 steps, no sound. One click in Images, Animate / Video gets all its files (17 GB)." },
+        { title: "LTX-Video 2B v0.9.5 (fp8 / Q4)", query: "LTX-Video 0.9.5 fp8", source: "hf", minVramGB: 6, tiers: ["low"], reason: "Fastest local I2V & T2V (~4–6 GB VRAM) — ideal 6–8 GB starter engine." },
+        { title: "Wan 2.1 T2V 1.3B (bf16 / fp8)", query: "Wan2.1-T2V-1.3B", source: "hf", minVramGB: 6, tiers: ["low"], reason: "Fits comfortably on 6–8 GB GPUs while rendering coherent 480p motion." },
         { title: "Wan 2.1 / 2.2 I2V 14B (Q4_K_M GGUF)", query: "Wan2.1 I2V 14B GGUF", source: "hf", minVramGB: 10, tiers: ["mid", "high"], reason: "Flagship cinematic motion & physics; use Q4_K_M on 10–16 GB VRAM or FP8 on 24 GB." },
       ],
     },

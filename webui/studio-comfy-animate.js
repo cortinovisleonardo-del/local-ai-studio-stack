@@ -723,12 +723,23 @@
       const clipVision = String(params.clipVision || "").trim();
       if (!modelName) throw new Error(task === "t2v" ? "Select a Wan Text-to-Video model first." : "Select a Wan Image-to-Video model first.");
       if (!textEncoder) throw new Error("Select a UMT5 text encoder for Wan.");
-      if (!vaeName) throw new Error("Select a Wan VAE file.");
 
-      const modelId = nextId();
-      graph[modelId] = /\.gguf$/i.test(modelName)
-        ? { class_type: "UnetLoaderGGUF", inputs: { unet_name: modelName } }
-        : { class_type: "UNETLoader", inputs: { unet_name: modelName, weight_dtype: "default" } };
+      let modelRef;
+      let vaeRef;
+      if (/\.gguf$/i.test(modelName)) {
+        const uId = nextId();
+        graph[uId] = { class_type: "UnetLoaderGGUF", inputs: { unet_name: modelName } };
+        modelRef = [uId, 0];
+      } else if (params.modelInCheckpoints) {
+        const cId = nextId();
+        graph[cId] = { class_type: "CheckpointLoaderSimple", inputs: { ckpt_name: modelName } };
+        modelRef = [cId, 0];
+        vaeRef = [cId, 2];
+      } else {
+        const uId = nextId();
+        graph[uId] = { class_type: "UNETLoader", inputs: { unet_name: modelName, weight_dtype: "default" } };
+        modelRef = [uId, 0];
+      }
 
       const clipId = nextId();
       graph[clipId] = {
@@ -736,8 +747,12 @@
         inputs: { clip_name: textEncoder, type: "wan" },
       };
 
-      const vaeId = nextId();
-      graph[vaeId] = { class_type: "VAELoader", inputs: { vae_name: vaeName } };
+      if (vaeName) {
+        const vId = nextId();
+        graph[vId] = { class_type: "VAELoader", inputs: { vae_name: vaeName } };
+        vaeRef = [vId, 0];
+      }
+      if (!vaeRef) throw new Error("Select a Wan VAE file.");
 
       const posId = nextId();
       graph[posId] = { class_type: "CLIPTextEncode", inputs: { text: positive, clip: [clipId, 0] } };
@@ -759,7 +774,7 @@
         const wanInputs = {
           positive: condPosRef,
           negative: condNegRef,
-          vae: [vaeId, 0],
+          vae: vaeRef,
           start_image: [loadImgId, 0],
           width,
           height,
@@ -780,7 +795,7 @@
         latentRef = [wanId, 2];
       }
 
-      const cachedWanRef = injectVideoSpeedCache(graph, nextId, [modelId, 0], params);
+      const cachedWanRef = injectVideoSpeedCache(graph, nextId, modelRef, params);
 
       const ksId = nextId();
       graph[ksId] = {
@@ -799,7 +814,7 @@
         },
       };
 
-      let decodedRef = appendVideoDecoder(graph, nextId, [ksId, 0], [vaeId, 0], useTiledVae);
+      let decodedRef = appendVideoDecoder(graph, nextId, [ksId, 0], vaeRef, useTiledVae);
       decodedRef = appendSeedVR2VideoUpscale(graph, nextId, decodedRef, { ...params, width, height, seed });
       appendVideoSaver(graph, nextId, decodedRef, {
         fps,
@@ -1371,6 +1386,28 @@
     return { blob, width, height, fps, durationSec: Number(totalDuration.toFixed(1)) };
   }
 
+  function classifyVideoModel(relPath, meta = null) {
+    const m = meta && typeof meta === "object" ? meta : {};
+    const hint = [relPath, m.civitaiBase, m.modelName, m.versionName, m.label]
+      .filter(Boolean)
+      .join(" ")
+      .replace(/\\/g, "/");
+    if (!hint.trim()) return null;
+    if (/(?:^|[\\/_\s-])(trellis_?2|pixal3d)(?:$|[\\/_\s.-])/i.test(hint)) return null;
+    if (/wan2\.2[-_ ]?ti2v[-_ ]?5b|ti2v[-_ ]?5b/i.test(hint)) return { engine: "wan5b", tasks: ["t2v", "i2v"] };
+    if (/ltx[-_. ]?2\.[5-9]|ltxv[-_ ]?2\.5/i.test(hint)) return { engine: "ltx25", tasks: ["t2v", "i2v"] };
+    if (/ltx[-_ ]?v|ltx[-_ ]?video|\bltxv\b/i.test(hint)) return { engine: "ltxv", tasks: ["t2v", "i2v"] };
+    if (/\bsvd\b|stable[-_ ]?video/i.test(hint)) return { engine: "svd", tasks: ["i2v"] };
+    if (/\bwan(?:2[._-]?\d)?\b|wan[-_ ]?video|i2v[-_ ]?(?:a?14b|1\.3b|480|720)|t2v[-_ ]?(?:a?14b|1\.3b|480|720)/i.test(hint)) {
+      const isI2v = /i2v|img2vid|image[-_ ]?to[-_ ]?video/i.test(hint);
+      const isT2v = /t2v|txt2vid|text[-_ ]?to[-_ ]?video/i.test(hint);
+      const tasks = isI2v && !isT2v ? ["i2v"] : (isT2v && !isI2v ? ["t2v"] : ["t2v", "i2v"]);
+      return { engine: "wan", tasks };
+    }
+    if (/hunyuan[-_ ]?video|cogvideo/i.test(hint)) return { engine: "other_video", tasks: ["t2v", "i2v"] };
+    return null;
+  }
+
   return {
     CAMERA_PRESETS,
     DURATION_TIERS,
@@ -1380,6 +1417,7 @@
     VIDEO_DOWNLOADS,
     missingVideoFiles,
     readyEngines,
+    classifyVideoModel,
     alignDimension,
     clampFramesForEngine,
     splitPromptBeats,

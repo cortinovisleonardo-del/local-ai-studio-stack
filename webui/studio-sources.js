@@ -1338,8 +1338,8 @@
     else if (action === "use-emb") comfy.useEmbedding?.(x.relPath || x.name, window.SLMultitaskerPicks?.isNegativeEmbedding?.(x.name));
     else if (action === "use-clip-vision") comfy.useVideoAsset?.("clip_vision", x.relPath || x.name);
     else if (action === "use-text-enc") comfy.useVideoAsset?.("text_encoders", x.relPath || x.name);
-    else if (action === "use-diff") comfy.useVideoAsset?.("diffusion_models", x.relPath || x.name);
-    else if (action === "use-anim-diff") comfy.useVideoAsset?.("animatediff_models", x.relPath || x.name);
+    else if (action === "use-diff") comfy.useVideoAsset?.(x.subfolder || "diffusion_models", x.relPath || x.name, x);
+    else if (action === "use-anim-diff") comfy.useVideoAsset?.("animatediff_models", x.relPath || x.name, x);
   }
 
   async function fetchCategoryPicksData(cat, force = false) {

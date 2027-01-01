@@ -264,4 +264,36 @@ assert.ok(cachedTypes.includes("TeaCache"));
 assert.ok(cachedTypes.includes("SeedVR2VideoUpscaler"));
 assert.strictEqual(Object.values(wanCached.workflow).find(n => n.class_type === "SeedVR2LoadDiTModel").inputs.blocks_to_swap, 16);
 
+// 11. Video model classification & Wan checkpoint loading
+assert.strictEqual(anim.classifyVideoModel("krea2_turbo_fp8_scaled.safetensors"), null);
+assert.strictEqual(anim.classifyVideoModel("trellis_2_turbo_int8_convrot.safetensors"), null);
+assert.strictEqual(anim.classifyVideoModel("ltx-2.5-22b-distilled-transformer-w4a8_convrot.safetensors").engine, "ltx25");
+assert.strictEqual(anim.classifyVideoModel("wan2.2_ti2v_5B_fp16.safetensors").engine, "wan5b");
+assert.deepStrictEqual(
+  anim.classifyVideoModel("SnatchKiss High v11.safetensors", {
+    civitaiBase: "Wan Video 2.2 I2V-A14B",
+    modelName: "DaSiWa WAN 2.2 I2V 14B | Lightspeed | Safetensors",
+  }),
+  { engine: "wan", tasks: ["i2v"] }
+);
+
+const wanCkptWf = anim.buildAnimateWorkflow({
+  engine: "wan",
+  task: "i2v",
+  imageName: "hero.png",
+  prompt: "smooth motion",
+  modelName: "SnatchKiss High v11.safetensors",
+  modelInCheckpoints: true,
+  textEncoder: "umt5_xxl_fp8_e4m3fn.safetensors",
+  vaeName: "wan_2.1_vae.safetensors",
+  width: 640,
+  height: 384,
+  frames: 41,
+  fps: 16,
+});
+const wanCkptTypes = Object.values(wanCkptWf.workflow).map(n => n.class_type);
+assert.ok(wanCkptTypes.includes("CheckpointLoaderSimple"));
+assert.ok(!wanCkptTypes.includes("UNETLoader"));
+assert.ok(wanCkptTypes.includes("WanImageToVideo"));
+
 console.log("comfy-animate tests ok");

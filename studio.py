@@ -5920,6 +5920,48 @@ _VIDEO_FILES = {
 }
 
 
+def _classify_video_model(rel_path, meta=None):
+    """Identify whether a checkpoint/UNet file belongs to a ComfyUI video engine and which tasks it supports."""
+    m = meta if isinstance(meta, dict) else {}
+    parts = [
+        str(rel_path or ""),
+        str(m.get("civitaiBase") or ""),
+        str(m.get("modelName") or ""),
+        str(m.get("versionName") or ""),
+        str(m.get("label") or ""),
+    ]
+    hint = " ".join(p for p in parts if p).replace("\\", "/")
+    if not hint.strip():
+        return None
+    if re.search(r"(?:^|[\\/_\s-])(trellis_?2|pixal3d)(?:$|[\\/_\s.-])", hint, re.I):
+        return None
+    if re.search(r"wan2\.2[-_ ]?ti2v[-_ ]?5b|ti2v[-_ ]?5b", hint, re.I):
+        return {"engine": "wan5b", "tasks": ["t2v", "i2v"]}
+    if re.search(r"ltx[-_. ]?2\.[5-9]|ltxv[-_ ]?2\.5", hint, re.I):
+        return {"engine": "ltx25", "tasks": ["t2v", "i2v"]}
+    if re.search(r"ltx[-_ ]?v|ltx[-_ ]?video|\bltxv\b", hint, re.I):
+        return {"engine": "ltxv", "tasks": ["t2v", "i2v"]}
+    if re.search(r"\bsvd\b|stable[-_ ]?video", hint, re.I):
+        return {"engine": "svd", "tasks": ["i2v"]}
+    if re.search(
+        r"\bwan(?:2[._-]?\d)?\b|wan[-_ ]?video|i2v[-_ ]?(?:a?14b|1\.3b|480|720)|t2v[-_ ]?(?:a?14b|1\.3b|480|720)",
+        hint,
+        re.I,
+    ):
+        is_i2v = bool(re.search(r"i2v|img2vid|image[-_ ]?to[-_ ]?video", hint, re.I))
+        is_t2v = bool(re.search(r"t2v|txt2vid|text[-_ ]?to[-_ ]?video", hint, re.I))
+        if is_i2v and not is_t2v:
+            tasks = ["i2v"]
+        elif is_t2v and not is_i2v:
+            tasks = ["t2v"]
+        else:
+            tasks = ["t2v", "i2v"]
+        return {"engine": "wan", "tasks": tasks}
+    if re.search(r"hunyuan[-_ ]?video|cogvideo", hint, re.I):
+        return {"engine": "other_video", "tasks": ["t2v", "i2v"]}
+    return None
+
+
 def comfy_video_capabilities():
     """Inspect detected GPU VRAM, local ComfyUI video assets, and installed video nodes."""
     disc = discover_comfyui(force=False)
@@ -6014,14 +6056,43 @@ def comfy_video_capabilities():
     vaes = merge_unique(node_lists.get("VAELoader"), off.get("vae"))
     ad_models = merge_unique(node_lists.get("ADE_LoadAnimateDiffModel"), off.get("animatediff_models"))
 
-    wan_models = [x for x in unets + checkpoints if re.search(r"\bwan|i2v[-_ ]?(?:14b|1\.3b|480|720)|t2v[-_ ]?(?:14b|1\.3b|480|720)", x, re.I) and not re.search(r"ti2v[-_ ]?5b", x, re.I)]  # the 5B needs its own workflow
-    wan_t2v_models = [x for x in wan_models if not re.search(r"i2v", x, re.I)]
-    wan_i2v_models = [x for x in wan_models if not re.search(r"t2v", x, re.I)]
-    ltxv_models = [x for x in checkpoints + unets if re.search(r"ltx[-_ ]?v|ltx[-_ ]?video|ltxv", x, re.I)]
-    svd_models = [x for x in checkpoints if re.search(r"\bsvd\b|stable[-_ ]?video", x, re.I)]
+    meta_map = disc.get("modelMeta") or {}
+    wan_models = []
+    wan_t2v_models = []
+    wan_i2v_models = []
+    ltxv_models = []
+    svd_models = []
+    seen_video = set()
+    for src_cat, name in [("unet", x) for x in unets] + [("checkpoints", x) for x in checkpoints]:
+        low_key = name.lower()
+        if low_key in seen_video:
+            continue
+        meta = (
+            meta_map.get(f"{src_cat}:{name}")
+            or meta_map.get(f"diffusion_models:{name}")
+            or meta_map.get(f"checkpoints:{name}")
+            or meta_map.get(f"unet:{name}")
+            or {}
+        )
+        vinfo = _classify_video_model(name, meta)
+        if not vinfo:
+            continue
+        seen_video.add(low_key)
+        eng = vinfo["engine"]
+        tasks = vinfo["tasks"]
+        if eng == "wan":
+            wan_models.append(name)
+            if "t2v" in tasks:
+                wan_t2v_models.append(name)
+            if "i2v" in tasks:
+                wan_i2v_models.append(name)
+        elif eng == "ltxv":
+            ltxv_models.append(name)
+        elif eng == "svd" and src_cat == "checkpoints":
+            svd_models.append(name)
     sd15_ckpts = []
     for ck in checkpoints:
-        meta = ((disc.get("modelMeta") or {}).get(f"checkpoints:{ck}") or {})
+        meta = (meta_map.get(f"checkpoints:{ck}") or {})
         fam = str(meta.get("family") or "").lower()
         if fam == "sd15" or re.search(r"sd[-_ ]?1\.?5|realisticvision|dreamshaper|anything[-_ ]?v|rev[-_ ]?animated", ck, re.I):
             sd15_ckpts.append(ck)
@@ -6032,8 +6103,9 @@ def comfy_video_capabilities():
     has_tiled_vae = bool(installed_nodes.get("VAEDecodeTiled")) if comfy_reachable else True
     has_ffmpeg = bool(shutil.which("ffmpeg"))
 
-    wan_i2v_nodes_ok = (not comfy_reachable) or (bool(installed_nodes.get("WanImageToVideo")) and bool(installed_nodes.get("UNETLoader") or installed_nodes.get("UnetLoaderGGUF")) and has_video_saver)
-    wan_t2v_nodes_ok = (not comfy_reachable) or (bool(installed_nodes.get("EmptyHunyuanLatentVideo")) and bool(installed_nodes.get("UNETLoader") or installed_nodes.get("UnetLoaderGGUF")) and has_video_saver)
+    has_any_model_loader = bool(installed_nodes.get("UNETLoader") or installed_nodes.get("UnetLoaderGGUF") or installed_nodes.get("CheckpointLoaderSimple"))
+    wan_i2v_nodes_ok = (not comfy_reachable) or (bool(installed_nodes.get("WanImageToVideo")) and has_any_model_loader and has_video_saver)
+    wan_t2v_nodes_ok = (not comfy_reachable) or (bool(installed_nodes.get("EmptyHunyuanLatentVideo")) and has_any_model_loader and has_video_saver)
     ltxv_i2v_nodes_ok = (not comfy_reachable) or (bool(installed_nodes.get("LTXVImgToVideo")) and has_video_saver)
     ltxv_t2v_nodes_ok = (not comfy_reachable) or (bool(installed_nodes.get("EmptyLTXVLatentVideo")) and has_video_saver)
     svd_nodes_ok = (not comfy_reachable) or (bool(installed_nodes.get("ImageOnlyCheckpointLoader")) and bool(installed_nodes.get("SVD_img2vid_Conditioning")) and has_video_saver)
@@ -6084,7 +6156,7 @@ def comfy_video_capabilities():
             "t2vModels": wan_t2v_models,
             "missing": [
                 m for m, cond in (
-                    ("Wan video model in diffusion_models (e.g., Wan2.1 1.3B T2V or I2V GGUF)", bool(wan_models)),
+                    ("Wan video model in diffusion_models or checkpoints (e.g., Wan 2.1/2.2 1.3B or 14B)", bool(wan_models)),
                     ("Wan VAE (wan_2.1_vae.safetensors)", has_wan_vae),
                     ("UMT5 text encoder in text_encoders", bool(text_encoders)),
                     ("ComfyUI Wan video nodes (update ComfyUI)", wan_i2v_nodes_ok or wan_t2v_nodes_ok),

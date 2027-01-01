@@ -502,14 +502,24 @@
     const adSegm = merge(lastStatus?.ultralyticsSegm, adScan.segm);
     const samModels = merge(lastStatus?.samModels, adScan.sams);
     const adOther = merge(lastStatus?.adetailerOther, adScan.other);
+    const lookupMeta = (cat, x) => {
+      const m = modelMetaMap();
+      return m[`${cat}:${x}`] || m[`checkpoints:${x}`] || m[`diffusion_models:${x}`] || m[`unet:${x}`] || null;
+    };
+    const isImageModel = (cat, x) => {
+      if (/(^|[\\/_ \t-])(trellis_?2|pixal3d)($|[\\/_. \t-])/i.test(String(x || ""))) return false;
+      if (Anim()?.classifyVideoModel?.(x, lookupMeta(cat, x))) return false;
+      return true;
+    };
     const rawCheckpoints = merge(lastStatus?.checkpoints, off.checkpoints);
-    const rawCkptSet = new Set(rawCheckpoints.map(x => x.toLowerCase()));
-    const unetModels = merge(lastStatus?.unetModels, [...(off.diffusion_models || []), ...(off.unet || [])]).filter(x => !/(^|[\\/])(trellis_?2|pixal3d)_/i.test(x));   // these make 3D models, not images
+    const imageCheckpoints = rawCheckpoints.filter(x => isImageModel("checkpoints", x));
+    const rawCkptSet = new Set(imageCheckpoints.map(x => x.toLowerCase()));
+    const unetModels = merge(lastStatus?.unetModels, [...(off.diffusion_models || []), ...(off.unet || [])]).filter(x => isImageModel("diffusion_models", x));
     const unetOnly = unetModels.filter(x => !rawCkptSet.has(x.toLowerCase()));
     const unetOnlySet = new Set(unetOnly.map(x => x.toLowerCase()));
     const textEncoders = merge(lastStatus?.clipModels, [...(off.text_encoders || []), ...(off.clip || [])]);
     return {
-      checkpoints: [...rawCheckpoints, ...unetOnly],
+      checkpoints: [...imageCheckpoints, ...unetOnly],
       rawCheckpoints,
       rawCkptSet,
       unetModels,
@@ -692,6 +702,37 @@
       </div>`;
   }
 
+  function lookupAnyModelMeta(name, preferredCat = "") {
+    const map = modelMetaMap();
+    return (preferredCat && map[`${preferredCat}:${name}`])
+      || map[`checkpoints:${name}`]
+      || map[`diffusion_models:${name}`]
+      || map[`unet:${name}`]
+      || null;
+  }
+
+  function getEngineVideoModels(eng, task, assets = {}) {
+    if (eng === "animatediff") return [...new Set(assets.animateDiffModels || [])];
+    const clsFn = Anim()?.classifyVideoModel;
+    const backendPool = eng === "wan"
+      ? (task === "t2v" ? (assets.wanT2vModels || assets.wanModels) : (assets.wanI2vModels || assets.wanModels))
+      : eng === "ltxv"
+        ? assets.ltxvModels
+        : eng === "svd"
+          ? assets.svdModels
+          : [];
+    const extras = eng === "svd"
+      ? (assets.checkpoints || [])
+      : [...(assets.allDiffusion || []), ...(assets.checkpoints || [])];
+    const combined = [...new Set([...(backendPool || []), ...extras])];
+    if (!clsFn) return [...new Set(backendPool || [])];
+    return combined.filter(name => {
+      const info = clsFn(name, lookupAnyModelMeta(name));
+      if (!info || info.engine !== eng) return false;
+      return !Array.isArray(info.tasks) || info.tasks.includes(task);
+    });
+  }
+
   function populateAnimateSelectors() {
     const task = settings.animTask === "t2v" ? "t2v" : "i2v";
     document.querySelectorAll("#cm-anim-task button").forEach(b => {
@@ -752,14 +793,14 @@
 
     const assets = lastVideoCaps?.localAssets || {};
     const lists = mergedLists();
-    const pickFill = (id, opts, current, emptyLbl, includeNone = "") => {
+    const pickFill = (id, opts, current, emptyLbl, includeNone = "", labelFn = null) => {
       const el = $(id);
       if (!el) return "";
       const list = [...new Set(opts || [])];
       let val = current && list.includes(current) ? current : (includeNone ? "" : (list[0] || ""));
       const head = includeNone ? `<option value="" ${val === "" ? "selected" : ""}>${esc(includeNone)}</option>` : "";
       el.innerHTML = head + (list.length
-        ? list.map(x => `<option value="${esc(x)}" ${val === x ? "selected" : ""}>${esc(x)}</option>`).join("")
+        ? list.map(x => `<option value="${esc(x)}" ${val === x ? "selected" : ""}>${esc(labelFn ? labelFn(x) : x)}</option>`).join("")
         : (includeNone ? "" : `<option value="">${esc(emptyLbl)}</option>`));
       return val;
     };
@@ -771,16 +812,17 @@
     if (cvRow) cvRow.hidden = !(eng === "wan" && task === "i2v");
     if (strRow) strRow.hidden = task === "t2v";
 
-    let modelCandidates = [];
-    if (eng === "ltxv") modelCandidates = [...(assets.ltxvModels || []), ...(assets.allDiffusion || []), ...(assets.checkpoints || [])];
-    else if (eng === "wan") {
-      const wanPool = task === "t2v" ? (assets.wanT2vModels || assets.wanModels) : (assets.wanI2vModels || assets.wanModels);
-      modelCandidates = [...(wanPool || []), ...(assets.allDiffusion || [])];
-    }
-    else if (eng === "svd") modelCandidates = [...(assets.svdModels || []), ...(assets.checkpoints || [])];
-    else modelCandidates = [...(assets.animateDiffModels || [])];
+    const modelCandidates = getEngineVideoModels(eng, task, assets);
+    const modelLabel = x => {
+      const m = lookupAnyModelMeta(x);
+      const friendly = String(m?.modelName || m?.label || "").trim();
+      if (friendly && !x.toLowerCase().includes(friendly.slice(0, 12).toLowerCase())) {
+        return `${x} — ${friendly}`;
+      }
+      return x;
+    };
 
-    settings.animModel = pickFill("cm-anim-model", modelCandidates, settings.animModel, `No ${eng.toUpperCase()} model found`);
+    settings.animModel = pickFill("cm-anim-model", modelCandidates, settings.animModel, `No ${eng.toUpperCase()}${eng === "wan" ? ` ${task.toUpperCase()}` : ""} model found`, "", modelLabel);
     if (eng === "animatediff") {
       settings.animCkpt = pickFill("cm-anim-ckpt", lists.checkpoints, settings.animCkpt, "No SD 1.5 checkpoint found");
     }
@@ -2501,10 +2543,9 @@
       const task = settings.animTask === "t2v" ? "t2v" : "i2v";
       const assets = lastVideoCaps?.localAssets || {};
       const ready = readyModel();
-      const pool = eng === "wan"
-        ? (task === "t2v" ? (assets.wanT2vModels || assets.wanModels) : (assets.wanI2vModels || assets.wanModels))
-        : (assets[eng + "Models"] || []);
-      const modelName = ready?.name || settings.animModel || (pool || [])[0] || "";
+      const pool = getEngineVideoModels(eng, task, assets);
+      const pickedModel = pool.includes(settings.animModel) ? settings.animModel : (pool[0] || "");
+      const modelName = ready?.name || pickedModel;
       const modelInCkpt = Boolean((assets.checkpoints || []).includes(modelName) && !(assets.allDiffusion || []).includes(modelName));
       const plan = currentVideoPlan();
       const built = aMod.buildAnimateWorkflow({
@@ -3588,8 +3629,8 @@
       const st = await ensureComfyReady(wrapStatus);
       lastStatus = st;
       checkStopped();
-      if (!settings.checkpoint && st.checkpoints?.length) {
-        settings.checkpoint = st.checkpoints[0];
+      if (!settings.checkpoint && mergedLists().checkpoints.length) {
+        settings.checkpoint = mergedLists().checkpoints[0];
         populateSelectors();
       }
       const uploaded = {};
@@ -5678,11 +5719,10 @@
       }
 
       const assets = lastVideoCaps?.localAssets || {};
-      const pool = eng === "wan"
-        ? (task === "t2v" ? (assets.wanT2vModels || assets.wanModels) : (assets.wanI2vModels || assets.wanModels))
-        : (assets[eng + "Models"] || []);
+      const pool = getEngineVideoModels(eng, task, assets);
       const startedAt = Date.now();
-      const modelName = ready?.name || settings.animModel || (pool || [])[0] || "";
+      const pickedModel = pool.includes(settings.animModel) ? settings.animModel : (pool[0] || "");
+      const modelName = ready?.name || pickedModel;
       const baseSeed = settings.animSeed !== "" && Number.isFinite(Number(settings.animSeed)) && Number(settings.animSeed) >= 0
         ? Math.floor(Number(settings.animSeed))
         : Math.floor(Math.random() * 2147483647);
@@ -6642,6 +6682,11 @@
       window.SLMultitaskerModels?.show("images");
     },
     useCheckpoint: name => {
+      const vCls = Anim()?.classifyVideoModel?.(name, lookupAnyModelMeta(name, "checkpoints"));
+      if (vCls && ["wan", "wan5b", "ltxv", "ltx25", "svd"].includes(vCls.engine)) {
+        window.SLMultitaskerComfy?.useVideoAsset?.("checkpoints", name);
+        return;
+      }
       const prevCkpt = settings.checkpoint;
       if (shouldUnloadModelChange(prevCkpt, name)) scheduleComfyUnload("checkpoint");
       settings.checkpoint = name;
@@ -6756,20 +6801,55 @@
       setTimeout(() => { renderPromptLint(); $(isNeg ? "cm-negative" : "cm-prompt")?.focus(); }, 90);
       toast(`Added ${tok} to ${isNeg ? "negative" : "positive"} prompt`);
     },
-    useVideoAsset: (kind, name) => {
+    useVideoAsset: (kind, name, itemMeta = null) => {
       const modelName = String(name || "").trim();
       if (!modelName) return;
       const prevCtx = buildComfyPipelineCtx();
       const isAd = kind === "animatediff_models";
+      const meta = (itemMeta && typeof itemMeta === "object" ? itemMeta : null) || lookupAnyModelMeta(modelName, kind);
+      const vCls = !isAd && kind !== "clip_vision" && kind !== "text_encoders"
+        ? Anim()?.classifyVideoModel?.(modelName, meta)
+        : null;
       const field = kind === "clip_vision" ? "animClipVision" : kind === "text_encoders" ? "animClip" : "animModel";
       const label = kind === "clip_vision" ? "CLIP Vision model" : kind === "text_encoders" ? "text encoder" : isAd ? "AnimateDiff module" : "video model";
       if (shouldUnloadModelChange(settings[field], modelName)) scheduleComfyUnload(label);
-      settings[field] = modelName;
-      if (isAd) settings.animEngine = "animatediff";
+      if (isAd) {
+        settings.animEngine = "animatediff";
+        settings[field] = modelName;
+      } else if (vCls) {
+        if (vCls.engine === "wan5b") settings.animEngine = "wan5bturbo";
+        else if (vCls.engine === "ltx25") settings.animEngine = "ltx25";
+        else if (vCls.engine === "wan" || vCls.engine === "ltxv" || vCls.engine === "svd") settings.animEngine = vCls.engine;
+        if (Array.isArray(vCls.tasks) && vCls.tasks.length === 1) {
+          settings.animTask = vCls.tasks[0];
+        }
+        settings[field] = modelName;
+        if (lastVideoCaps?.localAssets) {
+          const la = lastVideoCaps.localAssets;
+          if (kind === "checkpoints" && Array.isArray(la.checkpoints) && !la.checkpoints.includes(modelName)) la.checkpoints.push(modelName);
+          if (kind !== "checkpoints" && Array.isArray(la.allDiffusion) && !la.allDiffusion.includes(modelName)) la.allDiffusion.push(modelName);
+        }
+      } else {
+        settings[field] = modelName;
+      }
+      if (meta && lastDisc) {
+        lastDisc.modelMeta = lastDisc.modelMeta || {};
+        const key = `${kind === "unet" ? "diffusion_models" : kind}:${modelName}`;
+        if (!lastDisc.modelMeta[key]) {
+          lastDisc.modelMeta[key] = {
+            ...(lastDisc.modelMeta[key] || {}),
+            civitaiBase: meta.civitaiBase || "",
+            modelName: meta.modelName || "",
+            versionName: meta.versionName || "",
+            label: meta.label || meta.modelName || "",
+          };
+        }
+      }
       settings.mode = "animate";
       saveSettings(); syncForm();
       maybeUnloadPipelineTransition(prevCtx, buildComfyPipelineCtx());
       window.SLMultitaskerModels?.show("images");
+      refreshVideoCapabilities();
       setTimeout(() => { populateSelectors(); renderFieldGuides(); }, 90);
       toast(`Set ${label}: ${modelName.split(/[\\/]/).pop()}`);
     },

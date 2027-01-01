@@ -96,4 +96,23 @@ for (const field of ["checkpoint", "vae", "loras", "controlnet", "upscaler", "ad
 assert.ok(picks.getLlmCategorySpec("coding").tip.includes("Qwen3-Coder-Next"));
 assert.ok(picks.getComfyCategorySpec("upscale_models").pcRecs.some(r => /SeedVR2/i.test(r.title)));
 
+// Video models in checkpoints/, image models in diffusion_models/, and 3D models route accurately
+assert.deepStrictEqual(
+  picks.classifyLocalAction({
+    subfolder: "checkpoints",
+    name: "SnatchKiss High v11.safetensors",
+    civitaiBase: "Wan Video 2.2 I2V-A14B",
+    modelName: "DaSiWa WAN 2.2 I2V 14B | Lightspeed | Safetensors",
+  }),
+  { action: "use-diff", label: "Use in Video", primary: true, badge: "Wan I2V" }
+);
+assert.deepStrictEqual(
+  picks.classifyLocalAction({ subfolder: "diffusion_models", name: "krea2_turbo_fp8_scaled.safetensors" }),
+  { action: "use-ckpt", label: "Use in Images", primary: true, badge: "Image Diffusion" }
+);
+assert.deepStrictEqual(
+  picks.classifyLocalAction({ subfolder: "diffusion_models", name: "trellis_2_turbo_int8_convrot.safetensors" }),
+  { action: "", label: "", primary: false, badge: "3D Model" }
+);
+
 console.log("picks.test.js: all checks passed");

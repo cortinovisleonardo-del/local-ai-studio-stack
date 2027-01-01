@@ -68,6 +68,51 @@ class Video(unittest.TestCase):
             self.assertEqual(sorted(out[:-1]), streams)
             self.assertAlmostEqual(float(out[-1]), 2, delta=0.15)
 
+    def test_video_capabilities_filters_and_classifies_checkpoint_meta(self):
+        for sub, fn in (
+            ("diffusion_models", "krea2_turbo_fp8_scaled.safetensors"),
+            ("diffusion_models", "ltx-2.5-22b-distilled-transformer-w4a8_convrot.safetensors"),
+            ("diffusion_models", "trellis_2_turbo_int8_convrot.safetensors"),
+            ("diffusion_models", "wan2.2_ti2v_5B_fp16.safetensors"),
+            ("checkpoints", "SnatchKiss High v11.safetensors"),
+            ("checkpoints", "illustrious_xl_v2.safetensors"),
+            ("vae", "wan_2.1_vae.safetensors"),
+            ("text_encoders", "umt5_xxl_fp8_e4m3fn.safetensors"),
+        ):
+            os.makedirs(os.path.join(self.tmp.name, sub), exist_ok=True)
+            open(os.path.join(self.tmp.name, sub, fn), "w").close()
+
+        self.studio.gpu = lambda: None
+        self.studio.video_controllers = lambda: []
+        self.studio.memory = lambda: (32 * 2**30, 0)
+        self.studio.discover_comfyui = lambda force=False: {
+            "modelsDir": self.tmp.name,
+            "offlineModels": {
+                "diffusion_models": [
+                    "krea2_turbo_fp8_scaled.safetensors",
+                    "ltx-2.5-22b-distilled-transformer-w4a8_convrot.safetensors",
+                    "trellis_2_turbo_int8_convrot.safetensors",
+                    "wan2.2_ti2v_5B_fp16.safetensors",
+                ],
+                "checkpoints": ["SnatchKiss High v11.safetensors", "illustrious_xl_v2.safetensors"],
+                "vae": ["wan_2.1_vae.safetensors"],
+                "text_encoders": ["umt5_xxl_fp8_e4m3fn.safetensors"],
+            },
+            "modelMeta": {
+                "checkpoints:SnatchKiss High v11.safetensors": {
+                    "civitaiBase": "Wan Video 2.2 I2V-A14B",
+                    "modelName": "DaSiWa WAN 2.2 I2V 14B | Lightspeed | Safetensors",
+                    "versionName": "SnatchKiss High v11",
+                },
+            },
+        }
+        caps = self.studio.comfy_video_capabilities()
+        assets = caps["localAssets"]
+        self.assertEqual(assets["wanI2vModels"], ["SnatchKiss High v11.safetensors"])
+        self.assertEqual(assets["wanT2vModels"], [])
+        self.assertEqual(assets["ltxvModels"], [])
+        self.assertEqual(assets["svdModels"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

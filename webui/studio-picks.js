@@ -479,9 +479,33 @@
   function classifyLocalAction(item) {
     const sub = String(item?.subfolder || "").toLowerCase();
     const name = String(item?.name || "");
+    const hint = [name, item?.civitaiBase, item?.modelName, item?.versionName, item?.label].filter(Boolean).join(" ");
+    const is3d = /(?:^|[\\/_\s-])(trellis_?2|pixal3d)(?:$|[\\/_\s.-])/i.test(hint);
+    const isWan5b = /wan2\.2[-_ ]?ti2v[-_ ]?5b|ti2v[-_ ]?5b/i.test(hint);
+    const isLtx25 = /ltx[-_. ]?2\.[5-9]|ltxv[-_ ]?2\.5/i.test(hint);
+    const isLtxv = !isLtx25 && /ltx[-_ ]?v|ltx[-_ ]?video|\bltxv\b/i.test(hint);
+    const isSvd = /\bsvd\b|stable[-_ ]?video/i.test(hint);
+    const isWan = !isWan5b && /\bwan(?:2[._-]?\d)?\b|wan[-_ ]?video|i2v[-_ ]?(?:a?14b|1\.3b|480|720)|t2v[-_ ]?(?:a?14b|1\.3b|480|720)/i.test(hint);
+    const isOtherVid = /hunyuan[-_ ]?video|cogvideo/i.test(hint);
+    const isVideoModel = !is3d && (isWan5b || isLtx25 || isLtxv || isSvd || isWan || isOtherVid);
+
+    if (sub === "checkpoints" || sub === "diffusion_models" || sub === "unet") {
+      if (is3d) return { action: "", label: "", primary: false, badge: "3D Model" };
+      if (isVideoModel) {
+        let badge = "Video Model";
+        if (isWan5b) badge = "Wan 5B";
+        else if (isLtx25) badge = "LTX-2.5";
+        else if (isLtxv) badge = "LTX-Video";
+        else if (isSvd) badge = "SVD";
+        else if (isWan) badge = /i2v|image[-_ ]?to[-_ ]?video/i.test(hint) && !/t2v|text[-_ ]?to[-_ ]?video/i.test(hint) ? "Wan I2V" : "Wan Video";
+        return { action: "use-diff", label: "Use in Video", primary: true, badge };
+      }
+      if (sub === "diffusion_models" || sub === "unet") {
+        return { action: "use-ckpt", label: "Use in Images", primary: true, badge: "Image Diffusion" };
+      }
+      return { action: "use-ckpt", label: "Use in Images", primary: true, badge: "" };
+    }
     switch (sub) {
-      case "checkpoints":
-        return { action: "use-ckpt", label: "Use in Images", primary: true, badge: "" };
       case "loras":
         return { action: "use-lora", label: "Add LoRA", primary: true, badge: "" };
       case "ultralytics":
@@ -508,9 +532,6 @@
         return { action: "use-clip-vision", label: "Use in Video", primary: false, badge: "CLIP Vision" };
       case "text_encoders":
         return { action: "use-text-enc", label: "Use in Video", primary: false, badge: "Text Encoder" };
-      case "diffusion_models":
-      case "unet":
-        return { action: "use-diff", label: "Use in Video", primary: false, badge: "Diffusion / DiT" };
       case "animatediff_models":
         return { action: "use-anim-diff", label: "Use AnimateDiff", primary: false, badge: "Motion Module" };
       default:

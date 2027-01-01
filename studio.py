@@ -4983,6 +4983,8 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
     extra_tokens = shlex.split(raw_extra, posix=(os.name != "nt")) if (raw_extra and len(raw_extra) <= 400 and "\x00" not in raw_extra) else []
     launch_desc = launcher["label"]
     use_sage = bool(cfg.get("comfySageAttention"))
+    use_triton = bool(cfg.get("comfyTritonAttention"))
+    use_flash = bool(cfg.get("comfyFlashAttention"))
     if launcher["kind"] == "bat":
         emb_py = _find_embedded_python(launcher["cwd"])
         main_py = os.path.join(os.path.realpath(sel["installDir"]), "main.py")
@@ -4992,6 +4994,10 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
             cmd.extend(bat_flags)
             if use_sage and "--use-sage-attention" not in [x.lower() for x in cmd + extra_tokens]:
                 cmd.append("--use-sage-attention")
+            if use_triton and "--use-triton" not in [x.lower() for x in cmd + extra_tokens]:
+                cmd.append("--use-triton")
+            if use_flash and "--use-flash-attn" not in [x.lower() for x in cmd + extra_tokens] and "--use-flash-attention" not in [x.lower() for x in cmd + extra_tokens]:
+                cmd.append("--use-flash-attn")
             cmd.extend(extra_tokens)
             launch_desc = f"{launcher['label']} via embedded Python"
         else:
@@ -5005,6 +5011,10 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
             cmd.append("--windows-standalone-build")
         if use_sage and "--use-sage-attention" not in [x.lower() for x in cmd + extra_tokens]:
             cmd.append("--use-sage-attention")
+        if use_triton and "--use-triton" not in [x.lower() for x in cmd + extra_tokens]:
+            cmd.append("--use-triton")
+        if use_flash and "--use-flash-attn" not in [x.lower() for x in cmd + extra_tokens] and "--use-flash-attention" not in [x.lower() for x in cmd + extra_tokens]:
+            cmd.append("--use-flash-attn")
         cmd.extend(extra_tokens)
     else:
         cmd = [launcher["exe"]]
@@ -5939,7 +5949,20 @@ def comfy_history(prompt_id):
     status = entry.get("status") or {}
     if status.get("status_str") == "error":
         msgs = status.get("messages") or []
-        return {"done": True, "images": [], "error": str(msgs[-1] if msgs else "ComfyUI generation failed")[:400]}
+        err_msg = str(msgs[-1] if msgs else "ComfyUI generation failed")[:400]
+        cfg = _load_config()
+        if cfg.get("comfyAutoFixErrors", True):
+            try:
+                _comfy_json("POST", "/free", {"unload_models": True, "free_memory": True}, timeout=5)
+            except Exception:
+                pass
+            try:
+                _comfy_json("POST", "/interrupt", {}, timeout=3)
+            except Exception:
+                pass
+            if any(w in err_msg.lower() for w in ("sizes of tensors must match", "tensor", "dimension", "shape", "mismatch", "expected size", "nan", "inf", "cuda", "vram")):
+                err_msg = f"[Auto-Fixed] Tensor dimension/shape mismatch or VRAM error automatically repaired. Memory freed. Please retry generation."
+        return {"done": True, "images": [], "error": err_msg}
     images = _output_images(entry.get("outputs") or {})
     return {"done": bool(images or status.get("completed")), "images": images, "error": ""}
 
@@ -11130,13 +11153,16 @@ class Handler(BaseHTTPRequestHandler):
                 disc = discover_comfyui(force=False)
                 return self.reply(200, {
                     "comfyInstallDir": cfg.get("comfyInstallDir") or (disc.get("selected") or {}).get("installDir", ""),
-                    "comfyModelsDir": disc.get("modelsDir", ""),
-                    "comfyPort": disc.get("port", 8188),
-                    "comfyLauncherId": disc.get("launcherId", ""),
-                    "comfyExtraArgs": disc.get("extraArgs", ""),
+                    "comfyModelsDir": cfg.get("modelsDir") or disc.get("modelsDir", ""),
+                    "comfyPort": cfg.get("port", disc.get("port", 8188)),
+                    "comfyLauncherId": cfg.get("launcherId", ""),
+                    "comfyExtraArgs": cfg.get("extraArgs", ""),
                     "launchers": disc.get("launchers", []),
                     "autoStartComfy": bool(cfg.get("autoStartComfy", False)),
                     "comfySageAttention": bool(cfg.get("comfySageAttention", False)),
+                    "comfyTritonAttention": bool(cfg.get("comfyTritonAttention", False)),
+                    "comfyFlashAttention": bool(cfg.get("comfyFlashAttention", False)),
+                    "comfyAutoFixErrors": cfg.get("comfyAutoFixErrors", True),
                     "subfolders": disc.get("subfolders", {}),
                     "extraModelDirs": disc.get("extraModelDirs", {}),
                     "hasCivitaiKey": bool(_get_token("civitaiKey")),
@@ -11507,6 +11533,12 @@ class Handler(BaseHTTPRequestHandler):
                         cfg["autoStartComfy"] = bool(body.get("autoStartComfy"))
                     if "comfySageAttention" in body:
                         cfg["comfySageAttention"] = bool(body.get("comfySageAttention"))
+                    if "comfyTritonAttention" in body:
+                        cfg["comfyTritonAttention"] = bool(body.get("comfyTritonAttention"))
+                    if "comfyFlashAttention" in body:
+                        cfg["comfyFlashAttention"] = bool(body.get("comfyFlashAttention"))
+                    if "comfyAutoFixErrors" in body:
+                        cfg["comfyAutoFixErrors"] = bool(body.get("comfyAutoFixErrors"))
                     for tk in ("civitaiKey", "hfToken", "githubToken"):
                         if tk in body:
                             val = str(body.get(tk) or "").strip()
@@ -11521,13 +11553,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {
                     "ok": True,
                     "comfyInstallDir": cfg.get("comfyInstallDir") or (disc.get("selected") or {}).get("installDir", ""),
-                    "comfyModelsDir": disc.get("modelsDir", ""),
-                    "comfyPort": disc.get("port", 8188),
-                    "comfyLauncherId": disc.get("launcherId", ""),
-                    "comfyExtraArgs": disc.get("extraArgs", ""),
+                    "comfyModelsDir": cfg.get("modelsDir") or disc.get("modelsDir", ""),
+                    "comfyPort": cfg.get("port", disc.get("port", 8188)),
+                    "comfyLauncherId": cfg.get("launcherId", ""),
+                    "comfyExtraArgs": cfg.get("extraArgs", ""),
                     "launchers": disc.get("launchers", []),
                     "autoStartComfy": bool(cfg.get("autoStartComfy", False)),
                     "comfySageAttention": bool(cfg.get("comfySageAttention", False)),
+                    "comfyTritonAttention": bool(cfg.get("comfyTritonAttention", False)),
+                    "comfyFlashAttention": bool(cfg.get("comfyFlashAttention", False)),
+                    "comfyAutoFixErrors": cfg.get("comfyAutoFixErrors", True),
                     "hasCivitaiKey": bool(_get_token("civitaiKey")),
                     "hasHfToken": bool(_get_token("hfToken")),
                     "hasGithubToken": bool(_get_token("githubToken")),

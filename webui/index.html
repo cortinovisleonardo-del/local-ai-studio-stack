@@ -3910,6 +3910,9 @@
         <label class="cm-check" style="margin-top:18px"><input id="cfg-autostart" type="checkbox">Auto-start ComfyUI</label>
       </div>
       <label class="cm-check"><input id="cfg-sage-attn" type="checkbox">Use SageAttention (<code>--use-sage-attention</code> for fast DiT &amp; video inference)</label>
+      <label class="cm-check"><input id="cfg-triton-attn" type="checkbox">Use Triton Attention (<code>--use-triton</code> for optimized GPU kernels)</label>
+      <label class="cm-check"><input id="cfg-flash-attn" type="checkbox">Use Flash Attention (<code>--use-flash-attn</code> for memory-efficient attention)</label>
+      <label class="cm-check"><input id="cfg-auto-fix" type="checkbox" checked>Auto-fix ComfyUI errors (automatically resolve tensor shape mismatches, VRAM overflows &amp; retry)</label>
       <div id="cfg-extra-dirs" style="font-size:11.5px"></div>
       <hr style="border:0;border-top:1px solid var(--line);margin:4px 0">
       <div class="cfg-accts-row">

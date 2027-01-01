@@ -713,6 +713,9 @@
       if ($("cfg-comfy-port")) $("cfg-comfy-port").value = cfg.comfyPort || 8188;
       if ($("cfg-autostart")) $("cfg-autostart").checked = Boolean(cfg.autoStartComfy);
       if ($("cfg-sage-attn")) $("cfg-sage-attn").checked = Boolean(cfg.comfySageAttention);
+      if ($("cfg-triton-attn")) $("cfg-triton-attn").checked = Boolean(cfg.comfyTritonAttention);
+      if ($("cfg-flash-attn")) $("cfg-flash-attn").checked = Boolean(cfg.comfyFlashAttention);
+      if ($("cfg-auto-fix")) $("cfg-auto-fix").checked = cfg.comfyAutoFixErrors !== false;
       const setKeyState = (id, has) => { const n = $(id); if (n) { n.textContent = has ? "Saved locally" : "Not set"; n.style.color = has ? "var(--good)" : ""; } };
       setKeyState("cfg-civitai-state", cfg.hasCivitaiKey);
       setKeyState("cfg-hf-state", cfg.hasHfToken);

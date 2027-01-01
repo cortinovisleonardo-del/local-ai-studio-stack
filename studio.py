@@ -5808,7 +5808,7 @@ def comfy_video_capabilities():
     g = gpu()
     gpu_name = g["name"] if g else ""
     vram_total = int(g["total"]) if g else 0
-    vram_free = int(g["free"]) if g else 0
+    vram_free = int(g["total"] - g["used"]) if g else 0
     if not gpu_name:
         vcs = video_controllers()
         if vcs:

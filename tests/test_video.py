@@ -1,5 +1,6 @@
 """Ready-made video models. Run: python tests/test_video.py"""
 import io, os, re, shutil, subprocess, sys, tempfile, unittest
+from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -23,6 +24,16 @@ class Video(unittest.TestCase):
             open(os.path.join(self.tmp.name, folder, name), "w").close()
         found = self.studio._find_model_files({"modelsDir": self.tmp.name}, self.studio._VIDEO_FILES)
         self.assertEqual(found, {key: name for key, (_, name) in wanted.items()})
+
+    def test_an_nvidia_card_and_the_files_are_seen(self):
+        name = "ltx-2.5-video-vae-conv-bf16.safetensors"
+        os.makedirs(os.path.join(self.tmp.name, "vae"))
+        open(os.path.join(self.tmp.name, "vae", name), "w").close()
+        self.studio.subprocess = mock.Mock(wraps=subprocess, run=lambda *a, **k: mock.Mock(stdout="RTX, 1, 1024, 8192, 50, 20\n"))
+        self.studio.memory = lambda: (16 * 2**30, 0)
+        self.studio.discover_comfyui = lambda force=False: {"modelsDir": self.tmp.name}
+        caps = self.studio.comfy_video_capabilities()
+        self.assertEqual((caps["vramGB"], caps["vramFree"], caps["videoFiles"]["ltxVae"]), (8.0, 7 * 2**30, name))
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
     def test_joined_scenes_keep_their_sound(self):

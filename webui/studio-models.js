@@ -56,6 +56,37 @@
       return !b || r < b.r || (r === b.r && (ORDER[r] === "TOO_BIG" ? g.size < b.g.size : g.size > b.g.size)) ? { g, r } : b;
     }, null)?.g;
   }
+
+  // What the usual 4-bit file of each image and video model takes, in GB. Going by the GGUF versions on Hugging Face, January 2027.
+  // For add-ons, which need that model next to them, and for results that don't say their size.
+  // shortcut: a family that isn't listed gets SIZE UNKNOWN, add it here when it becomes popular.
+  const FAMILY_GB = [
+    [/1[._]3b/i, 1], [/wan.*(?:ti2v|[^\d]5b)/i, 3.2], [/wan/i, 9], [/ltx[-_ ]?(?:v|video)?[-_ ]?2(?!b)/i, 12], [/ltx/i, 1.5], [/minimax[-_ ]?h3/i, 10.6], [/hunyuan[-_ ]?video/i, 7.3],
+    [/flux[._ -]?2.*klein[-_ ]?4b/i, 2.5], [/flux[._ -]?2.*klein/i, 5.3], [/flux[._ -]?2/i, 18], [/flux[._ -]?3.*klein/i, 3.4], [/flux[._ -]?3/i, 0], [/flux|kontext/i, 6.4], [/chroma/i, 5.2], [/krea[-_ ]?2/i, 6.7],
+    [/qwen[-_ ]?(?:image[-_ ]?)?2[._]1/i, 3.9], [/qwen/i, 12], [/z[-_ ]?image/i, 4], [/ernie/i, 4.7],
+    [/sd[-_ ]?xl|stable-diffusion-xl|pony(?! v7)|illustrious|noob/i, 6.5], [/sd[-_ ]?3|stable-diffusion-3/i, 4.8], [/sd[-_ ]?[12]\.|stable-diffusion-(?:v1|2)/i, 2],
+  ];
+  const familySize = name => (FAMILY_GB.find(([re]) => re.test(name))?.[1] || 0) * GB;
+  // The fit tag of an image or video model. ComfyUI uses the graphics card even when chat runs on the CPU.
+  // sizes: the files to choose from. Without any, it goes by the model family in the name.
+  function mediaFit(sizes, family, hw) {
+    const tags = (sizes?.length ? sizes : [familySize(family)]).map(b => fitTag(b, hw && { ...hw, gpuEngine: true }));
+    return ORDER[Math.min(...tags.map(t => ORDER.indexOf(t)))];
+  }
+  // The sizes of the main models in a Hugging Face repo: split files together, without the encoders, decoders and add-ons beside them.
+  function mediaSizes(tree) {
+    const out = new Map();
+    for (const f of tree) {
+      if (!/\.(safetensors|sft|gguf|ckpt)$/i.test(f.path) || /vae|encoder|clip|t5|gemma|qwen[^/]*vl|lora|upscal|connector|audio|vision|mmproj|safety|projector/i.test(f.path)) continue;
+      const key = f.path.replace(/-\d{5}-of-\d{5}(?=\.)/, "");
+      out.set(key, (out.get(key) || 0) + f.size);
+    }
+    return [...out.values()].filter(b => b > 0.3 * GB);
+  }
+  // Best fits first. Within a fit, the order of the site stays. What has no size comes before what can't run here.
+  const fitRank = t => t === "UNKNOWN" ? ORDER.indexOf("NEEDS_GPU") - 0.5 : ORDER.indexOf(t);
+  const byFit = (list, tagOf) => list.map(x => [fitRank(tagOf(x)), x]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
+
   // Auto-scan recommendation: choose the best llama.cpp Windows build for a device profile.
   function recommendInstall(hw) {
     const GB = 2 ** 30;
@@ -182,7 +213,7 @@
     }
     return true;
   }
-  if (typeof document === "undefined") { module.exports = { fitTag, fitLimit, groupFiles, bestFile, recommendInstall, parseParams, matchingVersions, matchesModelFilter }; return; }
+  if (typeof document === "undefined") { module.exports = { fitTag, mediaFit, mediaSizes, byFit, fitLimit, groupFiles, bestFile, recommendInstall, parseParams, matchingVersions, matchesModelFilter }; return; }
 
   const el = id => document.getElementById(id), HELPER = location.port === "8080" ? `http://${location.hostname}:8081` : "";
   const normalizeServerUrl = raw => {
@@ -221,7 +252,7 @@
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
   const size = b => b >= GB ? (b / GB).toFixed(1) + " GB" : Math.round(b / 2 ** 20) + " MB";
   const compact = n => Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n || 0);
-  const tagHTML = k => `<span class="tag" style="--c:${TAGS[k].color}" title="${esc(TAGS[k].tip)}">${TAGS[k].label}</span>`;
+  const tagHTML = (k, about = "") => `<span class="tag" style="--c:${TAGS[k].color}" title="${esc(about + TAGS[k].tip)}">${TAGS[k].label}</span>`;
   const note = (t, color = "var(--muted)") => `<span class="tag plain" style="--c:${color}">${esc(t)}</span>`;
   async function api(url, body) {
     const r = await fetch(url, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : undefined);
@@ -1386,6 +1417,10 @@
           if (my === token) renderRepos();
         }
       }));
+      if (my !== token) return;
+      const fresh = new Set(found.map(m => m.id));   // earlier pages stay where they are
+      repos = [...repos.filter(m => !fresh.has(m.id)), ...byFit(repos.filter(m => fresh.has(m.id)), m => repoTag(m))];
+      renderRepos();
     } catch (e) { if (my === token) el("m-msg").textContent = "Search failed: " + e.message; }
   }
   const parseBound = v => { const s = String(v ?? "").trim(); if (!s) return null; const n = Number(s); return Number.isFinite(n) && n >= 0 ? n : null; };
@@ -1955,7 +1990,7 @@
     getJobs: () => jobs.slice(),
     getLocal: () => local.slice(),
     getHw: () => hw,
-    fitLimit,
+    fitLimit, mediaFit, mediaSizes, byFit, tagHTML, loadInfo,
     // Opens or closes the picks without changing what the person chose. Returns how it was.
     openLlmPicks: on => {
       const was = llmPicksOpen;

@@ -6582,6 +6582,8 @@ def _normalize_civitai_version(v, model_type="", include_files=False, domain="ci
         "description": _clean_model_description(v.get("description") or "", 1000),
         "triggerWords": v_trigs,
         "thumbnail": _pick_civitai_version_thumb(v),
+        "sizes": [int(float(f.get("sizeKB") or 0) * 1024) for f in v.get("files") or []
+                  if f.get("sizeKB") and f.get("type") in ("Model", "Pruned Model") and os.path.splitext(str(f.get("name") or ""))[1].lower() in MODEL_EXTS],
     }
     if include_files:
         files = []
@@ -7037,7 +7039,7 @@ def _sources_search(qs):
         params = [("limit", str(lim)), ("sort", hf_sort), ("filter", flt)]
         if hf_search_q:
             params.append(("search", hf_search_q))
-        for ex in ("downloads", "likes", "lastModified", "pipeline_tag", "gated"):
+        for ex in ("downloads", "likes", "lastModified", "pipeline_tag", "gated", "tags"):
             params.append(("expand[]", ex))
         try:
             data, _hdrs = _ext_get_json(f"{HF}/api/models?" + urlencode(params))
@@ -7070,6 +7072,7 @@ def _sources_search(qs):
             "thumbnail": "",
             "nsfw": False,
             "gated": bool(m.get("gated")),
+            "tags": [str(t) for t in m.get("tags") or [] if str(t).lower() == "lora" or str(t).startswith("base_model:")][:12],
             "url": f"{HF}/{mid}",
             "subfolder": _suggest_comfy_subfolder(m.get("pipeline_tag"), mid),
         })

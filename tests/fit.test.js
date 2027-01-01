@@ -1,5 +1,5 @@
 // node tests/fit.test.js
-const assert = require("node:assert"), { fitTag, groupFiles, bestFile, recommendInstall, parseParams, matchingVersions, matchesModelFilter } = require("../webui/studio-models.js");
+const assert = require("node:assert"), { fitTag, mediaFit, mediaSizes, byFit, groupFiles, bestFile, recommendInstall, parseParams, matchingVersions, matchesModelFilter } = require("../webui/studio-models.js");
 const GB = 2 ** 30, cpu = { vram: 8 * GB, ram: 15.6 * GB, gpuEngine: false }, gpu = { ...cpu, gpuEngine: true }, none = { vram: 0, ram: 16 * GB, gpuEngine: false };
 const t = (gb, hw) => fitTag(gb * GB, hw);
 assert.deepEqual([4, 7, 9.6, 14, 40].map(g => t(g, cpu)), ["GPU_READY", "CPU", "TIGHT", "NEEDS_GPU", "TOO_BIG"]);
@@ -7,6 +7,15 @@ assert.deepEqual([4, 7, 14, 15.8, 40].map(g => t(g, gpu)), ["FULL_GPU", "GPU_RAM
 assert.equal(t(6.18, gpu), "FULL_GPU"); // measured: gemma 12B IQ4_XS fits entirely on an 8 GB card
 assert.deepEqual([4, 14].map(g => t(g, none)), ["CPU", "TOO_BIG"]);
 assert.equal(fitTag(0, cpu), "UNKNOWN"); assert.equal(fitTag(GB, null), "UNKNOWN");
+// image and video models: ComfyUI uses the graphics card even when chat runs on the CPU
+assert.equal(mediaFit([6.5 * GB], "", cpu), "FULL_GPU");
+assert.equal(mediaFit([26 * GB, 9 * GB], "", cpu), "GPU_RAM", "goes by the version that suits this PC best");
+for (const [name, tag] of [["SDXL 1.0", "FULL_GPU"], ["LTXV 2.5", "GPU_RAM"], ["Wan Video 2.2 TI2V-5B", "FULL_GPU"], ["Wan Video 2.2 I2V-A14B", "GPU_RAM"], ["ltx-video-2b-v0.9.5", "FULL_GPU"], ["Flux.2 D", "TOO_BIG"], ["Something new", "UNKNOWN"]])
+  assert.equal(mediaFit([], name, cpu), tag, name);
+assert.equal(mediaFit([GB], "", null), "UNKNOWN");
+const file = (path, gb) => ({ path, size: gb * GB });
+assert.deepEqual(mediaSizes([file("transformer/m-00001-of-00002.safetensors", 5), file("transformer/m-00002-of-00002.safetensors", 4), file("vae/m.safetensors", 1), file("text_encoder/m.safetensors", 9), file("m-Q4.gguf", 3)]).map(b => b / GB), [9, 3]);
+assert.deepEqual(byFit(["TOO_BIG", "UNKNOWN", "GPU_RAM", "FULL_GPU", "TIGHT", "FULL_GPU"].map((t, i) => [t, i]), x => x[0]).map(x => x[1]), [3, 5, 2, 4, 1, 0]);
 const f = (path, gb) => ({ path, size: gb * GB, lfs: { oid: "a".repeat(64) } });
 const g = groupFiles([f("M-Q4_K_M.gguf", 4), f("M-Q8_0.gguf", 8), f("mmproj-F16.gguf", 1), f("imatrix.gguf", 1), f("README.md", 0),
   f("big/M-BF16-00002-of-00002.gguf", 10), f("big/M-BF16-00001-of-00002.gguf", 10), f("M-F32-00001-of-00003.gguf", 9)]);

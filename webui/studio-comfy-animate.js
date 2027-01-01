@@ -1443,8 +1443,7 @@
     if (!hint.trim()) return null;
     if (/(?:^|[\\/_\s-])(trellis_?2|pixal3d)(?:$|[\\/_\s.-])/i.test(hint)) return null;
     if (/wan2\.2[-_ ]?ti2v[-_ ]?5b|ti2v[-_ ]?5b/i.test(hint)) return { engine: "wan5b", tasks: ["t2v", "i2v"] };
-    if (/ltx[-_. ]?2\.[5-9]|ltxv[-_ ]?2\.5/i.test(hint)) return { engine: "ltx25", tasks: ["t2v", "i2v"] };
-    if (/ltx[-_ ]?v|ltx[-_ ]?video|\bltxv\b/i.test(hint)) return { engine: "ltxv", tasks: ["t2v", "i2v"] };
+    if (/ltx[-_. ]?(?:2\.[5-9]|v|video|2)|\bltxv\b|\bltx\b|redgraft/i.test(hint)) return { engine: "ltxv", tasks: ["t2v", "i2v"] };
     if (/\bsvd\b|stable[-_ ]?video/i.test(hint)) return { engine: "svd", tasks: ["i2v"] };
     if (/(?:^|[\\/_\s.-])wan(?:2[._-]?\d)?(?:$|[\\/_\s.-])|wan[-_ ]?video|i2v[-_ ]?(?:a?14b|1\.3b|480|720)|t2v[-_ ]?(?:a?14b|1\.3b|480|720)/i.test(hint)) {
       const isI2v = /i2v|img2vid|image[-_ ]?to[-_ ]?video/i.test(hint);

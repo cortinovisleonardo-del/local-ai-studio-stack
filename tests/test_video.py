@@ -110,7 +110,7 @@ class Video(unittest.TestCase):
         assets = caps["localAssets"]
         self.assertEqual(assets["wanI2vModels"], ["SnatchKiss High v11.safetensors"])
         self.assertEqual(assets["wanT2vModels"], [])
-        self.assertEqual(assets["ltxvModels"], [])
+        self.assertEqual(assets["ltxvModels"], ["ltx-2.5-22b-distilled-transformer-w4a8_convrot.safetensors"])
         self.assertEqual(assets["svdModels"], [])
 
     def test_comfy_http_error_formats_validation_details(self):

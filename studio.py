@@ -6052,9 +6052,7 @@ def _classify_video_model(rel_path, meta=None):
         return None
     if re.search(r"wan2\.2[-_ ]?ti2v[-_ ]?5b|ti2v[-_ ]?5b", hint, re.I):
         return {"engine": "wan5b", "tasks": ["t2v", "i2v"]}
-    if re.search(r"ltx[-_. ]?2\.[5-9]|ltxv[-_ ]?2\.5", hint, re.I):
-        return {"engine": "ltx25", "tasks": ["t2v", "i2v"]}
-    if re.search(r"ltx[-_ ]?v|ltx[-_ ]?video|\bltxv\b", hint, re.I):
+    if re.search(r"ltx[-_. ]?(?:2\.[5-9]|v|video|2)|\bltxv\b|\bltx\b|redgraft", hint, re.I):
         return {"engine": "ltxv", "tasks": ["t2v", "i2v"]}
     if re.search(r"\bsvd\b|stable[-_ ]?video", hint, re.I):
         return {"engine": "svd", "tasks": ["i2v"]}

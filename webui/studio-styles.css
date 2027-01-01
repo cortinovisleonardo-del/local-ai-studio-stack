@@ -2136,6 +2136,27 @@ dialog.qol-keys-wide { width: min(620px, 95vw); }
 .t3-export-row { display: flex; align-items: center; gap: 12px; margin: 14px 0; }
 .t3-export-row button { width: 64px; flex: none; }
 #t3-mm { width: 76px; padding: 3px 6px; }
+#t3-shader label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
+#t3-shader p { margin: 0; font-size: 12.5px; line-height: 1.4; }
+#t3-shader select, #t3-shader input[type="text"], #t3-shader textarea { width: 100%; min-width: 0; }
+#t3s-head { display: flex; gap: 10px; align-items: center; }
+#t3s-swatch { width: 58px; height: 58px; flex: none; border-radius: 50%; border: 1px solid var(--line-strong); background: radial-gradient(circle at 32% 28%, var(--sw-spec, rgba(255,255,255,.45)) 0%, transparent var(--sw-size, 32%)), radial-gradient(circle at 72% 76%, var(--sw-b, #4f8d7c) 0%, transparent 56%), radial-gradient(circle at 40% 42%, var(--sw-a, #c26d45) 0%, #16141a 100%); box-shadow: inset -6px -8px 14px rgba(0,0,0,.42); }
+.t3s-head-fields { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.t3s-colors, .t3s-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.t3s-colors label { flex-direction: row; align-items: center; justify-content: space-between; padding: 5px 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+.t3s-colors input[type="color"] { width: 34px; height: 22px; padding: 1px; background: transparent; border: 0; cursor: pointer; }
+.t3s-grid { display: flex; flex-direction: column; gap: 6px; }
+.t3s-grid label { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; }
+.t3s-grid input[type="range"] { grid-column: 1 / -1; width: 100%; accent-color: var(--mint); }
+.t3s-grid output { font: 500 11.5px/1 var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+#t3s-out, #t3s-box-out { font: 11.5px/1.45 var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px; resize: vertical; white-space: pre; overflow: auto; }
+.t3s-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.t3s-acts button { padding: 6px 9px; font-size: 12.5px; }
+#t3s-box { width: min(820px, 95vw); padding: 18px; }
+.t3s-box-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.t3s-box-head h1 { font: 700 20px/1.2 var(--display); margin: 0; }
+#t3s-box-out { width: 100%; min-height: 55vh; font-size: 12px; }
+.t3s-box-foot { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
 @media (max-width: 860px) {
   #view-3d { flex-direction: column; }
   #t3-panel { width: auto; max-height: 44%; border-right: 0; border-bottom: 1px solid var(--line); }

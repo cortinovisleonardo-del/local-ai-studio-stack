@@ -2145,6 +2145,7 @@
           <button type="button" data-t3="create" aria-pressed="true">Create</button>
           <button type="button" data-t3="library" aria-pressed="false">Library</button>
           <button type="button" data-t3="find" aria-pressed="false">Find</button>
+          <button type="button" data-t3="shader" aria-pressed="false">Shader</button>
         </div>
         <button type="button" id="t3-import" title="GLB, glTF, OBJ, STL, PLY, FBX, 3MF or a zip">Import a file</button>
         <section id="t3-create" aria-label="Create">
@@ -2200,6 +2201,43 @@
           <div id="t3-found" class="t3-cards"></div>
           <button type="button" id="t3-find-more" hidden>Show more</button>
         </section>
+        <section id="t3-shader" aria-label="Blender shader helper" hidden>
+          <p class="dim">Builds an editable Blender procedural shader script (MIT) and a refinement prompt for coding agents. Runs locally with zero extra VRAM.</p>
+          <div id="t3s-head">
+            <span id="t3s-swatch" aria-hidden="true"></span>
+            <div class="t3s-head-fields">
+              <label>Preset<select id="t3s-preset"></select></label>
+              <label>Name<input id="t3s-name" type="text" maxlength="64" placeholder="Oxidized Copper"></label>
+            </div>
+          </div>
+          <label>Surface description<textarea id="t3s-desc" rows="3" maxlength="600" placeholder="Weathered hammered copper with matte green patina in crevices"></textarea></label>
+          <div class="t3s-colors">
+            <label>Base <input id="t3s-color" type="color"></label>
+            <label>Accent <input id="t3s-accent" type="color"></label>
+          </div>
+          <div class="t3s-grid">
+            <label>Scale <output id="t3s-scale-v">4.5</output><input id="t3s-scale" type="range" min="0.25" max="24" step="0.25"></label>
+            <label>Roughness <output id="t3s-rough-v">0.34</output><input id="t3s-rough" type="range" min="0" max="1" step="0.01"></label>
+            <label>Metallic <output id="t3s-metal-v">0.92</output><input id="t3s-metal" type="range" min="0" max="1" step="0.01"></label>
+            <label>Bump <output id="t3s-bump-v">0.24</output><input id="t3s-bump" type="range" min="0" max="1" step="0.01"></label>
+            <label>Wear <output id="t3s-wear-v">0.52</output><input id="t3s-wear" type="range" min="0" max="1" step="0.01"></label>
+          </div>
+          <div class="t3s-row">
+            <label>Coords<select id="t3s-coord"><option value="Object">Object</option><option value="UV">UV</option></select></label>
+            <label>Blender<select id="t3s-blender"><option value="4.x/5.x">4.x / 5.x</option><option value="3.6">3.6 LTS</option></select></label>
+          </div>
+          <div id="t3s-mode" class="t3-seg" role="group" aria-label="Output format">
+            <button type="button" data-t3sm="prompt" aria-pressed="true">Agent prompt</button>
+            <button type="button" data-t3sm="script" aria-pressed="false">Blender .py</button>
+          </div>
+          <textarea id="t3s-out" rows="9" readonly spellcheck="false" aria-label="Generated shader output"></textarea>
+          <div class="t3s-acts">
+            <button type="button" id="t3s-copy" class="main-btn">Copy</button>
+            <button type="button" id="t3s-dl">Save .py</button>
+            <button type="button" id="t3s-expand" class="quiet">Expand</button>
+            <button type="button" id="t3s-reset" class="quiet" title="Reset sliders to the selected preset">Reset</button>
+          </div>
+        </section>
       </div>
       <div id="t3-main">
         <div id="t3-tools" role="toolbar" aria-label="3D tools">
@@ -2246,6 +2284,22 @@
         <div class="t3-export-row"><button type="button" data-as="stl">STL</button><span>For 3D printing. Longest side <input id="t3-mm" type="number" min="1" step="any" aria-label="Longest side in millimetres"> mm</span></div>
         <div class="t3-export-row"><button type="button" data-as="obj">OBJ</button><span>The shape only. For older programs.</span></div>
         <form method="dialog"><button>Cancel</button></form>
+      </dialog>
+      <dialog id="t3s-box" aria-labelledby="t3s-box-title">
+        <div class="t3s-box-head">
+          <h1 id="t3s-box-title">Blender Shader Helper</h1>
+          <div id="t3s-box-mode" class="t3-seg" role="group" aria-label="Output format">
+            <button type="button" data-t3sm="prompt" aria-pressed="true">Agent prompt</button>
+            <button type="button" data-t3sm="script" aria-pressed="false">Blender .py</button>
+          </div>
+        </div>
+        <textarea id="t3s-box-out" rows="22" readonly spellcheck="false" aria-label="Full generated shader output"></textarea>
+        <div class="t3s-box-foot">
+          <button type="button" id="t3s-box-copy" class="main-btn">Copy</button>
+          <button type="button" id="t3s-box-dl">Save .py</button>
+          <span class="t3-gap"></span>
+          <form method="dialog"><button>Close</button></form>
+        </div>
       </dialog>
     </div>
     <div id="view-coding" class="view" hidden>
@@ -3729,7 +3783,7 @@
         if (window.caches?.keys) await Promise.all((await caches.keys()).map(k => caches.delete(k))).catch(() => {});
         if (navigator.serviceWorker?.getRegistrations) await Promise.all((await navigator.serviceWorker.getRegistrations()).map(r => r.unregister())).catch(() => {});
         try { sessionStorage.removeItem("sl_multitasker_ui_reloaded"); } catch {}
-        await Promise.all(["index.html", "studio-styles.css", "studio-markdown.js", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-web.js", "studio-voice.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
+        await Promise.all(["index.html", "studio-styles.css", "studio-markdown.js", "studio-safety.js", "studio-extensions.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-3d-shader.js", "studio-web.js", "studio-voice.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"].map(f => fetch(f, { cache: "reload" }).catch(() => null)));
       } finally {
         const u = new URL(location.href);
         u.searchParams.set("v", String(Date.now()));
@@ -4717,7 +4771,7 @@
   </div>
 
   <script>
-    for (const file of ["studio-markdown.js", "studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-web.js", "studio-voice.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"]) {
+    for (const file of ["studio-markdown.js", "studio-extensions.js", "studio-safety.js", "studio-picks.js", "studio-models.js", "studio-comfy-families.js", "studio-comfy-tools.js", "studio-comfy-graph.js", "studio-comfy-animate.js", "studio-comfy.js", "studio-3d.js", "studio-3d-shader.js", "studio-web.js", "studio-voice.js", "studio-sources.js", "studio-coding.js", "studio-qol.js", "studio-changelog.js", "studio-buddy.js", "studio-guide.js", "studio-app.js"]) {
       const ext = document.createElement("script");
       ext.src = file + "?t=" + Date.now();
       ext.async = false; // keep this order

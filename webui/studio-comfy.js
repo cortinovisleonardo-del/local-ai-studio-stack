@@ -880,8 +880,10 @@
         const badKind = ggufModelUnlisted ? "unet" : "clip";
         const targetDir = badKind === "unet" ? "unet" : "clip";
         const loaderName = badKind === "unet" ? "UnetLoaderGGUF" : "CLIPLoaderGGUF";
-        const curLoc = ggufLocs[badName] || "";
-        const canMove = curLoc && curLoc !== targetDir;
+        const normBad = String(badName || "").replace(/\\/g, "/").toLowerCase();
+        const locHit = Object.entries(ggufLocs).find(([k]) => String(k || "").replace(/\\/g, "/").toLowerCase() === normBad);
+        const curLoc = locHit ? locHit[1] : "";
+        const canMove = curLoc ? curLoc !== targetDir : true;
         noteBox.hidden = false;
         noteBox.innerHTML = `
           <div class="cm-anim-hw-title">ComfyUI's ${loaderName} doesn't see this .gguf file yet</div>

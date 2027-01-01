@@ -931,7 +931,7 @@
   // ---------- Wiring ----------
   function openPanel(which) {
     document.querySelectorAll("#t3-tabs button").forEach(b => b.setAttribute("aria-pressed", b.dataset.t3 === which));
-    for (const p of ["create", "library", "find"]) $("t3-" + p).hidden = p !== which;
+    for (const p of ["create", "library", "find", "shader"]) $("t3-" + p).hidden = p !== which;
     if (which === "find" && !$("t3-found").innerHTML) find();
     if (which === "create") refreshStatus();
   }

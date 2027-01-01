@@ -6833,51 +6833,175 @@ def _civitai_fetch(path_and_qs, timeout=12):
     raise last_err or RuntimeError("Could not reach civitai.red or civitai.com")
 
 
-def _suggest_comfy_subfolder(model_type, filename=""):
-    mt = str(model_type or "").lower()
-    fn = str(filename or "").lower()
-    if mt in ("lora", "locon", "dora", "lycoris") or "lora" in fn:
-        return "loras"
-    if mt in ("motionmodule", "animatediff", "motion_module") or "mm_sd" in fn or "animatediff" in fn:
-        return "animatediff_models"
-    if mt in ("motion_lora",):
-        return "animatediff_motion_lora"
+_KNOWN_PATH_SUBFOLDERS = {
+    "checkpoints": "checkpoints",
+    "loras": "loras",
+    "lora": "loras",
+    "vae": "vae",
+    "controlnet": "controlnet",
+    "upscale_models": "upscale_models",
+    "upscalers": "upscale_models",
+    "esrgan": "upscale_models",
+    "text_encoders": "text_encoders",
+    "text_encoder": "text_encoders",
+    "clip": "clip",
+    "embeddings": "embeddings",
+    "diffusion_models": "diffusion_models",
+    "unet": "unet",
+    "clip_vision": "clip_vision",
+    "animatediff_models": "animatediff_models",
+    "animatediff_motion_lora": "animatediff_motion_lora",
+    "hypernetworks": "hypernetworks",
+    "style_models": "style_models",
+    "ipadapter": "ipadapter",
+    "poses": "poses",
+    "wildcards": "wildcards",
+    "workflows": "workflows",
+    "ultralytics": "ultralytics",
+    "sams": "sams",
+    "adetailer": "adetailer",
+    "latent_upscale_models": "latent_upscale_models",
+    "background_removal": "background_removal",
+    "vae_approx": "vae_approx",
+}
+
+_DIFFUSION_HINT_RE = re.compile(
+    r"(?:^|[\s_/|.,(\[-])("
+    r"wan(?:2[._-]?\d)?|wan[-_\s]?video|ltx[-_\s]?[12v]?|ltxv|flux(?:[._-]?1|dev|schnell|kontext)?|"
+    r"sdxl|sd[-_\s]?3(?:[._-]?5)?|sd[-_\s]?1[._-]?5|pony|illustrious|noobai|chroma|hidream|"
+    r"hunyuan[-_\s]?video|cogvideo|mochi[-_\s]?1?|minimax[-_\s]?h\d|hailuo|lumina|auraflow|"
+    r"kolors|krea|qwen[-_\s]?image|z[-_\s]?image|anima|svd|stable[-_\s]?video|"
+    r"i2v|t2v|ti2v|fl2va?|v2v|text[-_\s]?to[-_\s]?video|image[-_\s]?to[-_\s]?video|"
+    r"diffusion[-_\s]?model|unet|transformer"
+    r")(?:$|[\s_/|.,)\]-])",
+    re.I,
+)
+_STANDALONE_DIFFUSION_RE = re.compile(
+    r"(?:^|[\s_/|.,(\[-])("
+    r"wan(?:2[._-]?\d)?|wan[-_\s]?video|ltx[-_\s]?[12v]?|ltxv|flux(?:[._-]?1|dev|schnell|kontext)?|"
+    r"sd[-_\s]?3(?:[._-]?5)?|chroma|hidream|hunyuan[-_\s]?video|cogvideo|mochi[-_\s]?1?|"
+    r"minimax[-_\s]?h\d|hailuo|lumina|auraflow|qwen[-_\s]?image|z[-_\s]?image|"
+    r"trellis|pixal3d|hunyuan3d|tripo(?:sr)?|"
+    r"i2v|t2v|ti2v|fl2va?|v2v"
+    r")(?:$|[\s_/|.,)\]-])",
+    re.I,
+)
+
+
+def _classify_comfy_subfolder(model_type="", filename="", *, title="", version_name="", base_model="", tags=None, description="", source="", path=""):
+    """Pick the most appropriate ComfyUI (or 'strata' LLM) folder from file path, extension, type, title, baseModel, and tags."""
+    mt = str(model_type or "").lower().strip()
+    fp = str(path or filename or "").replace("\\", "/")
+    fn = os.path.basename(fp).lower()
+    is_gguf = fn.endswith(".gguf")
+    tag_str = " ".join(str(t or "") for t in (tags or [])) if isinstance(tags, (list, tuple, set)) else str(tags or "")
+    primary_meta = " ".join(x for x in (title, version_name, base_model, tag_str, mt) if x).lower()
+    all_meta = (primary_meta + " " + str(description or "")[:400]).lower()
+    combined = (fn + " " + primary_meta).strip()
+
+    # 1. Explicit subfolder inside repository path (e.g. split_files/text_encoders/..., loras/...)
+    dir_parts = [p.lower() for p in fp.split("/")[:-1] if p]
+    for part in reversed(dir_parts):
+        if part in _KNOWN_PATH_SUBFOLDERS:
+            mapped = _KNOWN_PATH_SUBFOLDERS[part]
+            if is_gguf and mapped in ("diffusion_models", "unet"):
+                return "unet", "GGUF diffusion model path → unet/"
+            if is_gguf and mapped in ("text_encoders", "clip"):
+                return "clip", "GGUF text encoder path → clip/"
+            return mapped, f"Matched repo folder {part}/"
+
+    # 2. Explicit add-on / helper model types & filename markers (checked before base model family names)
+    if mt in ("motion_lora",) or "motion_lora" in fn or "motion-lora" in fn or re.search(r"v\d+_lora_", fn):
+        return "animatediff_motion_lora", "AnimateDiff motion LoRA"
+    if mt in ("lora", "locon", "dora", "lycoris") or re.search(r"(?:^|[_\-/.\s])lora(?:s)?(?:$|[_\-/.\s])", fn):
+        return "loras", "LoRA adapter"
+    if mt in ("motionmodule", "animatediff", "motion_module") or "mm_sd" in fn or "animatediff" in fn or re.search(r"v\d+_sd\d+_mm", fn):
+        return "animatediff_models", "AnimateDiff motion module"
     if mt in ("hypernetwork",):
-        return "hypernetworks"
+        return "hypernetworks", "Hypernetwork"
     if mt in ("aestheticgradient", "style_model", "stylemodel"):
-        return "style_models"
-    if mt in ("ipadapter",) or "ipadapter" in fn or "ip-adapter" in fn:
-        return "ipadapter"
+        return "style_models", "Style model"
+    if mt in ("ipadapter",) or "ipadapter" in fn or "ip-adapter" in fn or "ip_adapter" in fn:
+        return "ipadapter", "IP-Adapter"
     if mt in ("poses", "pose"):
-        return "poses"
+        return "poses", "Pose reference"
     if mt in ("wildcards", "wildcard"):
-        return "wildcards"
+        return "wildcards", "Wildcards"
     if mt in ("workflows", "workflow"):
-        return "workflows"
-    if mt in ("clip_vision",) or "clip_vision" in fn or "clip-vision" in fn:
-        return "clip_vision"
+        return "workflows", "Workflow"
+    if re.search(r"birefnet|rmbg|ben2|inspyrenet|isnet", fn) or re.search(r"background[_ -]?remov", primary_meta):
+        return "background_removal", "Background removal model"
+    if re.search(r"latent[-_\s]?upscal|latent[-_\s]?spatial[-_\s]?upscal", fn + " " + primary_meta):
+        return "latent_upscale_models", "Latent upscaler"
+    if re.search(r"taesd|taef1|taehv|vae[_-]approx", fn):
+        return "vae_approx", "Tiny preview VAE"
+    if mt in ("clip_vision",) or re.search(r"clip[_-]vision|sigclip|dino[-_]?v[23]|image[_-]?encoder", fn):
+        return "clip_vision", "CLIP Vision encoder"
     if mt in ("sam", "sams", "segment_anything") or re.search(r"(^|[_\-/])sam(?:2|_vit|_hq|_b|_l|_h)|mobile_sam|fastsam", fn):
-        return "sams"
+        return "sams", "SAM segmentation model"
     if mt in ("adetailer", "ultralytics", "yolo", "bbox", "segm", "detection") or re.search(r"yolov\d|yoloseg|adetailer|eyeful|deepfashion|mediapipe|(?:face|hand|person)_yolo", fn):
-        return "ultralytics"
-    if mt in ("vae",) or "vae" in fn:
-        return "vae"
-    if mt in ("controlnet", "t2i-adapter") or "controlnet" in fn:
-        return "controlnet"
-    if mt in ("upscaler", "esrgan") or "upscale" in fn or "esrgan" in fn:
-        return "upscale_models"
-    if mt in ("textualinversion", "embedding") or "embed" in fn:
-        return "embeddings"
-    if mt in ("text_encoder", "clip") or "t5xxl" in fn or "umt5" in fn or "clip_" in fn:
-        return "text_encoders"
-    # Civitai lists encoders under the checkpoint they belong to, e.g. anima_baseV10_txt.safetensors.
-    if not fn.endswith(".gguf") and re.search(r"[_-]txt[_.-]|text[_-]?enc|qwen[_-]?(?:2[._]5|3(?:[._]5)?)[_-]?(?:vl|\d+(?:\.\d+)?b)", fn):
-        return "text_encoders"
-    if mt in ("diffusion_model", "unet") or "unet" in fn:
-        return "diffusion_models"
+        return "ultralytics", "ADetailer / YOLO detector"
+    if mt in ("controlnet", "t2i-adapter") or re.search(r"controlnet|control[_-]v11|control[_-]lora|t2i[-_]adapter", fn):
+        return "controlnet", "ControlNet / T2I-Adapter"
+    if mt in ("upscaler", "esrgan") or re.search(r"upscal|esrgan|ultrasharp|animesharp|realesrgan|swinir|remacri|nomos\d|seedvr|\b[248]x[-_]", fn):
+        return "upscale_models", "Upscaler model"
+    if mt in ("textualinversion", "embedding") or re.search(r"embed|easynegative|badhand|ng_deepnegative|verybadimagenegative", fn):
+        return "embeddings", "Textual inversion embedding"
+
+    # 3. Text encoders / CLIP (including GGUF T5/UMT5/CLIP encoders)
+    is_txt_enc = (
+        mt in ("text_encoder", "clip")
+        or bool(re.search(r"t5xxl|umt5|t5[-_]v1|byt5|clip[-_][lgh]|text[-_]?enc|gemma.*with[-_]proj|llava[-_]llama3|[_-]txt[_.-]", fn))
+        or (not is_gguf and bool(re.search(r"qwen[_-]?(?:2[._]5|3(?:[._]5)?)[_-]?(?:vl|\d+(?:\.\d+)?b)", fn)))
+    )
+    if is_txt_enc and not re.search(r"mmproj", fn):
+        return ("clip", "GGUF text encoder → clip/") if is_gguf else ("text_encoders", "Text encoder → text_encoders/")
+
+    # 4. VAE (avoid matching checkpoints that merely say "baked_vae" / "in_vae" / "no_vae")
+    if mt in ("vae",) or (
+        re.search(r"(?:^|[_\-/.\s])vae(?:$|[_\-/.\s])|audio[-_]vae", fn)
+        and not re.search(r"(?:baked|with|no|in)[_-]?vae|vae[_-]?(?:baked|fix)", fn)
+    ):
+        return "vae", "VAE"
+
+    # 5. 3D generation models (TRELLIS, Pixal3D, Hunyuan3D, Tripo)
+    if re.search(r"(?:^|[_\-/.\s])(trellis|pixal3d|hunyuan3d|tripo(?:sr)?)(?:$|[_\-/.\s])", combined) or mt in ("text-to-3d", "image-to-3d"):
+        return "diffusion_models", "3D generation model"
+
+    # 6. GGUF routing: distinguish diffusion/video GGUFs (→ unet/) from LLM GGUFs (→ strata/)
+    if is_gguf:
+        if re.search(r"mmproj", fn):
+            return "strata", "LLM vision projector (mmproj)"
+        if (
+            _DIFFUSION_HINT_RE.search(combined)
+            or _DIFFUSION_HINT_RE.search(fp)
+            or (source == "civitai" and mt in ("checkpoint", "diffusion_model", "unet"))
+            or mt in ("diffusion_model", "unet", "text-to-image", "image-to-image", "text-to-video", "image-to-video", "video-to-video")
+        ):
+            return "unet", "GGUF image/video model → unet/ (UnetLoaderGGUF)"
+        return "strata", "LLM GGUF → SL Multitasker models/"
+
+    # 7. Standalone diffusion/video models (Wan, LTX, Flux, MiniMax H3, Hunyuan, etc.) vs classic checkpoints
+    if mt in ("diffusion_model", "unet") or re.search(r"(?:^|[_\-/.\s])(unet|transformer)(?:$|[_\-/.\s])", fn):
+        return "diffusion_models", "Diffusion / UNet model"
+    if _STANDALONE_DIFFUSION_RE.search(combined) or mt in ("text-to-video", "image-to-video", "video-to-video"):
+        if re.search(r"all[-_]?in[-_]?one|\baio\b|baked[-_]?vae|with[-_]?vae", fn + " " + primary_meta):
+            return "checkpoints", "All-in-one checkpoint (includes VAE/CLIP)"
+        return "diffusion_models", "Standalone video/diffusion model → diffusion_models/"
+
+    # 8. Classic all-in-one checkpoints (SD 1.5, SDXL, Pony, Illustrious, SVD)
     if mt in ("checkpoint", "ckpt"):
-        return "checkpoints"
-    return "checkpoints"
+        return "checkpoints", "Checkpoint"
+    if re.search(r"lora", primary_meta) and not re.search(r"checkpoint", mt):
+        return "loras", "LoRA (from metadata)"
+    if _STANDALONE_DIFFUSION_RE.search(all_meta) and not re.search(r"sdxl|sd\s*1\.5|pony|illustrious|noobai|svd", primary_meta):
+        return "diffusion_models", "Video/diffusion model (from description)"
+    return "checkpoints", "Default checkpoint folder"
+
+
+def _suggest_comfy_subfolder(model_type, filename="", **kwargs):
+    folder, _reason = _classify_comfy_subfolder(model_type, filename, **kwargs)
+    return folder
 
 
 def _is_safe_media_url(url):
@@ -6918,7 +7042,7 @@ def _pick_civitai_thumb(vers):
     return ""
 
 
-def _normalize_civitai_version(v, model_type="", include_files=False, domain="civitai.red"):
+def _normalize_civitai_version(v, model_type="", include_files=False, domain="civitai.red", model_title="", model_tags=None):
     """Build a strictly isolated per-version metadata record (never merges across versions)."""
     vid = str(v.get("id") or "")
     v_trigs = []
@@ -6955,6 +7079,16 @@ def _normalize_civitai_version(v, model_type="", include_files=False, domain="ci
             dl_url = str(f.get("downloadUrl") or f"https://{domain}/api/download/models/{vid}")
             hashes = f.get("hashes") or {}
             sha = str(hashes.get("SHA256") or "").lower()
+            sf, sf_reason = _classify_comfy_subfolder(
+                model_type,
+                fname,
+                title=model_title,
+                version_name=rec["name"],
+                base_model=rec["baseModel"],
+                tags=model_tags,
+                description=rec["description"],
+                source="civitai",
+            )
             files.append({
                 "name": fname,
                 "version": rec["name"],
@@ -6967,7 +7101,8 @@ def _normalize_civitai_version(v, model_type="", include_files=False, domain="ci
                 "pickle": ext in PICKLE_EXTS,
                 "triggerWords": list(rec["triggerWords"]),
                 "description": rec["description"][:500],
-                "subfolder": _suggest_comfy_subfolder(model_type, fname),
+                "subfolder": sf,
+                "subfolderReason": sf_reason,
             })
         rec["files"] = files
     return rec
@@ -7264,7 +7399,15 @@ def _sources_search(qs):
                 "versionsCount": len(raw_vers),
                 "versions": vers,
                 "triggerWords": list(v0.get("triggerWords") or []),
-                "subfolder": _suggest_comfy_subfolder(mtype_item),
+                "subfolder": _suggest_comfy_subfolder(
+                    mtype_item,
+                    title=m_data.get("name") or "",
+                    version_name=v0.get("name", ""),
+                    base_model=v0.get("baseModel", ""),
+                    tags=m_data.get("tags") or [],
+                    description=v0.get("description", ""),
+                    source="civitai",
+                ),
             }]
             return {"source": "civitai", "apiDomain": domain, "items": direct_items, "next": ""}
 
@@ -7346,7 +7489,15 @@ def _sources_search(qs):
                 "versionsCount": len(raw_vers),
                 "versions": vers,
                 "triggerWords": list(v0.get("triggerWords") or []),
-                "subfolder": _suggest_comfy_subfolder(mtype_item),
+                "subfolder": _suggest_comfy_subfolder(
+                    mtype_item,
+                    title=m.get("name") or "",
+                    version_name=v0.get("name", ""),
+                    base_model=v0.get("baseModel", ""),
+                    tags=m.get("tags") or [],
+                    description=v0.get("description", ""),
+                    source="civitai",
+                ),
             })
         next_cursor = (data.get("metadata") or {}).get("nextCursor") or ""
         return {"source": "civitai", "apiDomain": domain, "items": items, "next": str(next_cursor)}
@@ -7446,7 +7597,13 @@ def _sources_search(qs):
             "gated": bool(m.get("gated")),
             "tags": [str(t) for t in m.get("tags") or [] if str(t).lower() == "lora" or str(t).startswith("base_model:")][:12],
             "url": f"{HF}/{mid}",
-            "subfolder": _suggest_comfy_subfolder(m.get("pipeline_tag"), mid),
+            "subfolder": _suggest_comfy_subfolder(
+                m.get("pipeline_tag"),
+                mid,
+                title=parts[1] if len(parts) > 1 else mid,
+                tags=m.get("tags") or [],
+                source="hf",
+            ),
         })
     return {"source": "hf", "items": items, "next": ""}
 
@@ -7463,8 +7620,10 @@ def _sources_detail(qs):
         req_vid = (qs.get("versionId", [""])[0] or "").strip()
         data, domain = _civitai_fetch(f"/api/v1/models/{item_id}")
         mtype = data.get("type") or ""
+        mtitle = data.get("name") or ""
+        mtags = data.get("tags") or []
         versions = [
-            _normalize_civitai_version(v, model_type=mtype, include_files=True, domain=domain)
+            _normalize_civitai_version(v, model_type=mtype, include_files=True, domain=domain, model_title=mtitle, model_tags=mtags)
             for v in (data.get("modelVersions") or [])[:20]
         ]
         files = []
@@ -7475,7 +7634,7 @@ def _sources_detail(qs):
             "source": "civitai",
             "apiDomain": domain,
             "id": item_id,
-            "title": data.get("name") or "",
+            "title": mtitle,
             "type": mtype,
             "versionId": active_ver["id"] if active_ver else "",
             "baseModel": active_ver["baseModel"] if active_ver else "",
@@ -7498,6 +7657,14 @@ def _sources_detail(qs):
                 ext = os.path.splitext(fname)[1].lower()
                 if ext not in MODEL_EXTS:
                     continue
+                sf, sf_reason = _classify_comfy_subfolder(
+                    "",
+                    fname,
+                    title=item_id,
+                    version_name=tag,
+                    description=rdesc,
+                    source="github",
+                )
                 files.append({
                     "name": fname,
                     "version": tag,
@@ -7509,13 +7676,26 @@ def _sources_detail(qs):
                     "pickle": ext in PICKLE_EXTS,
                     "triggerWords": [],
                     "description": rdesc,
-                    "subfolder": "strata" if ext == ".gguf" else _suggest_comfy_subfolder("", fname),
+                    "subfolder": sf,
+                    "subfolderReason": sf_reason,
                 })
         return {"source": "github", "id": item_id, "title": item_id, "files": files}
 
-    # Hugging Face repo file tree
+    # Hugging Face repo file tree + lightweight repo metadata for smart folder detection
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", item_id):
         raise ValueError("Invalid Hugging Face repository id")
+    hf_pipe = ""
+    hf_tags = []
+    hf_base = ""
+    try:
+        hf_info, _ = _ext_get_json(f"{HF}/api/models/{quote(item_id, safe='/')}", timeout=8)
+        if isinstance(hf_info, dict):
+            hf_pipe = str(hf_info.get("pipeline_tag") or "")
+            hf_tags = [str(t) for t in (hf_info.get("tags") or [])[:24] if str(t).strip()]
+            bm = (hf_info.get("cardData") or {}).get("base_model") if isinstance(hf_info.get("cardData"), dict) else ""
+            hf_base = ", ".join(str(x) for x in bm[:3]) if isinstance(bm, list) else str(bm or "")
+    except Exception:
+        pass
     tree, _hdrs = _ext_get_json(f"{HF}/api/models/{quote(item_id, safe='/')}/tree/main?recursive=true")
     files = []
     for f in (tree if isinstance(tree, list) else []):
@@ -7527,18 +7707,28 @@ def _sources_detail(qs):
         if ext not in MODEL_EXTS:
             continue
         sha = str((f.get("lfs") or {}).get("oid") or "").lower()
+        sf, sf_reason = _classify_comfy_subfolder(
+            hf_pipe,
+            fname,
+            title=item_id,
+            base_model=hf_base,
+            tags=hf_tags,
+            source="hf",
+            path=fp,
+        )
         files.append({
             "name": fname,
             "path": fp,
             "version": "main",
-            "baseModel": "",
+            "baseModel": hf_base,
             "size": int(f.get("size") or 0),
             "url": f"{HF}/{quote(item_id, safe='/')}/resolve/main/{quote(fp, safe='/')}",
             "sha": sha if re.fullmatch(r"[0-9a-f]{64}", sha) else "",
             "ext": ext,
             "pickle": ext in PICKLE_EXTS,
             "triggerWords": [],
-            "subfolder": "strata" if ext == ".gguf" else _suggest_comfy_subfolder("", fp),
+            "subfolder": sf,
+            "subfolderReason": sf_reason,
         })
     return {"source": "hf", "id": item_id, "title": item_id, "files": files}
 

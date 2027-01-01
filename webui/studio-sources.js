@@ -24,31 +24,146 @@
     return { ext, safe: false, pickle: false, label: ext.replace(".", "").toUpperCase() || "FILE" };
   }
 
-  function suggestComfySubfolder(modelType, filename = "") {
-    const mt = String(modelType || "").toLowerCase();
-    const fn = String(filename || "").toLowerCase();
-    if (fn.endsWith(".gguf") && !/flux|sdxl|sd1|pony|illustrious|unet|wan|ltx|hunyuan|cogvideo|i2v|t2v/.test(fn)) return "strata";
-    if (/^(lora|locon|dora|lycoris)$/.test(mt) || /lora/.test(fn)) return "loras";
-    if (/^(motionmodule|animatediff|motion_module)$/.test(mt) || /mm_sd|animatediff/.test(fn)) return "animatediff_models";
-    if (/^motion_lora$/.test(mt)) return "animatediff_motion_lora";
-    if (/^hypernetwork$/.test(mt)) return "hypernetworks";
-    if (/^(aestheticgradient|style_model|stylemodel)$/.test(mt)) return "style_models";
-    if (/^ipadapter$/.test(mt) || /ip[-_]?adapter/.test(fn)) return "ipadapter";
-    if (/^(poses?|pose)$/.test(mt)) return "poses";
-    if (/^(wildcards?|wildcard)$/.test(mt)) return "wildcards";
-    if (/^(workflows?|workflow)$/.test(mt)) return "workflows";
-    if (/clip_vision/.test(mt) || /clip[-_ ]?vision/.test(fn)) return "clip_vision";
-    if (/^(sam|sams|segment_anything)$/.test(mt) || /(^|[_\-/])sam(?:2|_vit|_hq|_b|_l|_h)|mobile_sam|fastsam/.test(fn)) return "sams";
-    if (/^(adetailer|ultralytics|yolo|bbox|segm|detection)$/.test(mt) || /yolov\d|yoloseg|adetailer|eyeful|deepfashion|mediapipe|(?:face|hand|person)_yolo/.test(fn)) return "ultralytics";
-    if (mt === "vae" || /\bvae\b/.test(fn)) return "vae";
-    if (/controlnet|t2i-adapter/.test(mt) || /controlnet/.test(fn)) return "controlnet";
-    if (/upscaler|esrgan/.test(mt) || /upscale|esrgan/.test(fn)) return "upscale_models";
-    if (/textualinversion|embedding/.test(mt) || /embed/.test(fn)) return "embeddings";
-    if (/text_encoder|clip/.test(mt) || /t5xxl|umt5|clip_/.test(fn)
-      // Civitai lists encoders under the checkpoint they belong to, e.g. anima_baseV10_txt.safetensors.
-      || (/[_-]txt[_.-]|text[_-]?enc|qwen[_-]?(?:2[._]5|3(?:[._]5)?)[_-]?(?:vl|\d+(?:\.\d+)?b)/.test(fn) && !fn.endsWith(".gguf"))) return "text_encoders";
-    if (/diffusion_model|unet/.test(mt) || /unet|wan.*i2v|ltx.*video/.test(fn)) return "diffusion_models";
-    return "checkpoints";
+  const EXTRA_COMFY_SUBFOLDERS = ["latent_upscale_models", "background_removal", "vae_approx"];
+  const KNOWN_PATH_SUBFOLDERS = {
+    checkpoints: "checkpoints",
+    loras: "loras",
+    lora: "loras",
+    vae: "vae",
+    controlnet: "controlnet",
+    upscale_models: "upscale_models",
+    upscalers: "upscale_models",
+    esrgan: "upscale_models",
+    text_encoders: "text_encoders",
+    text_encoder: "text_encoders",
+    clip: "clip",
+    embeddings: "embeddings",
+    diffusion_models: "diffusion_models",
+    unet: "unet",
+    clip_vision: "clip_vision",
+    animatediff_models: "animatediff_models",
+    animatediff_motion_lora: "animatediff_motion_lora",
+    hypernetworks: "hypernetworks",
+    style_models: "style_models",
+    ipadapter: "ipadapter",
+    poses: "poses",
+    wildcards: "wildcards",
+    workflows: "workflows",
+    ultralytics: "ultralytics",
+    sams: "sams",
+    adetailer: "adetailer",
+    latent_upscale_models: "latent_upscale_models",
+    background_removal: "background_removal",
+    vae_approx: "vae_approx",
+  };
+  const DIFFUSION_HINT_RE = /(?:^|[\s_/|.,(\[-])(wan(?:2[._-]?\d)?|wan[-_\s]?video|ltx[-_\s]?[12v]?|ltxv|flux(?:[._-]?1|dev|schnell|kontext)?|sdxl|sd[-_\s]?3(?:[._-]?5)?|sd[-_\s]?1[._-]?5|pony|illustrious|noobai|chroma|hidream|hunyuan[-_\s]?video|cogvideo|mochi[-_\s]?1?|minimax[-_\s]?h\d|hailuo|lumina|auraflow|kolors|krea|qwen[-_\s]?image|z[-_\s]?image|anima|svd|stable[-_\s]?video|i2v|t2v|ti2v|fl2va?|v2v|text[-_\s]?to[-_\s]?video|image[-_\s]?to[-_\s]?video|diffusion[-_\s]?model|unet|transformer)(?:$|[\s_/|.,)\]-])/i;
+  const STANDALONE_DIFFUSION_RE = /(?:^|[\s_/|.,(\[-])(wan(?:2[._-]?\d)?|wan[-_\s]?video|ltx[-_\s]?[12v]?|ltxv|flux(?:[._-]?1|dev|schnell|kontext)?|sd[-_\s]?3(?:[._-]?5)?|chroma|hidream|hunyuan[-_\s]?video|cogvideo|mochi[-_\s]?1?|minimax[-_\s]?h\d|hailuo|lumina|auraflow|qwen[-_\s]?image|z[-_\s]?image|trellis|pixal3d|hunyuan3d|tripo(?:sr)?|i2v|t2v|ti2v|fl2va?|v2v)(?:$|[\s_/|.,)\]-])/i;
+
+  function classifyComfySubfolder(modelType = "", filename = "", meta = {}) {
+    const mt = String(modelType || "").toLowerCase().trim();
+    const fp = String(meta.path || filename || "").replace(/\\/g, "/");
+    const fn = fp.split("/").pop().toLowerCase();
+    const isGguf = fn.endsWith(".gguf");
+    const tagStr = Array.isArray(meta.tags) ? meta.tags.map(t => String(t || "")).join(" ") : String(meta.tags || "");
+    const primaryMeta = [meta.title, meta.versionName, meta.baseModel, tagStr, mt].filter(Boolean).join(" ").toLowerCase();
+    const allMeta = `${primaryMeta} ${String(meta.description || "").slice(0, 400)}`.toLowerCase();
+    const combined = `${fn} ${primaryMeta}`.trim();
+    const source = String(meta.source || "").toLowerCase();
+
+    // 1. Explicit subfolder inside repository path
+    const dirParts = fp.split("/").slice(0, -1).map(p => p.toLowerCase()).filter(Boolean);
+    for (let i = dirParts.length - 1; i >= 0; i--) {
+      const part = dirParts[i];
+      if (Object.prototype.hasOwnProperty.call(KNOWN_PATH_SUBFOLDERS, part)) {
+        const mapped = KNOWN_PATH_SUBFOLDERS[part];
+        if (isGguf && (mapped === "diffusion_models" || mapped === "unet")) {
+          return { folder: "unet", reason: "GGUF diffusion model path → unet/" };
+        }
+        if (isGguf && (mapped === "text_encoders" || mapped === "clip")) {
+          return { folder: "clip", reason: "GGUF text encoder path → clip/" };
+        }
+        return { folder: mapped, reason: `Matched repo folder ${part}/` };
+      }
+    }
+
+    // 2. Explicit add-on / helper model types & filename markers
+    if (mt === "motion_lora" || /motion[_-]lora|v\d+_lora_/.test(fn)) return { folder: "animatediff_motion_lora", reason: "AnimateDiff motion LoRA" };
+    if (/^(lora|locon|dora|lycoris)$/.test(mt) || /(?:^|[_\-/.\s])lora(?:s)?(?:$|[_\-/.\s])/.test(fn)) return { folder: "loras", reason: "LoRA adapter" };
+    if (/^(motionmodule|animatediff|motion_module)$/.test(mt) || /mm_sd|animatediff|v\d+_sd\d+_mm/.test(fn)) return { folder: "animatediff_models", reason: "AnimateDiff motion module" };
+    if (mt === "hypernetwork") return { folder: "hypernetworks", reason: "Hypernetwork" };
+    if (/^(aestheticgradient|style_model|stylemodel)$/.test(mt)) return { folder: "style_models", reason: "Style model" };
+    if (mt === "ipadapter" || /ip[-_]?adapter/.test(fn)) return { folder: "ipadapter", reason: "IP-Adapter" };
+    if (/^(poses?|pose)$/.test(mt)) return { folder: "poses", reason: "Pose reference" };
+    if (/^(wildcards?|wildcard)$/.test(mt)) return { folder: "wildcards", reason: "Wildcards" };
+    if (/^(workflows?|workflow)$/.test(mt)) return { folder: "workflows", reason: "Workflow" };
+    if (/birefnet|rmbg|ben2|inspyrenet|isnet/.test(fn) || /background[_ -]?remov/.test(primaryMeta)) return { folder: "background_removal", reason: "Background removal model" };
+    if (/latent[-_\s]?upscal|latent[-_\s]?spatial[-_\s]?upscal/.test(`${fn} ${primaryMeta}`)) return { folder: "latent_upscale_models", reason: "Latent upscaler" };
+    if (/taesd|taef1|taehv|vae[_-]approx/.test(fn)) return { folder: "vae_approx", reason: "Tiny preview VAE" };
+    if (mt === "clip_vision" || /clip[-_ ]?vision|sigclip|dino[-_]?v[23]|image[_-]?encoder/.test(fn)) return { folder: "clip_vision", reason: "CLIP Vision encoder" };
+    if (/^(sam|sams|segment_anything)$/.test(mt) || /(^|[_\-/])sam(?:2|_vit|_hq|_b|_l|_h)|mobile_sam|fastsam/.test(fn)) return { folder: "sams", reason: "SAM segmentation model" };
+    if (/^(adetailer|ultralytics|yolo|bbox|segm|detection)$/.test(mt) || /yolov\d|yoloseg|adetailer|eyeful|deepfashion|mediapipe|(?:face|hand|person)_yolo/.test(fn)) return { folder: "ultralytics", reason: "ADetailer / YOLO detector" };
+    if (/controlnet|t2i-adapter/.test(mt) || /controlnet|control[_-]v11|control[_-]lora|t2i[-_]adapter/.test(fn)) return { folder: "controlnet", reason: "ControlNet / T2I-Adapter" };
+    if (/upscaler|esrgan/.test(mt) || /upscal|esrgan|ultrasharp|animesharp|realesrgan|swinir|remacri|nomos\d|seedvr|\b[248]x[-_]/.test(fn)) return { folder: "upscale_models", reason: "Upscaler model" };
+    if (/textualinversion|embedding/.test(mt) || /embed|easynegative|badhand|ng_deepnegative|verybadimagenegative/.test(fn)) return { folder: "embeddings", reason: "Textual inversion embedding" };
+
+    // 3. Text encoders / CLIP (including GGUF T5/UMT5/CLIP encoders)
+    const isTxtEnc = (
+      mt === "text_encoder" || mt === "clip"
+      || /t5xxl|umt5|t5[-_]v1|byt5|clip[-_][lgh]|text[-_]?enc|gemma.*with[-_]proj|llava[-_]llama3|[_-]txt[_.-]/.test(fn)
+      || (!isGguf && /qwen[_-]?(?:2[._]5|3(?:[._]5)?)[_-]?(?:vl|\d+(?:\.\d+)?b)/.test(fn))
+    );
+    if (isTxtEnc && !/mmproj/.test(fn)) {
+      return isGguf
+        ? { folder: "clip", reason: "GGUF text encoder → clip/" }
+        : { folder: "text_encoders", reason: "Text encoder → text_encoders/" };
+    }
+
+    // 4. VAE (avoid matching checkpoints that merely say baked_vae / with_vae / no_vae)
+    if (mt === "vae" || (/(?:^|[_\-/.\s])vae(?:$|[_\-/.\s])|audio[-_]vae/.test(fn) && !/(?:baked|with|no|in)[_-]?vae|vae[_-]?(?:baked|fix)/.test(fn))) {
+      return { folder: "vae", reason: "VAE" };
+    }
+
+    // 5. 3D generation models
+    if (/(?:^|[_\-/.\s])(trellis|pixal3d|hunyuan3d|tripo(?:sr)?)(?:$|[_\-/.\s])/.test(combined) || mt === "text-to-3d" || mt === "image-to-3d") {
+      return { folder: "diffusion_models", reason: "3D generation model" };
+    }
+
+    // 6. GGUF routing: distinguish diffusion/video GGUFs (→ unet/) from LLM GGUFs (→ strata/)
+    if (isGguf) {
+      if (/mmproj/.test(fn)) return { folder: "strata", reason: "LLM vision projector (mmproj)" };
+      if (
+        DIFFUSION_HINT_RE.test(combined)
+        || DIFFUSION_HINT_RE.test(fp)
+        || (source === "civitai" && (mt === "checkpoint" || mt === "diffusion_model" || mt === "unet"))
+        || /^(diffusion_model|unet|text-to-image|image-to-image|text-to-video|image-to-video|video-to-video)$/.test(mt)
+      ) {
+        return { folder: "unet", reason: "GGUF image/video model → unet/ (UnetLoaderGGUF)" };
+      }
+      return { folder: "strata", reason: "LLM GGUF → SL Multitasker models/" };
+    }
+
+    // 7. Standalone diffusion/video models vs classic checkpoints
+    if (mt === "diffusion_model" || mt === "unet" || /(?:^|[_\-/.\s])(unet|transformer)(?:$|[_\-/.\s])/.test(fn)) {
+      return { folder: "diffusion_models", reason: "Diffusion / UNet model" };
+    }
+    if (STANDALONE_DIFFUSION_RE.test(combined) || /^(text-to-video|image-to-video|video-to-video)$/.test(mt)) {
+      if (/all[-_]?in[-_]?one|\baio\b|baked[-_]?vae|with[-_]?vae/.test(`${fn} ${primaryMeta}`)) {
+        return { folder: "checkpoints", reason: "All-in-one checkpoint (includes VAE/CLIP)" };
+      }
+      return { folder: "diffusion_models", reason: "Standalone video/diffusion model → diffusion_models/" };
+    }
+
+    // 8. Classic all-in-one checkpoints
+    if (mt === "checkpoint" || mt === "ckpt") return { folder: "checkpoints", reason: "Checkpoint" };
+    if (/lora/.test(primaryMeta) && !/checkpoint/.test(mt)) return { folder: "loras", reason: "LoRA (from metadata)" };
+    if (STANDALONE_DIFFUSION_RE.test(allMeta) && !/sdxl|sd\s*1\.5|pony|illustrious|noobai|svd/.test(primaryMeta)) {
+      return { folder: "diffusion_models", reason: "Video/diffusion model (from description)" };
+    }
+    return { folder: "checkpoints", reason: "Default checkpoint folder" };
+  }
+
+  function suggestComfySubfolder(modelType, filename = "", meta = {}) {
+    return classifyComfySubfolder(modelType, filename, meta).folder;
   }
 
   function parseGithubRepoInput(input) {
@@ -321,6 +436,7 @@
     module.exports = {
       COMFY_SUBFOLDERS,
       classifyModelFormat,
+      classifyComfySubfolder,
       suggestComfySubfolder,
       parseGithubRepoInput,
       isAllowedDownloadHost,
@@ -2326,11 +2442,34 @@
           } else {
             const rows = scopedFiles.map(({ f, origIdx }) => {
               const fmt = classifyModelFormat(f.name);
-              const destOptions = ["strata", ...COMFY_SUBFOLDERS].map(sf => `<option value="${sf}" ${f.subfolder === sf ? "selected" : ""}>${sf === "strata" ? "SL Multitasker models/" : sf + "/"}</option>`).join("");
+              let pickedFolder = f.subfolder || "";
+              let pickedReason = f.subfolderReason || "";
+              if (!pickedReason || !pickedFolder) {
+                const clientPick = classifyComfySubfolder(m.type, f.name, {
+                  title: m.title,
+                  versionName: f.version || activeVer?.name || "",
+                  baseModel: cardBase || "",
+                  tags: m.tags,
+                  description: activeVer?.description || m.description || det?.description || "",
+                  source: m.source,
+                  path: f.path || f.relPath || f.name,
+                });
+                if (!pickedFolder || (pickedFolder === "strata" && clientPick.folder !== "strata") || (pickedFolder === "checkpoints" && clientPick.folder !== "checkpoints")) {
+                  pickedFolder = clientPick.folder;
+                  pickedReason = clientPick.reason;
+                } else if (!pickedReason) {
+                  pickedReason = clientPick.reason;
+                }
+              }
+              const folderChoices = ["strata", ...COMFY_SUBFOLDERS];
+              if (EXTRA_COMFY_SUBFOLDERS.includes(pickedFolder) && !folderChoices.includes(pickedFolder)) {
+                folderChoices.push(pickedFolder);
+              }
+              const destOptions = folderChoices.map(sf => `<option value="${sf}" ${pickedFolder === sf ? "selected" : ""}>${sf === "strata" ? "SL Multitasker models/" : sf + "/"}</option>`).join("");
               return `<div class="row file src-file">
                 <span class="grow">${esc(f.name)} ${!activeVer && f.version ? `<span class="dim">(${esc(f.version)})</span>` : ""} <span class="dim">${size(f.size)}</span></span>
                 <button type="button" class="tag plain gl-badge-btn" data-gl-term="${esc(fmt.pickle ? "pickle" : fmt.label.toLowerCase())}" style="--c:${fmt.pickle ? "#fbbf24" : "#2ee59d"}" title="Click for info about ${esc(fmt.label)}">${esc(fmt.label)}</button>
-                <select class="src-dest" data-dest="${esc(key)}:${origIdx}" aria-label="Destination folder">${destOptions}</select>
+                <select class="src-dest" data-dest="${esc(key)}:${origIdx}" aria-label="Destination folder" title="${esc(pickedReason || "Auto-selected destination folder")}">${destOptions}</select>
                 <button type="button" data-dl-key="${esc(key)}" data-dl-idx="${origIdx}">Download</button>
               </div>`;
             }).join("");

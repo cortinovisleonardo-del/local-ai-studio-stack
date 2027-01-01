@@ -2,6 +2,7 @@
 const assert = require("node:assert/strict");
 const {
   classifyModelFormat,
+  classifyComfySubfolder,
   suggestComfySubfolder,
   parseGithubRepoInput,
   isAllowedDownloadHost,
@@ -42,7 +43,19 @@ assert.equal(suggestComfySubfolder("Poses", "standing.zip"), "poses");
 assert.equal(suggestComfySubfolder("Wildcards", "colors.txt"), "wildcards");
 assert.equal(suggestComfySubfolder("Workflows", "flux.json"), "workflows");
 assert.equal(suggestComfySubfolder("LLM", "Qwen3-8B-Q4_K_M.gguf"), "strata");
-assert.equal(suggestComfySubfolder("", "flux1-dev-Q4_K_S.gguf"), "checkpoints");
+assert.equal(suggestComfySubfolder("", "flux1-dev-Q4_K_S.gguf"), "unet");
+assert.equal(suggestComfySubfolder("", "Wan2_2-I2V-A14B-NSFW_fast_move-HIGH_Q8(lightning_edition)V2.gguf"), "unet");
+assert.equal(suggestComfySubfolder("", "umt5-xxl-encoder-Q5_K_M.gguf"), "clip");
+assert.equal(suggestComfySubfolder("", "umt5_xxl_fp8_e4m3fn_scaled.safetensors"), "text_encoders");
+assert.equal(suggestComfySubfolder("Checkpoint", "wan2.2_ti2v_5B_fp16.safetensors", { baseModel: "Wan Video 2.2 TI2V-5B" }), "diffusion_models");
+assert.equal(suggestComfySubfolder("Checkpoint", "sdxl_baked_vae.safetensors", { baseModel: "SDXL 1.0" }), "checkpoints");
+assert.equal(suggestComfySubfolder("", "high_noise_Q8_0.gguf", { title: "Wan 2.2 T2V" }), "unet");
+assert.equal(suggestComfySubfolder("", "BiRefNet-general.safetensors"), "background_removal");
+assert.equal(suggestComfySubfolder("", "ltx-latent-upscaler.safetensors"), "latent_upscale_models");
+assert.equal(suggestComfySubfolder("", "taehv.safetensors"), "vae_approx");
+assert.equal(suggestComfySubfolder("", "model.safetensors", { path: "split_files/diffusion_models/model.safetensors" }), "diffusion_models");
+assert.equal(classifyComfySubfolder("", "Wan2.2_I2V_Q4_K_M.gguf").folder, "unet");
+assert.ok(classifyComfySubfolder("", "Wan2.2_I2V_Q4_K_M.gguf").reason.includes("unet/"));
 assert.equal(suggestComfySubfolder("adetailer", "face_yolov8m.pt"), "ultralytics");
 assert.equal(suggestComfySubfolder("", "hand_yolov8s.pt"), "ultralytics");
 assert.equal(suggestComfySubfolder("sam", "sam_vit_b_01ec64.pth"), "sams");

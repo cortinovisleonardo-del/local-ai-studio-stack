@@ -296,4 +296,87 @@ assert.ok(wanCkptTypes.includes("CheckpointLoaderSimple"));
 assert.ok(!wanCkptTypes.includes("UNETLoader"));
 assert.ok(wanCkptTypes.includes("WanImageToVideo"));
 
+// 12. GGUF custom node guards, Wan I2V-in-T2V guard, and SaveVideo webm format guard
+assert.throws(
+  () => anim.buildAnimateWorkflow({
+    engine: "wan",
+    task: "i2v",
+    imageName: "hero.png",
+    modelName: "Wan2_2-I2V-A14B-NSFW_fast_move-HIGH_Q8.gguf",
+    textEncoder: "umt5_xxl_fp8_e4m3fn.safetensors",
+    vaeName: "wan_2.1_vae.safetensors",
+    installedNodes: { UnetLoaderGGUF: false },
+  }),
+  /ComfyUI-GGUF/
+);
+assert.throws(
+  () => anim.buildAnimateWorkflow({
+    engine: "wan",
+    task: "i2v",
+    imageName: "hero.png",
+    modelName: "wan2.1_i2v_14b_fp8.safetensors",
+    textEncoder: "umt5_xxl_Q4_K_M.gguf",
+    vaeName: "wan_2.1_vae.safetensors",
+    installedNodes: { CLIPLoaderGGUF: false },
+  }),
+  /CLIPLoaderGGUF/
+);
+assert.deepStrictEqual(
+  anim.classifyVideoModel("Wan2_2-I2V-A14B-NSFW_fast_move-HIGH_Q8.safetensors"),
+  { engine: "wan", tasks: ["i2v"] }
+);
+assert.throws(
+  () => anim.buildAnimateWorkflow({
+    engine: "wan",
+    task: "t2v",
+    prompt: "ocean waves",
+    modelName: "Wan2_2-I2V-A14B-NSFW_fast_move-HIGH_Q8.safetensors",
+    textEncoder: "umt5_xxl_fp8_e4m3fn.safetensors",
+    vaeName: "wan_2.1_vae.safetensors",
+  }),
+  /From Image \(I2V\)/
+);
+const webmFallback = anim.buildAnimateWorkflow({
+  engine: "wan",
+  task: "t2v",
+  prompt: "ocean waves",
+  modelName: "wan2.1_t2v_1.3B_bf16.safetensors",
+  textEncoder: "umt5_xxl_fp8_e4m3fn.safetensors",
+  vaeName: "wan_2.1_vae.safetensors",
+  outputFormat: "webm",
+  saveVideoFormats: ["auto", "mp4"],
+  installedNodes: { CreateVideo: true, SaveVideo: true },
+});
+const webmFallbackTypes = Object.values(webmFallback.workflow).map(n => n.class_type);
+assert.ok(!webmFallbackTypes.includes("SaveVideo"));
+assert.ok(webmFallbackTypes.includes("SaveAnimatedWEBP"));
+
+const webmVhs = anim.buildAnimateWorkflow({
+  engine: "wan",
+  task: "t2v",
+  prompt: "ocean waves",
+  modelName: "wan2.1_t2v_1.3B_bf16.safetensors",
+  textEncoder: "umt5_xxl_fp8_e4m3fn.safetensors",
+  vaeName: "wan_2.1_vae.safetensors",
+  outputFormat: "webm",
+  saveVideoFormats: ["auto", "mp4"],
+  installedNodes: { CreateVideo: true, SaveVideo: true, VHS_VideoCombine: true },
+});
+assert.ok(Object.values(webmVhs.workflow).some(n => n.class_type === "VHS_VideoCombine"));
+
+// 13. Underscore Wan classification, prompt node titles, and SVD/AnimateDiff saveVideoFormats
+assert.deepStrictEqual(anim.classifyVideoModel("my_wan2.1_1.3b.safetensors"), { engine: "wan", tasks: ["t2v", "i2v"] });
+assert.deepStrictEqual(anim.classifyVideoModel("wan2.2_t2v_low_noise.safetensors"), { engine: "wan", tasks: ["t2v"] });
+const wanTitles = Object.values(webmFallback.workflow).filter(n => n.class_type === "CLIPTextEncode").map(n => n._meta?.title);
+assert.deepStrictEqual(wanTitles, ["Positive Prompt", "Negative Prompt"]);
+const svdNoWebm = anim.buildAnimateWorkflow({
+  engine: "svd",
+  imageName: "init.png",
+  modelName: "svd_xt.safetensors",
+  outputFormat: "webm",
+  saveVideoFormats: ["auto", "mp4"],
+  installedNodes: { CreateVideo: true, SaveVideo: true },
+});
+assert.ok(!Object.values(svdNoWebm.workflow).some(n => n.class_type === "SaveVideo"));
+
 console.log("comfy-animate tests ok");

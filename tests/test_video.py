@@ -60,7 +60,7 @@ class Video(unittest.TestCase):
             with open(path, "rb") as f:
                 clips[f"{i}.mp4"] = f.read()
         self.studio.SLM_STITCH_DIR = self.tmp.name
-        self.studio.urlopen = lambda req, timeout=0: io.BytesIO(clips[parse_qs(urlparse(req.full_url).query)["filename"][0]])
+        self.studio._LOCAL_OPENER = mock.Mock(open=lambda req, timeout=0: io.BytesIO(clips[parse_qs(urlparse(req.full_url).query)["filename"][0]]))
         for sound, streams in ((True, ["audio", "video"]), (False, ["video"])):
             res = self.studio.comfy_stitch_videos({"segments": [{"filename": n} for n in clips], "fps": 24, "sound": sound})
             self.assertTrue(res["ok"], res)
@@ -112,6 +112,70 @@ class Video(unittest.TestCase):
         self.assertEqual(assets["wanT2vModels"], [])
         self.assertEqual(assets["ltxvModels"], [])
         self.assertEqual(assets["svdModels"], [])
+
+    def test_comfy_http_error_formats_validation_details(self):
+        import json
+        from urllib.error import HTTPError
+        payload = json.dumps({
+            "error": {"message": "Prompt outputs failed validation", "details": "Invalid input"},
+            "node_errors": {
+                "7": {
+                    "class_type": "SaveVideo",
+                    "errors": [{"message": "Value not in list", "details": "format: 'webm' not in ['auto', 'mp4']"}],
+                }
+            },
+        }).encode("utf-8")
+        err = HTTPError("http://127.0.0.1:8188/prompt", 400, "Bad Request", {}, io.BytesIO(payload))
+        msg = self.studio._format_comfy_http_error(err)
+        self.assertIn("ComfyUI rejected workflow:", msg)
+        self.assertIn("SaveVideo", msg)
+        self.assertIn("webm", msg)
+
+        err2 = HTTPError("http://127.0.0.1:8188/prompt", 400, "Bad Request", {}, io.BytesIO(payload))
+        fake_opener = mock.Mock()
+        fake_opener.open.side_effect = err2
+        with mock.patch.object(self.studio, "_LOCAL_OPENER", fake_opener):
+            with self.assertRaises(ValueError) as ctx:
+                self.studio._comfy_json("POST", "/prompt", {"prompt": {}})
+        self.assertIn("SaveVideo", str(ctx.exception))
+
+    def test_video_capabilities_save_formats_and_gguf_readiness(self):
+        self.studio.gpu = lambda: None
+        self.studio.video_controllers = lambda: []
+        self.studio.memory = lambda: (32 * 2**30, 0)
+        self.studio.discover_comfyui = lambda force=False: {
+            "modelsDir": self.tmp.name,
+            "offlineModels": {
+                "diffusion_models": ["Wan2_2-I2V-A14B-HIGH_Q8.gguf"],
+                "vae": ["wan_2.1_vae.safetensors"],
+                "text_encoders": ["umt5_xxl_fp8_e4m3fn.safetensors"],
+            },
+            "modelMeta": {},
+        }
+        object_info = {
+            "UNETLoader": {"input": {"required": {"unet_name": [["Wan2_2-I2V-A14B-HIGH_Q8.gguf"]]}}},
+            "WanImageToVideo": {"input": {"required": {}}},
+            "CLIPLoader": {"input": {"required": {"clip_name": [["umt5_xxl_fp8_e4m3fn.safetensors"]]}}},
+            "VAELoader": {"input": {"required": {"vae_name": [["wan_2.1_vae.safetensors"]]}}},
+            "CreateVideo": {"input": {"required": {}}},
+            "SaveVideo": {"input": {"required": {"format": [["auto", "mp4"]]}}},
+        }
+        def fake_comfy(method, path, payload=None, timeout=10):
+            if path == "/system_stats":
+                return {"devices": [{"name": "NVIDIA RTX", "vram_free": 8 * 2**30, "vram_total": 8 * 2**30}]}
+            if path == "/object_info":
+                return object_info
+            raise AssertionError(path)
+
+        with mock.patch.object(self.studio, "_comfy_json", fake_comfy):
+            caps = self.studio.comfy_video_capabilities()
+        self.assertEqual(caps["saveVideoFormats"], ["auto", "mp4"])
+        wan = next(e for e in caps["engines"] if e["id"] == "wan")
+        self.assertFalse(wan["ready"])
+        self.assertFalse(wan["i2vReady"])
+        self.assertTrue(any("ComfyUI-GGUF" in m for m in wan["missing"]))
+        self.assertEqual(self.studio._classify_video_model("my_wan2.1_1.3b.safetensors"), {"engine": "wan", "tasks": ["t2v", "i2v"]})
+        self.assertEqual(self.studio._classify_video_model("wan2.2_t2v_low_noise.safetensors"), {"engine": "wan", "tasks": ["t2v"]})
 
 
 if __name__ == "__main__":

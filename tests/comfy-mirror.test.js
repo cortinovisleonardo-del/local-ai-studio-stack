@@ -177,4 +177,33 @@ const { buildAnimateWorkflow } = require("../webui/studio-comfy-animate.js");
   }
 }
 
+// 7. Muted TeaCache + active MagCache priority, CLIPLoaderGGUF sync, and animate negative prompt sync
+{
+  const cacheMix = {
+    "1": { class_type: "TeaCache", mode: 2, inputs: {} },
+    "2": { class_type: "MagCache", mode: 0, inputs: {} },
+    "3": { class_type: "CLIPLoaderGGUF", inputs: { clip_name: "umt5_Q4_K_M.gguf" } },
+  };
+  const imgPatch = graphToStudioPatch(cacheMix, "simple");
+  assert.equal(imgPatch.cacheMode, "magcache");
+  assert.equal(imgPatch.textEncoder, "umt5_Q4_K_M.gguf");
+
+  const animWfNeg = buildAnimateWorkflow({
+    task: "i2v",
+    engine: "wan",
+    imageName: "start.png",
+    modelName: "wan2.1_i2v_14b_fp8.safetensors",
+    textEncoder: "umt5.safetensors",
+    vaeName: "wan_2.1_vae.safetensors",
+    prompt: "gentle rain",
+    negative: "blurry, watermark",
+    cacheMode: "magcache",
+    installedNodes: { MagCache: true },
+  }).workflow;
+  const animPatchNeg = graphToStudioPatch(animWfNeg, "animate");
+  assert.equal(animPatchNeg.prompt, "gentle rain");
+  assert.equal(animPatchNeg.negative, "blurry, watermark");
+  assert.equal(animPatchNeg.animCacheMode, "magcache");
+}
+
 console.log("comfy mirror tests ok");

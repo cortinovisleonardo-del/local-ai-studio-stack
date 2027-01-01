@@ -128,7 +128,9 @@ class SecondLook:
         model.set_model_input_block_patch_after_skip(self.first)
         model.set_model_middle_block_after_patch(self.steady)
 
-    def run(self, network, x, timesteps=None, context=None, y=None, control=None, transformer_options={}, **kwargs):
+    def run(self, network, x, timesteps=None, context=None, y=None, control=None, transformer_options=None, **kwargs):
+        if transformer_options is None:
+            transformer_options = {}
         self.args = (timesteps, context, y, transformer_options)
         try:
             return network(x, timesteps, context, y, control, transformer_options, **kwargs)

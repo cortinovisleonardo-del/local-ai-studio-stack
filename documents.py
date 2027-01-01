@@ -78,7 +78,7 @@ def _ocr_via_vision(name, data, ext):
     mime = OCR_IMAGES.get(ext)
     if not mime or not data or len(data) > (24 << 20):
         return ""
-    llama_port = int(getattr(getattr(app, "A", None), "llama_port", 8080) or 8080)
+    llama_port = int(getattr(getattr(app, "A", None), "ui_port", 8080) or 8080)
     url = f"http://127.0.0.1:{llama_port}/v1/chat/completions"
     try:
         with _local.open(f"http://127.0.0.1:{llama_port}/v1/models", timeout=2) as mr:

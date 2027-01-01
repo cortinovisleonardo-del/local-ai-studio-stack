@@ -121,7 +121,11 @@ def read(url):
                 kind = headers.get("content-type", "text/html").split(";")[0].strip().lower()
                 if not (kind.startswith("text/") or kind.endswith(("json", "xml"))):
                     raise ValueError(f"That isn't a text page ({kind}).")
-                if int(headers.get("content-length") or 0) > MAX_PAGE:
+                try:
+                    content_len = int(str(headers.get("content-length") or "0").split(",", 1)[0].strip() or 0)
+                except ValueError:
+                    content_len = 0
+                if content_len > MAX_PAGE:
                     raise ValueError("That page is too large.")
                 text = r.text  # can be read only once
                 return {"url": url, "text": (_article(text) if "html" in kind and text.strip() else text)[:60000]}

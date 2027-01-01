@@ -505,7 +505,9 @@
     const prefix = String(opts.prefix || "SLM_Anim").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40) || "SLM_Anim";
     const nodes = opts.installedNodes || {};
 
-    if ((fmt === "mp4" || fmt === "webm") && nodes.CreateVideo && nodes.SaveVideo) {
+    const svFormats = Array.isArray(opts.saveVideoFormats) ? opts.saveVideoFormats.map(x => String(x).toLowerCase()) : [];
+    const saveVideoSupportsFmt = fmt === "mp4" || svFormats.includes(fmt);
+    if ((fmt === "mp4" || fmt === "webm") && nodes.CreateVideo && nodes.SaveVideo && saveVideoSupportsFmt) {
       const cvId = nextIdFn();
       graph[cvId] = {
         class_type: "CreateVideo",
@@ -610,6 +612,9 @@
       let modelRef;
       let vaeRef;
       if (/\.gguf$/i.test(modelName)) {
+        if (params.installedNodes?.UnetLoaderGGUF === false) {
+          throw new Error("GGUF video models require the ComfyUI-GGUF custom node (UnetLoaderGGUF). Install ComfyUI-GGUF or choose a .safetensors model.");
+        }
         const uId = nextId();
         graph[uId] = { class_type: "UnetLoaderGGUF", inputs: { unet_name: modelName } };
         modelRef = [uId, 0];
@@ -631,6 +636,9 @@
       }
       if (!vaeRef) throw new Error("Select an LTX-Video VAE (or LTX checkpoint with built-in VAE).");
 
+      if (/\.gguf$/i.test(textEncoder) && params.installedNodes?.CLIPLoaderGGUF === false) {
+        throw new Error("GGUF text encoders require the ComfyUI-GGUF custom node (CLIPLoaderGGUF). Install ComfyUI-GGUF or pick a .safetensors encoder.");
+      }
       const clipId = nextId();
       graph[clipId] = {
         class_type: /\.gguf$/i.test(textEncoder) ? "CLIPLoaderGGUF" : "CLIPLoader",
@@ -638,9 +646,9 @@
       };
 
       const posId = nextId();
-      graph[posId] = { class_type: "CLIPTextEncode", inputs: { text: positive, clip: [clipId, 0] } };
+      graph[posId] = { class_type: "CLIPTextEncode", inputs: { text: positive, clip: [clipId, 0] }, _meta: { title: "Positive Prompt" } };
       const negId = nextId();
-      graph[negId] = { class_type: "CLIPTextEncode", inputs: { text: negative, clip: [clipId, 0] } };
+      graph[negId] = { class_type: "CLIPTextEncode", inputs: { text: negative, clip: [clipId, 0] }, _meta: { title: "Negative Prompt" } };
 
       let condPosRef = [posId, 0];
       let condNegRef = [negId, 0];
@@ -708,6 +716,7 @@
       appendVideoSaver(graph, nextId, decodedRef, {
         fps,
         outputFormat: params.outputFormat,
+        saveVideoFormats: params.saveVideoFormats,
         installedNodes: params.installedNodes,
         prefix: task === "t2v" ? "SLM_LTXV_T2V" : "SLM_LTXV",
       });
@@ -722,11 +731,20 @@
       const vaeName = String(params.vaeName || "").trim();
       const clipVision = String(params.clipVision || "").trim();
       if (!modelName) throw new Error(task === "t2v" ? "Select a Wan Text-to-Video model first." : "Select a Wan Image-to-Video model first.");
+      if (task === "t2v") {
+        const vInfo = classifyVideoModel(modelName, params.modelMeta);
+        if (vInfo && Array.isArray(vInfo.tasks) && !vInfo.tasks.includes("t2v")) {
+          throw new Error("This is a Wan Image-to-Video (I2V) model. Switch to 'From Image (I2V)' above to animate an image, or choose a Wan T2V model.");
+        }
+      }
       if (!textEncoder) throw new Error("Select a UMT5 text encoder for Wan.");
 
       let modelRef;
       let vaeRef;
       if (/\.gguf$/i.test(modelName)) {
+        if (params.installedNodes?.UnetLoaderGGUF === false) {
+          throw new Error("GGUF video models require the ComfyUI-GGUF custom node (UnetLoaderGGUF). Install ComfyUI-GGUF or choose a .safetensors model.");
+        }
         const uId = nextId();
         graph[uId] = { class_type: "UnetLoaderGGUF", inputs: { unet_name: modelName } };
         modelRef = [uId, 0];
@@ -741,6 +759,9 @@
         modelRef = [uId, 0];
       }
 
+      if (/\.gguf$/i.test(textEncoder) && params.installedNodes?.CLIPLoaderGGUF === false) {
+        throw new Error("GGUF text encoders require the ComfyUI-GGUF custom node (CLIPLoaderGGUF). Install ComfyUI-GGUF or pick a .safetensors encoder.");
+      }
       const clipId = nextId();
       graph[clipId] = {
         class_type: /\.gguf$/i.test(textEncoder) ? "CLIPLoaderGGUF" : "CLIPLoader",
@@ -755,9 +776,9 @@
       if (!vaeRef) throw new Error("Select a Wan VAE file.");
 
       const posId = nextId();
-      graph[posId] = { class_type: "CLIPTextEncode", inputs: { text: positive, clip: [clipId, 0] } };
+      graph[posId] = { class_type: "CLIPTextEncode", inputs: { text: positive, clip: [clipId, 0] }, _meta: { title: "Positive Prompt" } };
       const negId = nextId();
-      graph[negId] = { class_type: "CLIPTextEncode", inputs: { text: negative, clip: [clipId, 0] } };
+      graph[negId] = { class_type: "CLIPTextEncode", inputs: { text: negative, clip: [clipId, 0] }, _meta: { title: "Negative Prompt" } };
 
       let condPosRef = [posId, 0];
       let condNegRef = [negId, 0];
@@ -819,6 +840,7 @@
       appendVideoSaver(graph, nextId, decodedRef, {
         fps,
         outputFormat: params.outputFormat,
+        saveVideoFormats: params.saveVideoFormats,
         installedNodes: params.installedNodes,
         prefix: task === "t2v" ? "SLM_Wan_T2V" : "SLM_Wan",
       });
@@ -877,7 +899,7 @@
 
       const decId = nextId();
       graph[decId] = { class_type: "VAEDecode", inputs: { samples: [ksId, 0], vae: [ckId, 2] } };
-      appendVideoSaver(graph, nextId, [decId, 0], { fps, outputFormat: params.outputFormat, installedNodes: params.installedNodes, prefix: "SLM_SVD" });
+      appendVideoSaver(graph, nextId, [decId, 0], { fps, outputFormat: params.outputFormat, saveVideoFormats: params.saveVideoFormats, installedNodes: params.installedNodes, prefix: "SLM_SVD" });
       return { workflow: graph, width, height, frames, seed, engine, task: "i2v", useTiledVae: false };
     }
 
@@ -919,9 +941,9 @@
       }
 
       const posId = nextId();
-      graph[posId] = { class_type: "CLIPTextEncode", inputs: { text: positive, clip: [ckId, 1] } };
+      graph[posId] = { class_type: "CLIPTextEncode", inputs: { text: positive, clip: [ckId, 1] }, _meta: { title: "Positive Prompt" } };
       const negId = nextId();
-      graph[negId] = { class_type: "CLIPTextEncode", inputs: { text: negative, clip: [ckId, 1] } };
+      graph[negId] = { class_type: "CLIPTextEncode", inputs: { text: negative, clip: [ckId, 1] }, _meta: { title: "Negative Prompt" } };
 
       const ksId = nextId();
       graph[ksId] = {
@@ -944,6 +966,7 @@
       appendVideoSaver(graph, nextId, decodedRef, {
         fps,
         outputFormat: params.outputFormat,
+        saveVideoFormats: params.saveVideoFormats,
         installedNodes: params.installedNodes,
         prefix: task === "t2v" ? "SLM_AD_T2V" : "SLM_AD",
       });
@@ -1117,6 +1140,7 @@
     });
 
     if (opts.signal?.aborted) {
+      donePromise.catch(() => {});
       try { rec.stop(); } catch {}
       throw new Error("Cancelled.");
     }
@@ -1231,6 +1255,7 @@
     });
 
     if (opts.signal?.aborted) {
+      donePromise.catch(() => {});
       try { rec.stop(); } catch {}
       throw new Error("Cancelled.");
     }
@@ -1375,6 +1400,7 @@
     }
 
     if (opts.signal?.aborted) {
+      donePromise.catch(() => {});
       try { rec.stop(); } catch {}
       audio?.close();
       throw new Error("Cancelled.");
@@ -1398,7 +1424,7 @@
     if (/ltx[-_. ]?2\.[5-9]|ltxv[-_ ]?2\.5/i.test(hint)) return { engine: "ltx25", tasks: ["t2v", "i2v"] };
     if (/ltx[-_ ]?v|ltx[-_ ]?video|\bltxv\b/i.test(hint)) return { engine: "ltxv", tasks: ["t2v", "i2v"] };
     if (/\bsvd\b|stable[-_ ]?video/i.test(hint)) return { engine: "svd", tasks: ["i2v"] };
-    if (/\bwan(?:2[._-]?\d)?\b|wan[-_ ]?video|i2v[-_ ]?(?:a?14b|1\.3b|480|720)|t2v[-_ ]?(?:a?14b|1\.3b|480|720)/i.test(hint)) {
+    if (/(?:^|[\\/_\s.-])wan(?:2[._-]?\d)?(?:$|[\\/_\s.-])|wan[-_ ]?video|i2v[-_ ]?(?:a?14b|1\.3b|480|720)|t2v[-_ ]?(?:a?14b|1\.3b|480|720)/i.test(hint)) {
       const isI2v = /i2v|img2vid|image[-_ ]?to[-_ ]?video/i.test(hint);
       const isT2v = /t2v|txt2vid|text[-_ ]?to[-_ ]?video/i.test(hint);
       const tasks = isI2v && !isT2v ? ["i2v"] : (isT2v && !isI2v ? ["t2v"] : ["t2v", "i2v"]);

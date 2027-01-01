@@ -844,8 +844,27 @@
 
     const engInfo = (lastVideoCaps?.engines || []).find(e => e.id === eng);
     const modeReady = engInfo ? (task === "t2v" ? Boolean(engInfo.t2vReady) : Boolean(engInfo.i2vReady ?? engInfo.ready)) : false;
+    const onlyOtherTaskReady = eng === "wan" && task === "t2v" && !modelCandidates.length && getEngineVideoModels("wan", "i2v", assets).length > 0;
+    const selectedGgufMissing = lastVideoCaps?.comfyReachable && (
+      (/\.gguf$/i.test(settings.animModel || "") && lastVideoCaps?.installedNodes?.UnetLoaderGGUF === false) ||
+      (/\.gguf$/i.test(settings.animClip || "") && lastVideoCaps?.installedNodes?.CLIPLoaderGGUF === false)
+    );
     if (noteBox) {
-      if (engInfo && !modeReady && engInfo.missing?.length) {
+      if (selectedGgufMissing) {
+        noteBox.hidden = false;
+        noteBox.innerHTML = `
+          <div class="cm-anim-hw-title">ComfyUI-GGUF node is required for this .gguf file</div>
+          <div class="cm-anim-hw-sub">Install <b>ComfyUI-GGUF</b> in ComfyUI Manager (for <code>UnetLoaderGGUF</code> / <code>CLIPLoaderGGUF</code>), or choose a <code>.safetensors</code> file.</div>`;
+      } else if (onlyOtherTaskReady) {
+        noteBox.hidden = false;
+        noteBox.innerHTML = `
+          <div class="cm-anim-hw-title">Your local Wan model is Image-to-Video (I2V)</div>
+          <div class="cm-anim-hw-sub">Switch to <b>From Image (I2V)</b> to animate a picture with it, or download a Wan T2V model for text-only video.</div>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <button type="button" id="cm-anim-use-i2v" class="main-btn" style="font-size:11.5px;padding:3px 9px">Switch to From Image (I2V)</button>
+            <button type="button" class="quiet" data-anim-find="hf" data-q="Wan2.1 T2V 1.3B" style="font-size:11.5px;padding:3px 9px">Find Wan T2V model</button>
+          </div>`;
+      } else if (engInfo && !modeReady && engInfo.missing?.length) {
         const query = task === "t2v" ? (engInfo.t2vSearchQuery || engInfo.searchQuery) : engInfo.searchQuery;
         noteBox.hidden = false;
         noteBox.innerHTML = `
@@ -2567,6 +2586,8 @@
         frames: plan?.framesPerSegment || Number(settings.animFrames) || 41,
         fps: plan?.fps || Number(settings.animFps) || 16,
         outputFormat: settings.animFormat || "mp4",
+        saveVideoFormats: lastVideoCaps?.saveVideoFormats || [],
+        modelMeta: lookupAnyModelMeta(modelName),
         steps: Number(settings.animSteps) || 20,
         cfg: Number(settings.animCfg) || 3.0,
         motionStrength: Number(settings.animStrength) || 0.85,
@@ -2575,7 +2596,7 @@
         seed: settings.animSeed,
         useTiledVae: Boolean(plan?.useTiledVae),
         cacheMode: settings.animCacheMode || "none",
-        seedvr2: Boolean(settings.animSeedVR2),
+        seedvr2: { enabled: Boolean(settings.animSeedVR2), blockSwap: settings.upscaleBlockSwap !== false ? 16 : 0 },
         installedNodes: lastVideoCaps?.installedNodes || lastStatus?.installedNodes || {},
       });
       return { workflow: built.workflow, baseMode: "animate" };
@@ -5213,7 +5234,10 @@
       saveSettings();
     });
     $("cm-anim-style")?.addEventListener("change", e => { settings.animStyle = e.target.value; saveSettings(); renderTriggerChips(); });
-    $("cm-anim-find-style")?.addEventListener("click", () => window.SLMultitaskerSources?.openSearch?.({ source: "civitai", videoBase: readyModel().civitai }));
+    $("cm-anim-find-style")?.addEventListener("click", () => {
+      const rm = readyModel();
+      if (rm?.civitai) window.SLMultitaskerSources?.openSearch?.({ source: "civitai", videoBase: rm.civitai });
+    });
     ["cm-anim-size", "cm-anim-shape"].forEach(id => $(id)?.addEventListener("change", populateAnimateSelectors));
     window.addEventListener("sl-comfy-state", () => { if (settings.mode === "animate") populateAnimateSelectors(); });
     let videoLoading = false;
@@ -5322,8 +5346,9 @@
       }
     });
     $("cm-anim-ready-note")?.addEventListener("click", async e => {
-      if (e.target.closest("[data-anim-get]")) {
-        e.target.disabled = true;
+      const getBtn = e.target.closest("[data-anim-get]");
+      if (getBtn) {
+        getBtn.disabled = true;
         try { await window.SLMultitaskerModels.downloadFiles(videoSetup().missing); }
         catch (err) { toast(err.message || "The download couldn't start."); }
         populateAnimateSelectors();
@@ -5342,6 +5367,10 @@
         if ($("cm-anim-engine")) $("cm-anim-engine").value = "canvas";
         saveSettings();
         populateAnimateSelectors();
+      } else if (e.target.id === "cm-anim-use-i2v") {
+        settings.animTask = "i2v";
+        saveSettings();
+        syncForm();
       }
     });
     $("cm-autostart")?.addEventListener("change", async e => {
@@ -5780,6 +5809,8 @@
             frames: plan.framesPerSegment,
             fps: plan.fps,
             outputFormat: settings.animFormat || "mp4",
+            saveVideoFormats: lastVideoCaps?.saveVideoFormats || [],
+            modelMeta: lookupAnyModelMeta(segModel),
             steps: Number(settings.animSteps) || 20,
             cfg: Number(settings.animCfg) || 3.0,
             motionStrength: Number(settings.animStrength) || 0.85,
@@ -5788,7 +5819,7 @@
             seed: baseSeed + segIdx,
             useTiledVae: plan.useTiledVae,
             cacheMode: settings.animCacheMode || "none",
-            seedvr2: Boolean(settings.animSeedVR2),
+            seedvr2: { enabled: Boolean(settings.animSeedVR2), blockSwap: settings.upscaleBlockSwap !== false ? 16 : 0 },
             installedNodes: lastVideoCaps?.installedNodes || lastStatus?.installedNodes || {},
           });
 

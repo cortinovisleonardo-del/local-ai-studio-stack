@@ -52,8 +52,9 @@ export const mcpToolName = (serverId, toolName) =>
 function createStdioClient(srv) {
   let proc = null, buf = "", nextId = 1, ready = null;
   const pending = new Map();
-  const stop = () => {
-    for (const [, p] of pending) p.reject(new Error("MCP server closed."));
+  const stop = err => {
+    const reason = err instanceof Error ? err : new Error("MCP server closed.");
+    for (const [, p] of pending) p.reject(reason);
     pending.clear();
     try { proc?.kill(); } catch {}
     proc = null; ready = null;
@@ -76,6 +77,7 @@ function createStdioClient(srv) {
     if (ready) return ready;
     ready = (async () => {
       proc = spawn(srv.command, srv.args || [], { shell: false, stdio: ["pipe", "pipe", "pipe"] });
+      proc.on("error", err => stop(err));
       proc.stdout.setEncoding("utf8");
       proc.stdout.on("data", chunk => {
         buf += chunk;

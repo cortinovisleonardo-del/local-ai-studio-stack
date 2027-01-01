@@ -954,12 +954,14 @@
         if (Number.isFinite(Number(wanI2v.inputs.width))) patch.animWidth = Number(wanI2v.inputs.width);
         if (Number.isFinite(Number(wanI2v.inputs.height))) patch.animHeight = Number(wanI2v.inputs.height);
       }
-      if (nodes.some(n => n.class_type === "TeaCache")) {
-        patch.animCacheMode = active.some(n => n.class_type === "TeaCache") ? "teacache" : "none";
-      } else if (nodes.some(n => n.class_type === "MagCache")) {
-        patch.animCacheMode = active.some(n => n.class_type === "MagCache") ? "magcache" : "none";
-      } else if (nodes.some(n => n.class_type === "EasyCache")) {
-        patch.animCacheMode = active.some(n => n.class_type === "EasyCache") ? "easycache" : "none";
+      if (active.some(n => n.class_type === "TeaCache")) {
+        patch.animCacheMode = "teacache";
+      } else if (active.some(n => n.class_type === "MagCache")) {
+        patch.animCacheMode = "magcache";
+      } else if (active.some(n => n.class_type === "EasyCache")) {
+        patch.animCacheMode = "easycache";
+      } else if (nodes.some(n => ["TeaCache", "MagCache", "EasyCache"].includes(n.class_type))) {
+        patch.animCacheMode = "none";
       }
       return patch;
     }
@@ -982,7 +984,7 @@
     if (unetNode?.inputs?.unet_name) patch.checkpoint = String(unetNode.inputs.unet_name);
     const vaeNode = active.find(n => n.class_type === "VAELoader");
     if (vaeNode?.inputs?.vae_name) patch.vae = String(vaeNode.inputs.vae_name);
-    const clipNode = active.find(n => n.class_type === "CLIPLoader");
+    const clipNode = active.find(n => n.class_type === "CLIPLoader" || n.class_type === "CLIPLoaderGGUF");
     if (clipNode?.inputs?.clip_name) patch.textEncoder = String(clipNode.inputs.clip_name);
     const clipSkipNode = active.find(n => n.class_type === "CLIPSetLastLayer");
     if (clipSkipNode?.inputs?.stop_at_clip_layer != null) {
@@ -1038,12 +1040,14 @@
       patch.upscaleBlockSwap = Number(svDit.inputs.blocks_to_swap || 0) > 0;
     }
 
-    if (nodes.some(n => n.class_type === "TeaCache")) {
-      patch.cacheMode = active.some(n => n.class_type === "TeaCache") ? "teacache" : "none";
-    } else if (nodes.some(n => n.class_type === "MagCache")) {
-      patch.cacheMode = active.some(n => n.class_type === "MagCache") ? "magcache" : "none";
-    } else if (nodes.some(n => n.class_type === "EasyCache")) {
-      patch.cacheMode = active.some(n => n.class_type === "EasyCache") ? "easycache" : "none";
+    if (active.some(n => n.class_type === "TeaCache")) {
+      patch.cacheMode = "teacache";
+    } else if (active.some(n => n.class_type === "MagCache")) {
+      patch.cacheMode = "magcache";
+    } else if (active.some(n => n.class_type === "EasyCache")) {
+      patch.cacheMode = "easycache";
+    } else if (nodes.some(n => ["TeaCache", "MagCache", "EasyCache"].includes(n.class_type))) {
+      patch.cacheMode = "none";
     }
 
     return patch;

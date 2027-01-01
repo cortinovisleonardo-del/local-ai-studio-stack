@@ -290,7 +290,7 @@
       }
       return {
         family: stored.family,
-        prediction: stored.prediction || (["flux", "flux2klein", "zimage", "qwenimage", "sd3", "krea2"].includes(stored.family) ? "flow" : ""),
+        prediction: stored.prediction || (["flux", "flux2klein", "zimage", "qwenimage", "moss", "anima", "sd3", "krea2"].includes(stored.family) ? "flow" : ""),
         variant: stored.variant || "",
         source: stored.source || "filename",
         confidence: stored.confidence || "medium",

@@ -5019,6 +5019,51 @@ def _valid_comfy_part(val, allow_empty=False):
     return True
 
 
+def _format_comfy_http_error(err):
+    """Extract ComfyUI's human-readable validation error details from an HTTPError response."""
+    raw = ""
+    try:
+        raw = err.read(16384).decode("utf-8", errors="replace")
+    except Exception:
+        raw = ""
+    if not raw.strip():
+        return str(err)
+    try:
+        data = json.loads(raw)
+    except Exception:
+        snippet = re.sub(r"\s+", " ", raw).strip()[:280]
+        return f"ComfyUI HTTP {err.code}: {snippet}" if snippet else str(err)
+    parts = []
+    top_err = data.get("error") if isinstance(data, dict) else None
+    if isinstance(top_err, dict):
+        msg = str(top_err.get("message") or "").strip()
+        det = str(top_err.get("details") or "").strip()
+        if msg and det and det not in msg:
+            parts.append(f"{msg} ({det})")
+        elif msg or det:
+            parts.append(msg or det)
+    elif isinstance(top_err, str) and top_err.strip():
+        parts.append(top_err.strip())
+    node_errors = data.get("node_errors") if isinstance(data, dict) else None
+    if isinstance(node_errors, dict):
+        for nid, ninfo in list(node_errors.items())[:4]:
+            if not isinstance(ninfo, dict):
+                continue
+            cls = str(ninfo.get("class_type") or f"Node {nid}").strip()
+            for e in (ninfo.get("errors") or [])[:2]:
+                if not isinstance(e, dict):
+                    continue
+                em = str(e.get("message") or "").strip()
+                ed = str(e.get("details") or "").strip()
+                if em and ed and ed not in em:
+                    parts.append(f"{cls}: {em} — {ed}")
+                elif em or ed:
+                    parts.append(f"{cls}: {em or ed}")
+    if parts:
+        return "ComfyUI rejected workflow: " + " | ".join(parts)[:600]
+    return str(err)
+
+
 def _comfy_json(method, path, payload=None, timeout=10):
     if not path.startswith("/"):
         raise ValueError("Invalid ComfyUI path")
@@ -5026,8 +5071,14 @@ def _comfy_json(method, path, payload=None, timeout=10):
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Content-Type": "application/json"} if data is not None else {}
     req = Request(url, data=data, headers=headers, method=method)
-    with _LOCAL_OPENER.open(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+    try:
+        with _LOCAL_OPENER.open(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+    except HTTPError as err:
+        detail = _format_comfy_http_error(err)
+        if 400 <= int(getattr(err, "code", 0) or 0) < 500:
+            raise ValueError(detail) from err
+        raise RuntimeError(detail) from err
 
 
 def comfy_status():
@@ -5944,7 +5995,7 @@ def _classify_video_model(rel_path, meta=None):
     if re.search(r"\bsvd\b|stable[-_ ]?video", hint, re.I):
         return {"engine": "svd", "tasks": ["i2v"]}
     if re.search(
-        r"\bwan(?:2[._-]?\d)?\b|wan[-_ ]?video|i2v[-_ ]?(?:a?14b|1\.3b|480|720)|t2v[-_ ]?(?:a?14b|1\.3b|480|720)",
+        r"(?:^|[\\/_\s.-])wan(?:2[._-]?\d)?(?:$|[\\/_\s.-])|wan[-_ ]?video|i2v[-_ ]?(?:a?14b|1\.3b|480|720)|t2v[-_ ]?(?:a?14b|1\.3b|480|720)",
         hint,
         re.I,
     ):
@@ -5981,6 +6032,7 @@ def comfy_video_capabilities():
     comfy_reachable = False
     installed_nodes = {}
     node_lists = {}
+    save_video_formats = []
     try:
         st = _comfy_json("GET", "/system_stats", timeout=2)
         comfy_reachable = True
@@ -6005,6 +6057,7 @@ def comfy_video_capabilities():
                     ("CheckpointLoaderSimple", "ckpt_name"),
                     ("CLIPVisionLoader", "clip_name"),
                     ("CLIPLoader", "clip_name"),
+                    ("CLIPLoaderGGUF", "clip_name"),
                     ("VAELoader", "vae_name"),
                     ("ADE_LoadAnimateDiffModel", "model_name"),
                 ):
@@ -6012,6 +6065,9 @@ def comfy_video_capabilities():
                         vals = ((all_oi[cls] or {}).get("input") or {}).get("required", {}).get(field, [[]])
                         if isinstance(vals, list) and vals and isinstance(vals[0], list):
                             node_lists[cls] = list(vals[0])
+                sv_fmt = ((all_oi.get("SaveVideo") or {}).get("input") or {}).get("required", {}).get("format", [[]])
+                if isinstance(sv_fmt, list) and sv_fmt and isinstance(sv_fmt[0], list):
+                    save_video_formats = [str(x).lower() for x in sv_fmt[0] if x]
         except Exception:
             for cls in _VIDEO_NODE_PROBE:
                 try:
@@ -6052,7 +6108,7 @@ def comfy_video_capabilities():
     unets = merge_unique(node_lists.get("UNETLoader"), node_lists.get("UnetLoaderGGUF"), off.get("diffusion_models"), off.get("unet"))
     checkpoints = merge_unique(node_lists.get("CheckpointLoaderSimple"), off.get("checkpoints"))
     clip_visions = merge_unique(node_lists.get("CLIPVisionLoader"), off.get("clip_vision"))
-    text_encoders = merge_unique(node_lists.get("CLIPLoader"), off.get("text_encoders"), off.get("clip"))
+    text_encoders = merge_unique(node_lists.get("CLIPLoader"), node_lists.get("CLIPLoaderGGUF"), off.get("text_encoders"), off.get("clip"))
     vaes = merge_unique(node_lists.get("VAELoader"), off.get("vae"))
     ad_models = merge_unique(node_lists.get("ADE_LoadAnimateDiffModel"), off.get("animatediff_models"))
 
@@ -6103,6 +6159,11 @@ def comfy_video_capabilities():
     has_tiled_vae = bool(installed_nodes.get("VAEDecodeTiled")) if comfy_reachable else True
     has_ffmpeg = bool(shutil.which("ffmpeg"))
 
+    has_gguf_node = (not comfy_reachable) or bool(installed_nodes.get("UnetLoaderGGUF"))
+    has_non_gguf_wan_i2v = any(not x.lower().endswith(".gguf") for x in wan_i2v_models)
+    has_non_gguf_wan_t2v = any(not x.lower().endswith(".gguf") for x in wan_t2v_models)
+    wan_i2v_runnable = bool(wan_i2v_models) and (has_gguf_node or has_non_gguf_wan_i2v)
+    wan_t2v_runnable = bool(wan_t2v_models) and (has_gguf_node or has_non_gguf_wan_t2v)
     has_any_model_loader = bool(installed_nodes.get("UNETLoader") or installed_nodes.get("UnetLoaderGGUF") or installed_nodes.get("CheckpointLoaderSimple"))
     wan_i2v_nodes_ok = (not comfy_reachable) or (bool(installed_nodes.get("WanImageToVideo")) and has_any_model_loader and has_video_saver)
     wan_t2v_nodes_ok = (not comfy_reachable) or (bool(installed_nodes.get("EmptyHunyuanLatentVideo")) and has_any_model_loader and has_video_saver)
@@ -6148,15 +6209,16 @@ def comfy_video_capabilities():
             "i2vNodesReady": wan_i2v_nodes_ok,
             "t2vNodesReady": wan_t2v_nodes_ok,
             "modelsReady": bool(wan_models and text_encoders and has_wan_vae),
-            "ready": bool(((wan_i2v_nodes_ok and wan_i2v_models) or (wan_t2v_nodes_ok and wan_t2v_models)) and text_encoders and has_wan_vae),
-            "i2vReady": bool(wan_i2v_nodes_ok and wan_i2v_models and text_encoders and has_wan_vae),
-            "t2vReady": bool(wan_t2v_nodes_ok and wan_t2v_models and text_encoders and has_wan_vae),
+            "ready": bool(((wan_i2v_nodes_ok and wan_i2v_runnable) or (wan_t2v_nodes_ok and wan_t2v_runnable)) and text_encoders and has_wan_vae),
+            "i2vReady": bool(wan_i2v_nodes_ok and wan_i2v_runnable and text_encoders and has_wan_vae),
+            "t2vReady": bool(wan_t2v_nodes_ok and wan_t2v_runnable and text_encoders and has_wan_vae),
             "models": wan_models,
             "i2vModels": wan_i2v_models,
             "t2vModels": wan_t2v_models,
             "missing": [
                 m for m, cond in (
                     ("Wan video model in diffusion_models or checkpoints (e.g., Wan 2.1/2.2 1.3B or 14B)", bool(wan_models)),
+                    ("ComfyUI-GGUF custom node (needed for .gguf Wan models)", has_gguf_node or not any(x.lower().endswith(".gguf") for x in wan_models)),
                     ("Wan VAE (wan_2.1_vae.safetensors)", has_wan_vae),
                     ("UMT5 text encoder in text_encoders", bool(text_encoders)),
                     ("ComfyUI Wan video nodes (update ComfyUI)", wan_i2v_nodes_ok or wan_t2v_nodes_ok),
@@ -6242,6 +6304,7 @@ def comfy_video_capabilities():
         "hasTiledVae": has_tiled_vae,
         "hasFfmpeg": has_ffmpeg,
         "installedNodes": installed_nodes,
+        "saveVideoFormats": save_video_formats,
         "videoFiles": _find_model_files(disc, _VIDEO_FILES),
         "localAssets": {
             "wanModels": wan_models,
@@ -6304,7 +6367,7 @@ def comfy_stitch_videos(body):
                 raise ValueError("Unsupported segment extension")
             qs = urlencode({"filename": fn, "subfolder": sf, "type": tp})
             dst = os.path.join(tmp, f"seg_{idx:02d}{ext}")
-            with urlopen(Request(_comfy_base_url() + "/view?" + qs), timeout=25) as resp:
+            with _LOCAL_OPENER.open(Request(_comfy_base_url() + "/view?" + qs), timeout=25) as resp:
                 with open(dst, "wb") as f:
                     shutil.copyfileobj(resp, f)
             seg_paths.append(dst)
@@ -9680,7 +9743,7 @@ class Handler(BaseHTTPRequestHandler):
                         raw_bytes = f.read(160 * 1024 * 1024)
                 else:
                     view_qs = urlencode({"filename": fn, "subfolder": sf, "type": tp})
-                    with urlopen(Request(_comfy_base_url() + "/view?" + view_qs), timeout=25) as resp:
+                    with _LOCAL_OPENER.open(Request(_comfy_base_url() + "/view?" + view_qs), timeout=25) as resp:
                         ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
                         if not ctype or ctype == "application/octet-stream":
                             ctype = ext_mime.get(os.path.splitext(fn)[1].lower(), "image/png")

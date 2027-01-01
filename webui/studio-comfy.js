@@ -553,7 +553,7 @@
         : old ? "Your ComfyUI is too old for this. Update ComfyUI, restart it, then come back here."
           : loading ? "Downloading the files. You can keep using the app, and Downloads at the top shows how far it is."
             : missing.length ? `This needs ${missing.length === 1 ? "one file" : `${missing.length} files`} from Hugging Face, once.` : "";
-    return { text, missing: found && !old && !loading ? missing : [] };
+    return { text, missing: caps && found && !old && !loading ? missing : [] };
   }
 
   function currentVideoPlan() {

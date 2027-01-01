@@ -220,6 +220,17 @@ for (const engine of Object.keys(anim.READY_MODELS)) {
     assert.strictEqual(Boolean(g.video.inputs.audio), Boolean(anim.READY_MODELS[engine].sound));
   }
 }
+for (const [engine, from] of [["ltx25", "model"], ["wan5b", "base"], ["wan5bturbo", "fast"]]) {
+  const { workflow: g } = anim.buildAnimateWorkflow({ engine, task: "t2v", files: videoFiles, style: "s.safetensors", prompt: "x", width: 512, height: 256 });
+  assert.deepStrictEqual(g.style.inputs.model, [from, 0]);
+  const users = Object.entries(g).filter(([, x]) => x.inputs.model?.[0] === from).map(([id]) => id);
+  assert.deepStrictEqual(users, ["style"], `${engine}: everything after the model goes through the style`);
+}
+const loras = ["ltx-2.5-clay.safetensors", "LTX23_anime.safetensors", "wan22_5b_flat.safetensors", "Wan2.2-I2V-A14B-x.safetensors", "wan2.1_old.safetensors", "h3-anime.safetensors", "mystery.safetensors", "sub/Wan22_TI2V_5B_Turbo_lora_rank_64_fp16.safetensors"];
+assert.deepStrictEqual(anim.videoStyles(loras, "ltx25"), [loras[0], loras[6]]);
+assert.deepStrictEqual(anim.videoStyles(loras, "wan5b"), [loras[2], loras[6]]);
+assert.deepStrictEqual(anim.videoStyles(["mystery.safetensors"], "wan5b", () => "LTXV 2.5"), []);
+assert.deepStrictEqual(anim.videoStyles(["wan_x.safetensors"], "wan5b", () => "Wan Video 14B t2v"), []);
 const onlyVae = { ...videoFiles, ltxVae: null };
 assert.deepStrictEqual(anim.missingVideoFiles(onlyVae, "ltx25").map(f => f.subfolder), ["vae"]);
 assert.throws(() => anim.buildAnimateWorkflow({ engine: "ltx25", files: onlyVae, imageName: "a.png" }), /still needs ltx-2\.5-video-vae/);

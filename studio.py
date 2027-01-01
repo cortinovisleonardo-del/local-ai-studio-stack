@@ -6842,13 +6842,25 @@ def check_comfy_model_updates(qs):
     }
 
 
+_video_bases = []
+
+
+def _civitai_video_bases():
+    """Civitai's own names for the video models, so a search finds new families without an update of this app."""
+    if not _video_bases:
+        data, _domain = _civitai_fetch("/api/v1/enums")
+        names = {*(data.get("ActiveBaseModel") or []), *(data.get("BaseModel") or [])}
+        _video_bases[:] = sorted(x for x in names if re.search(r"video|^ltxv|mochi|^svd|^minimax h3$|^happy", x, re.I))
+    return _video_bases
+
+
 def _sources_search(qs):
     source = (qs.get("source", ["hf"])[0] or "hf").lower()
     q = (qs.get("q", [""])[0] or "").strip()[:160]
     sort = (qs.get("sort", [""])[0] or "").strip()
     limit = max(1, min(40, int(qs.get("limit", ["20"])[0] or 20)))
     animation = (qs.get("animation", ["false"])[0] or "false").lower() in ("true", "1", "yes")
-    custom_tag = re.sub(r"[^\w\s-]+", "", (qs.get("tag", [""])[0] or "")).strip()[:40]
+    custom_tag = re.sub(r"[^\w\s.-]+", "", (qs.get("tag", [""])[0] or "")).strip()[:40]
 
     if source == "civitai":
         # Allow pasting a direct Civitai model URL or id:<num>
@@ -6897,10 +6909,10 @@ def _sources_search(qs):
         base_m = (qs.get("baseModel", [""])[0] or "").strip()
         if base_m and base_m != "All":
             params["baseModels"] = base_m
+        elif animation and mtype != "MotionModule":   # those belong to SD 1.5
+            params["baseModels"] = _civitai_video_bases()
         if custom_tag:
             params["tag"] = custom_tag
-        elif animation and mtype != "MotionModule":
-            params["tag"] = "animation"
         allowed_sorts = (
             "Highest Rated",
             "Most Downloaded",
@@ -6928,16 +6940,8 @@ def _sources_search(qs):
         cursor = (qs.get("cursor", [""])[0] or "").strip()
         if cursor:
             params["cursor"] = cursor
-        data, domain = _civitai_fetch("/api/v1/models?" + urlencode(params))
+        data, domain = _civitai_fetch("/api/v1/models?" + urlencode(params, doseq=True))
         raw_models = data.get("items") or []
-        # If tag=animation combined with a niche query yielded 0 items, retry with keyword fallback
-        if not raw_models and animation and not custom_tag and q and not cursor:
-            fb_params = dict(params)
-            fb_params.pop("tag", None)
-            if "anim" not in q.lower() and "video" not in q.lower() and "motion" not in q.lower():
-                fb_params["query"] = f"{q} animation"
-            data, domain = _civitai_fetch("/api/v1/models?" + urlencode(fb_params))
-            raw_models = data.get("items") or []
         items = []
         for m in raw_models:
             raw_vers = m.get("modelVersions") or []

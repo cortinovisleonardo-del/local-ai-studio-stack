@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2027-01-01.1" />
+  <meta name="sl-ui-version" content="2027-01-01.2" />
   <script>
     (() => {
       // New here? Decide before anything else is stored: new users get the tour, everyone else what's new (studio-guide.js).
@@ -73,7 +73,7 @@
       if (p.density) document.documentElement.dataset.density = p.density;
     } catch {}
   </script>
-  <link rel="stylesheet" href="studio-styles.css?v=2027-01-01.1" />
+  <link rel="stylesheet" href="studio-styles.css?v=2027-01-01.2" />
   <style>
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215; }
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito-ext.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+1E00-1E9F, U+1EF2-1EFF; }
@@ -1927,6 +1927,8 @@
                   <option value="0.5625">Tall</option>
                 </select>
               </label>
+              <label>Style<select id="cm-anim-style"></select></label>
+              <button type="button" id="cm-anim-find-style" style="align-self:end">Find styles</button>
             </div>
             <div id="cm-anim-cam-opts" style="display:flex;flex-direction:column;gap:8px">
               <label id="cm-anim-cam-preset-row">Camera motion style
@@ -2385,9 +2387,16 @@
           <button>Search</button>
         </form>
         <div id="src-search-tags" class="src-tag-bar" role="group" aria-label="Quick search categories">
-          <button type="button" id="src-tag-anim" class="src-tag-chip" aria-pressed="false" title="Filter for animation, motion, and video models">Animation / Video</button>
+          <button type="button" id="src-tag-anim" class="src-tag-chip" aria-pressed="false" title="Only models that make videos. Add a style to narrow it down.">Animation / Video</button>
           <button type="button" class="src-tag-chip" data-qtag="anime" aria-pressed="false">Anime</button>
-          <button type="button" class="src-tag-chip" data-qtag="photorealistic" aria-pressed="false">Photorealistic</button>
+          <button type="button" class="src-tag-chip" data-qtag="realistic" aria-pressed="false">Realistic</button>
+          <button type="button" class="src-tag-chip" data-qtag="2d" aria-pressed="false">2D</button>
+          <button type="button" class="src-tag-chip" data-qtag="2.5d" aria-pressed="false">2.5D</button>
+          <button type="button" class="src-tag-chip" data-qtag="3d" aria-pressed="false">3D</button>
+          <button type="button" class="src-tag-chip" data-qtag="cartoon" aria-pressed="false">Cartoon</button>
+          <button type="button" class="src-tag-chip" data-qtag="pixel art" aria-pressed="false">Pixel art</button>
+          <button type="button" class="src-tag-chip" data-qtag="claymation" aria-pressed="false">Clay</button>
+          <button type="button" class="src-tag-chip" data-qtag="cinematic" aria-pressed="false">Cinematic</button>
           <button type="button" class="src-tag-chip" data-qtag="character" aria-pressed="false">Character</button>
           <button type="button" class="src-tag-chip" data-qtag="style" aria-pressed="false">Style</button>
           <button type="button" class="src-tag-chip" data-qtag="concept" aria-pressed="false">Concept</button>
@@ -2483,12 +2492,18 @@
               <option value="Wan Video 2.2 T2V-A14B">Wan Video 2.2 T2V-A14B</option>
               <option value="Wan Video 2.2 I2V-A14B">Wan Video 2.2 I2V-A14B</option>
               <option value="Wan Video 2.2 TI2V-5B">Wan Video 2.2 TI2V-5B</option>
-              <option value="LTXV">LTXV</option>
+              <option value="Wan Video 2.5 T2V">Wan Video 2.5 T2V</option>
+              <option value="Wan Video 2.5 I2V">Wan Video 2.5 I2V</option>
+              <option value="Wan Video 2.7">Wan Video 2.7</option>
+              <option value="Wan Video 3.0">Wan Video 3.0</option>
+              <option value="LTXV 2.5">LTX-2.5</option>
+              <option value="LTXV 2.3">LTX-2.3</option>
+              <option value="LTXV2">LTX-2</option>
+              <option value="LTXV">LTX-Video</option>
+              <option value="MiniMax H3">MiniMax H3</option>
               <option value="Hunyuan Video">Hunyuan Video</option>
               <option value="CogVideoX">CogVideoX</option>
-              <option value="FramePack">FramePack</option>
               <option value="Mochi">Mochi</option>
-              <option value="AnimateDiff">AnimateDiff</option>
               <option value="SVD">SVD</option>
             </optgroup>
           </select>

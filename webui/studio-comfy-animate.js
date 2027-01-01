@@ -57,18 +57,18 @@
   const SAVES = ["CreateVideo", "SaveVideo"];
   const READY_MODELS = {
     ltx25: {
-      name: "LTX-2.5", sound: true, multiple: 64, files: ["ltxModel", "ltxText", "ltxVae", "ltxSound", "ltxUpscale"],
+      name: "LTX-2.5", civitai: "LTXV 2.5", sound: true, multiple: 64, files: ["ltxModel", "ltxText", "ltxVae", "ltxSound", "ltxUpscale"],
       nodes: ["LTXVDualCFGGuider", "LTXVImgToVideoInplace", "LTXVLatentUpsampler", "LTXVAudioVAEDecode", ...SAVES],
       note: "Makes the picture and the sound together. Say in the prompt what should be heard. If your PC has 16 GB of memory or less, close other apps first.",
       tip: "Write one flowing paragraph in the present tense: what moves and how, how the camera moves, and which sounds or spoken words are heard.",
     },
     wan5bturbo: {
-      name: "Wan 2.2 5B Turbo", multiple: 32, files: ["wanModel", "wanTurbo", "wanText", "wanVae"], nodes: ["Wan22ImageToVideoLatent", ...SAVES],
+      name: "Wan 2.2 5B Turbo", civitai: "Wan Video 2.2 TI2V-5B", multiple: 32, files: ["wanModel", "wanTurbo", "wanText", "wanVae"], nodes: ["Wan22ImageToVideoLatent", ...SAVES],
       note: "Needs only 4 steps. No sound.",
       tip: "Write two or three plain sentences: what moves and how, and how the camera moves.",
     },
     wan5b: {
-      name: "Wan 2.2 5B", multiple: 32, files: ["wanModel", "wanText", "wanVae"], nodes: ["Wan22ImageToVideoLatent", ...SAVES],
+      name: "Wan 2.2 5B", civitai: "Wan Video 2.2 TI2V-5B", multiple: 32, files: ["wanModel", "wanText", "wanVae"], nodes: ["Wan22ImageToVideoLatent", ...SAVES],
       note: "The original that Turbo speeds up. It takes 20 steps, so it's much slower. No sound.",
       tip: "Write two or three plain sentences: what moves and how, and how the camera moves.",
     },
@@ -76,6 +76,14 @@
   const READY_FPS = 24, READY_FRAMES = 121;   // what these models were made for: 5 seconds at 24 pictures a second
   const CLIP_SIZES = { small: 0.15, medium: 0.4, large: 0.9 };   // megapixels
   const missingVideoFiles = (files = {}, id = "ltx25") => (READY_MODELS[id]?.files || []).filter(k => !files?.[k]).map(k => VIDEO_DOWNLOADS[k]);
+
+  // The downloaded style add-ons (LoRAs) that can work with a ready-made model. One that doesn't say what it's for is offered too.
+  // baseOf gives Civitai's name for the model it was made for, or "" when that isn't known.
+  function videoStyles(loras, engine, baseOf = () => "") {
+    const other = "hunyuan|minimax|(^|[^a-z])h3([^a-z]|$)|";
+    const wrong = new RegExp(other + (engine === "ltx25" ? "wan[-_ ]?(video|[23])|ltx[a-z]*[-_ ]?(0|2[._]?[0-4])" : "ltx|14b|1[._]3b|wan[-_ ]?(video[-_ ]?)?2?[._]?1"), "i");
+    return loras.filter(x => !/wan22_ti2v_5b_turbo_lora|ic-lora/i.test(x) && !wrong.test(x) && ["", READY_MODELS[engine].civitai].includes(baseOf(x)));
+  }
 
   // The ready-made models in the form that the helper reports the other engines in.
   function readyEngines(caps) {
@@ -95,7 +103,7 @@
 
   // ComfyUI's own templates for LTX-2.5 and Wan 2.2 5B, with the prompt enhancer left out.
   function buildReadyWorkflow(params) {
-    const { engine, task, files = {}, width, height, frames, seed, prompt, negative, imageName } = params;
+    const { engine, task, files = {}, style, width, height, frames, seed, prompt, negative, imageName } = params;
     const n = (class_type, inputs) => ({ class_type, inputs });
     const g = {
       ...(task === "i2v" && {
@@ -104,7 +112,7 @@
       }),
     };
     if (engine === "ltx25") {
-      const guide = () => n("LTXVDualCFGGuider", { model: ["model", 0], positive: ["timed", 0], negative: ["timed", 1], video_cfg: 1, audio_cfg: 1 });
+      const guide = () => n("LTXVDualCFGGuider", { model: [style ? "style" : "model", 0], positive: ["timed", 0], negative: ["timed", 1], video_cfg: 1, audio_cfg: 1 });
       const sample = (guider, noise, sigmas, latent) => n("SamplerCustomAdvanced", { noise: [noise, 0], guider: [guider, 0], sampler: ["sampler", 0], sigmas: [sigmas, 0], latent_image: [latent, 0] });
       // Puts the picture in the first frame. A video from text goes on without it.
       const begin = (latent, strength) => n("LTXVImgToVideoInplace", { vae: ["vae", 0], image: ["soft", 0], latent, strength, bypass: false });
@@ -147,7 +155,7 @@
       Object.assign(g, {
         base: n("UNETLoader", { unet_name: files.wanModel, weight_dtype: "default" }),
         ...(turbo && { fast: n("LoraLoaderModelOnly", { model: ["base", 0], lora_name: files.wanTurbo, strength_model: 1 }) }),
-        model: n("ModelSamplingSD3", { model: [turbo ? "fast" : "base", 0], shift: turbo ? 5 : 8 }),
+        model: n("ModelSamplingSD3", { model: [style ? "style" : turbo ? "fast" : "base", 0], shift: turbo ? 5 : 8 }),
         clip: n("CLIPLoader", { clip_name: files.wanText, type: "wan", device: "default" }),
         vae: n("VAELoader", { vae_name: files.wanVae }),
         positive: n("CLIPTextEncode", { text: prompt, clip: ["clip", 0] }),
@@ -158,6 +166,7 @@
         video: n("CreateVideo", { images: ["frames", 0], fps: READY_FPS }),
       });
     }
+    if (style) g.style = n("LoraLoaderModelOnly", { model: [g.fast ? "fast" : g.base ? "base" : "model", 0], lora_name: style, strength_model: 1 });
     g.save = n("SaveVideo", { video: ["video", 0], filename_prefix: "SLM_Video", format: "mp4", codec: "auto" });
     return g;
   }
@@ -480,7 +489,7 @@
       const missing = missingVideoFiles(params.files, engine);
       if (missing.length) throw new Error(`${READY_MODELS[engine].name} still needs ${missing[0].filename}.`);
       const { width, height } = params, frames = clampFramesForEngine(params.frames || READY_FRAMES, engine);
-      const workflow = buildReadyWorkflow({ engine, task, files: params.files, width, height, frames, seed, prompt: positive, negative, imageName });
+      const workflow = buildReadyWorkflow({ engine, task, files: params.files, style: params.style, width, height, frames, seed, prompt: positive, negative, imageName });
       return { workflow, width, height, frames, seed, engine, task, useTiledVae: false };
     }
     const fps = clampInt(params.fps, 6, 30, 16);
@@ -1273,6 +1282,7 @@
     CAMERA_PRESETS,
     DURATION_TIERS,
     READY_MODELS,
+    videoStyles,
     CLIP_SIZES,
     VIDEO_DOWNLOADS,
     missingVideoFiles,

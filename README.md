@@ -37,7 +37,7 @@ SL Multitasker is a launcher and a browser interface for [llama.cpp](https://git
 | **Images** | Generate, edit and enlarge images with ComfyUI, up to 4K, and animate them. See [Images](#images). |
 | **3D** | Make 3D models from an image, a text or shapes, import them, find free ones, and export for Blender or 3D printing. See [3D](#3d). |
 | **Coding** | Open a project folder with an editor, AI chat, terminal, preview and Git. See [Coding](#coding). |
-| **Models** | Search Hugging Face, Civitai and GitHub. Every result shows whether it [fits your PC](#fit-tags). Downloads can resume and are checked. |
+| **Models** | Search Hugging Face, Civitai and GitHub. Every result shows whether it [fits your PC](#fit-tags). **Animation / Video** shows only video models, and a style such as Anime, Realistic or 2.5D narrows them down. Downloads can resume and are checked. |
 | **PC usage** | Watch CPU, RAM, GPU, VRAM, temperature, power, disk and tokens per second live. |
 
 Across all tabs you also get a command palette (`Ctrl+K`), prompt templates, drag and drop, 12 visual styles, a **Free VRAM** button, and progress for downloads and running jobs in the top bar. A tour lets new users try each tab, Tabby the cat gives tips on what you are doing, and **What's new** lists the changes after each update. Every tab has its own colour, and a tab that is working fills up in the sidebar, so you can see what is running from anywhere. Prefer one colour for everything? Pick it in **Prefs**.
@@ -159,6 +159,8 @@ Choose one under **Video engine** in **Animate / Video**. Its files are one down
 | Wan 2.2 5B | The original, 20 steps, no sound | The same files, without the small Turbo one |
 
 They need a recent ComfyUI (tried with 0.50). These settings haven't been timed on a home PC yet. After your first video, the app shows about how long the next one takes. On cards with 8 GB, start with **Small**, and with 16 GB of memory, close other apps before you use LTX-2.5.
+
+**Styles:** **Find styles** opens Models with the style add-ons (LoRAs) made for your video model. Download one, then choose it under **Style**. Most need their trigger word in the prompt, which you can add with one click below it.
 
 You can still use your own files for LTX-Video, Wan, Stable Video Diffusion and AnimateDiff, under **With your own model files**.
 

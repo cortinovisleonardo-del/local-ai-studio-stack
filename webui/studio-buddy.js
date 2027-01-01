@@ -77,6 +77,7 @@
     // Models
     { id: "pc-fit", view: "models", on: ["view:models"], when: f => Boolean(pcLine(f)), text: pcLine },
     { id: "quant", view: "models", on: ["focus:m-q"], when: () => true, text: "The Q number in a file name is its quality. Q4_K_M is a good balance of size and quality." },
+    { id: "video-styles", view: "models", when: f => f.comfy === true, text: "Looking for video models? Under Find models online, choose civitai.red, click Animation / Video, then a style such as Anime or 2.5D." },
     { id: "speed-up", view: "models", when: f => f.models > 0 && f.router, text: "Speed up looks for the fastest settings for a model and tests them on your PC. Start it when you don't need to chat for a few minutes." },
     { id: "download", on: ["download"], when: () => true, text: "You can use the other tabs while this downloads. Downloads at the top shows how far it is." },
     // PC usage

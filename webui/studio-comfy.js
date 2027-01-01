@@ -845,6 +845,26 @@
     const engInfo = (lastVideoCaps?.engines || []).find(e => e.id === eng);
     const modeReady = engInfo ? (task === "t2v" ? Boolean(engInfo.t2vReady) : Boolean(engInfo.i2vReady ?? engInfo.ready)) : false;
     const onlyOtherTaskReady = eng === "wan" && task === "t2v" && !modelCandidates.length && getEngineVideoModels("wan", "i2v", assets).length > 0;
+    const inLoaderList = (name, list) => {
+      if (!Array.isArray(list)) return true;
+      const norm = String(name || "").replace(/\\/g, "/").toLowerCase();
+      return list.some(x => String(x || "").replace(/\\/g, "/").toLowerCase() === norm);
+    };
+    const ggufLocs = lastVideoCaps?.ggufLocations || {};
+    const ggufModelUnlisted = Boolean(
+      lastVideoCaps?.comfyReachable &&
+      /\.gguf$/i.test(settings.animModel || "") &&
+      lastVideoCaps?.installedNodes?.UnetLoaderGGUF !== false &&
+      Array.isArray(lastVideoCaps?.loaderLists?.UnetLoaderGGUF) &&
+      !inLoaderList(settings.animModel, lastVideoCaps.loaderLists.UnetLoaderGGUF)
+    );
+    const ggufClipUnlisted = Boolean(
+      lastVideoCaps?.comfyReachable &&
+      /\.gguf$/i.test(settings.animClip || "") &&
+      lastVideoCaps?.installedNodes?.CLIPLoaderGGUF !== false &&
+      Array.isArray(lastVideoCaps?.loaderLists?.CLIPLoaderGGUF) &&
+      !inLoaderList(settings.animClip, lastVideoCaps.loaderLists.CLIPLoaderGGUF)
+    );
     const selectedGgufMissing = lastVideoCaps?.comfyReachable && (
       (/\.gguf$/i.test(settings.animModel || "") && lastVideoCaps?.installedNodes?.UnetLoaderGGUF === false) ||
       (/\.gguf$/i.test(settings.animClip || "") && lastVideoCaps?.installedNodes?.CLIPLoaderGGUF === false)
@@ -855,6 +875,21 @@
         noteBox.innerHTML = `
           <div class="cm-anim-hw-title">ComfyUI-GGUF node is required for this .gguf file</div>
           <div class="cm-anim-hw-sub">Install <b>ComfyUI-GGUF</b> in ComfyUI Manager (for <code>UnetLoaderGGUF</code> / <code>CLIPLoaderGGUF</code>), or choose a <code>.safetensors</code> file.</div>`;
+      } else if (ggufModelUnlisted || ggufClipUnlisted) {
+        const badName = ggufModelUnlisted ? settings.animModel : settings.animClip;
+        const badKind = ggufModelUnlisted ? "unet" : "clip";
+        const targetDir = badKind === "unet" ? "unet" : "clip";
+        const loaderName = badKind === "unet" ? "UnetLoaderGGUF" : "CLIPLoaderGGUF";
+        const curLoc = ggufLocs[badName] || "";
+        const canMove = curLoc && curLoc !== targetDir;
+        noteBox.hidden = false;
+        noteBox.innerHTML = `
+          <div class="cm-anim-hw-title">ComfyUI's ${loaderName} doesn't see this .gguf file yet</div>
+          <div class="cm-anim-hw-sub"><code>${esc(badName)}</code> ${curLoc ? `is in <code>models/${esc(curLoc)}/</code>` : "is not listed by ComfyUI"}. ${canMove ? `Move it to <code>models/${targetDir}/</code> and restart ComfyUI so <code>${loaderName}</code> finds it.` : `Restart or refresh ComfyUI so <code>${loaderName}</code> reloads <code>models/${targetDir}/</code>.`}</div>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            ${canMove ? `<button type="button" id="cm-anim-move-gguf" class="main-btn" data-name="${esc(badName)}" data-kind="${badKind}" style="font-size:11.5px;padding:3px 9px">Move to models/${targetDir}/</button>` : ""}
+            <button type="button" id="cm-anim-refresh-gguf" class="quiet" style="font-size:11.5px;padding:3px 9px">Refresh list</button>
+          </div>`;
       } else if (onlyOtherTaskReady) {
         noteBox.hidden = false;
         noteBox.innerHTML = `
@@ -2587,6 +2622,7 @@
         fps: plan?.fps || Number(settings.animFps) || 16,
         outputFormat: settings.animFormat || "mp4",
         saveVideoFormats: lastVideoCaps?.saveVideoFormats || [],
+        loaderLists: lastVideoCaps?.loaderLists || null,
         modelMeta: lookupAnyModelMeta(modelName),
         steps: Number(settings.animSteps) || 20,
         cfg: Number(settings.animCfg) || 3.0,
@@ -5371,6 +5407,25 @@
         settings.animTask = "i2v";
         saveSettings();
         syncForm();
+      } else if (e.target.id === "cm-anim-refresh-gguf") {
+        refreshVideoCapabilities().then(() => toast("Video model list refreshed"));
+      } else if (e.target.id === "cm-anim-move-gguf") {
+        const mvBtn = e.target;
+        const name = mvBtn.dataset.name || "";
+        const kind = mvBtn.dataset.kind || "unet";
+        mvBtn.disabled = true;
+        mvBtn.textContent = "Moving…";
+        try {
+          const res = await helper("/comfy/models/move-gguf", { name, kind });
+          await refreshVideoCapabilities();
+          toast(res.visibleInComfy
+            ? `Moved to models/${res.to}/ — ready in ComfyUI!`
+            : `Moved to models/${res.to}/. Restart ComfyUI once so it reloads the folder.`);
+        } catch (err) {
+          toast(err.message || "Could not move .gguf file.");
+          mvBtn.disabled = false;
+          mvBtn.textContent = `Move to models/${kind}/`;
+        }
       }
     });
     $("cm-autostart")?.addEventListener("change", async e => {
@@ -5810,6 +5865,7 @@
             fps: plan.fps,
             outputFormat: settings.animFormat || "mp4",
             saveVideoFormats: lastVideoCaps?.saveVideoFormats || [],
+            loaderLists: lastVideoCaps?.loaderLists || null,
             modelMeta: lookupAnyModelMeta(segModel),
             steps: Number(settings.animSteps) || 20,
             cfg: Number(settings.animCfg) || 3.0,

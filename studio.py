@@ -3604,6 +3604,70 @@ def delete_comfy_model(target_path):
     return {"ok": True, "deleted": target_path}
 
 
+def move_comfy_gguf_model(name, kind="unet"):
+    """Move a .gguf model or text encoder into ComfyUI's unet/ or clip/ folder so ComfyUI-GGUF lists it."""
+    clean_name = str(name or "").strip()
+    if not clean_name or not clean_name.lower().endswith(".gguf"):
+        raise ValueError("Only .gguf model files can be moved with this action.")
+    if "\x00" in clean_name or ".." in clean_name.replace("\\", "/").split("/"):
+        raise ValueError("Invalid model filename.")
+    kind = "clip" if str(kind or "").lower() == "clip" else "unet"
+    search_cats = ("text_encoders", "clip") if kind == "clip" else ("checkpoints", "diffusion_models", "unet")
+    target_sub = "clip" if kind == "clip" else "unet"
+    loader_cls = "CLIPLoaderGGUF" if kind == "clip" else "UnetLoaderGGUF"
+    loader_field = "clip_name" if kind == "clip" else "unet_name"
+
+    disc = discover_comfyui(force=False)
+    base_models = disc.get("modelsDir") or ""
+    extra_dirs = disc.get("extraModelDirs") or {}
+    if not base_models or not os.path.isdir(base_models):
+        raise ValueError("ComfyUI models folder was not found.")
+
+    src = ""
+    src_cat = ""
+    for cat in search_cats:
+        cand = _find_model_file(base_models, extra_dirs, cat, clean_name)
+        if cand:
+            src = cand
+            src_cat = cat
+            break
+    if not src:
+        raise ValueError(f"Could not find {clean_name} in ComfyUI's {', '.join(search_cats)} folders.")
+
+    target_dir = os.path.realpath(os.path.join(base_models, target_sub))
+    os.makedirs(target_dir, exist_ok=True)
+    dst = os.path.realpath(os.path.join(target_dir, os.path.basename(clean_name.replace("\\", "/"))))
+    if not dst.startswith(target_dir + os.sep):
+        raise ValueError("Target destination is outside ComfyUI's model folder.")
+
+    already_in_place = os.path.realpath(src) == dst
+    if not already_in_place:
+        if os.path.exists(dst):
+            raise ValueError(f"A file named {os.path.basename(dst)} already exists in models/{target_sub}/.")
+        shutil.move(src, dst)
+        with comfy_lock:
+            comfy_state["last_scan_at"] = 0.0
+
+    visible = False
+    try:
+        oi = _comfy_json("GET", f"/object_info/{loader_cls}", timeout=3)
+        vals = ((oi.get(loader_cls) or {}).get("input") or {}).get("required", {}).get(loader_field, [[]])
+        if isinstance(vals, list) and vals and isinstance(vals[0], list):
+            target_norm = os.path.basename(dst).lower()
+            visible = any(os.path.basename(str(v).replace("\\", "/")).lower() == target_norm for v in vals[0])
+    except Exception:
+        visible = False
+
+    return {
+        "ok": True,
+        "name": os.path.basename(dst),
+        "from": src_cat,
+        "to": target_sub,
+        "alreadyInPlace": already_in_place,
+        "visibleInComfy": visible,
+    }
+
+
 def delete_comfy_models_bulk(paths):
     """Safely delete multiple ComfyUI model files with per-file validation and freed-byte totals."""
     if not isinstance(paths, list) or not paths:
@@ -6159,11 +6223,50 @@ def comfy_video_capabilities():
     has_tiled_vae = bool(installed_nodes.get("VAEDecodeTiled")) if comfy_reachable else True
     has_ffmpeg = bool(shutil.which("ffmpeg"))
 
+    def _in_loader_list(name, lst):
+        norm = str(name or "").replace("\\", "/").lower()
+        return any(str(x or "").replace("\\", "/").lower() == norm for x in (lst or []))
+
+    gguf_locations = {}
+    for cat in ("checkpoints", "diffusion_models", "unet", "text_encoders", "clip"):
+        for item in (off.get(cat) or []):
+            s = str(item or "").strip()
+            if s.lower().endswith(".gguf") and s not in gguf_locations:
+                gguf_locations[s] = cat
+
+    loader_lists = {
+        "UNETLoader": node_lists.get("UNETLoader") or [],
+        "UnetLoaderGGUF": node_lists.get("UnetLoaderGGUF") or [],
+        "CheckpointLoaderSimple": node_lists.get("CheckpointLoaderSimple") or [],
+        "CLIPLoader": node_lists.get("CLIPLoader") or [],
+        "CLIPLoaderGGUF": node_lists.get("CLIPLoaderGGUF") or [],
+    }
+
     has_gguf_node = (not comfy_reachable) or bool(installed_nodes.get("UnetLoaderGGUF"))
-    has_non_gguf_wan_i2v = any(not x.lower().endswith(".gguf") for x in wan_i2v_models)
-    has_non_gguf_wan_t2v = any(not x.lower().endswith(".gguf") for x in wan_t2v_models)
-    wan_i2v_runnable = bool(wan_i2v_models) and (has_gguf_node or has_non_gguf_wan_i2v)
-    wan_t2v_runnable = bool(wan_t2v_models) and (has_gguf_node or has_non_gguf_wan_t2v)
+    gguf_unet_list = node_lists.get("UnetLoaderGGUF") or []
+    def _wan_model_runnable(name):
+        if not name.lower().endswith(".gguf"):
+            return True
+        if not has_gguf_node:
+            return False
+        if comfy_reachable and not _in_loader_list(name, gguf_unet_list):
+            return False
+        return True
+
+    wan_i2v_runnable = any(_wan_model_runnable(x) for x in wan_i2v_models)
+    wan_t2v_runnable = any(_wan_model_runnable(x) for x in wan_t2v_models)
+    unlisted_wan_ggufs = [
+        x for x in wan_models
+        if comfy_reachable and has_gguf_node and x.lower().endswith(".gguf") and not _in_loader_list(x, gguf_unet_list)
+    ]
+    unlisted_wan_msg = ""
+    if unlisted_wan_ggufs:
+        bad = unlisted_wan_ggufs[0]
+        loc = gguf_locations.get(bad) or "another folder"
+        if loc == "unet":
+            unlisted_wan_msg = f"Restart or refresh ComfyUI so UnetLoaderGGUF lists {bad}"
+        else:
+            unlisted_wan_msg = f"Move {bad} from models/{loc}/ to models/unet/ so UnetLoaderGGUF lists it"
     has_any_model_loader = bool(installed_nodes.get("UNETLoader") or installed_nodes.get("UnetLoaderGGUF") or installed_nodes.get("CheckpointLoaderSimple"))
     wan_i2v_nodes_ok = (not comfy_reachable) or (bool(installed_nodes.get("WanImageToVideo")) and has_any_model_loader and has_video_saver)
     wan_t2v_nodes_ok = (not comfy_reachable) or (bool(installed_nodes.get("EmptyHunyuanLatentVideo")) and has_any_model_loader and has_video_saver)
@@ -6219,6 +6322,7 @@ def comfy_video_capabilities():
                 m for m, cond in (
                     ("Wan video model in diffusion_models or checkpoints (e.g., Wan 2.1/2.2 1.3B or 14B)", bool(wan_models)),
                     ("ComfyUI-GGUF custom node (needed for .gguf Wan models)", has_gguf_node or not any(x.lower().endswith(".gguf") for x in wan_models)),
+                    (unlisted_wan_msg, not unlisted_wan_msg or wan_i2v_runnable or wan_t2v_runnable),
                     ("Wan VAE (wan_2.1_vae.safetensors)", has_wan_vae),
                     ("UMT5 text encoder in text_encoders", bool(text_encoders)),
                     ("ComfyUI Wan video nodes (update ComfyUI)", wan_i2v_nodes_ok or wan_t2v_nodes_ok),
@@ -6304,6 +6408,8 @@ def comfy_video_capabilities():
         "hasTiledVae": has_tiled_vae,
         "hasFfmpeg": has_ffmpeg,
         "installedNodes": installed_nodes,
+        "loaderLists": loader_lists,
+        "ggufLocations": gguf_locations,
         "saveVideoFormats": save_video_formats,
         "videoFiles": _find_model_files(disc, _VIDEO_FILES),
         "localAssets": {
@@ -10120,6 +10226,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, delete_comfy_model(body.get("path")))
             if route == "/comfy/models/delete-bulk":
                 return self.reply(200, delete_comfy_models_bulk(body.get("paths") or []))
+            if route == "/comfy/models/move-gguf":
+                return self.reply(200, move_comfy_gguf_model(body.get("name"), body.get("kind") or "unet"))
             if route == "/models/delete":
                 names = body.get("names")
                 if not names and body.get("name"):

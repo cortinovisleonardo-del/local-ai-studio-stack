@@ -499,6 +499,12 @@
     return [upId, 0];
   }
 
+  function isListedInLoader(name, list) {
+    if (!Array.isArray(list)) return true;
+    const norm = String(name || "").replace(/\\/g, "/").toLowerCase();
+    return list.some(x => String(x || "").replace(/\\/g, "/").toLowerCase() === norm);
+  }
+
   function appendVideoSaver(graph, nextIdFn, imagesRef, opts = {}) {
     const fps = clampInt(opts.fps, 6, 60, 16);
     const fmt = String(opts.outputFormat || "webp").toLowerCase();
@@ -615,6 +621,9 @@
         if (params.installedNodes?.UnetLoaderGGUF === false) {
           throw new Error("GGUF video models require the ComfyUI-GGUF custom node (UnetLoaderGGUF). Install ComfyUI-GGUF or choose a .safetensors model.");
         }
+        if (Array.isArray(params.loaderLists?.UnetLoaderGGUF) && !isListedInLoader(modelName, params.loaderLists.UnetLoaderGGUF)) {
+          throw new Error(`ComfyUI's UnetLoaderGGUF does not list "${modelName}" yet (${params.loaderLists.UnetLoaderGGUF.length} file(s) visible). Move it into ComfyUI's models/unet/ folder (not checkpoints/ or diffusion_models/) and restart ComfyUI.`);
+        }
         const uId = nextId();
         graph[uId] = { class_type: "UnetLoaderGGUF", inputs: { unet_name: modelName } };
         modelRef = [uId, 0];
@@ -636,8 +645,13 @@
       }
       if (!vaeRef) throw new Error("Select an LTX-Video VAE (or LTX checkpoint with built-in VAE).");
 
-      if (/\.gguf$/i.test(textEncoder) && params.installedNodes?.CLIPLoaderGGUF === false) {
-        throw new Error("GGUF text encoders require the ComfyUI-GGUF custom node (CLIPLoaderGGUF). Install ComfyUI-GGUF or pick a .safetensors encoder.");
+      if (/\.gguf$/i.test(textEncoder)) {
+        if (params.installedNodes?.CLIPLoaderGGUF === false) {
+          throw new Error("GGUF text encoders require the ComfyUI-GGUF custom node (CLIPLoaderGGUF). Install ComfyUI-GGUF or pick a .safetensors encoder.");
+        }
+        if (Array.isArray(params.loaderLists?.CLIPLoaderGGUF) && !isListedInLoader(textEncoder, params.loaderLists.CLIPLoaderGGUF)) {
+          throw new Error(`ComfyUI's CLIPLoaderGGUF does not list "${textEncoder}" yet (${params.loaderLists.CLIPLoaderGGUF.length} file(s) visible). Move it into ComfyUI's models/clip/ folder and restart ComfyUI.`);
+        }
       }
       const clipId = nextId();
       graph[clipId] = {
@@ -745,6 +759,9 @@
         if (params.installedNodes?.UnetLoaderGGUF === false) {
           throw new Error("GGUF video models require the ComfyUI-GGUF custom node (UnetLoaderGGUF). Install ComfyUI-GGUF or choose a .safetensors model.");
         }
+        if (Array.isArray(params.loaderLists?.UnetLoaderGGUF) && !isListedInLoader(modelName, params.loaderLists.UnetLoaderGGUF)) {
+          throw new Error(`ComfyUI's UnetLoaderGGUF does not list "${modelName}" yet (${params.loaderLists.UnetLoaderGGUF.length} file(s) visible). Move it into ComfyUI's models/unet/ folder (not checkpoints/ or diffusion_models/) and restart ComfyUI.`);
+        }
         const uId = nextId();
         graph[uId] = { class_type: "UnetLoaderGGUF", inputs: { unet_name: modelName } };
         modelRef = [uId, 0];
@@ -759,8 +776,13 @@
         modelRef = [uId, 0];
       }
 
-      if (/\.gguf$/i.test(textEncoder) && params.installedNodes?.CLIPLoaderGGUF === false) {
-        throw new Error("GGUF text encoders require the ComfyUI-GGUF custom node (CLIPLoaderGGUF). Install ComfyUI-GGUF or pick a .safetensors encoder.");
+      if (/\.gguf$/i.test(textEncoder)) {
+        if (params.installedNodes?.CLIPLoaderGGUF === false) {
+          throw new Error("GGUF text encoders require the ComfyUI-GGUF custom node (CLIPLoaderGGUF). Install ComfyUI-GGUF or pick a .safetensors encoder.");
+        }
+        if (Array.isArray(params.loaderLists?.CLIPLoaderGGUF) && !isListedInLoader(textEncoder, params.loaderLists.CLIPLoaderGGUF)) {
+          throw new Error(`ComfyUI's CLIPLoaderGGUF does not list "${textEncoder}" yet (${params.loaderLists.CLIPLoaderGGUF.length} file(s) visible). Move it into ComfyUI's models/clip/ folder and restart ComfyUI.`);
+        }
       }
       const clipId = nextId();
       graph[clipId] = {

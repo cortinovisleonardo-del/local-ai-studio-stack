@@ -177,6 +177,66 @@ class Video(unittest.TestCase):
         self.assertEqual(self.studio._classify_video_model("my_wan2.1_1.3b.safetensors"), {"engine": "wan", "tasks": ["t2v", "i2v"]})
         self.assertEqual(self.studio._classify_video_model("wan2.2_t2v_low_noise.safetensors"), {"engine": "wan", "tasks": ["t2v"]})
 
+    def test_gguf_unlisted_and_move_to_unet(self):
+        gguf_name = "Wan2_2-I2V-A14B-HIGH_Q8.gguf"
+        diff_dir = os.path.join(self.tmp.name, "diffusion_models")
+        os.makedirs(diff_dir, exist_ok=True)
+        src_path = os.path.join(diff_dir, gguf_name)
+        open(src_path, "wb").close()
+
+        self.studio.gpu = lambda: None
+        self.studio.video_controllers = lambda: []
+        self.studio.memory = lambda: (32 * 2**30, 0)
+        self.studio.discover_comfyui = lambda force=False: {
+            "modelsDir": self.tmp.name,
+            "extraModelDirs": {},
+            "offlineModels": {
+                "diffusion_models": [gguf_name],
+                "vae": ["wan_2.1_vae.safetensors"],
+                "text_encoders": ["umt5_xxl_fp8_e4m3fn.safetensors"],
+            },
+            "modelMeta": {},
+        }
+        object_info = {
+            "UNETLoader": {"input": {"required": {"unet_name": [[]]}}},
+            "UnetLoaderGGUF": {"input": {"required": {"unet_name": [[]]}}},
+            "WanImageToVideo": {"input": {"required": {}}},
+            "CLIPLoader": {"input": {"required": {"clip_name": [["umt5_xxl_fp8_e4m3fn.safetensors"]]}}},
+            "VAELoader": {"input": {"required": {"vae_name": [["wan_2.1_vae.safetensors"]]}}},
+            "CreateVideo": {"input": {"required": {}}},
+            "SaveVideo": {"input": {"required": {"format": [["auto", "mp4"]]}}},
+        }
+        def fake_comfy(method, path, payload=None, timeout=10):
+            if path == "/system_stats":
+                return {"devices": [{"name": "NVIDIA RTX", "vram_free": 8 * 2**30, "vram_total": 8 * 2**30}]}
+            if path == "/object_info":
+                return object_info
+            if path == "/object_info/UnetLoaderGGUF":
+                return {"UnetLoaderGGUF": {"input": {"required": {"unet_name": [[gguf_name]]}}}}
+            raise AssertionError(path)
+
+        with mock.patch.object(self.studio, "_comfy_json", fake_comfy):
+            caps = self.studio.comfy_video_capabilities()
+            self.assertEqual(caps["loaderLists"]["UnetLoaderGGUF"], [])
+            self.assertEqual(caps["ggufLocations"][gguf_name], "diffusion_models")
+            wan = next(e for e in caps["engines"] if e["id"] == "wan")
+            self.assertFalse(wan["ready"])
+            self.assertFalse(wan["i2vReady"])
+            self.assertTrue(any("models/unet/" in m for m in wan["missing"]))
+
+            with self.assertRaises(ValueError):
+                self.studio.move_comfy_gguf_model("not_a_gguf.safetensors", "unet")
+            with self.assertRaises(ValueError):
+                self.studio.move_comfy_gguf_model("../escape.gguf", "unet")
+
+            res = self.studio.move_comfy_gguf_model(gguf_name, "unet")
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["from"], "diffusion_models")
+            self.assertEqual(res["to"], "unet")
+            self.assertTrue(res["visibleInComfy"])
+            self.assertFalse(os.path.exists(src_path))
+            self.assertTrue(os.path.isfile(os.path.join(self.tmp.name, "unet", gguf_name)))
+
 
 if __name__ == "__main__":
     unittest.main()

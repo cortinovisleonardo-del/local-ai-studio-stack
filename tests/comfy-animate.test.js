@@ -379,4 +379,43 @@ const svdNoWebm = anim.buildAnimateWorkflow({
 });
 assert.ok(!Object.values(svdNoWebm.workflow).some(n => n.class_type === "SaveVideo"));
 
+// 14. GGUF live loaderLists validation (prevents UnetLoaderGGUF Value not in list [])
+assert.throws(
+  () => anim.buildAnimateWorkflow({
+    engine: "wan",
+    task: "i2v",
+    imageName: "hero.png",
+    modelName: "Wan2_2-I2V-A14B-NSFW_fast_move-HIGH_Q8(lightning_edition)V2.gguf",
+    textEncoder: "umt5_xxl_fp8_e4m3fn.safetensors",
+    vaeName: "wan_2.1_vae.safetensors",
+    installedNodes: { UnetLoaderGGUF: true },
+    loaderLists: { UnetLoaderGGUF: [] },
+  }),
+  /models\/unet\//
+);
+assert.throws(
+  () => anim.buildAnimateWorkflow({
+    engine: "wan",
+    task: "i2v",
+    imageName: "hero.png",
+    modelName: "wan2.1_i2v_14b_fp8.safetensors",
+    textEncoder: "umt5_xxl_Q4_K_M.gguf",
+    vaeName: "wan_2.1_vae.safetensors",
+    installedNodes: { CLIPLoaderGGUF: true },
+    loaderLists: { CLIPLoaderGGUF: [] },
+  }),
+  /models\/clip\//
+);
+const ggufListedOk = anim.buildAnimateWorkflow({
+  engine: "wan",
+  task: "i2v",
+  imageName: "hero.png",
+  modelName: "wan/Wan2_2-I2V-A14B-HIGH_Q8.gguf",
+  textEncoder: "umt5_xxl_fp8_e4m3fn.safetensors",
+  vaeName: "wan_2.1_vae.safetensors",
+  installedNodes: { UnetLoaderGGUF: true },
+  loaderLists: { UnetLoaderGGUF: ["wan\\Wan2_2-I2V-A14B-HIGH_Q8.gguf"] },
+});
+assert.ok(Object.values(ggufListedOk.workflow).some(n => n.class_type === "UnetLoaderGGUF"));
+
 console.log("comfy-animate tests ok");

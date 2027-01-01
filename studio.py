@@ -7249,6 +7249,12 @@ def _sources_search(qs):
                 "baseModel": v0.get("baseModel", ""),
                 "downloads": int(stats_obj.get("downloadCount") or 0),
                 "likes": int(stats_obj.get("thumbsUpCount") or stats_obj.get("favoriteCount") or 0),
+                "thumbsDown": int(stats_obj.get("thumbsDownCount") or 0),
+                "comments": int(stats_obj.get("commentCount") or 0),
+                "favorites": int(stats_obj.get("favoriteCount") or stats_obj.get("collectedCount") or 0),
+                "rating": round(float(stats_obj.get("rating") or 0), 2),
+                "ratingCount": int(stats_obj.get("ratingCount") or 0),
+                "allowCommercialUse": m_data.get("allowCommercialUse") or [],
                 "updated": v0.get("publishedAt", ""),
                 "thumbnail": v0.get("thumbnail", ""),
                 "nsfw": bool(m_data.get("nsfw")),
@@ -7325,6 +7331,12 @@ def _sources_search(qs):
                 "baseModel": v0.get("baseModel", ""),
                 "downloads": int(stats_obj.get("downloadCount") or 0),
                 "likes": int(stats_obj.get("thumbsUpCount") or stats_obj.get("favoriteCount") or 0),
+                "thumbsDown": int(stats_obj.get("thumbsDownCount") or 0),
+                "comments": int(stats_obj.get("commentCount") or 0),
+                "favorites": int(stats_obj.get("favoriteCount") or stats_obj.get("collectedCount") or 0),
+                "rating": round(float(stats_obj.get("rating") or 0), 2),
+                "ratingCount": int(stats_obj.get("ratingCount") or 0),
+                "allowCommercialUse": m.get("allowCommercialUse") or [],
                 "updated": v0.get("publishedAt", ""),
                 "thumbnail": v0.get("thumbnail", ""),
                 "nsfw": bool(m.get("nsfw")),
@@ -8976,6 +8988,330 @@ def _sources_description(qs):
     return payload
 
 
+_insights_cache = {}
+_insights_cache_lock = threading.Lock()
+
+
+def _extract_hf_benchmarks(card_data, readme_text=""):
+    """Extract real benchmark/evaluation metrics from HF model-index metadata or README tables."""
+    benchmarks = []
+    seen = set()
+
+    def _add(name, value, dataset="", source="model-index"):
+        n = str(name or "").strip()[:60]
+        v = str(value or "").strip()[:40]
+        d = str(dataset or "").strip()[:60]
+        if not n or not v:
+            return
+        k = (n.lower(), v.lower(), d.lower())
+        if k in seen:
+            return
+        seen.add(k)
+        benchmarks.append({"metric": n, "value": v, "dataset": d, "source": source})
+
+    # 1. Official Hugging Face cardData model-index
+    if isinstance(card_data, dict):
+        mi = card_data.get("model-index")
+        if isinstance(mi, list):
+            for entry in mi[:4]:
+                if not isinstance(entry, dict):
+                    continue
+                for res in (entry.get("results") or [])[:8]:
+                    if not isinstance(res, dict):
+                        continue
+                    ds = (res.get("dataset") or {}).get("name") or (res.get("dataset") or {}).get("type") or ""
+                    for met in (res.get("metrics") or [])[:8]:
+                        if not isinstance(met, dict):
+                            continue
+                        val = met.get("value")
+                        if val is None or val == "":
+                            continue
+                        _add(met.get("name") or met.get("type"), val, ds, "model-index")
+                        if len(benchmarks) >= 16:
+                            return benchmarks
+
+    # 2. Markdown tables in README.md that look like benchmark/speed/VRAM tables
+    if readme_text:
+        lines = str(readme_text).splitlines()
+        i = 0
+        bench_kw = re.compile(r"\b(score|vbench|fid|clip|psnr|ssim|lpips|mmlu|gsm8k|humaneval|eval|bench|speed|fps|vram|sec|seconds|steps|latency|tok/s|quality|aesthetic|dynamic|motion)\b", re.I)
+        while i < len(lines) - 2 and len(benchmarks) < 16:
+            header = lines[i].strip()
+            sep = lines[i + 1].strip()
+            if "|" in header and re.match(r"^\|?[\s:|\-]{5,}\|?$", sep) and "-" in sep:
+                cols = [re.sub(r"[*_`]+", "", c).strip() for c in header.strip("|").split("|")]
+                if len(cols) >= 2 and any(bench_kw.search(c) for c in cols):
+                    j = i + 2
+                    while j < len(lines) and "|" in lines[j] and len(benchmarks) < 16:
+                        cells = [re.sub(r"[*_`]+", "", c).strip() for c in lines[j].strip().strip("|").split("|")]
+                        if len(cells) >= 2 and cells[0]:
+                            row_label = cells[0][:40]
+                            for c_idx in range(1, min(len(cols), len(cells), 5)):
+                                cv = cells[c_idx].strip()
+                                if cv and len(cv) <= 32 and re.search(r"\d", cv):
+                                    _add(cols[c_idx] or "Metric", cv, row_label, "README table")
+                        j += 1
+                    i = j
+                    continue
+            i += 1
+    return benchmarks
+
+
+def _safe_approval_pct(up, down):
+    total = int(up or 0) + int(down or 0)
+    if total <= 0:
+        return None
+    return round(100.0 * int(up or 0) / total, 1)
+
+
+def _sources_insights(qs):
+    """Fetch real stats, version comparisons, extracted benchmarks, and public reviews/discussions."""
+    source = (qs.get("source", [""])[0] or "").lower().strip()
+    item_id = (qs.get("id", [""])[0] or "").strip()
+    req_vid = (qs.get("versionId", [""])[0] or "").strip()
+    if not source or not item_id:
+        raise ValueError("Missing source or model id")
+    cache_key = f"{source}:{item_id}:{req_vid}"
+    now = time.monotonic()
+    with _insights_cache_lock:
+        cached = _insights_cache.get(cache_key)
+        if cached and now - cached[0] < 600:
+            return cached[1]
+
+    if source == "civitai":
+        if not re.fullmatch(r"\d{1,12}", item_id):
+            raise ValueError("Invalid Civitai model id")
+        data, domain = _civitai_fetch(f"/api/v1/models/{item_id}", timeout=12)
+        st = data.get("stats") or {}
+        up = int(st.get("thumbsUpCount") or st.get("favoriteCount") or 0)
+        down = int(st.get("thumbsDownCount") or 0)
+        versions_summary = []
+        for v in (data.get("modelVersions") or [])[:10]:
+            vst = v.get("stats") or {}
+            v_sizes = []
+            v_exts = set()
+            has_pickle = False
+            for f in (v.get("files") or []):
+                fname = str(f.get("name") or "")
+                ext = os.path.splitext(fname)[1].lower()
+                if ext not in MODEL_EXTS:
+                    continue
+                v_exts.add(ext.lstrip(".").upper())
+                if ext in PICKLE_EXTS:
+                    has_pickle = True
+                if f.get("sizeKB"):
+                    v_sizes.append(int(float(f.get("sizeKB") or 0) * 1024))
+            versions_summary.append({
+                "id": str(v.get("id") or ""),
+                "name": str(v.get("name") or "").strip() or "Version",
+                "baseModel": str(v.get("baseModel") or "").strip(),
+                "publishedAt": str(v.get("publishedAt") or v.get("createdAt") or "")[:10],
+                "downloads": int(vst.get("downloadCount") or 0),
+                "likes": int(vst.get("thumbsUpCount") or 0),
+                "thumbsDown": int(vst.get("thumbsDownCount") or 0),
+                "rating": round(float(vst.get("rating") or 0), 2),
+                "ratingCount": int(vst.get("ratingCount") or 0),
+                "minBytes": min(v_sizes) if v_sizes else 0,
+                "maxBytes": max(v_sizes) if v_sizes else 0,
+                "fileCount": len(v_sizes),
+                "formats": sorted(v_exts),
+                "pickle": has_pickle,
+            })
+
+        reviews = []
+        reviews_note = ""
+        # Try Civitai public resource reviews/comments; handle cleanly if auth-gated or unavailable.
+        try:
+            q_params = {"modelId": item_id, "limit": "8"}
+            if req_vid and re.fullmatch(r"\d{1,12}", req_vid):
+                q_params["modelVersionId"] = req_vid
+            rdata, _ = _civitai_fetch("/api/v1/resource-reviews?" + urlencode(q_params), timeout=6)
+            raw_revs = rdata.get("items") if isinstance(rdata, dict) else (rdata if isinstance(rdata, list) else [])
+            for rv in (raw_revs or [])[:8]:
+                if not isinstance(rv, dict):
+                    continue
+                txt = _clean_model_description(rv.get("details") or rv.get("content") or rv.get("comment") or "", 420)
+                reviews.append({
+                    "kind": "review",
+                    "author": str((rv.get("user") or {}).get("username") or rv.get("username") or "User"),
+                    "rating": int(rv.get("rating") or 0),
+                    "recommended": rv.get("recommended"),
+                    "date": str(rv.get("createdAt") or rv.get("updatedAt") or "")[:10],
+                    "text": txt,
+                    "title": "",
+                    "url": f"https://{domain}/models/{item_id}",
+                })
+        except Exception:
+            reviews = []
+        if not reviews:
+            try:
+                cdata, _ = _civitai_fetch("/api/v1/comments?" + urlencode({"modelId": item_id, "limit": "8"}), timeout=6)
+                raw_comments = cdata.get("items") if isinstance(cdata, dict) else (cdata if isinstance(cdata, list) else [])
+                for cm in (raw_comments or [])[:8]:
+                    if not isinstance(cm, dict):
+                        continue
+                    txt = _clean_model_description(cm.get("content") or cm.get("text") or "", 420)
+                    if not txt:
+                        continue
+                    reviews.append({
+                        "kind": "comment",
+                        "author": str((cm.get("user") or {}).get("username") or "User"),
+                        "rating": 0,
+                        "recommended": None,
+                        "date": str(cm.get("createdAt") or "")[:10],
+                        "text": txt,
+                        "title": "",
+                        "url": f"https://{domain}/models/{item_id}#comments",
+                    })
+            except Exception:
+                reviews = []
+        if not reviews:
+            reviews_note = (
+                f"Civitai reported {int(st.get('commentCount') or 0)} comment(s) / "
+                f"{int(st.get('ratingCount') or 0)} rating(s), but the public API did not return review text. "
+                f"Open the source page to read them."
+            )
+
+        comm = data.get("allowCommercialUse")
+        comm_list = comm if isinstance(comm, list) else ([str(comm)] if comm else [])
+        active_ver = next((v for v in versions_summary if req_vid and v["id"] == req_vid), versions_summary[0] if versions_summary else None)
+        payload = {
+            "source": "civitai",
+            "id": item_id,
+            "title": str(data.get("name") or ""),
+            "author": str((data.get("creator") or {}).get("username") or ""),
+            "type": str(data.get("type") or ""),
+            "baseModel": active_ver["baseModel"] if active_ver else "",
+            "url": f"https://{domain}/models/{item_id}",
+            "reviewsUrl": f"https://{domain}/models/{item_id}#reviews",
+            "stats": {
+                "downloads": int(st.get("downloadCount") or 0),
+                "likes": up,
+                "thumbsDown": down,
+                "approvalPct": _safe_approval_pct(up, down),
+                "comments": int(st.get("commentCount") or 0),
+                "favorites": int(st.get("favoriteCount") or st.get("collectedCount") or 0),
+                "rating": round(float(st.get("rating") or 0), 2),
+                "ratingCount": int(st.get("ratingCount") or 0),
+                "tipped": int(st.get("tippedAmountCount") or 0),
+            },
+            "license": {
+                "allowCommercialUse": [str(x) for x in comm_list],
+                "allowNoCredit": bool(data.get("allowNoCredit")),
+                "allowDerivatives": bool(data.get("allowDerivatives")),
+                "allowDifferentLicense": bool(data.get("allowDifferentLicense")),
+            },
+            "versions": versions_summary,
+            "benchmarks": [],
+            "benchmarksNote": "Civitai does not publish standardized benchmark tables. Compare community rating, approval ratio, version sizes, and the PC estimate below.",
+            "reviews": reviews,
+            "reviewsNote": reviews_note,
+            "description": _clean_model_description(data.get("description") or "", 1200),
+            "tags": [str(t) for t in (data.get("tags") or [])[:16] if str(t).strip()],
+        }
+    elif source == "hf":
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", item_id):
+            raise ValueError("Invalid Hugging Face repository id")
+        data, _ = _ext_get_json(f"{HF}/api/models/{quote(item_id, safe='/')}", timeout=12)
+        card = data.get("cardData") if isinstance(data.get("cardData"), dict) else {}
+        readme = ""
+        try:
+            readme = _ext_get_text(f"{HF}/{quote(item_id, safe='/')}/raw/main/README.md", timeout=8)
+        except Exception:
+            readme = ""
+        benchmarks = _extract_hf_benchmarks(card, readme)
+        reviews = []
+        reviews_note = ""
+        try:
+            disc, _ = _ext_get_json(f"{HF}/api/models/{quote(item_id, safe='/')}/discussions?limit=10", timeout=8)
+            raw_disc = disc.get("discussions") if isinstance(disc, dict) else (disc if isinstance(disc, list) else [])
+            for d in (raw_disc or [])[:10]:
+                if not isinstance(d, dict):
+                    continue
+                num = d.get("num")
+                reviews.append({
+                    "kind": "discussion",
+                    "author": str((d.get("author") or {}).get("name") or "User"),
+                    "title": str(d.get("title") or "").strip()[:160],
+                    "text": "",
+                    "status": str(d.get("status") or ""),
+                    "comments": int(d.get("numComments") or 0),
+                    "date": str(d.get("createdAt") or "")[:10],
+                    "url": f"{HF}/{item_id}/discussions/{num}" if num else f"{HF}/{item_id}/discussions",
+                })
+        except Exception:
+            reviews = []
+        if not reviews:
+            reviews_note = "No public community discussions found for this Hugging Face repo."
+        st_params = (data.get("safetensors") or {}).get("total") if isinstance(data.get("safetensors"), dict) else None
+        lic = card.get("license")
+        lic_str = ", ".join(str(x) for x in lic) if isinstance(lic, list) else str(lic or "")
+        payload = {
+            "source": "hf",
+            "id": item_id,
+            "title": item_id.split("/")[-1],
+            "author": item_id.split("/")[0] if "/" in item_id else str(data.get("author") or ""),
+            "type": str(data.get("pipeline_tag") or ""),
+            "baseModel": str(card.get("base_model") or "") if not isinstance(card.get("base_model"), list) else ", ".join(str(x) for x in card.get("base_model")[:3]),
+            "url": f"{HF}/{item_id}",
+            "reviewsUrl": f"{HF}/{item_id}/discussions",
+            "stats": {
+                "downloads": int(data.get("downloads") or 0),
+                "downloadsAllTime": int(data.get("downloadsAllTime") or 0),
+                "likes": int(data.get("likes") or 0),
+                "updated": str(data.get("lastModified") or "")[:10],
+                "gated": bool(data.get("gated")),
+                "totalParams": int(st_params) if st_params else 0,
+                "library": str(data.get("library_name") or ""),
+            },
+            "license": {"name": lic_str},
+            "versions": [],
+            "benchmarks": benchmarks,
+            "benchmarksNote": "" if benchmarks else "No structured model-index or benchmark table was found in this repo's README.",
+            "reviews": reviews,
+            "reviewsNote": reviews_note,
+            "description": _clean_model_description(readme, 1200),
+            "tags": [str(t) for t in (data.get("tags") or [])[:16] if str(t).strip()],
+        }
+    elif source == "github":
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", item_id):
+            raise ValueError("Invalid GitHub repository")
+        repo, _ = _ext_get_json(f"https://api.github.com/repos/{quote(item_id, safe='/')}", timeout=10)
+        lic_obj = repo.get("license") if isinstance(repo.get("license"), dict) else {}
+        payload = {
+            "source": "github",
+            "id": item_id,
+            "title": str(repo.get("full_name") or item_id),
+            "author": str((repo.get("owner") or {}).get("login") or ""),
+            "type": "GitHub Repo",
+            "baseModel": "",
+            "url": str(repo.get("html_url") or f"https://github.com/{item_id}"),
+            "reviewsUrl": f"https://github.com/{item_id}/issues",
+            "stats": {
+                "likes": int(repo.get("stargazers_count") or 0),
+                "forks": int(repo.get("forks_count") or 0),
+                "comments": int(repo.get("open_issues_count") or 0),
+                "updated": str(repo.get("pushed_at") or repo.get("updated_at") or "")[:10],
+            },
+            "license": {"name": str(lic_obj.get("spdx_id") or lic_obj.get("name") or "")},
+            "versions": [],
+            "benchmarks": [],
+            "benchmarksNote": "GitHub repositories do not expose standardized model benchmarks. Check the README or issues on GitHub.",
+            "reviews": [],
+            "reviewsNote": f"Open issues & discussions on GitHub ({int(repo.get('open_issues_count') or 0)} open issues).",
+            "description": _clean_model_description(repo.get("description") or "", 1000),
+            "tags": [str(t) for t in (repo.get("topics") or [])[:14] if str(t).strip()],
+        }
+    else:
+        raise ValueError("Unsupported insights source")
+
+    with _insights_cache_lock:
+        if len(_insights_cache) > 200:
+            _insights_cache.clear()
+        _insights_cache[cache_key] = (now, payload)
+    return payload
+
+
 def _resolve_ext_target(subfolder, filename):
     clean_name = os.path.basename(str(filename or "")).strip()
     if not clean_name or not re.fullmatch(r"[^\\/:*?\"<>|\x00-\x1f]+", clean_name):
@@ -10021,6 +10357,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, _sources_image_meta(qs))
             if route == "/sources/llm-info":
                 return self.reply(200, _sources_llm_info(qs))
+            if route == "/sources/insights":
+                return self.reply(200, _sources_insights(qs))
             if route == "/comfy/model-updates":
                 return self.reply(200, check_comfy_model_updates(qs))
             if route == "/comfy/model-tips":

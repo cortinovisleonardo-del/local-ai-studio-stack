@@ -164,6 +164,12 @@
       baseModel: String((isCiv && v0 ? v0.baseModel : raw.baseModel) || ""),
       downloads: Number(raw.downloads) || 0,
       likes: Number(raw.likes) || 0,
+      thumbsDown: Number(raw.thumbsDown) || 0,
+      comments: Number(raw.comments) || 0,
+      favorites: Number(raw.favorites) || 0,
+      rating: Number(raw.rating) || 0,
+      ratingCount: Number(raw.ratingCount) || 0,
+      allowCommercialUse: Array.isArray(raw.allowCommercialUse) ? raw.allowCommercialUse.map(String) : [],
       updated: String((isCiv && v0 ? v0.publishedAt : raw.updated) || "").slice(0, 10),
       thumbnail: /^https:\/\//i.test(String((isCiv && v0 ? v0.thumbnail : raw.thumbnail) || "")) ? String((isCiv && v0 ? v0.thumbnail : raw.thumbnail)) : "",
       nsfw: Boolean(raw.nsfw),
@@ -1792,6 +1798,16 @@
         const trigHtml = renderTriggerBar(x.triggerWords, sendBtn);
         const descHtml = x.description ? renderDescBlock(x.description, `local:${key}`, "src-desc inv-row-desc") : "";
         const kindBadge = renderLocalKindBadge(x);
+        const sMod = Safety();
+        const localTags = sMod?.classifyModelTags ? sMod.classifyModelTags({
+          name: `${title} ${x.name || ""}`,
+          versionName: x.versionName || "",
+          baseModel: x.civitaiBase || x.family || "",
+          subfolder: x.subfolder || "",
+          description: x.description || "",
+          filenames: [x.name || ""],
+        }) : [];
+        const localTagsHtml = sMod?.renderModelTagsHTML ? sMod.renderModelTagsHTML(localTags, 5) : "";
         const badge = invMatchBadge(x, isBusy);
         const rematchHtml = renderRematchRow(x, key, isBusy);
         const chkHtml = invSelectMode ? `<label class="m-sel-chk" title="Select ${esc(title)}"><input type="checkbox" data-inv-chk="${esc(x.path)}" ${isSel ? "checked" : ""}></label>` : "";
@@ -1802,12 +1818,14 @@
             ${renderInvThumb(x, true)}
             <div class="grow" style="min-width:0">
               <div class="inv-row-name" title="${esc(x.name)}">${esc(title)}${x.versionName ? ` <span class="dim" style="font-weight:400">· ${esc(x.versionName)}</span>` : ""}${kindBadge ? ` ${kindBadge}` : ""}${badge ? ` ${badge}` : ""}</div>
+              ${localTagsHtml}
               <div class="inv-row-meta">${metaParts}</div>
             </div>
             <div class="inv-row-acts">
               ${getEffectiveUpdate(x)?.hasUpdate ? `<button type="button" class="inv-upd-btn" data-local-update="${esc(key)}">Update</button>` : ""}
               ${actBtn}
               <button type="button" data-local-gal="${realIdx}">Gallery</button>
+              <button type="button" class="quiet" data-local-ins="${realIdx}" title="Quick benchmarks, stats &amp; reviews">Reviews</button>
               ${canLookup ? `<button type="button" class="quiet" data-local-find="${esc(key)}" ${isBusy ? "disabled" : ""}>${x.civitaiModelId ? "Re-match" : "Find info"}</button>` : ""}
               <button type="button" class="quiet danger" data-del-path="${esc(x.path)}" data-del-name="${esc(x.name)}">Delete</button>
             </div>
@@ -1833,6 +1851,16 @@
       const trigHtml = renderTriggerBar(x.triggerWords, sendBtn);
       const descHtml = x.description ? renderDescBlock(x.description, `local:${key}`, "src-desc inv-row-desc") : "";
       const kindBadge = renderLocalKindBadge(x);
+      const sMod = Safety();
+      const localTags = sMod?.classifyModelTags ? sMod.classifyModelTags({
+        name: `${title} ${x.name || ""}`,
+        versionName: x.versionName || "",
+        baseModel: x.civitaiBase || x.family || "",
+        subfolder: x.subfolder || "",
+        description: x.description || "",
+        filenames: [x.name || ""],
+      }) : [];
+      const localTagsHtml = sMod?.renderModelTagsHTML ? sMod.renderModelTagsHTML(localTags, 5) : "";
       const badge = invMatchBadge(x, isBusy);
       const rematchHtml = renderRematchRow(x, key, isBusy);
       const chkHtml = invSelectMode ? `<label class="m-sel-chk" style="margin-top:2px" title="Select ${esc(title)}"><input type="checkbox" data-inv-chk="${esc(x.path)}" ${isSel ? "checked" : ""}></label>` : "";
@@ -1848,6 +1876,7 @@
               ${badge}
             </div>
             ${x.versionName ? `<div class="inv-card-sub" title="${esc(x.versionName)}">${esc(x.versionName)}</div>` : ""}
+            ${localTagsHtml}
             <div class="inv-card-meta">${metaParts}</div>
             ${descHtml}
             ${trigHtml}
@@ -1856,6 +1885,7 @@
               ${getEffectiveUpdate(x)?.hasUpdate ? `<button type="button" class="inv-upd-btn" data-local-update="${esc(key)}">Update</button>` : ""}
               ${actBtn}
               <button type="button" data-local-gal="${realIdx}">Gallery</button>
+              <button type="button" class="quiet" data-local-ins="${realIdx}" title="Quick benchmarks, stats &amp; reviews">Reviews</button>
               ${canLookup ? `<button type="button" class="quiet" data-local-find="${esc(key)}" ${isBusy ? "disabled" : ""}>${x.civitaiModelId ? "Re-match" : "Find info"}</button>` : ""}
               ${x.civitaiUrl ? `<a class="src-ext-link" href="${esc(x.civitaiUrl)}" target="_blank" rel="noopener">Source</a>` : ""}
               <button type="button" class="quiet danger" data-del-path="${esc(x.path)}" data-del-name="${esc(x.name)}">Delete</button>
@@ -2078,7 +2108,7 @@
     const mine = ++searchSeq; // a slow answer to an earlier search must not replace the newer one
     if (activeSource === "hf-gguf") return;
     const msg = $("src-msg");
-    if (!more) { items = []; nextCursor = ""; opened.clear(); window.SLMultitaskerSafety?.clearSafetyFilter?.(srcSafetyFilter); }
+    if (!more) { items = []; nextCursor = ""; opened.clear(); srcTaskFilter.clear(); window.SLMultitaskerSafety?.clearSafetyFilter?.(srcSafetyFilter); }
     msg.textContent = `Searching ${activeSource === "civitai" ? "civitai.red" : activeSource === "github" ? "GitHub" : "Hugging Face"}…`;
     const params = new URLSearchParams({ limit: "40" });   // enough to choose the best fits from
     const src = activeSource === "civitai" ? "civitai" : activeSource === "github" ? "github" : "hf";
@@ -2137,6 +2167,7 @@
 
   const Safety = () => window.SLMultitaskerSafety;
   const srcSafetyFilter = { group: "", subs: new Set() };
+  const srcTaskFilter = new Set();
 
   function getCardVersions(m, det) {
     const detVers = Array.isArray(det?.versions) ? normalizeVersionList(det.versions) : [];
@@ -2174,17 +2205,45 @@
       return s ? s.classifyModel({
         name: m.title || m.id,
         author: m.author,
+        type: m.type,
+        baseModel: activeVer ? activeVer.baseModel : m.baseModel,
+        subfolder: m.subfolder,
         tags: [...(m.tags || []), ...(activeVer ? activeVer.triggerWords : (m.triggerWords || [])), m.type, activeVer ? activeVer.baseModel : m.baseModel].filter(Boolean),
         description: activeVer ? activeVer.description : m.description,
         nsfw: m.nsfw,
       }) : null;
+    });
+    const tagsList = items.map(m => {
+      const det = details.get(`${m.source}:${m.id}`);
+      const activeVer = m.source === "civitai" ? getActiveVersion(m, det) : null;
+      const filenames = det?.files ? det.files.map(f => f.name) : [];
+      return s?.classifyModelTags ? s.classifyModelTags({
+        name: m.title || m.id,
+        versionName: activeVer ? activeVer.name : (m.versionName || ""),
+        baseModel: activeVer ? activeVer.baseModel : m.baseModel,
+        type: m.type,
+        subfolder: m.subfolder,
+        tags: m.tags || [],
+        description: activeVer ? activeVer.description : m.description,
+        filenames,
+      }) : [];
     });
     const sfBox = $("src-safety-filters");
     if (sfBox && s) {
       sfBox.hidden = !items.length;
       sfBox.innerHTML = items.length ? s.buildFilterBarHTML(clsList, srcSafetyFilter) : "";
     }
-    const pairs = items.map((m, i) => ({ m, idx: i, cls: clsList[i] })).filter(({ cls }) => !s || s.matchesSafetyFilter(cls, srcSafetyFilter));
+    const tfBox = $("src-task-filters");
+    if (tfBox && s?.MODEL_TASK_FILTERS) {
+      const tCounts = {};
+      for (const tl of tagsList) for (const t of tl) tCounts[t.id] = (tCounts[t.id] || 0) + 1;
+      const chips = s.MODEL_TASK_FILTERS.filter(f => (tCounts[f.id] || 0) > 0 || srcTaskFilter.has(f.id));
+      tfBox.hidden = !chips.length;
+      tfBox.innerHTML = chips.map(f => `<button type="button" class="chip src-task-chip" data-task-tag="${esc(f.id)}" aria-pressed="${srcTaskFilter.has(f.id)}">${esc(f.label)} <span class="safety-cnt">${tCounts[f.id] || 0}</span></button>`).join("");
+    }
+    const pairs = items.map((m, i) => ({ m, idx: i, cls: clsList[i], capTags: tagsList[i] }))
+      .filter(({ cls, capTags }) => (!s || s.matchesSafetyFilter(cls, srcSafetyFilter))
+        && (!srcTaskFilter.size || capTags.some(t => srcTaskFilter.has(t.id))));
     const srcLimEl = $("src-limit");
     if (srcLimEl && Number(srcLimEl.value) !== srcLimit) srcLimEl.value = String(srcLimit);
     const visiblePairs = srcLimit > 0 ? pairs.slice(0, srcLimit) : pairs;
@@ -2195,13 +2254,13 @@
     }
     const msg = $("src-msg");
     if (msg && items.length) {
-      if (s?.hasActiveSafetyFilter?.(srcSafetyFilter)) {
+      if (s?.hasActiveSafetyFilter?.(srcSafetyFilter) || srcTaskFilter.size) {
         msg.textContent = `${visiblePairs.length < pairs.length ? `Showing ${visiblePairs.length} of ${pairs.length}` : `${pairs.length}`} of ${items.length} results matching filter`;
       } else if (visiblePairs.length < pairs.length) {
         msg.textContent = `Showing ${visiblePairs.length} of ${pairs.length} results`;
       }
     }
-    list.innerHTML = visiblePairs.map(({ m, idx, cls }) => {
+    list.innerHTML = visiblePairs.map(({ m, idx, cls, capTags }) => {
       const key = `${m.source}:${m.id}`;
       const isOpen = opened.has(key);
       const det = details.get(key);
@@ -2209,12 +2268,17 @@
       const vers = isCiv ? getCardVersions(m, det) : [];
       const activeVer = isCiv ? getActiveVersion(m, det) : null;
       const subText = s && cls ? s.safetySubsText(cls) : "";
+      const approvalTotal = (Number(m.likes) || 0) + (Number(m.thumbsDown) || 0);
+      const approvalStr = isCiv && approvalTotal > 0 && (Number(m.thumbsDown) || 0) > 0
+        ? `${Math.round(100 * (Number(m.likes) || 0) / approvalTotal)}% up`
+        : "";
       const statsStr = m.source === "github"
         ? `${compact(m.likes)} stars`
-        : `${compact(m.downloads)} downloads · ${compact(m.likes)} likes`;
+        : `${compact(m.downloads)} downloads · ${compact(m.likes)} likes${approvalStr ? ` (${approvalStr})` : ""}${m.comments ? ` · ${compact(m.comments)} comments` : ""}`;
       const cardBase = activeVer ? activeVer.baseModel : m.baseModel;
       const cardUpdated = activeVer ? activeVer.publishedAt : m.updated;
       const cardThumb = activeVer ? activeVer.thumbnail : m.thumbnail;
+      const capTagsHtml = s?.renderModelTagsHTML ? s.renderModelTagsHTML(capTags, 6) : "";
       const metaParts = [
         m.author ? esc(m.author) : "",
         m.type ? glTerm(m.type) : "",
@@ -2288,12 +2352,14 @@
               ${cls && s?.safetyBadgeHTML ? s.safetyBadgeHTML(cls) : ""}
             </div>
             ${verSelectHtml}
+            ${capTagsHtml}
             <div class="src-meta">${metaParts}</div>
             <div class="src-desc-slot" data-desc-slot="${esc(key)}">${cardDesc ? renderDescBlock(cardDesc, descKey, "src-desc") : ""}</div>
             ${trigHtml}
             <div class="src-actions">
               <button type="button" data-expand-key="${esc(key)}" data-src="${esc(m.source)}" data-id="${esc(m.id)}" data-ver-id="${esc(activeVer?.id || "")}">${isOpen ? "Hide files" : "Files"}</button>
               <button type="button" data-gal-idx="${idx}">Gallery</button>
+              <button type="button" class="quiet" data-ins-idx="${idx}" title="Quick benchmarks, stats &amp; reviews">Reviews</button>
               ${m.url ? `<a class="src-ext-link" href="${esc(m.url)}" target="_blank" rel="noopener">Source</a>` : ""}
             </div>
           </div>
@@ -2981,6 +3047,168 @@
     fetchGalleryFeed(false);
   }
 
+  // ---------- Quick Benchmarks & Reviews Modal ----------
+  const insState = { tab: "bench", ctx: null, data: null, loading: false, error: "", req: 0 };
+
+  function buildPcEstimate(ctx, data) {
+    const hw = window.SLMultitaskerModels?.getHw?.() || null;
+    const vramGB = hw?.vram ? hw.vram / (2 ** 30) : 0;
+    const tags = Safety()?.classifyModelTags ? Safety().classifyModelTags({
+      name: ctx?.title || data?.title || "",
+      versionName: ctx?.versionName || "",
+      baseModel: data?.baseModel || ctx?.baseModel || "",
+      type: data?.type || ctx?.type || "",
+      tags: [...(ctx?.tags || []), ...(data?.tags || [])],
+      description: data?.description || ctx?.description || "",
+      filenames: ctx?.filenames || [],
+    }) : [];
+    const tagIds = new Set(tags.map(t => t.id));
+    const notes = [];
+    if (vramGB > 0) {
+      notes.push(`Detected GPU VRAM: ${vramGB.toFixed(1)} GB${vramGB <= 8.5 ? " (compact/quantized builds recommended)" : ""}.`);
+    }
+    if (ctx?.localBytes) notes.push(`Installed file size: ${size(ctx.localBytes)}.`);
+    else if (data?.versions?.length) {
+      const sizes = data.versions.flatMap(v => [v.minBytes, v.maxBytes]).filter(n => n > 0);
+      if (sizes.length) notes.push(`Download range across versions: ${size(Math.min(...sizes))} – ${size(Math.max(...sizes))}.`);
+    }
+    if (tagIds.has("ti2v")) notes.push("Supports both Text to Video and Image to Video.");
+    else if (tagIds.has("i2v")) notes.push("Needs a starting reference image (Image to Video).");
+    else if (tagIds.has("t2v")) notes.push("Works directly from text prompts (Text to Video).");
+    if (tagIds.has("fl2v")) notes.push("Supports First/Last Frame transitions.");
+    if (tagIds.has("distilled")) notes.push("Distilled / fast variant — typically uses 4–8 steps and low CFG.");
+    if (tagIds.has("quantized") && vramGB > 0 && vramGB <= 10) notes.push("Quantized weights help larger models fit with lower VRAM offload.");
+    if (data?.versions?.some(v => v.pickle)) notes.push("Heads up: at least one version uses pickle (.ckpt/.pt) files — prefer .safetensors or .gguf.");
+    return { tags, notes };
+  }
+
+  function renderInsightsModal() {
+    const body = $("src-ins-body");
+    if (!body) return;
+    document.querySelectorAll("#src-ins-tabs button").forEach(b => {
+      b.setAttribute("aria-pressed", String(b.dataset.insTab === insState.tab));
+    });
+    const ctx = insState.ctx || {};
+    const data = insState.data;
+    const ext = $("src-ins-ext");
+    const extUrl = data?.url || ctx.url || "";
+    if (ext) { ext.hidden = !extUrl; if (extUrl) ext.href = extUrl; }
+
+    const { tags, notes } = buildPcEstimate(ctx, data);
+    const st = data?.stats || {};
+    const downloads = st.downloads ?? ctx.downloads ?? 0;
+    const likes = st.likes ?? ctx.likes ?? 0;
+    const comments = st.comments ?? ctx.comments ?? 0;
+    const thumbsDown = st.thumbsDown ?? ctx.thumbsDown ?? 0;
+    const approval = st.approvalPct ?? ((likes + thumbsDown > 0 && thumbsDown > 0) ? Math.round(1000 * likes / (likes + thumbsDown)) / 10 : null);
+    const rating = st.rating || ctx.rating || 0;
+
+    if (insState.loading && !data) {
+      body.innerHTML = `${tags.length ? Safety().renderModelTagsHTML(tags, 8) : ""}<div class="dim">Loading live stats, benchmarks &amp; reviews…</div>`;
+      return;
+    }
+
+    if (insState.tab === "reviews") {
+      const revs = data?.reviews || [];
+      const revLink = data?.reviewsUrl || data?.url || ctx.url || "";
+      const listHtml = revs.length
+        ? `<div class="src-ins-revs">${revs.map(r => `<article class="src-ins-rev">
+            <div class="src-ins-rev-head">
+              ${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title || r.author || "Review")}</a>` : `<b>${esc(r.author || "User")}</b>`}
+              ${r.title ? `<span class="dim">by ${esc(r.author || "User")}</span>` : ""}
+              ${r.recommended === true ? `<span class="src-tag" style="--tc:#2ee59d">Recommended</span>` : r.recommended === false ? `<span class="src-tag" style="--tc:#fb7185">Not rec.</span>` : ""}
+              ${r.rating ? `<span class="dim">★ ${esc(r.rating)}/5</span>` : ""}
+              ${r.status ? `<span class="dim">${esc(r.status)}</span>` : ""}
+              ${r.comments ? `<span class="dim">${compact(r.comments)} replies</span>` : ""}
+              ${r.date ? `<span class="dim" style="margin-left:auto">${esc(r.date)}</span>` : ""}
+            </div>
+            ${r.text ? `<p>${esc(r.text)}</p>` : ""}
+          </article>`).join("")}</div>`
+        : `<div class="src-ins-note">${esc(data?.reviewsNote || insState.error || "No public review text returned by the source API.")}${revLink ? ` <a href="${esc(revLink)}" target="_blank" rel="noopener" style="color:var(--mint)">Open reviews on source ↗</a>` : ""}</div>`;
+      body.innerHTML = `${listHtml}${revs.length && revLink ? `<div class="dim" style="font-size:12px"><a href="${esc(revLink)}" target="_blank" rel="noopener" style="color:var(--mint)">See all reviews &amp; discussions ↗</a></div>` : ""}`;
+      return;
+    }
+
+    if (insState.tab === "tags") {
+      const tagRows = tags.length
+        ? `<div class="src-ins-card"><h4>Detected capabilities &amp; specs</h4>${tags.map(t => `<div class="src-ins-tag-row"><span class="src-tag" style="--tc:${esc(t.color)}">${esc(t.label)}</span><span>${esc(t.tip || "")}</span></div>`).join("")}</div>`
+        : `<div class="src-ins-note">No specialized video/speed/quantization tags were detected from this model's metadata.</div>`;
+      const desc = data?.description || ctx.description || "";
+      body.innerHTML = `${tagRows}${desc ? `<div class="src-ins-card"><h4>Summary from source</h4><div style="white-space:pre-wrap;color:var(--muted);font-size:12.5px">${esc(desc)}</div></div>` : ""}`;
+      return;
+    }
+
+    // Benchmarks & stats tab
+    const kpis = [
+      ctx.fitLabel ? { k: "This PC", v: ctx.fitLabel } : null,
+      approval != null ? { k: "Approval", v: `${approval}%` } : (rating > 0 ? { k: "Rating", v: `★ ${rating.toFixed(2)}` } : null),
+      { k: data?.source === "github" ? "Stars" : "Downloads", v: compact(data?.source === "github" ? likes : downloads) },
+      data?.source === "github" ? { k: "Forks", v: compact(st.forks || 0) } : { k: "Likes / Up", v: compact(likes) },
+      (comments || st.ratingCount) ? { k: data?.source === "github" ? "Open issues" : "Comments", v: compact(comments || 0) } : null,
+      st.totalParams ? { k: "Parameters", v: `${(st.totalParams / 1e9).toFixed(1)}B` } : null,
+    ].filter(Boolean);
+    const kpiHtml = `<div class="src-ins-kpis">${kpis.map(x => `<div class="src-ins-kpi"><span>${esc(x.k)}</span><b>${esc(x.v)}</b></div>`).join("")}</div>`;
+
+    const benchRows = data?.benchmarks || [];
+    const benchHtml = benchRows.length
+      ? `<div class="src-ins-card"><h4>Published benchmarks (from model card)</h4><div class="src-ins-table-wrap"><table class="src-ins-table"><thead><tr><th>Metric</th><th>Value</th><th>Dataset / Row</th><th>Source</th></tr></thead><tbody>${
+        benchRows.map(b => `<tr><td>${esc(b.metric)}</td><td><b>${esc(b.value)}</b></td><td>${esc(b.dataset || "—")}</td><td class="dim">${esc(b.source)}</td></tr>`).join("")
+      }</tbody></table></div></div>`
+      : `<div class="src-ins-note">${esc(data?.benchmarksNote || (insState.error ? `Live lookup failed: ${insState.error}` : "Showing local metadata & PC estimate."))}</div>`;
+
+    const vers = data?.versions || [];
+    const verHtml = vers.length
+      ? `<div class="src-ins-card"><h4>Version comparison</h4><div class="src-ins-table-wrap"><table class="src-ins-table"><thead><tr><th>Version</th><th>Base</th><th>Size</th><th>Format</th><th>Downloads</th><th>Likes</th></tr></thead><tbody>${
+        vers.map(v => `<tr><td>${esc(v.name)}${v.publishedAt ? ` <span class="dim">${esc(v.publishedAt)}</span>` : ""}</td><td>${esc(v.baseModel || "—")}</td><td>${v.minBytes ? (v.minBytes === v.maxBytes ? size(v.minBytes) : `${size(v.minBytes)}–${size(v.maxBytes)}`) : "—"}</td><td>${esc((v.formats || []).join("/") || "—")}${v.pickle ? ` <span style="color:#fbbf24" title="Contains pickle file">⚠</span>` : ""}</td><td>${compact(v.downloads)}</td><td>${compact(v.likes)}</td></tr>`).join("")
+      }</tbody></table></div></div>`
+      : "";
+
+    const lic = data?.license || {};
+    const licPills = [];
+    if (lic.name) licPills.push(`License: ${lic.name}`);
+    if (Array.isArray(lic.allowCommercialUse) && lic.allowCommercialUse.length) licPills.push(`Commercial: ${lic.allowCommercialUse.join(", ")}`);
+    if (lic.allowNoCredit) licPills.push("No credit required");
+    if (lic.allowDerivatives === false) licPills.push("No derivatives");
+    const licHtml = licPills.length ? `<div class="src-ins-lic">${licPills.map(p => `<span class="src-tag" style="--tc:#94a3b8">${esc(p)}</span>`).join("")}</div>` : "";
+
+    const pcHtml = notes.length
+      ? `<div class="src-ins-card"><h4>Quick PC estimate <span class="dim" style="font-weight:400">(not a measured benchmark)</span></h4><ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:3px">${notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul></div>`
+      : "";
+
+    body.innerHTML = `${tags.length ? Safety().renderModelTagsHTML(tags, 8) : ""}${kpiHtml}${pcHtml}${benchHtml}${verHtml}${licHtml}`;
+  }
+
+  async function openModelInsights(ctx = {}) {
+    const dlg = $("src-insights-box");
+    if (!dlg) return;
+    insState.tab = "bench";
+    insState.ctx = ctx;
+    insState.data = null;
+    insState.error = "";
+    insState.loading = Boolean(ctx.source && ctx.id && ctx.source !== "local");
+    const mine = ++insState.req;
+    if ($("src-ins-title")) $("src-ins-title").textContent = `${ctx.title || ctx.id || "Model"} · Stats & Reviews`;
+    if ($("src-ins-sub")) $("src-ins-sub").textContent = [ctx.author, ctx.versionName, ctx.baseModel].filter(Boolean).join(" · ");
+    renderInsightsModal();
+    dlg.showModal();
+    if (!insState.loading) return;
+    try {
+      const p = new URLSearchParams({ source: ctx.source, id: ctx.id });
+      if (ctx.versionId) p.set("versionId", ctx.versionId);
+      const res = await helper("/sources/insights?" + p.toString());
+      if (insState.req !== mine) return;
+      insState.data = res;
+    } catch (err) {
+      if (insState.req !== mine) return;
+      insState.error = err?.message || "Could not reach source API.";
+    } finally {
+      if (insState.req === mine) {
+        insState.loading = false;
+        renderInsightsModal();
+      }
+    }
+  }
+
   function wireUI() {
     if (!$("src-tabs")) return;
     $("src-safety-filters")?.addEventListener("click", e => {
@@ -2991,9 +3219,26 @@
       else if (btn.dataset.safetySub) s.toggleSafetySub(srcSafetyFilter, btn.dataset.safetySub);
       renderResults();
     });
+    $("src-task-filters")?.addEventListener("click", e => {
+      const btn = e.target.closest("[data-task-tag]");
+      if (!btn) return;
+      const id = btn.dataset.taskTag;
+      if (srcTaskFilter.has(id)) srcTaskFilter.delete(id);
+      else srcTaskFilter.add(id);
+      renderResults();
+    });
+    $("src-ins-close")?.addEventListener("click", () => $("src-insights-box")?.close());
+    $("src-insights-box")?.addEventListener("click", e => { if (e.target === $("src-insights-box")) $("src-insights-box").close(); });
+    $("src-ins-tabs")?.addEventListener("click", e => {
+      const b = e.target.closest("[data-ins-tab]");
+      if (!b) return;
+      insState.tab = b.dataset.insTab;
+      renderInsightsModal();
+    });
     $("src-tabs").onclick = e => {
       const b = e.target.closest("button"); if (!b) return;
       activeSource = b.dataset.src;
+      srcTaskFilter.clear();
       Safety()?.clearSafetyFilter?.(srcSafetyFilter);
       syncSourcePanels();
       if (activeSource !== "hf-gguf") searchExt(false);
@@ -3121,6 +3366,35 @@
           url: m.url,
           description: activeVer ? activeVer.description : (m.description || srcDescCache.get(k) || det?.description || ""),
           triggerWords: activeVer ? activeVer.triggerWords : (m.triggerWords?.length ? m.triggerWords : (det?.triggerWords || [])),
+        });
+        return;
+      }
+      if (d.insIdx != null) {
+        const m = items[+d.insIdx];
+        if (!m) return;
+        const k = `${m.source}:${m.id}`;
+        const det = details.get(k);
+        const activeVer = m.source === "civitai" ? getActiveVersion(m, det) : null;
+        const fit = resultFit(m);
+        openModelInsights({
+          source: m.source,
+          id: m.id,
+          versionId: activeVer ? activeVer.id : (m.versionId || ""),
+          versionName: activeVer ? activeVer.name : (m.versionName || ""),
+          title: m.title,
+          author: m.author,
+          type: m.type,
+          baseModel: activeVer ? activeVer.baseModel : m.baseModel,
+          url: m.url,
+          downloads: m.downloads,
+          likes: m.likes,
+          thumbsDown: m.thumbsDown,
+          comments: m.comments,
+          rating: m.rating,
+          tags: m.tags || [],
+          description: activeVer ? activeVer.description : (m.description || srcDescCache.get(k) || det?.description || ""),
+          filenames: det?.files ? det.files.map(f => f.name) : [],
+          fitLabel: fit?.label || "",
         });
         return;
       }
@@ -3256,6 +3530,27 @@
           description: x.description || "",
           triggerWords: x.triggerWords || [],
           localIdx: idx,
+        });
+        return;
+      }
+      if (d.localIns != null) {
+        const x = invData?.items?.[+d.localIns];
+        if (!x) return;
+        openModelInsights({
+          source: x.civitaiModelId ? "civitai" : "local",
+          id: x.civitaiModelId || "",
+          versionId: x.civitaiVersionId || "",
+          versionName: x.versionName || "",
+          title: invCleanTitle(x),
+          author: x.author || "",
+          baseModel: x.civitaiBase || (x.family && x.family !== "other" ? x.family : ""),
+          url: x.civitaiUrl || "",
+          downloads: x.downloads || 0,
+          likes: x.likes || 0,
+          description: x.description || "",
+          filenames: [x.name || ""],
+          localBytes: Number(x.size) || 0,
+          fitLabel: x.subfolder || "",
         });
         return;
       }

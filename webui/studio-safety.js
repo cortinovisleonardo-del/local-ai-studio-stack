@@ -75,6 +75,19 @@
   const VISION_RE = /\bvision\b|\bmultimodal\b|\bllava\b|\bpixtral\b|qwen\d*[-_\s.]?\d*vl|\bimage[-_\s]?text\b|visual/i;
   const MOE_RE = /\bmoe\b|mixture[-_\s]?of[-_\s]?experts|\bmixtral\b|\ba\d+b\b/i;
   const INSTRUCT_RE = /\binstruct\b|\bchat\b|\bassistant\b|\bit\b/i;
+  const MEDIA_TYPE_RE = /^(checkpoint|lora|locon|lycoris|dora|controlnet|vae|motionmodule|upscaler|textualinversion|hypernetwork|poses|workflows|wildcards|aestheticgradient|diffusion_models|unet|animatediff_models|clip_vision|text_encoders|upscale_models|ultralytics|sams|embeddings|text-to-image|image-to-image|text-to-video|image-to-video|video-to-video|text-to-3d|image-to-3d|unconditional-image-generation)$/i;
+  const MEDIA_NAME_RE = /\b(wan\s*video|wan\s*2\.?\d|minimax\s*h\d|hailuo|ltx[-_\s]?[12v]|hunyuan[-_\s]?video|cogvideo|mochi[-_\s]?1|animatediff|svd\b|stable[-_\s]?video|sdxl|sd\s*1\.?5|illustrious|noobai|pony|flux\.?1|chroma|z[-_\s]?image|qwen[-_\s]?image|hidream|kolors|auraflow|lumina|krea|trellis|pixal3d|tripo|hunyuan3d)\b/i;
+
+  function isMediaModel(meta = {}) {
+    if (meta.media === true) return true;
+    const type = String(meta.type || meta.pipelineTag || meta.pipeline_tag || "").trim();
+    const base = String(meta.baseModel || meta.civitaiBase || "").trim();
+    const sub = String(meta.subfolder || "").trim();
+    const name = String(meta.name || meta.title || meta.id || "");
+    if (MEDIA_TYPE_RE.test(type) || MEDIA_TYPE_RE.test(sub)) return true;
+    if (MEDIA_NAME_RE.test(base) || MEDIA_NAME_RE.test(name)) return true;
+    return false;
+  }
 
   function classifyModel(meta = {}) {
     const name = String(meta.name || meta.title || meta.id || "");
@@ -83,6 +96,7 @@
     const desc = String(meta.description || "");
     const arch = String(meta.architecture || "");
     const pipe = String(meta.pipelineTag || meta.pipeline_tag || "");
+    const media = isMediaModel(meta);
 
     const hay = [name, author, tags.join(" "), desc, arch, pipe].filter(Boolean).join(" ");
     const reasons = [];
@@ -103,9 +117,9 @@
     const isMoe = MOE_RE.test(hay) || /moe/i.test(arch);
 
     if (reasons.length > 0) {
-      if (ROLEPLAY_RE.test(hay)) ablitSubs.add("roleplay");
-      if (isVision) ablitSubs.add("vision");
-      if (isMoe) ablitSubs.add("moe");
+      if (!media && ROLEPLAY_RE.test(hay)) ablitSubs.add("roleplay");
+      if (!media && isVision) ablitSubs.add("vision");
+      if (!media && isMoe) ablitSubs.add("moe");
       if (!ablitSubs.size) ablitSubs.add("uncensored");
       const g = GROUPS.abliterated;
       return {
@@ -119,11 +133,13 @@
     }
 
     const cenSubs = new Set();
-    if (REASONING_RE.test(hay)) cenSubs.add("reasoning");
-    if (CODING_RE.test(hay)) cenSubs.add("coding");
-    if (isVision) cenSubs.add("vision");
-    if (isMoe) cenSubs.add("moe");
-    if (INSTRUCT_RE.test(hay) || !cenSubs.size) cenSubs.add("instruct");
+    if (!media) {
+      if (REASONING_RE.test(hay)) cenSubs.add("reasoning");
+      if (CODING_RE.test(hay)) cenSubs.add("coding");
+      if (isVision) cenSubs.add("vision");
+      if (isMoe) cenSubs.add("moe");
+      if (INSTRUCT_RE.test(hay) || !cenSubs.size) cenSubs.add("instruct");
+    }
 
     const g = GROUPS.censored;
     return {
@@ -134,6 +150,92 @@
       subs: g.subs.map(s => s.id).filter(id => cenSubs.has(id)),
       reasons: ["no uncensored/abliterated markers"],
     };
+  }
+
+  // ---------- Model capability & spec tags (video modes, speed, quantization, size) ----------
+  const MODEL_TASK_FILTERS = Object.freeze([
+    { id: "ti2v", label: "TI2V" },
+    { id: "t2v", label: "Text to Video" },
+    { id: "i2v", label: "Image to Video" },
+    { id: "fl2v", label: "First/Last Frame" },
+    { id: "v2v", label: "Video to Video" },
+    { id: "av", label: "Audio + Video" },
+    { id: "distilled", label: "Fast" },
+    { id: "quantized", label: "Quantized" },
+    { id: "3d-gen", label: "3D" },
+  ]);
+
+  function classifyModelTags(meta = {}) {
+    const primary = [
+      meta.name || meta.title || "",
+      meta.versionName || "",
+      meta.baseModel || meta.civitaiBase || "",
+      meta.type || "",
+      meta.pipelineTag || meta.pipeline_tag || "",
+      meta.subfolder || "",
+      ...(Array.isArray(meta.tags) ? meta.tags : []),
+      ...(Array.isArray(meta.filenames) ? meta.filenames : []),
+    ].filter(Boolean).join(" ");
+    const full = [primary, String(meta.description || "").slice(0, 600)].filter(Boolean).join(" ");
+
+    const tags = [];
+    const seen = new Set();
+    const push = (id, label, color, group = "spec", tip = "") => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      tags.push({ id, label, color, group, glTerm: id, tip: tip || label });
+    };
+
+    const hasTi2v = /(?:^|[\s_/|.,(\[-])(ti2v|t2i2v|text[-_\s/]*image[-_\s]*to[-_\s]*video|text[-_\s]*and[-_\s]*image[-_\s]*to[-_\s]*video)(?:$|[\s_/|.,)\]-])/i.test(full);
+    const hasT2v = /(?:^|[\s_/|.,(\[-])(t2v|t2va|text\s*2\s*video|text[-_\s]+to[-_\s]+video|txt2vid|text2vid)(?:$|[\s_/|.,)\]-])/i.test(full);
+    const hasI2v = /(?:^|[\s_/|.,(\[-])(i2v|i2va|img\s*2\s*vid(?:eo)?|image\s*2\s*video|image[-_\s]+to[-_\s]+video|img2video)(?:$|[\s_/|.,)\]-])/i.test(full);
+    const hasFl2v = /(?:^|[\s_/|.,(\[-])(fl2va?|flf2v|first[-_/\s]*last(?:[-_\s]*frame)?|keyframe[-_\s]*to[-_\s]*video)(?:$|[\s_/|.,)\]-])/i.test(full);
+    const hasV2v = /(?:^|[\s_/|.,(\[-])(v2v|vid\s*2\s*vid|video[-_\s]+to[-_\s]+video|video2video)(?:$|[\s_/|.,)\]-])/i.test(full);
+    const hasAv = /(?:^|[\s_/|.,(\[-])(fl2va|t2va|i2va|audio[-_\s+]+video|with[-_\s]+audio|lip[-_\s]?sync|synced[-_\s]+audio)(?:$|[\s_/|.,)\]-])/i.test(full) || /\bltx[-_\s]?2\.?\d?\b/i.test(primary);
+
+    if (hasTi2v || (hasT2v && hasI2v)) {
+      push("ti2v", "Text & Image to Video", "#a78bfa", "mode", "Supports both Text to Video and Image to Video");
+    } else {
+      if (hasT2v) push("t2v", "Text to Video", "#2ee59d", "mode", "Generates video clips from a text prompt");
+      if (hasI2v) push("i2v", "Image to Video", "#38bdf8", "mode", "Animates a starting reference image");
+    }
+    if (hasFl2v) push("fl2v", "First/Last Frame", "#fbbf24", "mode", "Animates between first and last keyframes");
+    if (hasV2v) push("v2v", "Video to Video", "#60a5fa", "mode", "Restyles or edits an existing input video");
+    if (hasAv) push("av", "Audio + Video", "#f59e0b", "mode", "Generates synchronized audio alongside video");
+
+    if (/(?:^|[\s_/|.,(\[-])(trellis|pixal3d|hunyuan3d|tripo(?:sr)?|text[-_\s]+to[-_\s]+3d|image[-_\s]+to[-_\s]+3d)(?:$|[\s_/|.,)\]-])/i.test(primary)) {
+      push("3d-gen", "3D", "#fb7185", "mode", "Generates 3D geometry / mesh assets");
+    }
+    if (/\b(animatediff|motion[-_\s]?module|motion[-_\s]?lora)\b/i.test(primary)) {
+      push("motion", "Motion", "#22d3ee", "mode", "Motion module / LoRA for animated loops");
+    }
+    if (/\b(inpaint(?:ing)?|outpaint(?:ing)?)\b/i.test(primary)) {
+      push("inpaint", "Inpaint", "#c084fc", "mode", "Specialized for editing masked regions");
+    }
+    if (/\b(controlnet|ip[-_\s]?adapter|union[-_\s]?sdxl|canny|openpose)\b/i.test(primary)) {
+      push("controlnet", "Control", "#2dd4bf", "mode", "Conditioning / structural guidance model");
+    }
+
+    if (/(?:^|[\s_/|.,(\[-])(lightning|turbo|lightspeed|lcm|dmd2?|hyper|distill(?:ed)?|fusionx|schnell|[2468][-_\s]?steps?)(?:$|[\s_/|.,)\]-])/i.test(primary)) {
+      push("distilled", "Fast / Distilled", "#a3e635", "perf", "Distilled for fewer sampling steps and faster runs");
+    }
+    if (/(?:^|[\s_/|.,(\[-])(gguf|fp8|fp4|int8|int6|int4|nvfp4|mxfp8|w4a8|convrot|nf4|awq|gptq|q[234568]_k[_\w]*|q8_0)(?:$|[\s_/|.,)\]-])/i.test(primary)) {
+      push("quantized", "Quantized", "#94a3b8", "spec", "Compressed weights to reduce VRAM usage");
+    }
+    if (/\bpruned\b/i.test(primary)) {
+      push("pruned", "Pruned", "#cbd5e1", "spec", "Trimmed checkpoint with smaller file size");
+    }
+    if (/(?:^|[\s_/|.,(\[-])(a14b|dual[-_\s]?noise|high[-_\s]?noise|low[-_\s]?noise|moe)(?:$|[\s_/|.,)\]-])/i.test(primary)) {
+      push("dual-moe", "MoE / Dual", "#f472b6", "spec", "Mixture-of-Experts or high/low noise paired architecture");
+    }
+    const paramM = primary.match(/(?:^|[\s_/\-(])(\d{1,3}(?:\.\d+)?[bB])(?:$|[\s_/.,)\]-])/);
+    if (paramM && !seen.has("params")) {
+      const pLabel = paramM[1].toUpperCase();
+      if (!/^(?:0B|1B)$/.test(pLabel) || /1\.?3B|1B/.test(pLabel)) {
+        tags.push({ id: "params", label: pLabel, color: "#64748b", group: "spec", glTerm: "", tip: `Approx. ${pLabel} parameters` });
+      }
+    }
+    return tags;
   }
 
   function createFilterState() {
@@ -177,6 +279,85 @@
   const esc = s => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
   const GLOSSARY = Object.freeze({
+    // Capability & task tags
+    t2v: {
+      cat: "Video mode",
+      title: "Text to Video (T2V)",
+      desc: "Creates a brand-new video clip directly from your text prompt with no starting image required.",
+      tip: "In the Images tab, switch to Video mode and leave Start Image empty.",
+    },
+    i2v: {
+      cat: "Video mode",
+      title: "Image to Video (I2V)",
+      desc: "Animates a starting reference image according to your motion prompt.",
+      tip: "Best for keeping character identity, outfits, and composition locked across the clip.",
+    },
+    ti2v: {
+      cat: "Video mode",
+      title: "Text & Image to Video (TI2V)",
+      desc: "Unified model that handles both Text to Video (prompt only) and Image to Video (starting frame).",
+      tip: "Great all-rounder — Wan 2.2 TI2V-5B fits comfortably on smaller GPUs.",
+    },
+    fl2v: {
+      cat: "Video mode",
+      title: "First / Last Frame (FL2V)",
+      desc: "Generates smooth motion transitioning between a supplied starting frame and ending frame.",
+      tip: "Ideal for controlled camera moves, loops, and exact before-and-after shots.",
+    },
+    v2v: {
+      cat: "Video mode",
+      title: "Video to Video (V2V)",
+      desc: "Transforms or restyles an existing video clip while following its motion.",
+      tip: "Use moderate denoise values to keep temporal stability.",
+    },
+    av: {
+      cat: "Video mode",
+      title: "Audio + Video",
+      desc: "Generates synchronized audio (speech, ambience, or effects) alongside the video frames.",
+      tip: "Describe both visual action and sound cues in your prompt.",
+    },
+    "3d-gen": {
+      cat: "Task",
+      title: "3D Generation",
+      desc: "Creates 3D meshes and geometry assets from images or text.",
+      tip: "Use these in the 3D tab rather than Images / Video.",
+    },
+    motion: {
+      cat: "Video add-on",
+      title: "Motion Module",
+      desc: "Adds temporal motion capabilities to an image checkpoint (e.g. AnimateDiff for SD 1.5).",
+      tip: "Lightweight (~1.6 GB) and fast for short stylized loops on 6–8 GB VRAM.",
+    },
+    inpaint: {
+      cat: "Task",
+      title: "Inpainting",
+      desc: "Fine-tuned specifically to repaint masked areas cleanly while matching surroundings.",
+      tip: "Produces fewer seams than standard checkpoints when editing parts of an image.",
+    },
+    distilled: {
+      cat: "Speed",
+      title: "Fast / Distilled",
+      desc: "Distilled to reach full quality in far fewer steps (often 4–8 steps instead of 20–50).",
+      tip: "Usually needs low CFG (1.0–2.0) — check the model card for exact step counts.",
+    },
+    quantized: {
+      cat: "Format",
+      title: "Quantized Weights",
+      desc: "Lower-precision weights (GGUF, FP8, INT8, INT4, ConvRot) that cut VRAM use dramatically.",
+      tip: "On 8 GB GPUs, Q4–Q8 GGUF or FP8/INT8 lets you run much larger video models.",
+    },
+    pruned: {
+      cat: "Format",
+      title: "Pruned",
+      desc: "Extra training weights (like optimizer states) were removed to shrink disk size.",
+      tip: "Same inference quality in a smaller download.",
+    },
+    "dual-moe": {
+      cat: "Architecture",
+      title: "MoE / Dual-Noise",
+      desc: "Uses Mixture-of-Experts routing or separate High-Noise and Low-Noise passes.",
+      tip: "Wan 2.2 A14B activates fewer parameters per step; check whether HIGH/LOW pairs are needed.",
+    },
     // Model families (Image & Video)
     anima: {
       cat: "Model family",
@@ -551,6 +732,18 @@
     return cls.subs.map(id => SUB_LABELS[id] || id).join(" · ");
   }
 
+  function renderModelTagsHTML(tags, max = 6) {
+    const list = Array.isArray(tags) ? tags.slice(0, max) : [];
+    if (!list.length) return "";
+    return `<div class="src-tags">${list.map(t => {
+      const style = `--tc:${esc(t.color || "#94a3b8")}`;
+      if (t.glTerm && GLOSSARY[t.glTerm]) {
+        return `<button type="button" class="src-tag src-tag-${esc(t.group || "spec")} gl-badge-btn" data-gl-term="${esc(t.glTerm)}" style="${style}" title="${esc(t.tip + " (click for info)")}">${esc(t.label)}</button>`;
+      }
+      return `<span class="src-tag src-tag-${esc(t.group || "spec")}" style="${style}" title="${esc(t.tip || t.label)}">${esc(t.label)}</span>`;
+    }).join("")}</div>`;
+  }
+
   function buildFilterBarHTML(classifications, st) {
     const list = Array.isArray(classifications) ? classifications : [];
     const counts = { censored: 0, abliterated: 0 };
@@ -669,7 +862,11 @@
     GROUPS,
     SUB_LABELS,
     GLOSSARY,
+    MODEL_TASK_FILTERS,
+    isMediaModel,
     classifyModel,
+    classifyModelTags,
+    renderModelTagsHTML,
     createFilterState,
     hasActiveSafetyFilter,
     clearSafetyFilter,

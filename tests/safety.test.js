@@ -76,4 +76,36 @@ assert.ok(html.includes("Heretic / Huihui"));
 assert.ok(S.safetyBadgeHTML(a1).includes("🔞 ABLITERATED"));
 assert.ok(S.safetySubsText(c1).includes("Coding"));
 
+// 9. Video/media models should NOT leak LLM Instruct/Reasoning labels
+const wanTi2v = S.classifyModel({ name: "Wan Video 2.2", type: "Checkpoint", baseModel: "Wan Video 2.2 TI2V-5B", description: "Wan 2.2 5B for on-site Generation" });
+assert.strictEqual(wanTi2v.group, "censored");
+assert.deepStrictEqual(wanTi2v.subs, []);
+assert.strictEqual(S.safetySubsText(wanTi2v), "");
+
+const minimax = S.classifyModel({ name: "DaSiWa MiniMax H3", type: "Checkpoint", baseModel: "MiniMax H3", description: "Enabling intuitive reasoning over motion" });
+assert.deepStrictEqual(minimax.subs, []);
+
+// 10. Capability & spec tags for video models
+const ti2vTags = S.classifyModelTags({ name: "Wan Video 2.2", versionName: "5B Text-Image-to-Video", baseModel: "Wan Video 2.2 TI2V-5B" });
+assert.ok(ti2vTags.some(t => t.id === "ti2v" && t.label === "Text & Image to Video"));
+assert.ok(ti2vTags.some(t => t.id === "params" && t.label === "5B"));
+assert.ok(S.renderModelTagsHTML(ti2vTags).includes("Text &amp; Image to Video"));
+
+const fl2vaTags = S.classifyModelTags({ name: "Minimax H3 INT8/INT6/INT4 ConvRot", versionName: "FL2VA INT8 Pruned", baseModel: "MiniMax H3" });
+assert.ok(fl2vaTags.some(t => t.id === "fl2v"));
+assert.ok(fl2vaTags.some(t => t.id === "av"));
+assert.ok(fl2vaTags.some(t => t.id === "quantized"));
+assert.ok(fl2vaTags.some(t => t.id === "pruned"));
+
+const fusionTags = S.classifyModelTags({ name: "Wan2.1_14B_FusionX", versionName: "FusionX_Text2Video", baseModel: "Wan Video 14B t2v" });
+assert.ok(fusionTags.some(t => t.id === "t2v" && t.label === "Text to Video"));
+assert.ok(fusionTags.some(t => t.id === "distilled"));
+assert.ok(fusionTags.some(t => t.id === "params" && t.label === "14B"));
+
+const i2vTags = S.classifyModelTags({ name: "Wan2_2-I2V-A14B-Lightning_Q8.gguf", baseModel: "Wan Video 2.2 I2V-A14B" });
+assert.ok(i2vTags.some(t => t.id === "i2v" && t.label === "Image to Video"));
+assert.ok(i2vTags.some(t => t.id === "dual-moe"));
+assert.ok(i2vTags.some(t => t.id === "distilled"));
+assert.ok(i2vTags.some(t => t.id === "quantized"));
+
 console.log("safety.test.js: all checks passed");

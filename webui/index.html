@@ -2680,6 +2680,7 @@
           </select>
         </div>
         <div id="src-safety-filters" class="safety-bar" hidden></div>
+        <div id="src-task-filters" class="safety-bar src-task-bar" hidden></div>
         <div id="src-msg" class="dim" role="status" style="margin:8px 0"></div>
         <div id="src-list"></div>
         <button id="src-more" hidden>Load more</button>
@@ -4040,6 +4041,22 @@
         </div>
       </aside>
     </div>
+  </dialog>
+  <dialog id="src-insights-box" aria-labelledby="src-ins-title">
+    <div class="inv-upd-head">
+      <div class="grow" style="min-width:0">
+        <h3 id="src-ins-title" style="margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Stats &amp; Reviews</h3>
+        <div id="src-ins-sub" class="dim" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></div>
+      </div>
+      <a id="src-ins-ext" class="dim" href="#" target="_blank" rel="noopener" hidden style="font-size:12px;white-space:nowrap">Open source</a>
+      <button type="button" id="src-ins-close" class="quiet" aria-label="Close stats and reviews" style="font-size:18px;line-height:1">×</button>
+    </div>
+    <div id="src-ins-tabs" class="t3-seg src-ins-tabs" role="tablist" aria-label="Model insights sections">
+      <button type="button" data-ins-tab="bench" aria-pressed="true">Benchmarks &amp; stats</button>
+      <button type="button" data-ins-tab="reviews" aria-pressed="false">Reviews</button>
+      <button type="button" data-ins-tab="tags" aria-pressed="false">Tags &amp; notes</button>
+    </div>
+    <div id="src-ins-body" class="src-ins-body"></div>
   </dialog>
   <dialog id="src-gal-lightbox" aria-label="Zoomed gallery image and author prompt">
     <div class="lb-shell">

@@ -258,4 +258,18 @@ assert.equal(switchBackToIlxl.clipSkip, 2);
 assert.equal(switchBackToIlxl.vae, "default");
 assert.equal(switchBackToIlxl.textEncoder, "");
 
+// 11. FLUX.2 Klein, Z-Image-Turbo, and Qwen-Image classification, settings, encoders, and VAEs
+assert.equal(fam.classifyModelByName("flux-2-klein-9b.safetensors").family, "flux2klein");
+assert.equal(fam.classifyModelByName("flux-2-klein-base-4b.safetensors").variant, "base");
+assert.equal(fam.classifyModelByName("z-image-turbo_fp8.safetensors").family, "zimage");
+assert.equal(fam.classifyModelByName("qwen-image-edit-2509.safetensors").family, "qwenimage");
+assert.equal(fam.classifyModelByName("qwen-image-edit-2509.safetensors").variant, "edit");
+assert.equal(fam.getRecommendedSettings({ family: "flux2klein", variant: "distilled" }).steps, 4);
+assert.equal(fam.getRecommendedSettings({ family: "zimage", variant: "turbo" }).steps, 8);
+assert.equal(fam.getRecommendedSettings({ family: "qwenimage", variant: "edit" }).steps, 28);
+assert.equal(fam.bestVaeSpecForFamily("zimage").filename, "ae.safetensors");
+assert.equal(fam.bestVaeSpecForFamily("qwenimage").filename, "qwen_image_vae.safetensors");
+assert.equal(fam.pickMatchingTextEncoder("zimage", ["t5xxl_fp8.safetensors", "qwen_3_4b.safetensors"]).primary, "qwen_3_4b.safetensors");
+assert.equal(fam.pickMatchingTextEncoder("qwenimage", ["qwen_3_4b.safetensors", "qwen_2.5_vl_7b_fp8_scaled.safetensors"]).primary, "qwen_2.5_vl_7b_fp8_scaled.safetensors");
+
 console.log("comfy-families tests ok");

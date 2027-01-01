@@ -1363,12 +1363,28 @@
     return q ? (file, i) => vectors.get(file)?.[i]?.reduce((sum, x, n) => sum + x * q[n], 0) : null;
   }
   const DOCUMENT = /\.(pdf|docx?|xlsx?|pptx?|od[tsp]|rtf|epub|eml|msg)$/i;
-  async function readFile(f) {
-    if (/^image\/(?!svg)/.test(f.type)) return { name: f.name, isImage: true, dataUrl: await picture(f, 1024), text: "" };
+  const OCR_IMG = /\.(png|jpe?g|webp|bmp|tiff?)$/i;
+  const ocrOn = () => localStorage.getItem("sl_multitasker_lib_ocr") !== "off";
+  const imageOcrOn = () => localStorage.getItem("sl_multitasker_lib_img_ocr") === "on";
+  async function readFile(f, opts = {}) {
+    const isPic = /^image\/(?!svg)/.test(f.type) || OCR_IMG.test(f.name);
+    if (isPic) {
+      if (opts.ocrImages || imageOcrOn()) {
+        toast(`Extracting text (OCR) from ${f.name}…`);
+        try {
+          const got = await askDocs(`/docs/read?name=${encodeURIComponent(f.name)}&ocr=1`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f });
+          if (got?.text?.trim()) return { name: f.name, isImage: false, text: got.text, ocr: true };
+        } catch (err) {
+          if (opts.ocrImages) throw err;
+        }
+      }
+      return { name: f.name, isImage: true, dataUrl: await picture(f, 1024), text: "" };
+    }
     if (DOCUMENT.test(f.name)) {
       if (!await setUpDocs()) throw new Error(`${f.name} was not added. Reading it needs the download.`);
       toast(`Reading ${f.name}…`);
-      return { name: f.name, isImage: false, text: (await askDocs(`/docs/read?name=${encodeURIComponent(f.name)}`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f })).text };
+      const useOcr = ocrOn() ? "1" : "0";
+      return { name: f.name, isImage: false, text: (await askDocs(`/docs/read?name=${encodeURIComponent(f.name)}&ocr=${useOcr}`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f })).text };
     }
     const text = await f.text();
     if (text.slice(0, 4000).includes("\0") || /\.zip$/i.test(f.name)) throw new Error(`${f.name} isn't a kind of file that can be read here.`);
@@ -2219,6 +2235,7 @@ Forget a fact only if the user now says something different or asks you to forge
         <span class="dim">${files(l)} · ~${compactTok(totalTok)} tokens total</span>` +
         (totalTok > ctx ? `<div class="warn">This library (~${compactTok(totalTok)} tokens) is larger than the current model's ${compactTok(ctx)} token context. Relevant sections are retrieved automatically, and SL Multitasker will warn you before sending if a reply may exceed context.</div>` : "") +
         `<label class="drop"><input type="file" multiple class="sr" data-add><b>Drop files here, or click to choose</b><span>PDF, Word, Excel, PowerPoint, e-books, text, code or pictures</span></label>` +
+        `<div class="row" style="gap:14px;flex-wrap:wrap"><label class="switch"><input id="l-ocr-toggle" type="checkbox" ${ocrOn() ? "checked" : ""}><i></i>Auto-OCR scanned PDFs</label><label class="switch"><input id="l-img-ocr-toggle" type="checkbox" ${imageOcrOn() ? "checked" : ""}><i></i>Transcribe dropped images as searchable text (OCR)</label></div>` +
         (docsReady ? "" : `<div class="row"><span class="dim grow">Files are searched by their words. Search by meaning also finds passages that say it differently, or in another language.</span><button data-docs>Turn on search by meaning</button></div>`) +
         (l.files.length ? `<input id="l-f-q" type="text" placeholder="Search files or text inside this library" aria-label="Search files or text" value="${esc(fileQuery)}">` : "") +
         `<div id="l-files" class="files"></div>
@@ -2254,6 +2271,8 @@ Forget a fact only if the user now says something different or asks you to forge
     const t = e.target, d = t.dataset || {};
     if (d.use) { activeLibs = t.checked ? [...new Set([...activeLibs, d.use])] : activeLibs.filter(x => x !== d.use); saveActive(); changed(); }
     else if ("add" in d) addFiles([...t.files]);
+    else if (t.id === "l-ocr-toggle") localStorage.setItem("sl_multitasker_lib_ocr", t.checked ? "on" : "off");
+    else if (t.id === "l-img-ocr-toggle") localStorage.setItem("sl_multitasker_lib_img_ocr", t.checked ? "on" : "off");
     else if (t.id === "l-name") { const l = libraries.find(x => x.id === openLib); if (l) { l.name = t.value.trim() || l.name; saveLibs(); changed(); } }
   });
   document.addEventListener("input", e => {

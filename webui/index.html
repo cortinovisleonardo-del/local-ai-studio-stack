@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <meta name="sl-ui-version" content="2027-01-01.3" />
+  <meta name="sl-ui-version" content="2027-01-01.5" />
   <script>
     (() => {
       // New here? Decide before anything else is stored: new users get the tour, everyone else what's new (studio-guide.js).
@@ -73,7 +73,7 @@
       if (p.density) document.documentElement.dataset.density = p.density;
     } catch {}
   </script>
-  <link rel="stylesheet" href="studio-styles.css?v=2027-01-01.3" />
+  <link rel="stylesheet" href="studio-styles.css?v=2027-01-01.5" />
   <style>
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215; }
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito-ext.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+1E00-1E9F, U+1EF2-1EFF; }
@@ -783,35 +783,11 @@
     #cm-prog-bar { width: 100%; height: 5px; accent-color: var(--mint); border-radius: 4px; }
     #cm-job-status { font-variant-numeric: tabular-nums; font-size: 12.5px; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #cm-job-status:empty { display: none; }
-    /* Interactive visual Node Graph */
-    #cm-graph-wrap { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; flex: 0 0 44%; min-height: 320px; display: flex; flex-direction: column; overflow: hidden; }
-    .cm-ng-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--hud-bg); flex: none; }
-    .cm-ng-bar button, .cm-ng-bar select { font-size: 12px; padding: 4px 9px; }
-    #cm-graph-stage { position: relative; width: 100%; flex: 1; min-height: 260px; overflow: hidden; background: var(--bg-code); }
-    .ng-viewport { position: relative; width: 100%; height: 100%; overflow: hidden; cursor: grab; background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 24px 24px; user-select: none; }
-    .ng-viewport:active { cursor: grabbing; }
-    .ng-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
-    .ng-wires { position: absolute; left: 0; top: 0; width: 4000px; height: 3000px; pointer-events: none; overflow: visible; }
-    .ng-wire { fill: none; stroke-width: 2.5; stroke-linecap: round; opacity: .88; pointer-events: stroke; cursor: pointer; transition: stroke-width .12s, opacity .12s; }
-    .ng-wire:hover { stroke-width: 4.5; opacity: 1; }
-    .ng-nodes { position: relative; width: 4000px; height: 3000px; }
-    .ng-node { position: absolute; min-width: 224px; max-width: 268px; background: var(--panel); border: 1px solid var(--line-strong); border-radius: 8px; color: var(--text); font-size: 12px; }
-    .ng-node:hover { border-color: var(--muted); }
-    .ng-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; background: var(--raise); border-bottom: 1px solid var(--line-strong); border-radius: 7px 7px 0 0; cursor: move; }
-    .ng-title { font-weight: 600; font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .ng-id { font: 10.5px var(--mono); color: var(--muted); }
-    .ng-del { background: none; border: 0; color: var(--muted); padding: 0 4px; font-size: 14px; line-height: 1; cursor: pointer; border-radius: 4px; }
-    .ng-del:hover { color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); }
-    .ng-body { padding: 7px 8px; display: flex; flex-direction: column; gap: 6px; }
-    .ng-ins, .ng-outs { display: flex; flex-direction: column; gap: 4px; }
-    .ng-in-row { display: flex; align-items: center; gap: 6px; min-height: 20px; }
-    .ng-out-row { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-height: 20px; }
-    .ng-lbl { font: 11px var(--mono); color: var(--muted); flex-shrink: 0; }
-    .ng-sock { width: 11px; height: 11px; border-radius: 50%; border: 2px solid #0b0d10; flex: none; cursor: crosshair; transition: transform .12s, box-shadow .12s; }
-    .ng-sock:hover { transform: scale(1.28); }
-    .ng-sock.compat { transform: scale(1.32); box-shadow: 0 0 0 3px color-mix(in srgb, var(--mint) 40%, transparent); }
-    .ng-w { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line-strong); border-radius: 5px; color: var(--text); font: 11px var(--mono); padding: 3px 5px; }
-    textarea.ng-w { min-height: 48px; resize: vertical; line-height: 1.35; }
+    /* Interactive visual Node Graph & ComfyUI Mirror workspace (detailed LiteGraph rules live in studio-styles.css) */
+    #cm-graph-wrap { position: relative; background: #18181c; border: 1px solid var(--line); border-radius: 10px; flex: 0 0 46%; min-height: 320px; display: flex; flex-direction: column; overflow: hidden; }
+    #view-images.is-mirror { gap: 8px; padding-bottom: 10px; }
+    #view-images.is-mirror #cm-graph-wrap { flex: 1 1 auto; min-height: 0; border-color: #2f313b; }
+    #cm-graph-stage { position: relative; width: 100%; flex: 1; min-height: 260px; overflow: hidden; background: #18181c; }
     /* Log drawer & right studio output (stage + gallery) */
     #cm-log-drawer { background: var(--bg-code); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; flex: none; }
     .cm-log-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 12px; }
@@ -1579,7 +1555,7 @@
         <section id="messages" aria-live="off"></section>
         <footer id="dock">
           <div id="dock-inner">
-            <div id="voice-bar" hidden><i aria-hidden="true"></i><span id="voice-state" role="status"></span><span id="voice-words"></span><select id="voice-pick" aria-label="Voice" title="This character's voice"><option value="0">High voice 1</option><option value="1">High voice 2</option><option value="2">High voice 3</option><option value="3">High voice 4</option><option value="4">High voice 5</option><option value="5">Low voice 1</option><option value="6">Low voice 2</option><option value="7">Low voice 3</option><option value="8">Low voice 4</option><option value="9">Low voice 5</option></select><button type="button" id="voice-end" class="quiet">End</button></div>
+            <div id="voice-bar" hidden><i aria-hidden="true"></i><span id="voice-state" role="status"></span><span id="voice-words"></span><select id="voice-engine" aria-label="Voice engine" title="Speech engine (Supertonic CPU or zero-shot voice cloning)"><option value="supertonic">Supertonic (CPU)</option><option value="pocket_tts">Pocket TTS (Clone)</option><option value="chatterbox_turbo">Chatterbox Turbo (Clone)</option></select><select id="voice-pick" aria-label="Voice" title="This character's voice"><option value="0">High voice 1</option><option value="1">High voice 2</option><option value="2">High voice 3</option><option value="3">High voice 4</option><option value="4">High voice 5</option><option value="5">Low voice 1</option><option value="6">Low voice 2</option><option value="7">Low voice 3</option><option value="8">Low voice 4</option><option value="9">Low voice 5</option></select><select id="voice-clone-pick" aria-label="Voice sample" title="Uploaded .wav voice reference" hidden><option value="">Upload a .wav sample…</option></select><label id="voice-clone-upload" class="filebtn" title="Upload a 5-20s .wav clip for zero-shot voice cloning" hidden><input id="voice-clone-file" class="sr" type="file" accept=".wav,audio/wav">Add .wav</label><button type="button" id="voice-clone-del" class="quiet danger" title="Delete selected voice sample" hidden>Remove</button><button type="button" id="voice-end" class="quiet">End</button></div>
             <textarea id="prompt" rows="1" aria-label="Message"></textarea>
             <div class="tray">
               <details class="pop menu" id="chat-more"><summary class="chipbtn" aria-label="More for this chat" title="Documents, memory, templates, images and Arena"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12M2 8h12"/></svg></summary><div>
@@ -1620,9 +1596,11 @@
         <div id="cm-mode" class="cm-seg" role="group" aria-label="Workflow mode">
           <button type="button" data-mode="simple" aria-pressed="true">Studio</button>
           <button type="button" data-mode="animate" aria-pressed="false">Animate / Video</button>
+          <button type="button" data-mode="music" aria-pressed="false">Music / Audio</button>
           <button type="button" data-mode="graph" aria-pressed="false">Node Graph</button>
           <button type="button" data-mode="json" aria-pressed="false">Workflow JSON</button>
         </div>
+        <button type="button" id="cm-mirror-toggle" aria-pressed="false" title="Toggle live ComfyUI block canvas (G)">ComfyUI Mirror <kbd>G</kbd></button>
         <div id="cm-status-bar"></div>
         <details class="pop down" id="cm-files-pop"><summary>Files</summary><div>
           <label class="filebtn"><input id="cm-png-file" class="sr" type="file" accept="image/png">Load settings from a PNG</label>
@@ -1641,17 +1619,45 @@
         <pre id="cm-log-out">Waiting for log output…</pre>
       </div>
       <div id="cm-graph-wrap" hidden>
-        <div class="cm-ng-bar">
-          <select id="cm-ng-add" aria-label="Add node"></select>
-          <button type="button" id="cm-ng-sync" title="Build node graph from Studio controls">Sync from Studio</button>
-          <button type="button" id="cm-ng-layout" title="Auto-arrange nodes left to right">Auto-layout</button>
-          <button type="button" id="cm-ng-zoom-in" class="quiet" title="Zoom in">+</button>
-          <button type="button" id="cm-ng-zoom-out" class="quiet" title="Zoom out">−</button>
-          <button type="button" id="cm-ng-reset" class="quiet" title="Reset view">Reset</button>
-          <span class="grow"></span>
-          <button type="button" id="cm-ng-export" title="Copy graph workflow into JSON editor">Export JSON</button>
-        </div>
         <div id="cm-graph-stage"></div>
+        <div id="cm-mirror-empty" hidden>
+          <div class="ng-empty-card">
+            <strong id="cm-mirror-empty-title">No model selected for graph preview</strong>
+            <p id="cm-mirror-empty-text">Pick a checkpoint or video/audio model in the form to inspect and wire its live ComfyUI node blocks.</p>
+            <div class="row" style="gap:8px;justify-content:center;flex-wrap:wrap">
+              <button type="button" id="cm-mirror-init-btn" class="main-btn">Pick first available model</button>
+              <button type="button" id="cm-mirror-empty-exit">Return to Form</button>
+            </div>
+          </div>
+        </div>
+        <div id="cm-mirror-peek" hidden>
+          <div class="ng-peek-media" id="cm-mirror-peek-media"></div>
+          <div class="ng-peek-foot">
+            <span id="cm-mirror-peek-meta" class="ng-peek-meta"></span>
+            <div class="ng-peek-acts">
+              <button type="button" id="cm-mirror-peek-save" class="quiet" hidden>Save</button>
+              <button type="button" id="cm-mirror-peek-open" class="quiet">Open</button>
+            </div>
+          </div>
+        </div>
+        <div class="cm-ng-bar ng-float-bar">
+          <button type="button" id="cm-mirror-gen" class="main-btn" title="Run the visible ComfyUI workflow (Ctrl+Enter)">Queue Prompt</button>
+          <button type="button" id="cm-mirror-stop" class="danger" hidden>Stop</button>
+          <span id="cm-mirror-prog" class="ng-prog-txt" hidden></span>
+          <span class="ng-sep" aria-hidden="true"></span>
+          <select id="cm-ng-add" aria-label="Add node"></select>
+          <button type="button" id="cm-ng-sync" title="Recompile node graph from Studio controls">Re-sync</button>
+          <button type="button" id="cm-ng-layout" title="Auto-arrange nodes left to right">Arrange</button>
+          <button type="button" id="cm-mirror-fit" class="quiet" title="Fit entire workflow in canvas (F)">Fit</button>
+          <button type="button" id="cm-ng-zoom-out" class="quiet" title="Zoom out">−</button>
+          <span id="cm-mirror-zoom-pct" class="ng-zoom-pct" title="Canvas zoom">90%</span>
+          <button type="button" id="cm-ng-zoom-in" class="quiet" title="Zoom in">+</button>
+          <button type="button" id="cm-ng-reset" class="quiet" title="Reset view">Reset</button>
+          <button type="button" id="cm-ng-export" class="quiet" title="Download workflow JSON">Export JSON</button>
+          <span class="ng-sep" aria-hidden="true"></span>
+          <span id="cm-mirror-sync-state" class="ng-sync-state">Live sync</span>
+          <button type="button" id="cm-mirror-exit" class="quiet" title="Return to Form controls (G)">Exit Mirror</button>
+        </div>
       </div>
       <div class="cm-layout">
         <div class="cm-controls">
@@ -1676,6 +1682,14 @@
                 <div id="cm-te-hint" class="dim" style="font-size:11px;margin-top:-2px" hidden></div>
                 <button type="button" id="cm-te-get" class="cm-inline-btn" hidden></button>
                 <div class="cm-field-hint" data-field-guide="simple_text_encoder"></div>
+              </div>
+              <div id="cm-edit-ref-row" hidden style="display:flex;flex-direction:column;gap:5px">
+                <div class="row" style="gap:6px;align-items:center">
+                  <label class="filebtn" style="padding:4px 9px;font-size:12px"><input id="cm-edit-ref-file" class="sr" type="file" accept="image/png,image/jpeg,image/webp">Upload reference image (Edit)</label>
+                  <button type="button" id="cm-edit-ref-clear" class="quiet" style="font-size:12px">Clear</button>
+                  <span id="cm-edit-ref-info" class="dim mono" style="font-size:11px">Optional reference</span>
+                </div>
+                <div class="cm-field-hint" data-field-guide="qwen_edit"></div>
               </div>
               <div class="cm-size-head">
                 <span class="dim">Shape</span>
@@ -1723,6 +1737,16 @@
                   <label>VAE<select id="cm-vae"><option value="">Use checkpoint VAE</option></select></label>
                   <div id="cm-vae-hint" class="dim" style="font-size:11px;margin-top:-2px" hidden></div>
                   <div class="cm-field-hint" data-field-guide="vae"></div>
+                  <label>Step cache speedup
+                    <select id="cm-cache-mode">
+                      <option value="none">None (default)</option>
+                      <option value="teacache">TeaCache (up to 2x faster DiT)</option>
+                      <option value="magcache">MagCache (adaptive skip)</option>
+                      <option value="easycache">EasyCache (step reuse)</option>
+                    </select>
+                  </label>
+                  <div id="cm-cache-hint" class="dim" style="font-size:11px;margin-top:-2px" hidden></div>
+                  <div class="cm-field-hint" data-field-guide="speed_cache"></div>
                 </div>
               </details>
               <details id="cm-lora-sec" class="cm-sec">
@@ -1788,8 +1812,10 @@
                     <option value="model">Pixel upscale (fast model pass)</option>
                     <option value="hires">Hires Fix (model + resample pass)</option>
                     <option value="latent">Latent Hires (latent scale + resample)</option>
+                    <option value="seedvr2">SeedVR2 (1-step diffusion detail)</option>
                   </select>
                 </label>
+                <label class="cm-check" id="cm-up-blockswap-row" hidden><input id="cm-up-blockswap" type="checkbox" checked>Enable SeedVR2 BlockSwap (saves VRAM)</label>
                 <label id="cm-up-model-wrap">Upscale model<select id="cm-up-model"><option value="">No upscale models found</option></select></label>
                 <div class="cm-field-hint" data-field-guide="upscaler"></div>
                 <div class="cm-grid2" style="grid-template-columns:1.25fr 0.9fr">
@@ -1982,11 +2008,47 @@
                 <span class="cm-row-val"><span>Motion strength</span><span id="cm-anim-str-val" class="mono">0.85</span></span>
                 <input id="cm-anim-str" type="range" min="0.1" max="1.0" step="0.05" value="0.85">
               </label>
-              <label class="cm-check"><input id="cm-anim-tiled-vae" type="checkbox" checked>Tiled VAE decode (saves VRAM on 5–12s &amp; 15+s)</label>
+              <div class="cm-grid2">
+                <label>Speed cache
+                  <select id="cm-anim-cache">
+                    <option value="none">None (default)</option>
+                    <option value="teacache">TeaCache</option>
+                    <option value="magcache">MagCache</option>
+                    <option value="easycache">EasyCache</option>
+                  </select>
+                </label>
+                <div style="display:flex;flex-direction:column;justify-content:flex-end;gap:4px">
+                  <label class="cm-check"><input id="cm-anim-tiled-vae" type="checkbox" checked>Tiled VAE decode</label>
+                  <label class="cm-check"><input id="cm-anim-seedvr2" type="checkbox">SeedVR2 1-step post-upscale</label>
+                </div>
+              </div>
             </div>
             <div id="cm-anim-seed-row" class="row" hidden>
               <label class="grow">Seed<input id="cm-anim-seed" type="number" min="0" placeholder="Random"></label>
               <button type="button" id="cm-anim-seed-rand" class="quiet" style="margin-top:16px">Random</button>
+            </div>
+          </div>
+          <div id="cm-music-fields" hidden style="display:flex;flex-direction:column;gap:8px">
+            <label>ACE-Step 1.5 checkpoint<select id="cm-music-model"><option value="">No ACE-Step checkpoint found</option></select></label>
+            <div class="cm-field-hint" data-field-guide="music"></div>
+            <label>Lyrics / structure <span class="dim" style="font-size:11px">(optional, use [verse], [chorus], or leave blank for instrumental)</span><textarea id="cm-music-lyrics" rows="4" placeholder="[verse] Neon lights reflect on midnight rain…&#10;[chorus] Dancing through the static sky…"></textarea></label>
+            <div class="cm-grid3">
+              <label>Duration (sec)<input id="cm-music-dur" type="number" min="5" max="240" step="5" value="30"></label>
+              <label>BPM<input id="cm-music-bpm" type="number" min="40" max="220" step="1" value="120"></label>
+              <label>Format
+                <select id="cm-music-fmt">
+                  <option value="mp3">MP3 Audio</option>
+                  <option value="wav">Lossless WAV</option>
+                </select>
+              </label>
+            </div>
+            <div class="cm-grid3">
+              <label>Steps<input id="cm-music-steps" type="number" min="4" max="50" step="1" value="8"></label>
+              <label>CFG<input id="cm-music-cfg" type="number" min="0.5" max="10" step="0.5" value="1.0"></label>
+              <label>
+                <span class="cm-row-val"><span>Seed</span><button type="button" id="cm-music-seed-rand" class="cm-inline-btn">Random</button></span>
+                <input id="cm-music-seed" type="number" min="0" placeholder="Random">
+              </label>
             </div>
           </div>
           <div id="cm-json-fields" hidden style="display:flex;flex-direction:column;gap:8px">
@@ -2249,7 +2311,7 @@
         </section>
         <aside id="cd-ai" aria-label="AI coding chat">
           <div id="cd-ai-head">
-            <div class="row" style="flex-wrap:nowrap"><b class="grow" style="font-size:13px">AI Coding Chat</b><button type="button" id="cd-ai-new" class="quiet" title="Start a new chat">New chat</button><button type="button" id="cd-ai-link" title="Link ChatGPT, Claude, Gemini and other cloud AIs">Link AIs</button></div>
+            <div class="row" style="flex-wrap:nowrap"><b class="grow" style="font-size:13px">AI Coding Chat</b><button type="button" id="cd-ai-new" class="quiet" title="Start a new chat">New chat</button><button type="button" id="cd-mcp-btn" class="quiet" title="Manage local Model Context Protocol (MCP) tools such as docling-mcp for Pi">MCP</button><button type="button" id="cd-ai-link" title="Link ChatGPT, Claude, Gemini and other cloud AIs">Link AIs</button></div>
             <div id="cd-ai-pick"><select id="cd-ai-provider" aria-label="Which AI answers"><option value="">Pi agent, on your local model</option></select><select id="cd-ai-model" aria-label="Cloud model" hidden></select></div>
             <span id="cd-ai-note" class="dim" role="status"></span>
             <div id="cd-ai-ctx"></div>
@@ -2749,6 +2811,18 @@
       </div>
     </div>
     <label class="field">Custom tokens<input id="ctx-custom" type="number" min="1024" max="262144" step="1024" placeholder="Leave blank for Auto"><small>Larger contexts use more VRAM and RAM. 32k–128k may slow replies or fail to load on lower-memory PCs.</small></label>
+    <div id="ctx-kv-wrap" class="field">
+      <label for="ctx-kv-type">KV cache precision (next server start)</label>
+      <select id="ctx-kv-type">
+        <option value="auto">Auto (Recommended: q8_0 on GPU)</option>
+        <option value="f8_e4m3">FP8 (f8_e4m3 — near-lossless half VRAM)</option>
+        <option value="q8_0">8-bit (q8_0 — balanced quality &amp; VRAM)</option>
+        <option value="q4_0">4-bit (q4_0 — ultra-long context fit)</option>
+        <option value="turbo4">TurboQuant 4-bit (turbo4)</option>
+        <option value="f16">16-bit (f16 — unquantized, max VRAM)</option>
+      </select>
+      <small id="ctx-kv-hint">Compresses chat memory in VRAM so larger contexts fit without offloading to slow system RAM.</small>
+    </div>
     <div id="ctx-flag-wrap" hidden>
       <span class="dim">Server launch flag:</span>
       <div id="ctx-flag-row"><code id="ctx-flag"></code><button type="button" id="ctx-copy">Copy</button></div>
@@ -3757,6 +3831,7 @@
         <label>ComfyUI port<input id="cfg-comfy-port" type="number" min="1" max="65535" value="8188"></label>
         <label class="cm-check" style="margin-top:18px"><input id="cfg-autostart" type="checkbox">Auto-start ComfyUI</label>
       </div>
+      <label class="cm-check"><input id="cfg-sage-attn" type="checkbox">Use SageAttention (<code>--use-sage-attention</code> for fast DiT &amp; video inference)</label>
       <div id="cfg-extra-dirs" style="font-size:11.5px"></div>
       <hr style="border:0;border-top:1px solid var(--line);margin:4px 0">
       <div class="cfg-accts-row">
@@ -3975,6 +4050,29 @@
       <span class="dim">Local models keep working without any of these. Keys and sign-ins are encrypted for your Windows account and stay on this PC.</span>
       <div id="cd-link-list"></div>
       <div class="row" style="flex-wrap:nowrap"><span id="cd-link-msg" class="dim grow" role="status"></span><button type="button" id="cd-link-close">Close</button></div>
+    </div>
+  </dialog>
+  <dialog id="cd-mcp-box" aria-labelledby="cd-mcp-title">
+    <div id="cd-mcp-form">
+      <h1 id="cd-mcp-title">MCP tools for Pi coding agent</h1>
+      <span class="dim">Connect local stdio tools (like <code>docling-mcp</code> for complex PDFs) or loopback HTTP MCP servers. Pi always asks you before running any MCP tool.</span>
+      <div id="cd-mcp-presets" class="row"></div>
+      <div id="cd-mcp-list"></div>
+      <form id="cd-mcp-add-form" class="cd-mcp-add">
+        <div class="two">
+          <label class="field">Server ID / Name<input id="cd-mcp-name" type="text" placeholder="e.g. my-tool" maxlength="60" required></label>
+          <label class="field">Transport<select id="cd-mcp-transport"><option value="stdio">Local stdio command</option><option value="http">Local HTTP (127.0.0.1 / localhost)</option></select></label>
+        </div>
+        <div id="cd-mcp-stdio-fields" class="two">
+          <label class="field">Executable<input id="cd-mcp-cmd" type="text" placeholder="e.g. uvx or npx" maxlength="200"></label>
+          <label class="field">Arguments<input id="cd-mcp-args" type="text" placeholder="e.g. docling-mcp" maxlength="400"></label>
+        </div>
+        <div id="cd-mcp-http-fields" hidden>
+          <label class="field">Loopback HTTP URL<input id="cd-mcp-url" type="url" placeholder="http://127.0.0.1:8931/mcp"></label>
+        </div>
+        <div class="row"><button type="submit" class="main-btn">Add server</button></div>
+      </form>
+      <div class="row" style="flex-wrap:nowrap"><span id="cd-mcp-msg" class="dim grow" role="status"></span><button type="button" id="cd-mcp-close">Close</button></div>
     </div>
   </dialog>
   <dialog id="cd-diff-box" aria-labelledby="cd-diff-title">

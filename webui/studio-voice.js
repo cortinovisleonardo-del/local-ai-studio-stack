@@ -7,6 +7,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function (root) {
   "use strict";
   const KEY = "sl_multitasker_voices"; // character id -> voice number
+  const ENG_KEY = "sl_multitasker_voice_engines"; // character id -> { engine, clone }
   const BARELY = 1.5; // seconds of a reply that count as not heard: you were still talking
   const BRIEF = "This is a spoken conversation: your reply is read aloud. Answer in the user's language, in one to three short sentences unless they ask for more. No lists, headings, emojis or stage directions. Their words come from speech recognition, so expect small mistakes.";
 
@@ -59,8 +60,9 @@
   if (typeof window === "undefined" || typeof document === "undefined") return shared;
 
   const el = id => document.getElementById(id), btn = el("voice-btn"), bar = el("voice-bar"), picker = el("voice-pick");
+  const engPick = el("voice-engine"), clonePick = el("voice-clone-pick"), cloneUpload = el("voice-clone-upload"), cloneFile = el("voice-clone-file"), cloneDel = el("voice-clone-del");
   const toast = text => root.SLMultitasker.toast(text), sleep = ms => new Promise(r => setTimeout(r, ms));
-  let on = false, mic = null, ears = null, out = null, volume = null, timer = 0;
+  let on = false, mic = null, ears = null, out = null, volume = null, timer = 0, clones = [], engineStatus = {};
   let turn = 0, reply = null, played = [], sources = [], playAt = 0; // the reply being spoken
   let unheard = null, hearing = false, partial = "", waiting = [], sending = false, cutting = null;
 
@@ -73,6 +75,42 @@
 
   const persona = () => currentChat()?.persona || "default";
   const voices = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
+  const enginePrefs = () => { try { return JSON.parse(localStorage.getItem(ENG_KEY)) || {}; } catch { return {}; } };
+  const activeEnginePref = () => {
+    const p = enginePrefs()[persona()];
+    return { engine: p?.engine || "supertonic", clone: p?.clone || "" };
+  };
+  function syncCloneUI() {
+    const pref = activeEnginePref(), isClone = pref.engine === "pocket_tts" || pref.engine === "chatterbox_turbo";
+    if (engPick && document.activeElement !== engPick && engPick.value !== pref.engine) engPick.value = pref.engine;
+    if (picker) picker.hidden = isClone;
+    if (clonePick) {
+      clonePick.hidden = !isClone;
+      const opts = clones.length
+        ? clones.map(c => `<option value="${String(c.id).replace(/"/g, "&quot;")}">${String(c.name).replace(/[<>&]/g, s => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[s]))} (${c.duration || "?"}s)</option>`).join("")
+        : `<option value="">Upload a .wav sample…</option>`;
+      if (clonePick.innerHTML !== opts) clonePick.innerHTML = opts;
+      const chosen = clones.some(c => c.id === pref.clone) ? pref.clone : (clones[0]?.id || "");
+      if (document.activeElement !== clonePick && clonePick.value !== chosen) clonePick.value = chosen;
+    }
+    if (cloneUpload) cloneUpload.hidden = !isClone;
+    if (cloneDel) cloneDel.hidden = !isClone || !clones.length;
+  }
+  async function refreshVoiceMeta() {
+    try {
+      const s = await ask("/voice/status");
+      clones = Array.isArray(s.clones) ? s.clones : [];
+      engineStatus = s.engines || {};
+      if (engPick) {
+        for (const opt of engPick.options) {
+          const st = engineStatus[opt.value];
+          if (st && !st.available && st.cloning) opt.textContent = `${st.label} (needs package)`;
+          else if (st) opt.textContent = st.label;
+        }
+      }
+      syncCloneUI();
+    } catch {}
+  }
   function show(text) {
     const speaking = reply && out && played.some(p => p.at <= out.currentTime && out.currentTime < p.until);
     const state = text || (hearing ? "Hearing you" : speaking ? "Speaking" : reply ? "Thinking" : "Listening");
@@ -81,6 +119,7 @@
     el("voice-words").textContent = hearing ? partial : "";
     const v = String(voices()[persona()] || 0);
     if (document.activeElement !== picker && picker.value !== v) picker.value = v;
+    syncCloneUI();
   }
 
   // ---------- Speaking ----------
@@ -104,7 +143,14 @@
         if (!canSay(text)) continue;
         while (live() && playAt - out.currentTime > 8) await sleep(100); // far enough ahead
         if (!live()) return;
-        const wav = await (await post("/voice/say", { text, voice: voices()[persona()] || 0 })).arrayBuffer();
+        const pref = activeEnginePref();
+        const cloneId = pref.clone || clones[0]?.id || "";
+        const wav = await (await post("/voice/say", {
+          text,
+          voice: voices()[persona()] || 0,
+          engine: pref.engine,
+          clone: cloneId
+        })).arrayBuffer();
         if (!live()) return;
         const buffer = await out.decodeAudioData(wav);
         if (!live()) return;
@@ -202,6 +248,7 @@
     ears.createMediaStreamSource(mic).connect(node);
     mic.getAudioTracks()[0].onended = () => { if (on) { toast("The microphone was disconnected."); stop(); } };
     on = true;
+    await refreshVoiceMeta();
     timer = setInterval(() => { if (writing && writing !== reply && !cutting) speak(writing); show(); }, 80);
   }
   function stop() {
@@ -223,6 +270,45 @@
   picker.onchange = () => {
     localStorage.setItem(KEY, JSON.stringify({ ...voices(), [persona()]: +picker.value }));
     if (on && !reply) speak({ content: `${root.SLMultitasker.get(persona()).name}.` }); // how it sounds
+  };
+  if (engPick) engPick.onchange = () => {
+    const prefs = enginePrefs(), cur = prefs[persona()] || {};
+    prefs[persona()] = { ...cur, engine: engPick.value };
+    localStorage.setItem(ENG_KEY, JSON.stringify(prefs));
+    syncCloneUI();
+  };
+  if (clonePick) clonePick.onchange = () => {
+    const prefs = enginePrefs(), cur = prefs[persona()] || {};
+    prefs[persona()] = { engine: engPick?.value || "pocket_tts", ...cur, clone: clonePick.value };
+    localStorage.setItem(ENG_KEY, JSON.stringify(prefs));
+  };
+  if (cloneFile) cloneFile.onchange = async e => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    if (f.size > (15 << 20)) return toast("Keep reference .wav samples under 15 MB.");
+    try {
+      const buf = await f.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      const baseName = f.name.replace(/\.[^.]+$/, "").slice(0, 64) || "Voice sample";
+      const created = await ask("/voice/clones", { name: baseName, audio: btoa(bin) });
+      const prefs = enginePrefs();
+      prefs[persona()] = { engine: engPick?.value || "pocket_tts", clone: created.id };
+      localStorage.setItem(ENG_KEY, JSON.stringify(prefs));
+      await refreshVoiceMeta();
+      toast(`Saved voice sample "${created.name}".`);
+    } catch (err) { toast(err.message); }
+  };
+  if (cloneDel) cloneDel.onclick = async () => {
+    const cid = clonePick?.value;
+    if (!cid) return;
+    try {
+      await ask("/voice/clones/delete", { id: cid });
+      await refreshVoiceMeta();
+      toast("Removed voice sample.");
+    } catch (err) { toast(err.message); }
   };
   return { ...shared, isOn: () => on };
 });

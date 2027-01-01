@@ -252,6 +252,25 @@ app.post("/context", (req, res) => {
   });
 });
 
+app.get("/llm/kv-cache", (_req, res) => {
+  setNoStore(res);
+  return res.json({
+    kvType: "auto",
+    supported: ["auto", "f16", "q8_0", "q4_0"],
+    caps: { fp8: false, turboQuant: false, jinja: false },
+    unsupported: true,
+  });
+});
+
+app.post("/llm/kv-cache", (_req, res) => {
+  setNoStore(res);
+  return res.status(501).json({
+    ok: false,
+    unsupported: true,
+    error: "KV cache precision configuration requires the local Windows helper (studio.py).",
+  });
+});
+
 app.get("/slot-cache", (_req, res) => {
   setNoStore(res);
   res.json({ count: 0, totalBytes: 0, capBytes: 4 * 2 ** 30, unsupported: true });
@@ -1592,7 +1611,7 @@ app.post("/comfy/tags/datasets/delete", (req, res) => {
   }
 });
 
-app.post(["/models/delete", "/comfy/start", "/comfy/stop", "/comfy/generate", "/comfy/upload", "/comfy/interrupt", "/comfy/queue/delete", "/comfy/free", "/comfy/models/delete", "/comfy/models/delete-bulk", "/comfy/model-meta", "/comfy/identify", "/comfy/stitch", "/comfy/save", "/comfy/ensure-vae", "/3d/save", "/3d/thumb", "/3d/rename", "/3d/delete", "/3d/folder", "/3d/get", "/3d/collect", "/web/install", "/voice/install", "/voice/start", "/voice/stop", "/voice/hear", "/voice/say", "/web/search", "/web/read", "/docs/install", "/docs/read", "/docs/embed"], (_req, res) => {
+app.post(["/models/delete", "/comfy/start", "/comfy/stop", "/comfy/generate", "/comfy/upload", "/comfy/interrupt", "/comfy/queue/delete", "/comfy/free", "/comfy/models/delete", "/comfy/models/delete-bulk", "/comfy/model-meta", "/comfy/identify", "/comfy/stitch", "/comfy/save", "/comfy/ensure-vae", "/3d/save", "/3d/thumb", "/3d/rename", "/3d/delete", "/3d/folder", "/3d/get", "/3d/collect", "/web/install", "/voice/install", "/voice/start", "/voice/stop", "/voice/hear", "/voice/say", "/voice/clones", "/voice/clones/delete", "/web/search", "/web/read", "/docs/install", "/docs/read", "/docs/embed"], (_req, res) => {
   setNoStore(res);
   return res.status(501).json({
     ok: false,
@@ -1601,7 +1620,7 @@ app.post(["/models/delete", "/comfy/start", "/comfy/stop", "/comfy/generate", "/
   });
 });
 
-app.get(["/comfy/history", "/comfy/progress", "/comfy/view", "/comfy/video-capabilities", "/comfy/model-updates", "/comfy/model-tips", "/3d/library", "/3d/file", "/3d/thumb", "/3d/status", "/3d/find", "/web/status", "/voice/status", "/docs/status"], (_req, res) => {
+app.get(["/comfy/history", "/comfy/progress", "/comfy/view", "/comfy/video-capabilities", "/comfy/model-updates", "/comfy/model-tips", "/3d/library", "/3d/file", "/3d/thumb", "/3d/status", "/3d/find", "/web/status", "/voice/status", "/voice/clones", "/docs/status"], (_req, res) => {
   setNoStore(res);
   return res.status(501).json({
     ok: false,
@@ -1999,6 +2018,7 @@ app.get("/sources/config", (req, res) => {
     comfyExtraArgs: "",
     launchers: [],
     autoStartComfy: false,
+    comfySageAttention: false,
     subfolders: {},
     hasCivitaiKey: Boolean(status.providers.civitai?.connected),
     hasHfToken: Boolean(status.providers.hf?.connected),
@@ -2040,7 +2060,7 @@ app.get("/code/workspace", (_req, res) => {
   });
 });
 
-app.get(["/code/tree", "/code/search", "/code/file", "/code/git/status", "/code/git/diff", "/code/exec/poll", "/code/ai/status", "/code/ai/models"], (_req, res) => {
+app.get(["/code/tree", "/code/search", "/code/file", "/code/git/status", "/code/git/diff", "/code/exec/poll", "/code/ai/status", "/code/ai/models", "/code/mcp"], (_req, res) => {
   setNoStore(res);
   return res.status(501).json({
     ok: false,
@@ -2049,7 +2069,7 @@ app.get(["/code/tree", "/code/search", "/code/file", "/code/git/status", "/code/
   });
 });
 
-app.post(["/code/workspace", "/code/file", "/code/file/delete", "/code/mkdir", "/code/git/action", "/code/exec/start", "/code/exec/stop", "/code/ai/link", "/code/ai/unlink", "/code/ai/signin", "/code/ai/chat"], (_req, res) => {
+app.post(["/code/workspace", "/code/file", "/code/file/delete", "/code/mkdir", "/code/git/action", "/code/exec/start", "/code/exec/stop", "/code/ai/link", "/code/ai/unlink", "/code/ai/signin", "/code/ai/chat", "/code/mcp", "/code/mcp/test"], (_req, res) => {
   setNoStore(res);
   return res.status(501).json({
     ok: false,

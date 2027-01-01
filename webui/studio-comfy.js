@@ -255,13 +255,16 @@
   const PRESETS_KEY = "sl_multitasker_comfy_presets";
   const GALLERY_KEY = "sl_multitasker_comfy_gallery";
   const DEFAULT_SETTINGS = {
-    mode: "simple", // simple | animate | graph | json
+    mode: "simple", // simple | animate | music | graph | json
+    mirrorMode: false,
+    mirrorLayouts: {},
     prompt: "",
     negative: "low quality, blurry, watermark, distorted, bad anatomy",
     checkpoint: "",
     vae: "default",
     textEncoder: "",
     clipSkip: 1,
+    cacheMode: "none", // none | teacache | magcache | easycache
     batchSize: 1,
     loras: [], // [{ name, strengthModel, strengthClip, enabled }]
     width: 1024,
@@ -285,7 +288,8 @@
     controlNetEnd: 1,
     upscaleEnabled: false,
     upscaleModel: "",
-    upscaleMode: "model", // model | hires | latent
+    upscaleMode: "model", // model | hires | latent | seedvr2
+    upscaleBlockSwap: true,
     upscaleScale: 0, // 0 = native
     upscaleMethod: "lanczos",
     upscaleDenoise: 0.40,
@@ -302,6 +306,8 @@
     animDurTier: "short", // short | medium | long
     animDurSec: 3.0,
     animTiledVae: true,
+    animCacheMode: "none",
+    animSeedVR2: false,
     animModel: "",
     animCkpt: "",
     animVae: "",
@@ -323,6 +329,14 @@
     animCamPreset: "zoom-in",
     animCamFps: 24,
     animCamInt: 0.55,
+    musicModel: "",
+    musicLyrics: "",
+    musicDuration: 30,
+    musicBpm: 120,
+    musicFormat: "mp3",
+    musicSteps: 8,
+    musicCfg: 1.0,
+    musicSeed: "",
   };
 
   let settings = { ...DEFAULT_SETTINGS };
@@ -330,13 +344,29 @@
     Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
     if (!Array.isArray(settings.loras)) settings.loras = [];
     if (!Array.isArray(settings.adetailerPasses)) settings.adetailerPasses = [];
+    if (!settings.mirrorLayouts || typeof settings.mirrorLayouts !== "object") settings.mirrorLayouts = {};
+    if (settings.mode === "graph") { settings.mode = "simple"; settings.mirrorMode = true; }
   } catch {}
   let presets = [];
   try { presets = JSON.parse(localStorage.getItem(PRESETS_KEY) || "[]"); if (!Array.isArray(presets)) presets = []; } catch { presets = []; }
   let gallery = [];
   try { gallery = JSON.parse(localStorage.getItem(GALLERY_KEY) || "[]"); if (!Array.isArray(gallery)) gallery = []; } catch { gallery = []; }
 
-  const saveSettings = () => { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch {} };
+  let mirrorSyncLock = false;
+  let mirrorCustomDirty = false;
+  let mirrorSyncTimer = 0;
+  let mirrorEmptyAction = null;
+  const mirrorBaseMode = () => (["animate", "music"].includes(settings.mode) ? settings.mode : "simple");
+  const isMirrorVisible = () => Boolean(settings.mirrorMode || settings.mode === "graph");
+  const scheduleMirrorSyncFromForm = () => {
+    if (mirrorSyncLock || !isMirrorVisible()) return;
+    clearTimeout(mirrorSyncTimer);
+    mirrorSyncTimer = setTimeout(() => { syncMirrorFromForm({ force: false }); }, 30);
+  };
+  const saveSettings = () => {
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch {}
+    scheduleMirrorSyncFromForm();
+  };
   const savePresets = () => { try { localStorage.setItem(PRESETS_KEY, JSON.stringify(presets)); } catch {} };
   const saveGallery = () => { try { localStorage.setItem(GALLERY_KEY, JSON.stringify(gallery.slice(0, 60))); } catch {} };
 
@@ -346,8 +376,9 @@
   const viewUrl = im => `${helperBase()}/comfy/view?filename=${encodeURIComponent(im.filename)}&subfolder=${encodeURIComponent(im.subfolder || "")}&type=${encodeURIComponent(im.type || "output")}`;
   const localClipUrls = new Map();
   const Anim = () => window.SLMultitaskerComfyAnimate || null;
-  const isVideoItem = im => Boolean(im && (im.localClipId || im.mediaType === "video" || /\.(mp4|webm|mov|mkv)$/i.test(im.filename || "")));
-  const isAnimatedItem = im => Boolean(im && (isVideoItem(im) || im.mediaType === "animated" || /\.(gif|apng)$/i.test(im.filename || "")));
+  const isAudioItem = im => Boolean(im && (im.mediaType === "audio" || /\.(mp3|wav|flac|ogg)$/i.test(im.filename || "")));
+  const isVideoItem = im => Boolean(im && !isAudioItem(im) && (im.localClipId || im.mediaType === "video" || /\.(mp4|webm|mov|mkv)$/i.test(im.filename || "")));
+  const isAnimatedItem = im => Boolean(im && !isAudioItem(im) && (isVideoItem(im) || im.mediaType === "animated" || /\.(gif|apng)$/i.test(im.filename || "")));
   const mediaSrc = im => {
     if (!im) return "";
     if (im.localClipId) return localClipUrls.get(im.localClipId) || "";
@@ -429,7 +460,7 @@
     }, 250);
   };
   let logTimer = 0, queueTimer = 0;
-  let inpaintPad = null, graphEditor = null, cnImageDataUrl = "";
+  let inpaintPad = null, graphEditor = null, cnImageDataUrl = "", editRefDataUrl = "", editRefFileName = "";
   let lastParsedMeta = null;
   let activeFamilyFilter = "all";
   let editingMetaOpen = false;
@@ -486,6 +517,7 @@
       textEncoders,
       loras: merge(lastStatus?.loras, off.loras),
       vaes: merge(lastStatus?.vaes, off.vae),
+      clipVision: merge(lastStatus?.clipVision, off.clip_vision),
       controlnets: merge(lastStatus?.controlnets, off.controlnet),
       upscaleModels: merge(lastStatus?.upscaleModels, off.upscale_models),
       embeddings: merge(lastStatus?.embeddings, off.embeddings),
@@ -1565,11 +1597,16 @@
     }
     renderVaeOptions(lists, meta, f);
     renderTextEncoderOptions(lists, meta, f);
+    renderEditRefRow(meta, f);
+    renderStepCacheHint();
     syncClipSkipControlState(meta, f);
     fill("cm-sampler", lists.samplers, settings.sampler, "euler", "sampler");
     fill("cm-scheduler", lists.schedulers, settings.scheduler, "normal", "scheduler");
     fill("cm-cn-model", lists.controlnets, settings.controlNetModel, "No ControlNet models found", "controlNetModel");
     fill("cm-up-model", lists.upscaleModels, settings.upscaleModel, "No upscale models found", "upscaleModel");
+    const musicCandidates = [...new Set([...(lists.checkpoints || []), ...(lists.diffusionModels || [])])].filter(x => /ace[-_ ]?step|acestep/i.test(x));
+    const musicList = musicCandidates.length ? musicCandidates : (lists.checkpoints || []);
+    fill("cm-music-model", musicList, settings.musicModel, "No ACE-Step 1.5 checkpoint found", "musicModel");
     if (dirtySettings) saveSettings();
     const loraAdd = $("cm-lora-add-select");
     if (loraAdd) {
@@ -1600,6 +1637,32 @@
     renderAdetailerInventory();
     renderAdetailerPasses();
     autoEnsureVaeForCheckpoint(lists, meta, f);
+  }
+
+  function renderEditRefRow(meta, f) {
+    const row = $("cm-edit-ref-row");
+    if (!row) return;
+    const activeMeta = f && settings.checkpoint ? f.resolveModelMeta("checkpoints", settings.checkpoint, meta) : null;
+    const isQwenEdit = activeMeta?.family === "qwenimage";
+    row.hidden = !isQwenEdit;
+    const info = $("cm-edit-ref-info");
+    if (info) info.textContent = editRefFileName || "Optional reference";
+  }
+
+  function renderStepCacheHint() {
+    const hint = $("cm-cache-hint");
+    if (!hint) return;
+    const mode = String(settings.cacheMode || "none");
+    if (mode === "none") { hint.hidden = true; hint.textContent = ""; return; }
+    const nodes = lastStatus?.installedNodes || lastVideoCaps?.installedNodes || {};
+    const nodeCls = mode === "magcache" ? "MagCache" : mode === "easycache" ? "EasyCache" : "TeaCache";
+    if (lastStatus?.reachable && nodes && nodes[nodeCls] === false) {
+      hint.hidden = false;
+      hint.textContent = `${nodeCls} custom node not detected in ComfyUI — install it or run without cache (will automatically bypass).`;
+    } else {
+      hint.hidden = false;
+      hint.textContent = `${nodeCls} accelerates DiT/Flow sampling steps with minimal quality loss.`;
+    }
   }
 
   function syncClipSkipControlState(meta, f) {
@@ -1995,7 +2058,7 @@
     if (upB) {
       const upMode = settings.upscaleMode || "model";
       const upLabel = settings.upscaleEnabled
-        ? (upMode === "latent" ? "Latent" : upMode === "hires" ? "Hires" : "Active")
+        ? (upMode === "latent" ? "Latent" : upMode === "hires" ? "Hires" : upMode === "seedvr2" ? "SeedVR2" : "Active")
         : "";
       upB.textContent = upLabel;
       upB.classList.toggle("on", Boolean(settings.upscaleEnabled));
@@ -2015,16 +2078,18 @@
     const info = $("cm-up-size-info");
     syncAspects();
     const hiresRow = $("cm-up-hires-row");
+    const blockSwapRow = $("cm-up-blockswap-row");
     const modelWrap = $("cm-up-model-wrap");
     const mode = settings.upscaleMode || "model";
-    if (hiresRow) hiresRow.hidden = mode === "model";
+    if (hiresRow) hiresRow.hidden = mode === "model" || mode === "seedvr2";
+    if (blockSwapRow) blockSwapRow.hidden = mode !== "seedvr2";
     if (modelWrap) modelWrap.hidden = mode === "latent";
     if (!info) return;
     const baseW = Number(settings.width) || 1024;
     const baseH = Number(settings.height) || 1024;
     const tools = window.SLMultitaskerComfyTools;
     const upModel = settings.upscaleModel || $("cm-up-model")?.value || "";
-    const nativeScale = mode === "latent" ? 1.5 : (tools?.detectUpscaleNativeScale ? tools.detectUpscaleNativeScale(upModel) : 4);
+    const nativeScale = mode === "latent" ? 1.5 : mode === "seedvr2" ? 2 : (tools?.detectUpscaleNativeScale ? tools.detectUpscaleNativeScale(upModel) : 4);
     const reqScale = Number(settings.upscaleScale) || 0;
     const effScale = reqScale > 0 ? reqScale : nativeScale;
     const outW = Math.max(64, Math.round((baseW * effScale) / 8) * 8);
@@ -2032,8 +2097,8 @@
     const mp = (outW * outH) / 1e6;
     const vramGb = lastStatus?.vramTotal ? lastStatus.vramTotal / (1024 ** 3) : 0;
     const lowVramWarn = settings.upscaleEnabled && mp > 6.5 && (vramGb === 0 || vramGb <= 10.5);
-    const scaleTag = reqScale > 0 ? `${reqScale}×` : `${nativeScale}× native`;
-    if (mode !== "latent" && settings.upscaleEnabled && !upModel) {
+    const scaleTag = reqScale > 0 ? `${reqScale}×` : `${nativeScale}× ${mode === "seedvr2" ? "SeedVR2" : "native"}`;
+    if (mode !== "latent" && mode !== "seedvr2" && settings.upscaleEnabled && !upModel) {
       info.classList.add("is-warn");
       info.innerHTML = `No upscale model selected — pick a model or switch to Latent Hires.`;
       return;
@@ -2381,91 +2446,294 @@
     ].join("");
   }
 
-  function syncForm() {
+  function setSyncStateUI(custom) {
+    mirrorCustomDirty = Boolean(custom);
+    const el = $("cm-mirror-sync-state");
+    if (!el) return;
+    el.textContent = custom ? "Custom wiring · Re-sync" : "Live sync";
+    el.classList.toggle("is-custom", Boolean(custom));
+  }
+
+  function buildPreviewWorkflowForMirror() {
+    const mode = mirrorBaseMode();
+    if (mode === "music") {
+      const tools = window.SLMultitaskerComfyTools;
+      if (!tools?.compileMusicWorkflow) throw new Error("Music workflow builder is still loading.");
+      const lists = mergedLists();
+      const model = settings.musicModel || $("cm-music-model")?.value || lists.checkpoints.find(c => /ace[_-]?step/i.test(c)) || "";
+      if (!model) {
+        const err = new Error("No ACE-Step 1.5 music checkpoint is selected yet.");
+        err.actionLabel = lists.checkpoints.length ? "Pick first checkpoint" : "Find music model";
+        err.action = lists.checkpoints.length
+          ? () => { settings.musicModel = lists.checkpoints[0]; saveSettings(); syncForm(); }
+          : () => { window.SLMultitaskerModels?.show("models"); };
+        throw err;
+      }
+      const built = tools.compileMusicWorkflow({
+        model,
+        tags: (settings.prompt || "").trim() || "synthwave, analog bass, 120 bpm",
+        lyrics: settings.musicLyrics || "",
+        duration: Number(settings.musicDuration) || 30,
+        bpm: Number(settings.musicBpm) || 120,
+        steps: Number(settings.musicSteps) || 8,
+        cfg: Number(settings.musicCfg) ?? 1.0,
+        seed: settings.musicSeed,
+        format: settings.musicFormat || "mp3",
+        installedNodes: lastStatus?.installedNodes || lastVideoCaps?.installedNodes || {},
+      });
+      return { workflow: built.graph, baseMode: "music" };
+    }
+
+    if (mode === "animate") {
+      const aMod = Anim();
+      if (!aMod?.buildAnimateWorkflow) throw new Error("Animate workflow builder is still loading.");
+      const eng = effectiveAnimEngine();
+      if (eng === "canvas") {
+        const err = new Error("Instant Browser Motion renders directly in the browser without ComfyUI nodes. Switch to an AI video engine (like LTX-Video or Wan) to see its live ComfyUI node blocks.");
+        err.actionLabel = "Switch to LTX-Video";
+        err.action = () => {
+          settings.animEngine = "ltxv";
+          saveSettings();
+          syncForm();
+        };
+        throw err;
+      }
+      const task = settings.animTask === "t2v" ? "t2v" : "i2v";
+      const assets = lastVideoCaps?.localAssets || {};
+      const ready = readyModel();
+      const pool = eng === "wan"
+        ? (task === "t2v" ? (assets.wanT2vModels || assets.wanModels) : (assets.wanI2vModels || assets.wanModels))
+        : (assets[eng + "Models"] || []);
+      const modelName = ready?.name || settings.animModel || (pool || [])[0] || "";
+      const modelInCkpt = Boolean((assets.checkpoints || []).includes(modelName) && !(assets.allDiffusion || []).includes(modelName));
+      const plan = currentVideoPlan();
+      const built = aMod.buildAnimateWorkflow({
+        task,
+        engine: eng,
+        imageName: animSource.name || "start_frame.png",
+        prompt: settings.prompt || animSource.prompt || "",
+        negative: settings.negative || "",
+        files: lastVideoCaps?.videoFiles,
+        style: videoStyle(),
+        modelName,
+        modelInCheckpoints: modelInCkpt,
+        checkpoint: settings.animCkpt || (assets.checkpoints || [])[0] || settings.checkpoint || "",
+        vaeName: settings.animVae || "",
+        textEncoder: settings.animClip || "",
+        clipVision: settings.animClipVision || "",
+        width: plan?.width || Number(settings.animWidth) || 640,
+        height: plan?.height || Number(settings.animHeight) || 384,
+        frames: plan?.framesPerSegment || Number(settings.animFrames) || 41,
+        fps: plan?.fps || Number(settings.animFps) || 16,
+        outputFormat: settings.animFormat || "mp4",
+        steps: Number(settings.animSteps) || 20,
+        cfg: Number(settings.animCfg) || 3.0,
+        motionStrength: Number(settings.animStrength) || 0.85,
+        sampler: settings.sampler || "euler",
+        scheduler: settings.scheduler || "normal",
+        seed: settings.animSeed,
+        useTiledVae: Boolean(plan?.useTiledVae),
+        cacheMode: settings.animCacheMode || "none",
+        seedvr2: Boolean(settings.animSeedVR2),
+        installedNodes: lastVideoCaps?.installedNodes || lastStatus?.installedNodes || {},
+      });
+      return { workflow: built.workflow, baseMode: "animate" };
+    }
+
+    const lists = mergedLists();
+    if (!settings.checkpoint && !lists.checkpoints.length) {
+      const err = new Error("No image checkpoint is loaded yet. Download or point ComfyUI to a model folder to view its node blocks.");
+      err.actionLabel = "Find models";
+      err.action = () => { window.SLMultitaskerModels?.show("models"); };
+      throw err;
+    }
+    const prevMode = settings.mode;
+    settings.mode = "simple";
+    try {
+      const uploadedPreview = {
+        ...(settings.img2imgEnabled ? { img2img: "init_canvas.png", hasMask: Boolean(inpaintPad?.hasMask()) } : {}),
+        ...(settings.controlNetEnabled && (settings.controlNetModel || $("cm-cn-model")?.value) ? { controlNet: "control_ref.png" } : {}),
+        ...(editRefDataUrl ? { editRef: editRefFileName || "edit_ref.png" } : {}),
+      };
+      const { workflow } = buildWorkflowFromUI(undefined, undefined, uploadedPreview, { plain: false });
+      return { workflow, baseMode: "simple" };
+    } finally {
+      settings.mode = prevMode;
+    }
+  }
+
+  function workflowSignaturesDiffer(a, b) {
+    const sig = wf => Object.values(wf || {})
+      .filter(n => n && n.class_type)
+      .map(n => `${n.class_type}:${Number(n.mode || 0)}:${Object.entries(n.inputs || {}).filter(([, v]) => Array.isArray(v)).map(([k, v]) => `${k}=${v[1]}`).sort().join(",")}`)
+      .sort()
+      .join("|");
+    return sig(a) !== sig(b);
+  }
+
+  function syncMirrorFromForm({ fit = false, force = false } = {}) {
+    if (!graphEditor || mirrorSyncLock || !isMirrorVisible()) return;
+    if (mirrorCustomDirty && !force) return;
+    if (force) setSyncStateUI(false);
+    const emptyEl = $("cm-mirror-empty");
+    const emptyTitle = $("cm-mirror-empty-title");
+    const emptyText = $("cm-mirror-empty-text");
+    const emptyBtn = $("cm-mirror-init-btn");
+    try {
+      const { workflow, baseMode } = buildPreviewWorkflowForMirror();
+      if (emptyEl) emptyEl.hidden = true;
+      mirrorEmptyAction = null;
+      const curNodes = graphEditor.getWorkflow();
+      const hasLoaded = Object.keys(curNodes || {}).length > 0;
+      const savedLayout = settings.mirrorLayouts?.[baseMode];
+      graphEditor.loadWorkflow(workflow, { preservePositions: !fit && hasLoaded, fit: fit || (!hasLoaded && !savedLayout) });
+      if (!hasLoaded && savedLayout) graphEditor.applyLayoutSnapshot(savedLayout);
+      if ($("cm-json-text")) $("cm-json-text").value = JSON.stringify(workflow, null, 2);
+      setSyncStateUI(false);
+    } catch (err) {
+      if (emptyEl) emptyEl.hidden = false;
+      if (emptyTitle) emptyTitle.textContent = mirrorBaseMode() === "animate" ? "Video graph unavailable" : mirrorBaseMode() === "music" ? "Music graph unavailable" : "Checkpoint needed";
+      if (emptyText) emptyText.textContent = err?.message || "Pick a model in the form to inspect its live ComfyUI node blocks.";
+      mirrorEmptyAction = typeof err?.action === "function" ? err.action : () => {
+        const lists = mergedLists();
+        if (lists.checkpoints.length) {
+          settings.checkpoint = lists.checkpoints[0];
+          saveSettings(); syncForm();
+        } else {
+          setMirrorMode(false);
+        }
+      };
+      if (emptyBtn) emptyBtn.textContent = err?.actionLabel || (mergedLists().checkpoints.length ? "Pick first available model" : "Return to Form");
+    }
+  }
+
+  function setMirrorMode(on, { fit = true } = {}) {
+    settings.mirrorMode = Boolean(on);
+    if (!on && settings.mode === "graph") settings.mode = "simple";
+    mirrorSyncLock = true;
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch {}
+    mirrorSyncLock = false;
+    syncForm({ skipMirrorSync: !on });
+    if (on) {
+      syncMirrorFromForm({ fit, force: !mirrorCustomDirty });
+      renderMirrorPeek(lastPreviewItem);
+    }
+  }
+
+  function syncForm(opts = {}) {
     if (!$("cm-prompt")) return;
-    $("cm-prompt").value = settings.prompt || "";
-    $("cm-negative").value = settings.negative || "";
-    $("cm-width").value = settings.width || 1024;
-    $("cm-height").value = settings.height || 1024;
-    $("cm-steps").value = settings.steps || 24;
-    $("cm-cfg").value = settings.cfg || 7;
+    const preserveFocus = Boolean(opts.preserveFocus);
+    const setVal = (id, v) => {
+      const el = $(id);
+      if (!el || (preserveFocus && document.activeElement === el)) return;
+      el.value = v;
+    };
+    const setChk = (id, v) => {
+      const el = $(id);
+      if (el) el.checked = Boolean(v);
+    };
+    setVal("cm-prompt", settings.prompt || "");
+    setVal("cm-negative", settings.negative || "");
+    setVal("cm-width", settings.width || 1024);
+    setVal("cm-height", settings.height || 1024);
+    setVal("cm-steps", settings.steps || 24);
+    setVal("cm-cfg", settings.cfg || 7);
     syncTuneBadge();
     syncClipSkipControlState(modelMetaMap(), Fams());
-    $("cm-batch").value = settings.batchSize || 1;
-    $("cm-denoise").value = settings.denoise ?? 0.72;
-    $("cm-denoise-val").textContent = Number(settings.denoise ?? 0.72).toFixed(2);
-    $("cm-mask-grow").value = settings.maskGrow ?? 6;
-    $("cm-seed").value = settings.seed ?? "";
-    $("cm-fix-hands").checked = Boolean(settings.fixHands);
-    $("cm-engine").value = ["turbo", "all", "classic"].includes(settings.engine) ? settings.engine : "fast";
-    $("cm-final-size").value = settings.finalSize || "auto";
-    $("cm-i2i-enable").checked = Boolean(settings.img2imgEnabled);
-    $("cm-cn-enable").checked = Boolean(settings.controlNetEnabled);
-    $("cm-cn-str").value = settings.controlNetStrength ?? 0.8;
-    $("cm-cn-start").value = settings.controlNetStart ?? 0;
-    $("cm-cn-end").value = settings.controlNetEnd ?? 1;
-    $("cm-up-enable").checked = Boolean(settings.upscaleEnabled);
-    if ($("cm-up-mode")) $("cm-up-mode").value = settings.upscaleMode || "model";
-    if ($("cm-up-scale")) $("cm-up-scale").value = String(settings.upscaleScale ?? 0);
-    if ($("cm-up-method")) $("cm-up-method").value = settings.upscaleMethod || "lanczos";
-    if ($("cm-up-denoise")) $("cm-up-denoise").value = settings.upscaleDenoise ?? 0.40;
+    setVal("cm-batch", settings.batchSize || 1);
+    setVal("cm-denoise", settings.denoise ?? 0.72);
+    if ($("cm-denoise-val")) $("cm-denoise-val").textContent = Number(settings.denoise ?? 0.72).toFixed(2);
+    setVal("cm-mask-grow", settings.maskGrow ?? 6);
+    setVal("cm-seed", settings.seed ?? "");
+    setChk("cm-fix-hands", settings.fixHands);
+    setVal("cm-engine", ["turbo", "all", "classic"].includes(settings.engine) ? settings.engine : "fast");
+    setVal("cm-final-size", settings.finalSize || "auto");
+    setChk("cm-i2i-enable", settings.img2imgEnabled);
+    setChk("cm-cn-enable", settings.controlNetEnabled);
+    setVal("cm-cn-str", settings.controlNetStrength ?? 0.8);
+    setVal("cm-cn-start", settings.controlNetStart ?? 0);
+    setVal("cm-cn-end", settings.controlNetEnd ?? 1);
+    setChk("cm-up-enable", settings.upscaleEnabled);
+    setVal("cm-up-mode", settings.upscaleMode || "model");
+    setVal("cm-up-scale", String(settings.upscaleScale ?? 0));
+    setVal("cm-up-method", settings.upscaleMethod || "lanczos");
+    setVal("cm-up-denoise", settings.upscaleDenoise ?? 0.40);
     if ($("cm-up-denoise-val")) $("cm-up-denoise-val").textContent = Number(settings.upscaleDenoise ?? 0.40).toFixed(2);
-    if ($("cm-up-steps")) $("cm-up-steps").value = settings.upscaleSteps ?? 0;
-    if ($("cm-up-save-base")) $("cm-up-save-base").checked = Boolean(settings.upscaleSaveBase);
-    if ($("cm-ad-enable")) $("cm-ad-enable").checked = Boolean(settings.adetailerEnabled);
-    if ($("cm-ad-order")) $("cm-ad-order").value = settings.adetailerOrder || "after_upscale";
-    $("cm-unload-llm").checked = Boolean(settings.unloadLlmFirst);
-    $("cm-autostart").checked = Boolean(settings.autoStartComfy);
+    setVal("cm-up-steps", settings.upscaleSteps ?? 0);
+    setChk("cm-up-save-base", settings.upscaleSaveBase);
+    setChk("cm-ad-enable", settings.adetailerEnabled);
+    setVal("cm-ad-order", settings.adetailerOrder || "after_upscale");
+    setVal("cm-cache-mode", settings.cacheMode || "none");
+    setChk("cm-up-blockswap", settings.upscaleBlockSwap !== false);
+    setChk("cm-unload-llm", settings.unloadLlmFirst);
+    setChk("cm-autostart", settings.autoStartComfy);
     syncToolBadges();
     renderUpSizeInfo();
+    renderStepCacheHint();
     updatePromptTokenCounter();
-    document.querySelectorAll("#cm-mode button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === settings.mode)));
-    $("cm-simple-fields").hidden = settings.mode !== "simple";
-    if ($("cm-animate-fields")) $("cm-animate-fields").hidden = settings.mode !== "animate";
-    $("cm-graph-wrap").hidden = settings.mode !== "graph";
-    $("cm-json-fields").hidden = settings.mode !== "json";
+
+    const mirrorOn = isMirrorVisible();
+    const viewEl = $("view-images");
+    if (viewEl) viewEl.classList.toggle("is-mirror", mirrorOn);
+    if ($("cm-mirror-toggle")) $("cm-mirror-toggle").setAttribute("aria-pressed", String(mirrorOn));
+    const activeTabMode = mirrorOn ? mirrorBaseMode() : settings.mode;
+    document.querySelectorAll("#cm-mode button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === activeTabMode)));
+    $("cm-simple-fields").hidden = settings.mode !== "simple" || mirrorOn;
+    if ($("cm-animate-fields")) $("cm-animate-fields").hidden = settings.mode !== "animate" || mirrorOn;
+    if ($("cm-music-fields")) $("cm-music-fields").hidden = settings.mode !== "music" || mirrorOn;
+    $("cm-graph-wrap").hidden = !mirrorOn;
+    $("cm-json-fields").hidden = settings.mode !== "json" || mirrorOn;
+
     if ($("cm-prompt")) {
       $("cm-prompt").placeholder = settings.mode === "animate"
         ? (settings.animTask === "t2v"
           ? "Describe your 2–30s video scene & motion… (use | or new lines for multi-scene beats)"
           : "Describe motion & camera action (e.g., hair gently blowing in breeze, camera slowly orbits)…")
-        : "Describe the image… (type tags for autocomplete, Ctrl+Enter to generate)";
+        : settings.mode === "music"
+          ? "Describe style tags, genre, instruments, mood (e.g. synthwave, analog bass, female vocals, 120 bpm)…"
+          : "Describe the image… (type tags for autocomplete, Ctrl+Enter to generate)";
     }
-    if ($("cm-anim-engine")) $("cm-anim-engine").value = settings.animEngine || "canvas";
-    if ($("cm-anim-cam-preset")) $("cm-anim-cam-preset").value = settings.animCamPreset || "zoom-in";
-    if ($("cm-anim-cam-fps")) $("cm-anim-cam-fps").value = settings.animCamFps ?? 24;
-    if ($("cm-anim-cam-int")) $("cm-anim-cam-int").value = settings.animCamInt ?? 0.55;
+    setVal("cm-anim-engine", settings.animEngine || "canvas");
+    setVal("cm-anim-cam-preset", settings.animCamPreset || "zoom-in");
+    setVal("cm-anim-cam-fps", settings.animCamFps ?? 24);
+    setVal("cm-anim-cam-int", settings.animCamInt ?? 0.55);
     if ($("cm-anim-cam-int-val")) $("cm-anim-cam-int-val").textContent = Number(settings.animCamInt ?? 0.55).toFixed(2);
-    if ($("cm-anim-width")) $("cm-anim-width").value = settings.animWidth || 640;
-    if ($("cm-anim-height")) $("cm-anim-height").value = settings.animHeight || 384;
-    if ($("cm-anim-fps")) $("cm-anim-fps").value = settings.animFps || 16;
-    if ($("cm-anim-fmt")) $("cm-anim-fmt").value = settings.animFormat || "mp4";
-    if ($("cm-anim-steps")) $("cm-anim-steps").value = settings.animSteps || 20;
-    if ($("cm-anim-cfg")) $("cm-anim-cfg").value = settings.animCfg ?? 3.0;
-    if ($("cm-anim-str")) $("cm-anim-str").value = settings.animStrength ?? 0.85;
+    setVal("cm-anim-width", settings.animWidth || 640);
+    setVal("cm-anim-height", settings.animHeight || 384);
+    setVal("cm-anim-fps", settings.animFps || 16);
+    setVal("cm-anim-fmt", settings.animFormat || "mp4");
+    setVal("cm-anim-steps", settings.animSteps || 20);
+    setVal("cm-anim-cfg", settings.animCfg ?? 3.0);
+    setVal("cm-anim-str", settings.animStrength ?? 0.85);
     if ($("cm-anim-str-val")) $("cm-anim-str-val").textContent = Number(settings.animStrength ?? 0.85).toFixed(2);
-    if ($("cm-anim-tiled-vae")) $("cm-anim-tiled-vae").checked = settings.animTiledVae !== false;
-    if ($("cm-anim-seed")) $("cm-anim-seed").value = settings.animSeed ?? "";
+    setVal("cm-anim-cache", settings.animCacheMode || "none");
+    setChk("cm-anim-tiled-vae", settings.animTiledVae !== false);
+    setChk("cm-anim-seedvr2", settings.animSeedVR2);
+    setVal("cm-anim-seed", settings.animSeed ?? "");
+    if ($("cm-music-model") && settings.musicModel) setVal("cm-music-model", settings.musicModel);
+    setVal("cm-music-lyrics", settings.musicLyrics || "");
+    setVal("cm-music-dur", settings.musicDuration || 30);
+    setVal("cm-music-bpm", settings.musicBpm || 120);
+    setVal("cm-music-fmt", settings.musicFormat || "mp3");
+    setVal("cm-music-steps", settings.musicSteps || 8);
+    setVal("cm-music-cfg", settings.musicCfg ?? 1.0);
+    setVal("cm-music-seed", settings.musicSeed ?? "");
     syncAnimateFrameUI();
     if (settings.mode === "animate") {
       if (!lastVideoCaps) refreshVideoCapabilities();
       else { renderAnimateHwBanner(); populateAnimateSelectors(); }
     } else if ($("cm-gen")) {
-      $("cm-gen").textContent = "Generate";
+      $("cm-gen").textContent = settings.mode === "music" ? "Generate Audio" : "Generate";
     }
-    if (settings.mode === "graph" && graphEditor) {
-      try {
-        const curJson = $("cm-json-text")?.value?.trim();
-        if (curJson) graphEditor.loadWorkflow(JSON.parse(curJson));
-        else {
-          const { workflow } = buildWorkflowFromUI();
-          graphEditor.loadWorkflow(workflow);
-        }
-      } catch {}
+    if ($("cm-mirror-gen")) {
+      $("cm-mirror-gen").textContent = settings.mode === "music" ? "Queue Music" : settings.mode === "animate" ? "Queue Video" : "Queue Prompt";
+    }
+    if (mirrorOn && !opts.skipMirrorSync) {
+      syncMirrorFromForm();
     }
     renderPresets();
     renderLoraStack();
-    renderGallery();
+    if (!preserveFocus) renderGallery();
   }
 
   function renderPresets() {
@@ -2566,32 +2834,40 @@
       const famLbl = im.family ? (Fams()?.getFamily?.(im.family)?.label || im.family) : "";
       const cmpTag = im === cmpA ? "A" : im === cmpB ? "B" : "";
       const isVid = isVideoItem(im);
+      const isAud = isAudioItem(im);
       const src = mediaSrc(im);
       const k = itemKey(im);
       const isSel = galSelectMode && galSelected.has(k);
       const albNames = (albumState.map[k] || []).map(id => albumState.albums.find(a => a.id === id)?.name).filter(Boolean);
-      const mediaHtml = isVid
-        ? `<video ${src ? `src="${esc(src)}"` : ""} data-clip-id="${esc(im.localClipId || "")}" data-hover-play="1" loop muted playsinline preload="metadata" data-zoom="${idx}"></video>`
-        : `<img src="${esc(src)}" alt="${esc(im.prompt || "Generated image")}" loading="lazy" data-zoom="${idx}">`;
-      const durMeta = isAnimatedItem(im) ? `${im.durationSec ? `${im.durationSec}s` : (im.frames ? `${im.frames}f` : "anim")}${im.fps ? ` · ${im.fps}fps` : ""}` : `seed ${esc(im.seed ?? "–")}`;
+      const mediaHtml = isAud
+        ? `<div class="cm-audio-card" data-zoom="${idx}"><div class="cm-audio-badge">${esc(im.bpm ? `${im.bpm} BPM` : "Audio")}${im.durationSec ? ` · ${im.durationSec}s` : ""}</div><audio controls preload="metadata" src="${esc(src)}"></audio></div>`
+        : isVid
+          ? `<video ${src ? `src="${esc(src)}"` : ""} data-clip-id="${esc(im.localClipId || "")}" data-hover-play="1" loop muted playsinline preload="metadata" data-zoom="${idx}"></video>`
+          : `<img src="${esc(src)}" alt="${esc(im.prompt || "Generated image")}" loading="lazy" data-zoom="${idx}">`;
+      const durMeta = isAud
+        ? `${im.durationSec ? `${im.durationSec}s` : "Audio"}${im.bpm ? ` · ${im.bpm} BPM` : ""} · seed ${esc(im.seed ?? "–")}`
+        : isAnimatedItem(im)
+          ? `${im.durationSec ? `${im.durationSec}s` : (im.frames ? `${im.frames}f` : "anim")}${im.fps ? ` · ${im.fps}fps` : ""}`
+          : `seed ${esc(im.seed ?? "–")}`;
+      const sizeStr = isAud ? "Audio" : `${im.width || "?"}×${im.height || "?"}`;
       return `
         <figure class="cm-card${isSel ? " is-selected" : ""}${galSelectMode ? " is-selecting" : ""}" data-idx="${idx}" data-item-key="${esc(k)}">
           ${galSelectMode ? `<button type="button" class="cm-card-sel" data-sel="${esc(k)}" aria-pressed="${isSel}" aria-label="Select item">${isSel ? "✓" : ""}</button>` : ""}
           <button type="button" class="cm-card-fav${im.favorite ? " on" : ""}" data-fav="${idx}" title="${im.favorite ? "Remove favorite" : "Favorite media"}" aria-label="Favorite">${im.favorite ? "★" : "☆"}</button>
-          ${!isVid ? `<button type="button" class="cm-card-cmp${cmpTag ? " on" : ""}" data-cmp="${idx}" title="Pick for A/B compare">${cmpTag || "A/B"}</button>` : ""}
+          ${!isVid && !isAud ? `<button type="button" class="cm-card-cmp${cmpTag ? " on" : ""}" data-cmp="${idx}" title="Pick for A/B compare">${cmpTag || "A/B"}</button>` : ""}
           ${mediaHtml}
           <figcaption>
             <div class="cm-cap">${esc((im.prompt || "").slice(0, 90) || im.filename)}</div>
-            <div class="cm-meta">${im.width || "?"}×${im.height || "?"} · ${durMeta}${famLbl ? ` · ${esc(famLbl)}` : ""}${albNames.length ? ` · ${esc(albNames.join(", "))}` : ""}</div>
+            <div class="cm-meta">${sizeStr} · ${durMeta}${famLbl ? ` · ${esc(famLbl)}` : ""}${albNames.length ? ` · ${esc(albNames.join(", "))}` : ""}</div>
             <div class="row">
               ${isUnsaved(im) ? `<button type="button" class="cm-save-btn" data-save="${idx}" title="${esc(SAVE_TITLE)}">Save</button>` : ""}
               <button type="button" class="quiet" data-dl="${idx}">Download</button>
-              ${!isVid ? `<button type="button" class="quiet" data-rerun="${idx}" title="Queue again with a new random seed">Re-run</button>` : ""}
-              <button type="button" class="quiet" data-anim="${idx}">${isVid ? "Extend" : "Animate"}</button>
-              ${!isVid ? `<button type="button" class="quiet" data-i2i="${idx}">Img2img</button>` : ""}
+              ${!isVid && !isAud ? `<button type="button" class="quiet" data-rerun="${idx}" title="Queue again with a new random seed">Re-run</button>` : ""}
+              ${!isAud ? `<button type="button" class="quiet" data-anim="${idx}">${isVid ? "Extend" : "Animate"}</button>` : ""}
+              ${!isVid && !isAud ? `<button type="button" class="quiet" data-i2i="${idx}">Img2img</button>` : ""}
               ${!isVid && im.seed != null ? `<button type="button" class="quiet" data-seed="${idx}">Seed</button>` : ""}
-              <button type="button" class="quiet" data-copy="${idx}">Prompt</button>
-              ${!isVid ? `<button type="button" class="quiet" data-portrait="${idx}">Portrait</button>` : ""}
+              <button type="button" class="quiet" data-copy="${idx}">${isAud ? "Tags" : "Prompt"}</button>
+              ${!isVid && !isAud ? `<button type="button" class="quiet" data-portrait="${idx}">Portrait</button>` : ""}
             </div>
           </figcaption>
         </figure>`;
@@ -2661,35 +2937,44 @@
     if (!prev || !im) return;
     lastPreviewItem = im;
     const isVid = isVideoItem(im);
+    const isAud = isAudioItem(im);
     const url = await ensureClipUrl(im);
-    const mediaTag = isVid
-      ? `<video controls autoplay loop muted playsinline src="${esc(url)}"></video>`
-      : `<img id="cm-prev-live-img" src="${esc(url)}" alt="${esc(im.prompt || "Generated media")}">`;
-    const formatMeta = (w, h) => [
-      `${w || "?"}×${h || "?"}${im.upscaleScale && im.upscaleScale > 1 ? ` (${im.upscaleScale}×)` : ""}`,
-      im.adetailerCount ? `${im.adetailerCount} AD` : "",
-      im.frames ? `${im.frames} frames` : (im.durationSec ? `${im.durationSec}s` : ""),
-      im.fps ? `${im.fps} fps` : "",
-      im.seed != null && im.seed !== "" ? `seed ${im.seed}` : "",
-    ].filter(Boolean).join(" · ");
+    const mediaTag = isAud
+      ? `<div class="cm-audio-preview"><div class="cm-audio-title">${esc((im.prompt || im.filename || "Generated audio").slice(0, 120))}</div><audio controls autoplay src="${esc(url)}"></audio></div>`
+      : isVid
+        ? `<video controls autoplay loop muted playsinline src="${esc(url)}"></video>`
+        : `<img id="cm-prev-live-img" src="${esc(url)}" alt="${esc(im.prompt || "Generated media")}">`;
+    const formatMeta = (w, h) => isAud
+      ? [
+          im.durationSec ? `${im.durationSec}s` : "Audio",
+          im.bpm ? `${im.bpm} BPM` : "",
+          im.seed != null && im.seed !== "" ? `seed ${im.seed}` : "",
+        ].filter(Boolean).join(" · ")
+      : [
+          `${w || "?"}×${h || "?"}${im.upscaleScale && im.upscaleScale > 1 ? ` (${im.upscaleScale}×)` : ""}`,
+          im.adetailerCount ? `${im.adetailerCount} AD` : "",
+          im.frames ? `${im.frames} frames` : (im.durationSec ? `${im.durationSec}s` : ""),
+          im.fps ? `${im.fps} fps` : "",
+          im.seed != null && im.seed !== "" ? `seed ${im.seed}` : "",
+        ].filter(Boolean).join(" · ");
     prev.innerHTML = `
       ${mediaTag}
       <div class="cm-prev-actions">
         <span id="cm-prev-meta" class="cm-prev-meta">${esc(formatMeta(im.width, im.height))}</span>
         <div class="cm-prev-btns">
           ${isUnsaved(im) ? `<button type="button" id="cm-prev-save-btn" class="cm-save-btn" title="${esc(SAVE_TITLE)}">Save</button>` : ""}
-          ${!isVid ? `<button type="button" id="cm-prev-reuse-btn" title="Restore prompt, model, size, and seed">Reuse</button>` : ""}
-          ${!isVid ? `<button type="button" id="cm-prev-i2i-btn" title="Load into Img2Img / Inpaint canvas">Inpaint</button>` : ""}
+          ${!isVid && !isAud ? `<button type="button" id="cm-prev-reuse-btn" title="Restore prompt, model, size, and seed">Reuse</button>` : ""}
+          ${!isVid && !isAud ? `<button type="button" id="cm-prev-i2i-btn" title="Load into Img2Img / Inpaint canvas">Inpaint</button>` : ""}
           ${!im.turbo && canMakeLarge(im) ? `<button type="button" id="cm-prev-up-btn" title="Enable upscale and re-run with this exact seed">Upscale</button>` : ""}
           ${canMakeLarge(im) ? `<button type="button" id="cm-prev-4k-btn" title="Add detail and enlarge this image to 4K with Turbo">Make 4K</button>` : ""}
-          ${!isAnimatedItem(im) ? `<button type="button" id="cm-prev-anim-btn">Animate</button>` : ""}
-          ${!isAnimatedItem(im) ? `<button type="button" id="cm-prev-3d-btn" title="Turn this image into a 3D model">Make 3D</button>` : ""}
+          ${!isAnimatedItem(im) && !isAud ? `<button type="button" id="cm-prev-anim-btn">Animate</button>` : ""}
+          ${!isAnimatedItem(im) && !isAud ? `<button type="button" id="cm-prev-3d-btn" title="Turn this image into a 3D model">Make 3D</button>` : ""}
           <button type="button" id="cm-prev-dl-btn">Download</button>
-          <button type="button" id="cm-prev-zoom-btn">Expand</button>
+          ${!isAud ? `<button type="button" id="cm-prev-zoom-btn">Expand</button>` : ""}
         </div>
       </div>`;
     // Truthfully sync actual decoded pixel size when ComfyUI finishes writing an upscaled image
-    if (!isVid) {
+    if (!isVid && !isAud) {
       const imgEl = $("cm-prev-live-img");
       const metaEl = $("cm-prev-meta");
       imgEl?.addEventListener("load", () => {
@@ -2702,7 +2987,7 @@
         }
       }, { once: true });
     }
-    prev.querySelector("img, video")?.addEventListener("error", e => {
+    prev.querySelector("img, video, audio")?.addEventListener("error", e => {
       if (isUnsaved(im)) showMissingMedia(e.target, im, $("cm-prev-save-btn"));
     }, { once: true });
     $("cm-prev-save-btn")?.addEventListener("click", e => saveFromButton(im, e.currentTarget));
@@ -2721,9 +3006,45 @@
     $("cm-prev-anim-btn")?.addEventListener("click", () => loadGalleryItemIntoAnimate(im));
     $("cm-prev-dl-btn")?.addEventListener("click", () => downloadImage(im).catch(err => toast(err.message)));
     $("cm-prev-zoom-btn")?.addEventListener("click", () => openLightbox(im));
+    renderMirrorPeek(im);
   }
 
-  const canMakeLarge = im => !isAnimatedItem(im) && !((im.width || 0) * (im.height || 0) > 6.5e6);
+  async function renderMirrorPeek(im) {
+    const peek = $("cm-mirror-peek");
+    const mediaBox = $("cm-mirror-peek-media");
+    const metaEl = $("cm-mirror-peek-meta");
+    const saveBtn = $("cm-mirror-peek-save");
+    const openBtn = $("cm-mirror-peek-open");
+    if (!peek || !mediaBox) return;
+    if (!im) { peek.hidden = true; return; }
+    const isVid = isVideoItem(im);
+    const isAud = isAudioItem(im);
+    const url = await ensureClipUrl(im);
+    if (!url) { peek.hidden = true; return; }
+    peek.hidden = false;
+    mediaBox.innerHTML = isAud
+      ? `<audio controls preload="metadata" src="${esc(url)}"></audio>`
+      : isVid
+        ? `<video muted loop playsinline autoplay src="${esc(url)}"></video>`
+        : `<img src="${esc(url)}" alt="${esc(im.prompt || "Latest result")}">`;
+    if (metaEl) {
+      metaEl.textContent = isAud
+        ? [im.durationSec ? `${im.durationSec}s` : "Audio", im.bpm ? `${im.bpm} BPM` : ""].filter(Boolean).join(" · ")
+        : `${im.width || "?"}×${im.height || "?"}${im.seed != null && im.seed !== "" ? ` · ${im.seed}` : ""}`;
+    }
+    if (saveBtn) {
+      saveBtn.hidden = !isUnsaved(im);
+      saveBtn.onclick = () => saveFromButton(im, saveBtn);
+    }
+    if (openBtn) {
+      openBtn.onclick = () => {
+        if (!isAud) openLightbox(im);
+        else setMirrorMode(false);
+      };
+    }
+  }
+
+  const canMakeLarge = im => !isAnimatedItem(im) && !isAudioItem(im) && !((im.width || 0) * (im.height || 0) > 6.5e6);
 
   // Redraws an image of any model at 4K: Turbo adds detail and keeps the picture as it is.
   async function makeLarge(im, onStatus) {
@@ -3093,6 +3414,8 @@
       handDetector: settings.fixHands && !plain ? handDetector() : "",
       finalSize: plain ? "same" : wantsTurboPass() ? "draft" : settings.finalSize || "auto",
       clipSkip: Number(settings.clipSkip) || 1,
+      cacheMode: settings.cacheMode || "none",
+      installedNodes: lastStatus?.installedNodes || lastVideoCaps?.installedNodes || {},
       batchSize: ov.batchSize != null ? Number(ov.batchSize) || 1 : (Number(settings.batchSize) || 1),
       loras: baseLoras,
       width, height,
@@ -3102,6 +3425,7 @@
       scheduler: ov.scheduler || settings.scheduler || "normal",
       denoise: ov.denoise != null && Number.isFinite(Number(ov.denoise)) ? Math.max(0.05, Math.min(1, Number(ov.denoise))) : (Number(settings.denoise) || 0.72),
       seed,
+      editRef: uploaded.editRef ? { imageName: uploaded.editRef } : null,
       img2img: uploaded.img2img ? { enabled: true, imageName: uploaded.img2img, ...uploaded.initSize, hasMask: Boolean(uploaded.hasMask), maskGrow: Number(settings.maskGrow) || 6 } : null,
       controlNet: (settings.controlNetEnabled && (settings.controlNetModel || $("cm-cn-model")?.value) && uploaded.controlNet)
         ? { enabled: true, model: settings.controlNetModel || $("cm-cn-model")?.value, imageName: uploaded.controlNet, strength: Number(settings.controlNetStrength) || 0.8, startPercent: Number(settings.controlNetStart) || 0, endPercent: Number(settings.controlNetEnd) || 1 }
@@ -3110,11 +3434,12 @@
         const upMode = settings.upscaleMode || $("cm-up-mode")?.value || "model";
         const upModel = settings.upscaleModel || $("cm-up-model")?.value || "";
         if (plain || !settings.upscaleEnabled) return null;
-        if (upMode !== "latent" && !upModel) return null;
+        if (upMode !== "latent" && upMode !== "seedvr2" && !upModel) return null;
         return {
           enabled: true,
           mode: upMode,
           model: upModel,
+          blockSwap: settings.upscaleBlockSwap !== false,
           scale: Number(settings.upscaleScale) || 0,
           method: settings.upscaleMethod || $("cm-up-method")?.value || "lanczos",
           denoise: Number(settings.upscaleDenoise) || 0.40,
@@ -3174,12 +3499,15 @@
     activePromptId = "";
     jobStart = Date.now();
     const progBar = $("cm-prog-bar");
+    const mirrorProg = $("cm-mirror-prog");
     let jobPct = 4;
     let stageLabel = "Preparing workflow…";
     let stageEta = null;
     let genPhase = "prep";
     let genPhaseStart = 0;
     let lastLiveProg = null;
+    let lastExecNode = "";
+    const executedNodeSet = new Set();
     const estSteps = Math.max(1, Number(settings.steps) || 24);
     const estBatch = Math.max(1, Number(settings.batchSize) || 1);
     const estTotalSec = Math.max(8, estSteps * 0.85 * Math.sqrt(estBatch));
@@ -3192,6 +3520,10 @@
       if (progBar) progBar.value = jobPct;
       const stEl = $("cm-job-status");
       if (stEl && generatingJob) stEl.textContent = summary;
+      if (mirrorProg && generatingJob) {
+        mirrorProg.hidden = false;
+        mirrorProg.textContent = summary;
+      }
       window.SLMultitaskerTasks?.set("images", {
         active: true,
         percent: jobPct,
@@ -3214,8 +3546,12 @@
     let finishedErr = "";
     const setRunBtn = () => {
       const btn = $("cm-gen"), stop = $("cm-stop-job");
-      if (btn) btn.disabled = generatingJob;
+      const mBtn = $("cm-mirror-gen"), mStop = $("cm-mirror-stop");
+      if (btn) btn.disabled = Boolean(generatingJob);
       if (stop) stop.hidden = !generatingJob;
+      if (mBtn) mBtn.disabled = Boolean(generatingJob);
+      if (mStop) mStop.hidden = !generatingJob;
+      if (mirrorProg && !generatingJob) { mirrorProg.hidden = true; mirrorProg.textContent = ""; }
       if (progBar) {
         progBar.hidden = !generatingJob;
         if (!generatingJob) progBar.value = 0;
@@ -3267,6 +3603,10 @@
         if (settings.controlNetEnabled && cnImageDataUrl) {
           setStage("Uploading ControlNet image to ComfyUI…", 16);
           uploaded.controlNet = await uploadDataUrl(cnImageDataUrl, "cnet");
+        }
+        if (editRefDataUrl && activeCkptMeta()?.family === "qwenimage") {
+          setStage("Uploading reference image for Qwen-Image-Edit…", 16);
+          uploaded.editRef = await uploadDataUrl(editRefDataUrl, "qedit");
         }
       }
       const { workflow, params } = opts.workflowOverride
@@ -3328,6 +3668,18 @@
             ? jobPct
             : Math.max(jobPct, Math.min(92, Math.round(20 + 72 * (1 - Math.exp((-gs * 1.45) / estTotalSec)))));
           const fmt = formatComfyProgress({ ...h, fallbackPct }, elapsedSec());
+          if (h.currentNode) {
+            const curNodeId = String(h.currentNode);
+            if (lastExecNode && lastExecNode !== curNodeId) executedNodeSet.add(lastExecNode);
+            lastExecNode = curNodeId;
+          }
+          graphEditor?.setExecutionState?.({
+            currentNode: String(h.currentNode || ""),
+            executedNodes: [...executedNodeSet],
+            step: Number(h.step || 0),
+            maxSteps: Number(h.maxSteps || 0),
+            pct: fmt.pct,
+          });
           setStage(fmt.shortLabel, fmt.pct, fmt.etaSec);
         }
         if (h.done && h.images?.length) {
@@ -3357,6 +3709,8 @@
             scheduler: params.scheduler || "",
             frames: params.frames || null,
             fps: params.fps || null,
+            bpm: params.bpm || null,
+            durationSec: params.durationSec || null,
             model: params.checkpoint || params.modelName || settings.checkpoint || "",
             family: params.family || (opts.workflowOverride ? params.engine : "") || curMeta.family || "",
             ...(params.clipSkip ? { clipSkip: params.clipSkip } : {}),
@@ -3384,6 +3738,7 @@
       throw err;
     } finally {
       if (generatingJob === job) generatingJob = false;
+      graphEditor?.clearExecutionState?.();
       if (!generatingJob) {
         activePromptId = "";
         clearInterval(timerTick);
@@ -3501,6 +3856,7 @@
   }
 
   async function openLightbox(im) {
+    if (isAudioItem(im)) { await renderPreviewMedia(im); return; }
     const dlg = $("cm-lightbox");
     if (!dlg || !im) return;
     cmLbCurrentItem = im;
@@ -4386,10 +4742,26 @@
     $("cm-mode").onclick = e => {
       const b = e.target.closest("button"); if (!b) return;
       const prevCtx = buildComfyPipelineCtx();
-      settings.mode = b.dataset.mode;
-      saveSettings(); syncForm();
+      const chosen = b.dataset.mode;
+      if (chosen === "graph") {
+        if (settings.mode === "json") settings.mode = "simple";
+        setMirrorMode(true, { fit: true });
+      } else if (chosen === "json") {
+        settings.mode = "json";
+        settings.mirrorMode = false;
+        saveSettings(); syncForm();
+      } else {
+        settings.mode = chosen;
+        mirrorCustomDirty = false;
+        saveSettings(); syncForm();
+        if (isMirrorVisible()) syncMirrorFromForm({ fit: true, force: true });
+      }
       maybeUnloadPipelineTransition(prevCtx, buildComfyPipelineCtx());
     };
+    $("cm-mirror-toggle")?.addEventListener("click", () => setMirrorMode(!isMirrorVisible(), { fit: true }));
+    $("cm-mirror-exit")?.addEventListener("click", () => setMirrorMode(false));
+    $("cm-mirror-empty-exit")?.addEventListener("click", () => setMirrorMode(false));
+    $("cm-mirror-init-btn")?.addEventListener("click", () => { if (typeof mirrorEmptyAction === "function") mirrorEmptyAction(); else setMirrorMode(false); });
     const bindInput = (id, key, isNum = false) => {
       const node = $(id); if (!node) return;
       node.addEventListener(node.type === "checkbox" || node.tagName === "SELECT" ? "change" : "input", () => {
@@ -4416,9 +4788,12 @@
           }
           renderVaeOptions(lists, meta, f);
           renderTextEncoderOptions(lists, meta, f);
+          renderEditRefRow(meta, f);
           syncClipSkipControlState(meta, f);
           renderPromptGuide(); renderLoraStack(); renderPromptLint();
           autoEnsureVaeForCheckpoint(lists, meta, f);
+        } else if (id === "cm-cache-mode") {
+          renderStepCacheHint();
         }
         else if (id === "cm-prompt" || id === "cm-negative" || id === "cm-cfg" || id === "cm-steps" || id === "cm-scheduler" || id === "cm-sampler" || id === "cm-width" || id === "cm-height") {
           renderPromptLint();
@@ -4637,11 +5012,13 @@
     bindInput("cm-up-enable", "upscaleEnabled");
     bindInput("cm-up-model", "upscaleModel");
     bindInput("cm-up-mode", "upscaleMode");
+    bindInput("cm-up-blockswap", "upscaleBlockSwap");
     bindInput("cm-up-scale", "upscaleScale", true);
     bindInput("cm-up-method", "upscaleMethod");
     bindInput("cm-up-denoise", "upscaleDenoise", true);
     bindInput("cm-up-steps", "upscaleSteps", true);
     bindInput("cm-up-save-base", "upscaleSaveBase");
+    bindInput("cm-cache-mode", "cacheMode");
     bindInput("cm-ad-enable", "adetailerEnabled");
     bindInput("cm-ad-order", "adetailerOrder");
     ["cm-width", "cm-height", "cm-up-enable", "cm-up-model", "cm-up-mode", "cm-up-scale", "cm-up-denoise"].forEach(id => {
@@ -4775,10 +5152,25 @@
     bindInput("cm-anim-steps", "animSteps", true);
     bindInput("cm-anim-cfg", "animCfg", true);
     bindInput("cm-anim-str", "animStrength", true);
+    bindInput("cm-anim-cache", "animCacheMode");
     bindInput("cm-anim-tiled-vae", "animTiledVae");
+    bindInput("cm-anim-seedvr2", "animSeedVR2");
     bindInput("cm-anim-seed", "animSeed", true);
     bindInput("cm-anim-size", "animSize");
     bindInput("cm-anim-shape", "animShape", true);
+    bindInput("cm-music-model", "musicModel");
+    bindInput("cm-music-lyrics", "musicLyrics");
+    bindInput("cm-music-dur", "musicDuration", true);
+    bindInput("cm-music-bpm", "musicBpm", true);
+    bindInput("cm-music-fmt", "musicFormat");
+    bindInput("cm-music-steps", "musicSteps", true);
+    bindInput("cm-music-cfg", "musicCfg", true);
+    bindInput("cm-music-seed", "musicSeed", true);
+    $("cm-music-seed-rand")?.addEventListener("click", () => {
+      settings.musicSeed = "";
+      if ($("cm-music-seed")) $("cm-music-seed").value = "";
+      saveSettings();
+    });
     $("cm-anim-style")?.addEventListener("change", e => { settings.animStyle = e.target.value; saveSettings(); renderTriggerChips(); });
     $("cm-anim-find-style")?.addEventListener("click", () => window.SLMultitaskerSources?.openSearch?.({ source: "civitai", videoBase: readyModel().civitai }));
     ["cm-anim-size", "cm-anim-shape"].forEach(id => $(id)?.addEventListener("change", populateAnimateSelectors));
@@ -4957,7 +5349,7 @@
       }
     });
 
-    // ControlNet image upload
+    // ControlNet & Qwen-Image-Edit reference upload
     $("cm-cn-file")?.addEventListener("change", e => {
       const f = e.target.files?.[0]; e.target.value = ""; if (!f) return;
       const r = new FileReader();
@@ -4966,6 +5358,21 @@
         $("cm-cn-img-state").textContent = f.name;
       };
       r.readAsDataURL(f);
+    });
+    $("cm-edit-ref-file")?.addEventListener("change", e => {
+      const f = e.target.files?.[0]; e.target.value = ""; if (!f) return;
+      const r = new FileReader();
+      r.onload = () => {
+        editRefDataUrl = String(r.result || "");
+        editRefFileName = f.name;
+        if ($("cm-edit-ref-info")) $("cm-edit-ref-info").textContent = f.name;
+      };
+      r.readAsDataURL(f);
+    });
+    $("cm-edit-ref-clear")?.addEventListener("click", () => {
+      editRefDataUrl = "";
+      editRefFileName = "";
+      if ($("cm-edit-ref-info")) $("cm-edit-ref-info").textContent = "Optional reference";
     });
 
     // Inpaint pad
@@ -5000,12 +5407,38 @@
     attachTagAutocomplete($("cm-negative"));
     initTagDatasetManager();
 
-    // Interactive Node Graph editor
+    // Interactive Node Graph & ComfyUI Mirror editor
     if (window.SLMultitaskerComfyGraph?.createGraphEditor && $("cm-graph-stage")) {
+      const applyMirrorGraphToForm = wf => {
+        if ($("cm-json-text")) $("cm-json-text").value = JSON.stringify(wf, null, 2);
+        if (mirrorSyncLock) return;
+        mirrorSyncLock = true;
+        try {
+          const baseMode = mirrorBaseMode();
+          settings.mirrorLayouts[baseMode] = graphEditor.getLayoutSnapshot();
+          const patch = window.SLMultitaskerComfyGraph.graphToStudioPatch?.(wf, baseMode) || {};
+          for (const [k, v] of Object.entries(patch)) {
+            if (k === "checkpoint" && shouldUnloadModelChange(settings.checkpoint, v)) scheduleComfyUnload("checkpoint");
+            if (k === "loras" && Array.isArray(v)) settings.loras = v;
+            else settings[k] = v;
+          }
+          let isCustom = false;
+          try {
+            const compiled = buildPreviewWorkflowForMirror().workflow;
+            isCustom = workflowSignaturesDiffer(wf, compiled);
+          } catch {}
+          setSyncStateUI(isCustom);
+          saveSettings();
+          syncForm({ skipMirrorSync: true, preserveFocus: true });
+        } finally {
+          mirrorSyncLock = false;
+        }
+      };
       graphEditor = window.SLMultitaskerComfyGraph.createGraphEditor({
         stageEl: $("cm-graph-stage"),
         getModelLists: mergedLists,
-        onChange: wf => { if ($("cm-json-text")) $("cm-json-text").value = JSON.stringify(wf, null, 2); },
+        onZoomChange: pct => { if ($("cm-mirror-zoom-pct")) $("cm-mirror-zoom-pct").textContent = `${pct}%`; },
+        onChange: applyMirrorGraphToForm,
       });
       const addSel = $("cm-ng-add");
       if (addSel) {
@@ -5017,24 +5450,43 @@
       }
       $("cm-ng-sync")?.addEventListener("click", () => {
         try {
-          const prevMode = settings.mode;
-          let workflow;
-          settings.mode = "simple";
-          try { ({ workflow } = buildWorkflowFromUI()); } finally { settings.mode = prevMode; }
-          graphEditor.loadWorkflow(workflow);
-          $("cm-json-text").value = JSON.stringify(workflow, null, 2);
-          toast("Node graph synced from Studio");
+          syncMirrorFromForm({ fit: true, force: true });
+          toast("ComfyUI Mirror synced from form");
         } catch (err) { toast(err.message); }
       });
-      $("cm-ng-layout")?.addEventListener("click", () => graphEditor.autoLayout());
+      $("cm-ng-layout")?.addEventListener("click", () => {
+        graphEditor.autoLayout();
+        settings.mirrorLayouts[mirrorBaseMode()] = graphEditor.getLayoutSnapshot();
+        saveSettings();
+      });
+      $("cm-mirror-fit")?.addEventListener("click", () => graphEditor.fitView());
       $("cm-ng-zoom-in")?.addEventListener("click", () => graphEditor.zoomBy(1.15));
       $("cm-ng-zoom-out")?.addEventListener("click", () => graphEditor.zoomBy(0.87));
       $("cm-ng-reset")?.addEventListener("click", () => graphEditor.resetView());
       $("cm-ng-export")?.addEventListener("click", () => {
-        const blob = new Blob([JSON.stringify(graphEditor.getWorkflow(), null, 2)], { type: "application/json" });
+        const blob = new Blob([JSON.stringify(graphEditor.getActiveWorkflow ? graphEditor.getActiveWorkflow() : graphEditor.getWorkflow(), null, 2)], { type: "application/json" });
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob); a.download = "sl-multitasker-workflow.json"; a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      });
+      window.addEventListener("keydown", e => {
+        const view = $("view-images");
+        if (!view || view.hidden) return;
+        if (document.querySelector("dialog[open]")) return;
+        const inField = Boolean(e.target.closest("input, textarea, select, [contenteditable]"));
+        if (!inField && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "g") {
+          e.preventDefault();
+          setMirrorMode(!isMirrorVisible(), { fit: true });
+          return;
+        }
+        if (isMirrorVisible()) {
+          if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+            e.preventDefault();
+            $("cm-mirror-gen")?.click();
+            return;
+          }
+          graphEditor?.handleKey?.(e);
+        }
       });
     }
 
@@ -5075,10 +5527,11 @@
     $("cm-meta-load-graph")?.addEventListener("click", () => {
       if (!lastParsedMeta?.promptGraph) return;
       $("cm-json-text").value = JSON.stringify(lastParsedMeta.promptGraph, null, 2);
-      settings.mode = "graph";
-      saveSettings(); syncForm();
+      setMirrorMode(true, { fit: true });
+      graphEditor?.loadWorkflow(lastParsedMeta.promptGraph, { fit: true });
+      setSyncStateUI(true);
       $("cm-meta-box").close();
-      toast("Workflow loaded into Node Graph");
+      toast("Workflow loaded into ComfyUI Mirror");
     });
 
     // Startup log drawer
@@ -5294,7 +5747,9 @@
             scheduler: settings.scheduler || "normal",
             seed: baseSeed + segIdx,
             useTiledVae: plan.useTiledVae,
-            installedNodes: lastVideoCaps?.installedNodes || {},
+            cacheMode: settings.animCacheMode || "none",
+            seedvr2: Boolean(settings.animSeedVR2),
+            installedNodes: lastVideoCaps?.installedNodes || lastStatus?.installedNodes || {},
           });
 
           const segOut = await runImageJob({
@@ -5417,13 +5872,78 @@
       }
     };
 
+    const runMusicJob = async () => {
+      const st = $("cm-job-status");
+      const tools = window.SLMultitaskerComfyTools;
+      if (!tools?.compileMusicWorkflow) throw new Error("Music workflow compiler not loaded.");
+      const model = settings.musicModel || $("cm-music-model")?.value || "";
+      const tags = (settings.prompt || "").trim();
+      const built = tools.compileMusicWorkflow({
+        model,
+        tags,
+        lyrics: settings.musicLyrics || "",
+        duration: Number(settings.musicDuration) || 30,
+        bpm: Number(settings.musicBpm) || 120,
+        steps: Number(settings.musicSteps) || 8,
+        cfg: Number(settings.musicCfg) ?? 1.0,
+        seed: settings.musicSeed,
+        format: settings.musicFormat || "mp3",
+        installedNodes: lastStatus?.installedNodes || lastVideoCaps?.installedNodes || {},
+      });
+      const audioOut = await runImageJob({
+        workflowOverride: built.graph,
+        pipelineKey: `music:${model}`,
+        paramsOverride: {
+          prompt: tags,
+          seed: built.seed,
+          steps: built.steps,
+          cfg: built.cfg,
+          bpm: built.bpm,
+          durationSec: built.seconds,
+          checkpoint: model,
+          family: "acestep",
+          engine: "music",
+        },
+        onStatus: msg => { st.textContent = msg; },
+      });
+      await renderPreviewMedia(audioOut);
+      st.textContent = `Done · ${built.seconds}s @ ${built.bpm} BPM · seed ${built.seed}`;
+    };
+
     const doGen = async () => {
       const st = $("cm-job-status");
       st.textContent = "Preparing…";
       try {
+        if (isMirrorVisible() && graphEditor && mirrorCustomDirty) {
+          const activeWf = graphEditor.getActiveWorkflow ? graphEditor.getActiveWorkflow() : graphEditor.getWorkflow();
+          const im = await runImageJob({
+            workflowOverride: activeWf,
+            paramsOverride: {
+              prompt: settings.prompt,
+              negative: settings.negative,
+              seed: settings.seed,
+              width: settings.width,
+              height: settings.height,
+              steps: settings.steps,
+              cfg: settings.cfg,
+              sampler: settings.sampler,
+              scheduler: settings.scheduler,
+              checkpoint: settings.checkpoint,
+              engine: mirrorBaseMode(),
+            },
+            onStatus: msg => { st.textContent = msg; },
+          });
+          await renderPreviewMedia(im);
+          st.textContent = `Done · ${im.width || "?"}×${im.height || "?"} · seed ${im.seed ?? "–"}`;
+          return;
+        }
         if (settings.mode === "animate") {
           try { await runAnimateJob(); }
           catch (err) { throw err.message === "Cancelled." ? err : new Error(window.SLMultitasker3D?.explain?.(err.message) || err.message); }
+          return;
+        }
+        if (settings.mode === "music") {
+          await runMusicJob();
           return;
         }
         const report = msg => { st.textContent = msg; };
@@ -5439,9 +5959,11 @@
         const upTag = im.upscaleScale > 1 ? ` (${im.upscaleScale}×)` : "";
         const adTag = im.adetailerCount ? ` · ${im.adetailerCount} AD` : "";
         st.textContent = `Done · ${im.width}×${im.height}${upTag}${adTag} · seed ${im.seed}`;
-      } catch (err) { st.textContent = err.message; }
+      } catch (err) { st.textContent = err.message; toast(err.message); }
     };
     $("cm-gen")?.addEventListener("click", doGen);
+    $("cm-mirror-gen")?.addEventListener("click", doGen);
+    $("cm-mirror-stop")?.addEventListener("click", stopImageJob);
     $("cm-prompt")?.addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); doGen(); } });
     $("cm-stop-job")?.addEventListener("click", stopImageJob);
     $("cm-gallery")?.addEventListener("click", async e => {

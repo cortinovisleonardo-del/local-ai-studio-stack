@@ -88,10 +88,12 @@ assert.strictEqual(scored7b.isBestForPc, true);
 const scored70b = picks.scoreLlmPickForPc({ id: "meta/Llama-70B-GGUF" }, midHw);
 assert.strictEqual(scored70b.isBestForPc, false);
 
-// Images tab field guides for every model field
-for (const field of ["checkpoint", "vae", "loras", "controlnet", "upscaler", "adetailer", "sams", "video_model", "video_vae", "text_encoder", "clip_vision", "animatediff"]) {
+// Images tab field guides for every model field (including music, speed_cache, qwen_edit)
+for (const field of ["checkpoint", "vae", "loras", "controlnet", "upscaler", "adetailer", "sams", "video_model", "video_vae", "text_encoder", "clip_vision", "animatediff", "music", "speed_cache", "qwen_edit"]) {
   const g = picks.getImageFieldGuide(field, midHw);
   assert.ok(g && g.tip.length > 15 && g.category && g.actionLabel, `Field guide missing for ${field}`);
 }
+assert.ok(picks.getLlmCategorySpec("coding").tip.includes("Qwen3-Coder-Next"));
+assert.ok(picks.getComfyCategorySpec("upscale_models").pcRecs.some(r => /SeedVR2/i.test(r.title)));
 
 console.log("picks.test.js: all checks passed");

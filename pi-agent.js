@@ -1,6 +1,140 @@
 // Tells the coding agent Pi about the models in SL Multitasker. The coding chat and `code-llm -agent` load it, so Pi's own settings stay as they are.
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { relative, resolve } from "node:path";
+
+const BLOCKED_CMDS = new Set(["cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe", "bash", "bash.exe", "sh", "wscript", "wscript.exe", "cscript", "cscript.exe", "mshta", "mshta.exe"]);
+
+export function isLoopbackMcpUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ""));
+    if (u.protocol !== "http:") return false;
+    const h = u.hostname.toLowerCase();
+    return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+export function normalizeMcpServers(rawJson) {
+  let list = [];
+  if (typeof rawJson === "string") {
+    try { list = JSON.parse(rawJson || "[]"); } catch { return []; }
+  } else if (Array.isArray(rawJson)) {
+    list = rawJson;
+  }
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object" || item.enabled === false) continue;
+    const id = String(item.id || "").trim();
+    if (!/^[a-z0-9][a-z0-9_-]{0,40}$/i.test(id)) continue;
+    const transport = item.transport === "http" ? "http" : "stdio";
+    if (transport === "http") {
+      if (!isLoopbackMcpUrl(item.url)) continue;
+      out.push({ id, name: String(item.name || id).slice(0, 80), transport: "http", url: String(item.url) });
+    } else {
+      const cmd = String(item.command || "").trim();
+      const base = cmd.split(/[\\/]/).pop()?.toLowerCase() || "";
+      if (!cmd || /[;&|`$><\r\n\0]/.test(cmd) || BLOCKED_CMDS.has(base)) continue;
+      const args = Array.isArray(item.args)
+        ? item.args.map(a => String(a ?? "")).filter(a => a && !/[\r\n\0]/.test(a)).slice(0, 24)
+        : [];
+      out.push({ id, name: String(item.name || id).slice(0, 80), transport: "stdio", command: cmd, args });
+    }
+  }
+  return out;
+}
+
+export const mcpToolName = (serverId, toolName) =>
+  `mcp_${String(serverId || "").replace(/[^a-zA-Z0-9_-]/g, "_")}_${String(toolName || "").replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+
+function createStdioClient(srv) {
+  let proc = null, buf = "", nextId = 1, ready = null;
+  const pending = new Map();
+  const stop = () => {
+    for (const [, p] of pending) p.reject(new Error("MCP server closed."));
+    pending.clear();
+    try { proc?.kill(); } catch {}
+    proc = null; ready = null;
+  };
+  const sendLine = obj => {
+    if (!proc || proc.killed || !proc.stdin.writable) throw new Error(`MCP server ${srv.id} is not running.`);
+    proc.stdin.write(JSON.stringify(obj) + "\n");
+  };
+  const request = (method, params = {}, timeoutMs = 20000) => new Promise((res, rej) => {
+    const id = nextId++;
+    const timer = setTimeout(() => { pending.delete(id); rej(new Error(`MCP ${srv.id} timed out (${method}).`)); }, timeoutMs);
+    pending.set(id, {
+      resolve: v => { clearTimeout(timer); res(v); },
+      reject: e => { clearTimeout(timer); rej(e); },
+    });
+    try { sendLine({ jsonrpc: "2.0", id, method, params }); }
+    catch (err) { clearTimeout(timer); pending.delete(id); rej(err); }
+  });
+  const ensure = async () => {
+    if (ready) return ready;
+    ready = (async () => {
+      proc = spawn(srv.command, srv.args || [], { shell: false, stdio: ["pipe", "pipe", "pipe"] });
+      proc.stdout.setEncoding("utf8");
+      proc.stdout.on("data", chunk => {
+        buf += chunk;
+        for (let nl; (nl = buf.indexOf("\n")) >= 0;) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          try {
+            const msg = JSON.parse(line);
+            if (msg.id != null && pending.has(msg.id)) {
+              const p = pending.get(msg.id);
+              pending.delete(msg.id);
+              if (msg.error) p.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+              else p.resolve(msg.result);
+            }
+          } catch {}
+        }
+      });
+      proc.on("exit", () => stop());
+      await request("initialize", {
+        protocolVersion: "2024-11-05",
+        capabilities: {},
+        clientInfo: { name: "sl-multitasker-pi", version: "1.0.0" },
+      }, 15000);
+      sendLine({ jsonrpc: "2.0", method: "notifications/initialized" });
+    })();
+    return ready;
+  };
+  return {
+    async listTools() { await ensure(); return (await request("tools/list", {}, 15000))?.tools || []; },
+    async callTool(name, args) { await ensure(); return await request("tools/call", { name, arguments: args || {} }, 45000); },
+    stop,
+  };
+}
+
+function createHttpClient(srv) {
+  let nextId = 1, initialized = false;
+  const post = async (method, params = {}) => {
+    if (!isLoopbackMcpUrl(srv.url)) throw new Error("Blocked non-loopback MCP HTTP URL.");
+    const r = await fetch(srv.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: nextId++, method, params }),
+    });
+    const d = await r.json();
+    if (d?.error) throw new Error(d.error.message || "MCP HTTP error");
+    return d?.result;
+  };
+  const ensure = async () => {
+    if (initialized) return;
+    await post("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "sl-multitasker-pi", version: "1.0.0" } });
+    initialized = true;
+  };
+  return {
+    async listTools() { await ensure(); return (await post("tools/list", {}))?.tools || []; },
+    async callTool(name, args) { await ensure(); return await post("tools/call", { name, arguments: args || {} }); },
+    stop() {},
+  };
+}
 
 export default async function (pi) {
   const { data } = await (await fetch("http://127.0.0.1:8080/v1/models")).json();
@@ -61,6 +195,40 @@ export default async function (pi) {
     parameters: { type: "object", properties: {} },
     async execute(id, args, signal, onUpdate, ctx) { if (steps[at]) at++; show(ctx); return say(next()); },
   });
+
+  // Register configured local MCP servers (always gated by per-call user confirmation below).
+  const mcpServers = normalizeMcpServers(process.env.SL_MCP_CONFIG || "[]");
+  const mcpClients = [];
+  for (const srv of mcpServers) {
+    const client = srv.transport === "http" ? createHttpClient(srv) : createStdioClient(srv);
+    mcpClients.push(client);
+    try {
+      const tools = await client.listTools();
+      for (const tool of tools.slice(0, 32)) {
+        if (!tool?.name) continue;
+        const regName = mcpToolName(srv.id, tool.name);
+        pi.registerTool({
+          name: regName,
+          label: `${srv.name}: ${tool.name}`,
+          description: `[MCP ${srv.name}] ${tool.description || tool.name}`.slice(0, 600),
+          parameters: tool.inputSchema && typeof tool.inputSchema === "object"
+            ? tool.inputSchema
+            : { type: "object", properties: {} },
+          async execute(_id, args) {
+            const res = await client.callTool(tool.name, args);
+            const parts = Array.isArray(res?.content) ? res.content : [];
+            const txt = parts.map(p => (typeof p?.text === "string" ? p.text : JSON.stringify(p))).join("\n").slice(0, 24000)
+              || JSON.stringify(res || {});
+            return say(txt);
+          },
+        });
+      }
+    } catch {
+      client.stop();
+    }
+  }
+  process.on("exit", () => { for (const c of mcpClients) c.stop(); });
+
   pi.on("before_agent_start", (event, ctx) => { if (at >= steps.length) { steps = []; at = 0; show(ctx); } }); // an unfinished map stays, for "go on"
 
   // Thinking set to Compact in the app
@@ -72,7 +240,7 @@ export default async function (pi) {
     if (["edit", "write"].includes(e.toolName) && steps[at]) steps[at].changed = true;
   });
 
-  // File tools stay inside the project. Everything except looking at files waits for a yes. The chat finds the details by the call's id.
+  // File tools stay inside the project. Everything except looking at files (including all MCP tools) waits for a yes. The chat finds the details by the call's id.
   pi.on("tool_call", async (event, ctx) => {
     if (event.toolName === "plan" || event.toolName === "step_done") return;
     const files = ["read", "grep", "find", "ls", "edit", "write"].includes(event.toolName);

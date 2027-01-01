@@ -1,0 +1,255 @@
+================================================================================
+SL MULTITASKER — ENGINEERING HANDOFF FOR CLAUDE
+Generated: 2026-12-28
+================================================================================
+
+1. PROJECT OVERVIEW
+--------------------------------------------------------------------------------
+SL Multitasker (legacy codename "STRATA", browser keys auto-migrated from
+`strata_*` -> `sl_multitasker_*`) is a unified zero-build local AI desktop/web
+studio for Windows + Node.js preview:
+  - Chat & Characters: Streaming OpenAI-compatible chat via llama.cpp,
+    reasoning/thinking toggle, SillyTavern V1/V2/V3 PNG/JSON card import,
+    character packs, token estimation, and RAG Knowledge Libraries.
+  - Images (ComfyUI Studio): Full Studio UI, Animate/Video generator (Wan 2.1/
+    2.2, LTX-Video, AnimateDiff, SVD, Canvas fallback, multi-segment FFmpeg
+    stitching), interactive SVG Node Graph editor, Raw Workflow JSON editor,
+    PNG metadata reload/drop, ADetailer/SAM/ControlNet/Upscale/LoRA stack,
+    Danbooru tag autocomplete + dataset manager, masonry gallery + A/B wipe.
+  - Models & Discovery: Local GGUF & ComfyUI inventory scanners, PC hardware
+    fit tags (`FULL GPU`, `GPU + RAM`, etc.), live Hugging Face / Civitai
+    (`civitai.red`) / GitHub search, resumable downloads with retry, update
+    checker, bulk delete, safety classifier, and PC-tailored "Best picks".
+  - Coding Workspace: Confined local folder tree, tabbed editor, unified diff
+    confirmation modal, live HTML/CSS/JS preview, workspace search, Git controls,
+    confirm-first command runner, and quick actions (`npm test/lint/build`).
+  - PC Usage & QoL: Live SVG sparklines, Command Palette (`Ctrl+K`), themes,
+    prompt templates, Web Audio chime, and automatic LLM/ComfyUI VRAM handoff.
+
+
+2. DUAL-BACKEND ARCHITECTURE (CRITICAL — READ FIRST)
+--------------------------------------------------------------------------------
+This repo runs in TWO environments. Keep API contracts aligned between them:
+
+  A. Production Windows Local Helper: `studio.py` (~9,854 lines)
+     - Launched by `start-llama.ps1` (`code-llm -chat` / `code-llm -code`).
+     - Listens on 127.0.0.1, serves `webui/*`, runs/manages `llama-server.exe`
+       and ComfyUI (`ComfyUI_windows_portable` / custom folders), probes real
+       Windows GPU/VRAM/CPU/disk stats, downloads models via `aria2c`/HTTP
+       resumable chunks, scrapes Civitai/HF/GitHub/Danbooru tags, and executes
+       workspace coding commands.
+     - Note for Windows users: After editing `studio.py`, the local Python
+       helper must be restarted (`code-llm -restart`); after editing `webui/*`,
+       click "Hard reload" in the top bar (or bump `<meta name="sl-ui-version">`
+       in `webui/index.html` to auto-invalidate browser caches).
+
+  B. Node.js / Express Preview & Test Server: `server.js` (~2,091 lines)
+     - Run via `npm start` / `npm run dev` on port 3000 (used in cloud preview
+       and browser verification).
+     - Serves `webui/*` and mirrors the HTTP routes of `studio.py` (with safe
+       hardware/download/ComfyUI preview handling + live HF/Civitai/GitHub search
+       proxies and Danbooru tag dataset persistence).
+
+
+3. REPOSITORY MAP & EXACT SCRIPT LOAD ORDER
+--------------------------------------------------------------------------------
+Root files:
+  - `studio.py`                    Local Python helper backend (Windows runtime)
+  - `server.js`                    Express backend (preview/dev server on :3000)
+  - `install.ps1`                  Windows installer & updater
+  - `start-llama.ps1`              `code-llm` CLI hub & process manager
+  - `package.json`                 Scripts: dev, start, build, lint, test
+  - `metadata.json`                App manifest
+
+Frontend (`webui/` — vanilla ES, zero bundler, NO Node-only imports in browser):
+  Script load order in `webui/index.html` (line ~4154, `async = false`):
+    1. `studio-extensions.js`      Characters, packs, RAG libraries, telemetry, logo
+    2. `studio-safety.js`          CENSORED vs ABLITERATED classifier & badges
+    3. `studio-picks.js`           Curated + PC-scored Best Picks & field guides
+    4. `studio-models.js`          Local LLMs, `#m-llm-picks`, HF LLM search,
+                                   bulk delete, download queue/retry, sparklines
+    5. `studio-comfy-families.js`  Checkpoint/VAE/TextEncoder/LoRA families,
+                                   CLIP-skip & pipeline reconciliation helpers
+    6. `studio-comfy-tools.js`     ComfyUI API workflow compiler (`compileStudioWorkflow`),
+                                   LoRA/ControlNet/Inpaint/ADetailer/CLIPLoader/
+                                   UNETLoader/VAELoader nodes & PNG metadata
+    7. `studio-comfy-graph.js`     Interactive SVG Node Graph editor
+    8. `studio-comfy-animate.js`   T2V/I2V builders (Wan/LTX-Video/AnimateDiff/SVD),
+                                   multi-segment beat planner & video stitcher
+    9. `studio-comfy.js`           Main Images & Animate studio UI, VRAM unload
+                                   sync, Danbooru autocomplete, gallery & A/B compare
+   10. `studio-sources.js`         ComfyUI PC inventory, `#inv-picks`, bulk delete,
+                                   Civitai / HF Image / GitHub search & OAuth UI
+   11. `studio-coding.js`          Coding IDE workspace, diff modal, terminal, Git
+   12. `studio-qol.js`             `Ctrl+K` palette, themes, audio chime, DnD,
+                                   VRAM handoff modal, snapshot export/restore
+
+  Shared styling & shell:
+    - `webui/index.html`           Full DOM shell + inline CSS + cache-buster meta
+                                   (`sl-ui-version`, currently `2026-12-27.9`)
+    - `webui/studio-styles.css`    Extended component styles
+
+Tests (`tests/` — Node built-in `assert`, zero external test runner deps):
+  - `tests/fit.test.js`
+  - `tests/characters.test.js`
+  - `tests/comfy.test.js`
+  - `tests/comfy-families.test.js`
+  - `tests/comfy-tools.test.js`
+  - `tests/comfy-animate.test.js`
+  - `tests/sources.test.js`
+  - `tests/coding.test.js`
+  - `tests/qol.test.js`
+  - `tests/safety.test.js`
+  - `tests/picks.test.js`
+
+  Every JS module uses a UMD-style export (`module.exports` in Node,
+  `window.SLMultitasker*` in browser) so Node tests require them directly.
+
+
+4. WHERE FEATURES LIVE IN THE UI & CODEBASE (RECENT WORK)
+--------------------------------------------------------------------------------
+A. "Best Picks" & PC-Matched Recommendations (Both LLMs & ComfyUI Image/Video)
+   - Core engine: `webui/studio-picks.js` (`window.SLMultitaskerPicks`)
+   - UI Location 1 — LLM Best Picks:
+       Models tab (`#view-models`) -> "On this PC · LLMs" -> `#m-llm-picks`
+       (rendered immediately below `#m-local` installed LLM cards).
+       Rendered by `renderLlmPicksShell()` / `loadLlmPicks()` in `webui/studio-models.js`.
+       Has category tabs (`Trending`, `Chat`, `Coding`, `Roleplay`, `Reasoning`,
+       `Vision`, `Small`), PC VRAM/RAM sweet-spot banner (`recommendLlmForPc`),
+       `Best for PC` / `GPU` / `RAM` / `TIGHT` / `HEAVY` badges, `Hide installed`,
+       `Refresh`, and `Browse all ->`.
+   - UI Location 2 — ComfyUI / Image / Video Best Picks:
+       Models tab (`#view-models`) -> "ComfyUI models on this PC" -> `#inv-picks`
+       (rendered immediately below `#inv-chips` category chips, above `#inv-body`).
+       Rendered by `renderInvPicksShell()` / `loadInvPicks()` in `webui/studio-sources.js`.
+       Clicking any category chip (`All`, `checkpoints`, `loras`, `vae`,
+       `controlnet`, `upscale_models`, `ultralytics`, `sams`, `embeddings`,
+       `diffusion_models`, `clip_vision`, `text_encoders`, `animatediff_models`)
+       updates BOTH the hardware-tailored "Best for [GPU] · [tier]" curated cards
+       (`recommendComfyPicksForPc`) AND live online picks from Civitai/HF.
+   - UI Location 3 — Shortcuts from Images Tab:
+       - Top status bar "Find Models" button (`#cm-find-models` in
+         `webui/studio-comfy.js`) jumps straight to Models -> ComfyUI picks.
+       - Contextual PC hints + `Browse best picks ->` links under image/video
+         fields via `[data-field-guide]` / `[data-field-pick-cat]` wired to
+         `getImageFieldGuide()` (`studio-picks.js` + `renderFieldGuides()` in
+         `studio-comfy.js`).
+
+B. Split-Architecture Checkpoint Fix (Anima / MOSS Image / Flux / UNet vs Illustrious)
+   - Problem that was fixed:
+     Switching from an SDXL/Illustrious checkpoint (`clipSkip = 2`) to Anima
+     (`anima`), MOSS Image (`moss`), or a `diffusion_models/` UNet caused:
+     `CLIPSetLastLayer -> clip = clip.clone() -> AttributeError: 'NoneType' object has no attribute 'clone'`
+     because split checkpoints return `(model, clip=None, vae=None)` from
+     `CheckpointLoaderSimple`.
+   - Fix implemented across 6 files:
+     1. `webui/studio-comfy-families.js`:
+        - Added `NO_CLIP_SKIP_FAMILIES` (`flux`, `moss`, `anima`, `sd3`),
+          `allowsClipSkip()`, `getPipelineProfile()`, `pickMatchingTextEncoder()`,
+          `pickMatchingVae()`, and `reconcileCheckpointChange()`.
+        - `anima` profile: `CLIPLoader` (`type: "stable_diffusion"`, matches
+          `qwen_3_06b_base.safetensors`) + `qwen_image_vae.safetensors`.
+        - `moss` profile: `CLIPLoader` (`type: "moss_image"` fallback
+          `"qwen_image"`, matches `qwen3.5`/`moss`) + `flux2-vae_small.safetensors`.
+     2. `webui/studio-comfy-tools.js`:
+        - Added `resolvePipelineForCompile()` in `compileStudioWorkflow()`:
+          uses `UNETLoader` when `modelSource === "unet"`, emits `CLIPLoader` /
+          `DualCLIPLoader` and `VAELoader` for split pipelines, falls back to
+          `LoraLoaderModelOnly` if `clipRef` is null, strictly gates
+          `CLIPSetLastLayer` (`clipSkip > 1 && profile.allowsClipSkip && clipRef`),
+          and raises clear pre-flight errors if a split model is missing its
+          required external text encoder or VAE on disk.
+     3. `studio.py`:
+        - Updated `comfy_status()` `node_map` to query live `UNETLoader`
+          (`unet_name` -> `unetModels`) and `CLIPLoader` (`clip_name` ->
+          `clipModels`, plus supported `clipTypes` from `required.type[0]`),
+          merging with offline disk scans.
+     4. `webui/index.html`:
+        - Added `#cm-te-row` (`<select id="cm-text-encoder">`, `#cm-te-hint`,
+          `data-field-guide="simple_text_encoder"`) under VAE in `#cm-simple-fields`.
+        - Bumped `<meta name="sl-ui-version" content="2026-12-27.9" />`.
+     5. `webui/studio-comfy.js`:
+        - Added `settings.textEncoder`, `mergedLists().textEncoders` &
+          `unetOnlySet`, `syncClipSkipControlState()`, `syncCheckpointPipelineState()`,
+          `renderTextEncoderOptions()`, wired into `populateSelectors()`,
+          `syncForm()`, `bindInput("cm-ckpt")`, `bindInput("cm-text-encoder")`,
+          `sendToImages()`, and `useCheckpoint()`.
+        - Fixed race in `runImageJob()`: flushes any pending debounced
+          `unloadTimer` / `pendingUnloadLabel` via `/comfy/free` before calling
+          `/comfy/generate`.
+     6. `tests/comfy-families.test.js` & `tests/comfy-tools.test.js`:
+        - Added full coverage for `anima`, `moss`, `illustrious` <-> `anima`
+          reconciliation, `CLIPLoader`/`UNETLoader`/`VAELoader`, and verifying
+          `CLIPSetLastLayer` is never emitted when `allowsClipSkip === false`.
+
+C. Model Unloading on Swap & Animate Handoff
+   - `webui/studio-comfy.js`: Changing `ckpt`, `textEncoder`, `vae`, `lora`,
+     `controlnet`, `upscale`, or ADetailer detector slots triggers debounced
+     `/comfy/free` (`scheduleModelUnload`), unloading previous weights cleanly.
+   - Switching to Animate / starting video generation uses VRAM handoff
+     (`SLMultitaskerQol` / `/models/unload` + `/comfy/free`) when `Unload LLM`
+     or auto-handoff is enabled.
+
+D. Bulk Delete & Download Queue Retry
+   - Bulk delete in Models (both Local LLMs and ComfyUI inventory): `Select`
+     button toggles checkboxes + confirmation dialog `#m-bulk-del-box`, posting
+     to `/models/delete` or `/comfy/models/delete-bulk`.
+   - Failed/cancelled downloads preserve their job record and source metadata
+     and support single-item Retry (`/download/retry`), bulk Retry Failed
+     (`/downloads/retry-failed`), Remove (`/downloads/remove`), and Clear
+     (`/downloads/clear`).
+
+E. Safety Classifier & Model Metadata
+   - `webui/studio-safety.js`: Classifies LLM & search results into CENSORED vs
+     ABLITERATED (`heretic`, `uncensored`, `roleplay`, `instruct`, `reasoning`,
+     `coding`, `vision`, `moe`) with filter bar hooks in Models search.
+
+
+5. COMMANDS & VERIFICATION CHECKLIST
+--------------------------------------------------------------------------------
+Run after any code changes:
+  1. Unit tests (all 11 suites):
+       npm test
+  2. Syntax & lint check (server.js + all 12 webui modules):
+       npm run lint
+       npm run build
+  3. Python syntax check (essential if `studio.py` changed):
+       python3 -m py_compile studio.py
+  4. Duplicate DOM ID check (good guard when editing `webui/index.html`):
+       node -e 'const fs=require("fs"),h=fs.readFileSync("webui/index.html","utf8"),ids=[...h.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]),s=new Set(),d=ids.filter(i=>s.has(i)?true:(s.add(i),false));console.log({total:ids.length,unique:s.size,duplicates:d});if(d.length)process.exit(1)'
+  5. Browser / UI verification:
+       Start `npm start` (port 3000) or run Playwright checks against
+       http://127.0.0.1:3000.
+
+Last verified state (all passing):
+  - `npm test` -> all 11 test files passed
+  - `npm run lint` & `npm run build` -> exit 0
+  - `python3 -m py_compile studio.py` -> exit 0
+  - `webui/index.html` -> 848 unique IDs, 0 duplicates
+  - Playwright 1440x900 check on `Anima` checkpoint switch + Generate ->
+    0 console/page errors, `CLIPLoader` + `VAELoader` emitted, `CLIPSetLastLayer`
+    suppressed, `CLIP skip` disabled/reset cleanly.
+
+
+6. CONVENTIONS & GOTCHAS FOR NEXT SESSION
+--------------------------------------------------------------------------------
+1. Cache busting on UI updates:
+   Whenever changing `webui/index.html` or any `webui/studio-*.js`, bump
+   `<meta name="sl-ui-version" content="YYYY-MM-DD.N" />` in `webui/index.html`
+   so existing browser tabs auto-reload cleanly.
+2. Dual-backend parity:
+   If you add or modify an API route, check BOTH `studio.py` (real local runtime)
+   and `server.js` (Express preview runtime). Note that `studio.py` is the one
+   actually running on the user's Windows PC when launched with `code-llm -chat`.
+3. Vanilla JS globals + Node CommonJS:
+   Keep every `webui/studio-*.js` module compatible with both `<script>` in the
+   browser (`window.SLMultitasker*`) and `require()` in Node tests (`tests/*.test.js`).
+4. CSS & layout:
+   No CSS preprocessor or Tailwind build step — styles live in `webui/index.html`
+   `<style>` and `webui/studio-styles.css`. Be careful not to exceed container
+   widths or introduce horizontal overflow in 1440x900 or narrow panes.
+5. `server.js` routes for `/comfy/*`, `/download*`, `/sources/*`:
+   Several `/comfy/*` endpoints in `server.js` handle preview fallbacks cleanly
+   when `studio.py` / ComfyUI isn't present; inspect lines 1050–1700 of
+   `server.js` before assuming behavior in preview mode vs Windows desktop mode.
+================================================================================

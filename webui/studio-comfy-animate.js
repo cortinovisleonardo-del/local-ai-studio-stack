@@ -412,6 +412,93 @@
     return [decId, 0];
   }
 
+  function injectVideoSpeedCache(graph, nextIdFn, modelRef, params = {}) {
+    const mode = String(params.cacheMode || "none").toLowerCase().trim();
+    if (!mode || mode === "none") return modelRef;
+    const nodes = params.installedNodes || {};
+    if (mode === "teacache" && nodes.TeaCache) {
+      const id = nextIdFn();
+      graph[id] = {
+        class_type: "TeaCache",
+        inputs: {
+          model: modelRef,
+          model_type: String(params.engine || "wan"),
+          rel_l1_thresh: clampNum(params.cacheThresh, 0.05, 0.8, 0.25),
+          start_percent: 0.1,
+          end_percent: 1.0,
+          cache_device: "cuda",
+        },
+      };
+      return [id, 0];
+    }
+    if (mode === "magcache" && nodes.MagCache) {
+      const id = nextIdFn();
+      graph[id] = {
+        class_type: "MagCache",
+        inputs: {
+          model: modelRef,
+          magcache_thresh: clampNum(params.cacheThresh, 0.02, 0.6, 0.12),
+          start_step: 2,
+          retention_ratio: 0.2,
+        },
+      };
+      return [id, 0];
+    }
+    if (mode === "easycache" && nodes.EasyCache) {
+      const id = nextIdFn();
+      graph[id] = {
+        class_type: "EasyCache",
+        inputs: {
+          model: modelRef,
+          reuse_threshold: clampNum(params.cacheThresh, 0.05, 0.6, 0.20),
+          start_percent: 0.15,
+          end_percent: 0.95,
+        },
+      };
+      return [id, 0];
+    }
+    return modelRef;
+  }
+
+  function appendSeedVR2VideoUpscale(graph, nextIdFn, imagesRef, params = {}) {
+    const sv = params.seedvr2;
+    if (!sv?.enabled || !params.installedNodes?.SeedVR2VideoUpscaler) return imagesRef;
+    const ditId = nextIdFn();
+    graph[ditId] = {
+      class_type: "SeedVR2LoadDiTModel",
+      inputs: {
+        model: String(sv.model || "seedvr2_ema_3b_fp8_e4m3fn.safetensors").trim(),
+        device: "cuda:0",
+        blocks_to_swap: sv.blockSwap ? clampInt(sv.blockSwap, 1, 36, 16) : 0,
+        offload_device: "cpu",
+      },
+    };
+    const vaeId = nextIdFn();
+    graph[vaeId] = {
+      class_type: "SeedVR2LoadVAEModel",
+      inputs: {
+        model: String(sv.vae || "ema_vae_fp16.safetensors").trim(),
+        device: "cuda:0",
+        encode_tiled: Boolean(sv.blockSwap),
+        decode_tiled: Boolean(sv.blockSwap),
+      },
+    };
+    const upId = nextIdFn();
+    graph[upId] = {
+      class_type: "SeedVR2VideoUpscaler",
+      inputs: {
+        image: imagesRef,
+        dit: [ditId, 0],
+        vae: [vaeId, 0],
+        seed: clampInt(params.seed, 0, 2147483647, 42),
+        resolution: clampInt(sv.targetResolution || (Math.max(params.width || 640, params.height || 384) * 2), 480, 2160, 1080),
+        batch_size: clampInt(sv.batchSize, 1, 17, 5),
+        color_correction: "lab",
+      },
+    };
+    return [upId, 0];
+  }
+
   function appendVideoSaver(graph, nextIdFn, imagesRef, opts = {}) {
     const fps = clampInt(opts.fps, 6, 60, 16);
     const fmt = String(opts.outputFormat || "webp").toLowerCase();
@@ -597,6 +684,8 @@
         condNegRef = [condId, 1];
       }
 
+      modelRef = injectVideoSpeedCache(graph, nextId, modelRef, params);
+
       const ksId = nextId();
       graph[ksId] = {
         class_type: "KSampler",
@@ -614,7 +703,8 @@
         },
       };
 
-      const decodedRef = appendVideoDecoder(graph, nextId, [ksId, 0], vaeRef, useTiledVae);
+      let decodedRef = appendVideoDecoder(graph, nextId, [ksId, 0], vaeRef, useTiledVae);
+      decodedRef = appendSeedVR2VideoUpscale(graph, nextId, decodedRef, { ...params, width, height, seed });
       appendVideoSaver(graph, nextId, decodedRef, {
         fps,
         outputFormat: params.outputFormat,
@@ -690,6 +780,8 @@
         latentRef = [wanId, 2];
       }
 
+      const cachedWanRef = injectVideoSpeedCache(graph, nextId, [modelId, 0], params);
+
       const ksId = nextId();
       graph[ksId] = {
         class_type: "KSampler",
@@ -700,14 +792,15 @@
           sampler_name: sampler,
           scheduler: scheduler === "normal" ? "simple" : scheduler,
           denoise: 1.0,
-          model: [modelId, 0],
+          model: cachedWanRef,
           positive: condPosRef,
           negative: condNegRef,
           latent_image: latentRef,
         },
       };
 
-      const decodedRef = appendVideoDecoder(graph, nextId, [ksId, 0], [vaeId, 0], useTiledVae);
+      let decodedRef = appendVideoDecoder(graph, nextId, [ksId, 0], [vaeId, 0], useTiledVae);
+      decodedRef = appendSeedVR2VideoUpscale(graph, nextId, decodedRef, { ...params, width, height, seed });
       appendVideoSaver(graph, nextId, decodedRef, {
         fps,
         outputFormat: params.outputFormat,

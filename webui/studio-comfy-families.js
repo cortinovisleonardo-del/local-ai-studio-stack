@@ -1,7 +1,7 @@
 // SL Multitasker: ComfyUI base-model families, offline classification fallback,
 // grouped picker builder, prompting guide presets, LoRA compatibility, and live prompt linter.
 (() => {
-  const FAMILY_ORDER = ["illustrious", "noobai", "pony", "sdxl", "flux", "krea2", "moss", "anima", "sd3", "sd15", "other"];
+  const FAMILY_ORDER = ["illustrious", "noobai", "pony", "sdxl", "flux", "flux2klein", "zimage", "qwenimage", "krea2", "moss", "anima", "sd3", "sd15", "other"];
 
   const MODEL_FAMILIES = {
     illustrious: {
@@ -71,6 +71,46 @@
       recommended: { cfg: 3.5, steps: 24, sampler: "euler", scheduler: "simple", clipSkip: 1, width: 1024, height: 1024 },
       schnellRecommended: { cfg: 1.0, steps: 4, sampler: "euler", scheduler: "simple", clipSkip: 1, width: 1024, height: 1024 },
       cfgRange: "3.0 - 4.0 (Dev) / 1.0 (Schnell)",
+    },
+    flux2klein: {
+      id: "flux2klein",
+      label: "FLUX.2 Klein",
+      short: "Flux2 Klein",
+      arch: "flux2klein",
+      promptStyle: "Natural language sentences",
+      summary: "Compact FLUX.2 family (4B / 9B) tuned for 4-step distilled speed, crisp text, and edit fidelity on 8–12 GB GPUs.",
+      qualityPreset: "",
+      negativePreset: "",
+      supportsNegative: false,
+      recommended: { cfg: 1.0, steps: 4, sampler: "euler", scheduler: "simple", clipSkip: 1, width: 1024, height: 1024 },
+      baseRecommended: { cfg: 3.5, steps: 20, sampler: "euler", scheduler: "simple", clipSkip: 1, width: 1024, height: 1024 },
+      cfgRange: "1.0 (Distilled) / 3.5 (Base)",
+    },
+    zimage: {
+      id: "zimage",
+      label: "Z-Image-Turbo",
+      short: "Z-Image",
+      arch: "zimage",
+      promptStyle: "Natural language bilingual prompts",
+      summary: "Fast 6B single-stream DiT: renders photoreal scenes and bilingual English/Chinese text in 8 steps at CFG 1.0 with ae.safetensors + Qwen-3 4B.",
+      qualityPreset: "",
+      negativePreset: "",
+      supportsNegative: false,
+      recommended: { cfg: 1.0, steps: 8, sampler: "euler", scheduler: "simple", clipSkip: 1, width: 1024, height: 1024 },
+      cfgRange: "1.0 - 1.5",
+    },
+    qwenimage: {
+      id: "qwenimage",
+      label: "Qwen-Image / Edit",
+      short: "Qwen-Image",
+      arch: "qwenimage",
+      promptStyle: "Descriptive sentences or edit instructions",
+      summary: "20B MMDiT flagship for layout accuracy, dense text, and instruction-based image editing (pair with qwen_image_vae + Qwen2.5-VL 7B encoder).",
+      qualityPreset: "",
+      negativePreset: "low quality, blurry, watermark",
+      supportsNegative: true,
+      recommended: { cfg: 4.0, steps: 28, sampler: "euler", scheduler: "simple", clipSkip: 1, width: 1024, height: 1024 },
+      cfgRange: "3.0 - 5.0",
     },
     krea2: {
       id: "krea2",
@@ -165,6 +205,9 @@
     if (fam.id === "flux" && meta?.variant === "schnell" && fam.schnellRecommended) {
       return { ...fam.schnellRecommended };
     }
+    if (fam.id === "flux2klein" && meta?.variant === "base" && fam.baseRecommended) {
+      return { ...fam.baseRecommended };
+    }
     if (fam.id === "krea2" && meta?.variant === "raw") {
       return { ...fam.rawRecommended };
     }
@@ -194,6 +237,15 @@
     }
     if (/krea[-_ ]?2(?!\d)/i.test(s) && !/flux/i.test(s)) {
       return { family: "krea2", prediction: "flow", variant: /krea[-_ ]?2[-_ ]?(?:raw|base)/i.test(s) ? "raw" : "turbo", source: "filename", confidence: "high" };
+    }
+    if (/z[-_ ]?image/i.test(s)) {
+      return { family: "zimage", prediction: "flow", variant: /turbo/i.test(s) ? "turbo" : "base", source: "filename", confidence: "high" };
+    }
+    if (/qwen[-_ ]?image/i.test(s)) {
+      return { family: "qwenimage", prediction: "flow", variant: /edit/i.test(s) ? "edit" : "base", source: "filename", confidence: "high" };
+    }
+    if (/flux[-_. ]?2|klein[-_ ]?[49]b|flux2[-_ ]?klein/i.test(s)) {
+      return { family: "flux2klein", prediction: "flow", variant: /base/i.test(s) ? "base" : "distilled", source: "filename", confidence: "high" };
     }
     if (/\bflux\b|flux\.?1|flux1|kontext|chroma/i.test(s)) {
       return { family: "flux", prediction: "flow", variant: isSchnell ? "schnell" : "dev", source: "filename", confidence: "high" };
@@ -238,7 +290,7 @@
       }
       return {
         family: stored.family,
-        prediction: stored.prediction || (["flux", "sd3", "krea2"].includes(stored.family) ? "flow" : ""),
+        prediction: stored.prediction || (["flux", "flux2klein", "zimage", "qwenimage", "sd3", "krea2"].includes(stored.family) ? "flow" : ""),
         variant: stored.variant || "",
         source: stored.source || "filename",
         confidence: stored.confidence || "medium",
@@ -335,12 +387,12 @@
       warnings.push({ id: "prose-on-booru", severity: "info", text: `${fam.label} works best with concise Danbooru tags rather than long sentences.`, fix: "" });
     }
 
-    if (famId === "flux") {
+    if (famId === "flux" || famId === "flux2klein" || famId === "zimage") {
       if (p && (looksLikeTags || hasQualityTags)) {
-        warnings.push({ id: "tags-on-flux", severity: "info", text: "Flux prefers natural-language sentences over Danbooru or quality tags.", fix: "" });
+        warnings.push({ id: "tags-on-flux", severity: "info", text: `${fam.label} prefers natural-language sentences over Danbooru or quality tags.`, fix: "" });
       }
       if (neg) {
-        warnings.push({ id: "neg-on-flux", severity: "info", text: "Flux ignores negative prompts — move exclusions into your main description.", fix: "clear-neg" });
+        warnings.push({ id: "neg-on-flux", severity: "info", text: `${fam.label} ignores negative prompts — move exclusions into your main description.`, fix: "clear-neg" });
       }
     }
 
@@ -369,9 +421,9 @@
   }
 
   const VAE_GROUP_META = {
-    moss: { label: "MOSS Image", families: ["moss"] },
-    anima: { label: "Anima / Qwen Image", families: ["anima", "krea2"] },
-    flux: { label: "Flux / Z-Image", families: ["flux"] },
+    moss: { label: "FLUX.2 / MOSS Image", families: ["moss", "flux2klein"] },
+    anima: { label: "Anima / Qwen Image", families: ["anima", "krea2", "qwenimage"] },
+    flux: { label: "Flux / Z-Image", families: ["flux", "zimage"] },
     sdxl: { label: "SDXL / Illustrious / Pony", families: ["sdxl", "illustrious", "noobai", "pony"] },
     sd3: { label: "SD 3.5", families: ["sd3"] },
     sd15: { label: "SD 1.5", families: ["sd15"] },
@@ -574,7 +626,7 @@
     moss: { match: /qwen[_-]?3[._-]?5[_-]?9b/i, named: /moss/i, otherFamily: /anima|krea/i },
     krea2: { match: /qwen[_-]?3[_-]?vl[_-]?4b/i, named: /krea[_-]?2/i, otherFamily: /anima|moss/i },
   };
-  const NO_CLIP_SKIP_FAMILIES = new Set(["flux", "krea2", "moss", "anima", "sd3"]);
+  const NO_CLIP_SKIP_FAMILIES = new Set(["flux", "flux2klein", "zimage", "qwenimage", "krea2", "moss", "anima", "sd3"]);
 
   function allowsClipSkip(familyId = "") {
     return !NO_CLIP_SKIP_FAMILIES.has(String(familyId || "").trim().toLowerCase());
@@ -627,6 +679,42 @@
         allowsClipSkip: false,
         recommendedClipLabel: "qwen3vl_4b_fp8_scaled.safetensors",
         recommendedClipHint: "Krea 2 needs the Qwen3-VL 4B text encoder and qwen_image_vae.",
+      };
+    }
+    if (fam === "flux2klein") {
+      return {
+        family: "flux2klein",
+        requiresExternalClip: true,
+        requiresExternalVae: true,
+        clipType: pickType("flux2", ["lumina2", "qwen_image", "flux"]),
+        dualClipType: "",
+        allowsClipSkip: false,
+        recommendedClipLabel: "qwen_3_4b.safetensors",
+        recommendedClipHint: "FLUX.2 Klein split diffusion models load Qwen-3 4B / 8B via CLIPLoader + flux2-vae.",
+      };
+    }
+    if (fam === "zimage") {
+      return {
+        family: "zimage",
+        requiresExternalClip: true,
+        requiresExternalVae: true,
+        clipType: pickType("lumina2", ["qwen_image", "flux"]),
+        dualClipType: "",
+        allowsClipSkip: false,
+        recommendedClipLabel: "qwen_3_4b.safetensors",
+        recommendedClipHint: "Z-Image-Turbo uses Qwen-3 4B via CLIPLoader (lumina2) + ae.safetensors.",
+      };
+    }
+    if (fam === "qwenimage") {
+      return {
+        family: "qwenimage",
+        requiresExternalClip: true,
+        requiresExternalVae: true,
+        clipType: pickType("qwen_image", ["lumina2", "stable_diffusion"]),
+        dualClipType: "",
+        allowsClipSkip: false,
+        recommendedClipLabel: "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+        recommendedClipHint: "Qwen-Image / Edit loads Qwen2.5-VL 7B via CLIPLoader (qwen_image) + qwen_image_vae.safetensors.",
       };
     }
     if (fam === "flux") {
@@ -683,6 +771,21 @@
       repo: "Comfy-Org/Krea-2",
       url: "https://huggingface.co/Comfy-Org/Krea-2/resolve/main/text_encoders/qwen3vl_4b_fp8_scaled.safetensors",
     },
+    zimage: {
+      filename: "qwen_3_4b.safetensors",
+      repo: "Comfy-Org/z_image_turbo",
+      url: "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/text_encoders/qwen_3_4b.safetensors",
+    },
+    flux2klein: {
+      filename: "qwen_3_4b.safetensors",
+      repo: "Comfy-Org/flux2-klein",
+      url: "https://huggingface.co/Comfy-Org/flux2-klein/resolve/main/split_files/text_encoders/qwen_3_4b.safetensors",
+    },
+    qwenimage: {
+      filename: "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+      repo: "Comfy-Org/Qwen-Image_ComfyUI",
+      url: "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors",
+    },
   };
 
   function bestTextEncoderSpecForFamily(familyId = "") {
@@ -717,6 +820,16 @@
       if (/qwen[_-]?3[_-]?4b|lumina/i.test(s)) return 95;
       if (/t5xxl|t5/i.test(s)) return 90;
       if (/clip_l/i.test(s)) return 50;
+      return 10;
+    }
+    if (fam === "zimage" || fam === "flux2klein") {
+      if (/qwen[_-]?3[_-]?(?:4b|8b)/i.test(s)) return 100;
+      if (/qwen[_-]?3/i.test(s)) return 85;
+      return 10;
+    }
+    if (fam === "qwenimage") {
+      if (/qwen[_-]?2\.?5[_-]?vl/i.test(s)) return 100;
+      if (/qwen[_-]?vl/i.test(s)) return 80;
       return 10;
     }
     if (fam === "sd3") {

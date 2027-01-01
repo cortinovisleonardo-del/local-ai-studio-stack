@@ -535,10 +535,52 @@
       ctxBox.close();
     }
   }
+  let kvDraft = "auto";
+  async function loadKvCache() {
+    const sel = el("ctx-kv-type"), hint = el("ctx-kv-hint");
+    if (!sel) return;
+    try {
+      const res = await fetch(`${HELPER}/llm/kv-cache`).then(r => r.ok ? r.json() : null).catch(() => null);
+      if (!res || res.unsupported) {
+        if (hint) hint.textContent = "KV cache tuning applies when running with the local Python helper (studio.py).";
+        return;
+      }
+      kvDraft = res.kvType || "auto";
+      const sup = new Set(res.supported || ["auto", "f16", "q8_0", "q4_0"]);
+      for (const opt of sel.options) {
+        const ok = sup.has(opt.value);
+        opt.disabled = !ok;
+        opt.textContent = opt.textContent.replace(/ \(unsupported by engine\)$/, "") + (ok ? "" : " (unsupported by engine)");
+      }
+      sel.value = kvDraft;
+      const caps = res.caps || {};
+      const badges = [
+        caps.jinja ? "--jinja templates active" : "",
+        caps.fp8 ? "FP8 KV supported" : "",
+        caps.turboQuant ? "TurboQuant supported" : "",
+      ].filter(Boolean);
+      if (hint) {
+        hint.textContent = badges.length
+          ? `${badges.join(" · ")}. Takes effect on next server restart (code-llm -restart).`
+          : "Compresses chat memory in VRAM. Takes effect on next server restart.";
+      }
+    } catch {}
+  }
+  el("ctx-kv-type")?.addEventListener("change", async e => {
+    const val = e.target.value;
+    try {
+      const r = await helper("/llm/kv-cache", { kvType: val });
+      kvDraft = r.kvType || val;
+      if (r.note) ctxStatus.textContent = r.note;
+    } catch (err) {
+      ctxStatus.textContent = err.message;
+    }
+  });
   if (el("ctx-btn") && ctxBox) {
     el("ctx-btn").onclick = async () => {
       window.SLMultitasker?.measureContext?.(typeof currentChat === "function" ? currentChat() : null, parseInt(el("max")?.value || "2048"), el("prompt")?.value || "");
       ctxDraft = ctxOverride; ctxStatus.textContent = ""; syncCtxUI(); ctxBox.showModal();
+      loadKvCache();
       const sc = await window.SLMultitasker?.getSlotCacheInfo?.();
       if (sc && window.slContext) { window.slContext.slotCache = sc; syncCtxUI(); }
       else if (el("ctx-slot-text")) el("ctx-slot-text").textContent = "KV cache · local helper offline";

@@ -289,6 +289,9 @@
     if (name === "edit") {
       return { kind: "edit", path, title: `Change ${path}`, body: (Array.isArray(a.edits) ? a.edits : []).map(e => computeUnifiedDiff(e?.oldText, e?.newText, path).diff.split("\n").slice(3).join("\n")).join("\n⋯\n") };
     }
+    if (String(name || "").startsWith("mcp_")) {
+      return { kind: "run", title: `MCP tool: ${name.slice(4).replace(/_/g, " · ")}`, body: JSON.stringify(a, null, 2) };
+    }
     return { kind: "run", title: `Use ${name}`, body: JSON.stringify(a, null, 2) };
   }
 
@@ -2220,7 +2223,124 @@
       const b = e.target.closest("button[data-qrun]"); if (!b) return;
       runScript(b.dataset.qrun);
     });
+    wireMcpManager();
     renderAll();
+  }
+
+  let mcpData = { servers: [], presets: [] };
+  function renderMcpDialog(msg = "", bad = false) {
+    const preBox = $("cd-mcp-presets"), listBox = $("cd-mcp-list"), statusEl = $("cd-mcp-msg");
+    if (preBox) {
+      const added = new Set((mcpData.servers || []).map(s => s.id));
+      preBox.innerHTML = (mcpData.presets || []).map(p =>
+        `<button type="button" class="quiet" data-mcp-preset="${esc(p.id)}" ${added.has(p.id) ? "disabled" : ""} title="${esc(p.description || "")}">${added.has(p.id) ? `✓ ${esc(p.name)}` : `+ Add ${esc(p.name)}`}</button>`
+      ).join("");
+    }
+    if (listBox) {
+      listBox.innerHTML = (mcpData.servers || []).length
+        ? mcpData.servers.map((s, idx) => `
+          <div class="cd-mcp-row">
+            <label class="switch"><input type="checkbox" data-mcp-toggle="${idx}" ${s.enabled !== false ? "checked" : ""}><i></i></label>
+            <div class="grow">
+              <div><b>${esc(s.name || s.id)}</b> <span class="mono dim">(${esc(s.id)})</span></div>
+              <div class="mono dim" style="font-size:11px">${s.transport === "http" ? esc(s.url) : esc(`${s.command} ${(s.args || []).join(" ")}`)}</div>
+            </div>
+            <button type="button" class="quiet" data-mcp-test="${idx}">Test</button>
+            <button type="button" class="quiet danger" data-mcp-del="${idx}">Remove</button>
+          </div>`).join("")
+        : `<div class="dim" style="padding:8px 0">No MCP servers configured yet. Add a preset above or a custom command below.</div>`;
+    }
+    if (statusEl) {
+      statusEl.textContent = msg;
+      statusEl.className = `grow ${bad ? "note-warn" : "dim"}`;
+    }
+  }
+  async function loadMcpConfig(msg = "") {
+    try {
+      mcpData = await helper("/code/mcp");
+      renderMcpDialog(msg);
+    } catch (err) {
+      renderMcpDialog(err.message, true);
+    }
+  }
+  async function saveMcpServers(servers, msg = "Saved. Next Pi run will use the updated MCP tools.") {
+    const res = await helper("/code/mcp", { servers });
+    mcpData = { servers: res.servers || [], presets: res.presets || mcpData.presets || [] };
+    state.pi = null;
+    renderMcpDialog(msg);
+  }
+  function wireMcpManager() {
+    $("cd-mcp-btn")?.addEventListener("click", async () => {
+      $("cd-mcp-box")?.showModal();
+      await loadMcpConfig();
+    });
+    $("cd-mcp-close")?.addEventListener("click", () => $("cd-mcp-box")?.close());
+    $("cd-mcp-transport")?.addEventListener("change", e => {
+      const isHttp = e.target.value === "http";
+      if ($("cd-mcp-stdio-fields")) $("cd-mcp-stdio-fields").hidden = isHttp;
+      if ($("cd-mcp-http-fields")) $("cd-mcp-http-fields").hidden = !isHttp;
+    });
+    $("cd-mcp-presets")?.addEventListener("click", async e => {
+      const b = e.target.closest("button[data-mcp-preset]");
+      if (!b) return;
+      const preset = (mcpData.presets || []).find(p => p.id === b.dataset.mcpPreset);
+      if (!preset) return;
+      try {
+        await saveMcpServers([...(mcpData.servers || []), { ...preset }], `Added ${preset.name}. Click Test to verify its tools.`);
+      } catch (err) { renderMcpDialog(err.message, true); }
+    });
+    $("cd-mcp-list")?.addEventListener("change", async e => {
+      if (!("mcpToggle" in e.target.dataset)) return;
+      const idx = Number(e.target.dataset.mcpToggle);
+      const next = (mcpData.servers || []).map((s, i) => i === idx ? { ...s, enabled: e.target.checked } : s);
+      try { await saveMcpServers(next); } catch (err) { renderMcpDialog(err.message, true); }
+    });
+    $("cd-mcp-list")?.addEventListener("click", async e => {
+      const b = e.target.closest("button"); if (!b) return;
+      if ("mcpDel" in b.dataset) {
+        const idx = Number(b.dataset.mcpDel);
+        const next = (mcpData.servers || []).filter((_, i) => i !== idx);
+        try { await saveMcpServers(next, "Removed MCP server."); } catch (err) { renderMcpDialog(err.message, true); }
+        return;
+      }
+      if ("mcpTest" in b.dataset) {
+        const srv = (mcpData.servers || [])[Number(b.dataset.mcpTest)];
+        if (!srv) return;
+        b.disabled = true;
+        renderMcpDialog(`Testing ${srv.name || srv.id}…`);
+        try {
+          const r = await helper("/code/mcp/test", { server: srv });
+          const names = (r.tools || []).map(t => t.name).slice(0, 8);
+          renderMcpDialog(names.length ? `OK (${r.tools.length} tools): ${names.join(", ")}` : "Connected, no tools reported.");
+        } catch (err) {
+          renderMcpDialog(err.message, true);
+        } finally {
+          b.disabled = false;
+        }
+      }
+    });
+    $("cd-mcp-add-form")?.addEventListener("submit", async e => {
+      e.preventDefault();
+      const name = $("cd-mcp-name")?.value.trim() || "";
+      const id = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+      const transport = $("cd-mcp-transport")?.value === "http" ? "http" : "stdio";
+      const srv = transport === "http"
+        ? { id, name, transport: "http", url: $("cd-mcp-url")?.value.trim() || "", enabled: true }
+        : {
+            id, name, transport: "stdio",
+            command: $("cd-mcp-cmd")?.value.trim() || "",
+            args: ($("cd-mcp-args")?.value.trim() || "").split(/\s+/).filter(Boolean),
+            enabled: true,
+          };
+      try {
+        await saveMcpServers([...(mcpData.servers || []), srv]);
+        e.target.reset();
+        if ($("cd-mcp-stdio-fields")) $("cd-mcp-stdio-fields").hidden = false;
+        if ($("cd-mcp-http-fields")) $("cd-mcp-http-fields").hidden = true;
+      } catch (err) {
+        renderMcpDialog(err.message, true);
+      }
+    });
   }
 
   function openSearch() {

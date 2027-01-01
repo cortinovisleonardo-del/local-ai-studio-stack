@@ -1,6 +1,6 @@
 """Voice conversations for the Chat tab. Listening (Silero VAD, Parakeet) and speaking (Supertonic) run on the processor
 with sherpa-onnx, so the graphics memory stays free for the chat model."""
-import array, base64, hashlib, importlib, io, os, shutil, subprocess, sys, tarfile, threading, urllib.request, wave
+import array, base64, hashlib, importlib, importlib.util, io, json, os, re, shutil, subprocess, sys, tarfile, threading, urllib.request, wave
 
 PACKAGES = ["sherpa-onnx==2.0.4", "sherpa-onnx-core==2.0.4"]
 RELEASES = "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
@@ -15,20 +15,137 @@ PAUSE = 0.5        # seconds of silence that end a turn
 KEEP = RATE // 2   # sound kept from before speech was noticed, so that the first word isn't cut
 STEP = RATE * 2 // 5  # new sound between two looks at an unfinished sentence
 VOICES = 10
+MAX_CLONE_BYTES = 15 << 20
+_CLONE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 folder = ""
+profiles_dir = ""
 _install = {"busy": False, "percent": 0, "error": ""}
 _lock, _ears, _mouth_lock = threading.Lock(), threading.Lock(), threading.Lock()
 _models = None
 
 
 def configure(base):
-    global folder
+    global folder, profiles_dir
     # sherpa-onnx fits one Python version, so another Python gets its own copy. The number at the end goes up with PACKAGES or FILES.
     folder = os.path.join(base, "voice", f"py{sys.version_info[0]}{sys.version_info[1]}-1")
+    profiles_dir = os.path.join(base, "voice", "profiles")
+
+
+def _engine_status():
+    return {
+        "supertonic": {"label": "Supertonic 3 (Fast CPU)", "available": os.path.isdir(folder), "cloning": False},
+        "pocket_tts": {"label": "Pocket TTS (CPU Clone)", "available": bool(importlib.util.find_spec("pocket_tts")), "cloning": True},
+        "chatterbox_turbo": {"label": "Chatterbox Turbo (GPU Clone)", "available": bool(importlib.util.find_spec("chatterbox")), "cloning": True},
+    }
+
+
+def _safe_clone_path(clone_id, ext=".wav"):
+    if not profiles_dir or not isinstance(clone_id, str) or not _CLONE_ID_RE.fullmatch(clone_id):
+        raise ValueError("Invalid voice sample ID.")
+    root = os.path.realpath(profiles_dir)
+    target = os.path.realpath(os.path.join(root, clone_id + ext))
+    if not target.startswith(root + os.sep):
+        raise ValueError("Invalid voice sample path.")
+    return target
+
+
+def _validate_wav(raw):
+    if not isinstance(raw, (bytes, bytearray)) or len(raw) < 44 or len(raw) > MAX_CLONE_BYTES:
+        raise ValueError(f"Voice sample must be a WAV file under {MAX_CLONE_BYTES >> 20} MB.")
+    if raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
+        raise ValueError("Voice sample must be a valid .wav (RIFF/WAVE) recording.")
+    try:
+        with wave.open(io.BytesIO(raw), "rb") as w:
+            frames = w.getnframes()
+            rate = w.getframerate()
+            channels = w.getnchannels()
+            if frames <= 0 or rate <= 0 or channels not in (1, 2):
+                raise ValueError("Voice sample contains no playable mono/stereo audio.")
+            duration = round(frames / float(rate), 2)
+            if duration > 60:
+                raise ValueError("Keep reference voice samples under 60 seconds.")
+            return duration
+    except ValueError:
+        raise
+    except Exception as e:
+        raise ValueError("Voice sample could not be decoded as a WAV file.") from e
+
+
+def list_clones():
+    if not profiles_dir or not os.path.isdir(profiles_dir):
+        return []
+    root = os.path.realpath(profiles_dir)
+    out = []
+    for entry in sorted(os.listdir(root)):
+        if not entry.lower().endswith(".wav"):
+            continue
+        cid = entry[:-4]
+        if not _CLONE_ID_RE.fullmatch(cid):
+            continue
+        wav_path = os.path.realpath(os.path.join(root, entry))
+        if not wav_path.startswith(root + os.sep) or not os.path.isfile(wav_path):
+            continue
+        meta_path = os.path.realpath(os.path.join(root, cid + ".json"))
+        name, duration = cid, 0.0
+        if meta_path.startswith(root + os.sep) and os.path.isfile(meta_path):
+            try:
+                with open(meta_path, "r", encoding="utf-8") as mf:
+                    meta = json.load(mf)
+                name = str(meta.get("name") or cid)[:64]
+                duration = float(meta.get("duration") or 0.0)
+            except Exception:
+                pass
+        out.append({"id": cid, "name": name, "bytes": os.path.getsize(wav_path), "duration": duration})
+    return out
+
+
+def save_clone(name, audio_b64):
+    if not profiles_dir:
+        raise ValueError("Voice storage isn't configured yet.")
+    clean_name = " ".join(str(name or "").split())[:64]
+    if not clean_name:
+        raise ValueError("Enter a name for this voice sample.")
+    b64 = str(audio_b64 or "").strip()
+    if "," in b64 and b64.lower().startswith("data:"):
+        b64 = b64.split(",", 1)[1]
+    if len(b64) > (MAX_CLONE_BYTES * 4 // 3 + 128):
+        raise ValueError(f"Voice sample is larger than {MAX_CLONE_BYTES >> 20} MB.")
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except (TypeError, ValueError):
+        raise ValueError("Voice sample must be base64-encoded WAV audio.") from None
+    duration = _validate_wav(raw)
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", clean_name).strip("_")[:48] or "voice"
+    os.makedirs(profiles_dir, exist_ok=True)
+    cid = slug
+    idx = 2
+    while os.path.exists(_safe_clone_path(cid, ".wav")):
+        cid = f"{slug[:40]}_{idx}"
+        idx += 1
+    wav_path = _safe_clone_path(cid, ".wav")
+    meta_path = _safe_clone_path(cid, ".json")
+    tmp_wav = wav_path + ".part"
+    with open(tmp_wav, "wb") as f:
+        f.write(raw)
+    os.replace(tmp_wav, wav_path)
+    with open(meta_path, "w", encoding="utf-8") as f:
+        json.dump({"id": cid, "name": clean_name, "duration": duration}, f)
+    return {"id": cid, "name": clean_name, "bytes": len(raw), "duration": duration}
+
+
+def delete_clone(clone_id):
+    wav_path = _safe_clone_path(clone_id, ".wav")
+    meta_path = _safe_clone_path(clone_id, ".json")
+    removed = False
+    for p in (wav_path, meta_path):
+        if os.path.isfile(p):
+            os.remove(p)
+            removed = True
+    return {"ok": True, "removed": removed}
 
 
 def status():
-    return {"ready": os.path.isdir(folder), **_install}
+    return {"ready": os.path.isdir(folder), "engines": _engine_status(), "clones": list_clones(), **_install}
 
 
 def install():
@@ -158,11 +275,69 @@ def hear(audio):
         return {"speaking": speaking, "partial": m["partial"], "final": final}
 
 
-def say(text, voice):
+_clone_models = {}
+
+
+def _wav_bytes_from_floats(samples, sample_rate):
+    sound = array.array("h", (max(-32768, min(32767, int(float(x) * 32767))) for x in samples))
+    if not sound:
+        raise ValueError("That sentence couldn't be spoken.")
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(int(sample_rate))
+        w.writeframes(sound.tobytes())
+    return out.getvalue()
+
+
+def _say_clone(text, engine, clone_id):
+    if engine not in ("pocket_tts", "chatterbox_turbo"):
+        raise ValueError(f"Unsupported voice engine: {engine}")
+    wav_path = _safe_clone_path(clone_id, ".wav")
+    if not os.path.isfile(wav_path):
+        raise ValueError("Choose or upload a .wav voice sample first.")
+    mod_name = "pocket_tts" if engine == "pocket_tts" else "chatterbox"
+    if not importlib.util.find_spec(mod_name):
+        raise ValueError(f"Optional zero-shot voice cloning ({engine}) isn't installed in this Python environment. Switch back to Supertonic or install {mod_name}.")
+    with _mouth_lock:
+        if engine == "pocket_tts":
+            pt = importlib.import_module("pocket_tts")
+            tts = _clone_models.get("pocket_tts")
+            if tts is None:
+                cls = getattr(pt, "TTSModel", None) or getattr(pt, "PocketTTS", None)
+                tts = cls.load_model() if hasattr(cls, "load_model") else cls()
+                _clone_models["pocket_tts"] = tts
+            if hasattr(tts, "get_state_for_audio_prompt") and hasattr(tts, "generate_audio"):
+                state = tts.get_state_for_audio_prompt(wav_path)
+                audio = tts.generate_audio(state, text)
+            elif hasattr(tts, "synthesize"):
+                audio = tts.synthesize(text, prompt_wav=wav_path)
+            else:
+                raise ValueError("Pocket TTS version is incompatible.")
+            sr = getattr(tts, "sample_rate", 24000)
+            arr = audio.detach().cpu().numpy().ravel() if hasattr(audio, "detach") else list(audio)
+            return _wav_bytes_from_floats(arr, sr)
+        cb = importlib.import_module("chatterbox.tts_turbo" if importlib.util.find_spec("chatterbox.tts_turbo") else "chatterbox.tts")
+        tts = _clone_models.get("chatterbox_turbo")
+        if tts is None:
+            cls = getattr(cb, "ChatterboxTurboTTS", None) or getattr(cb, "ChatterboxTTS", None)
+            tts = cls.from_pretrained(device="cuda") if hasattr(cls, "from_pretrained") else cls()
+            _clone_models["chatterbox_turbo"] = tts
+        audio = tts.generate(text, audio_prompt_path=wav_path)
+        sr = getattr(tts, "sr", 24000)
+        arr = audio.detach().cpu().numpy().ravel() if hasattr(audio, "detach") else list(audio)
+        return _wav_bytes_from_floats(arr, sr)
+
+
+def say(text, voice, engine="supertonic", clone_id=""):
     """One sentence as a WAV file."""
     text = " ".join(str(text or "").split())[:1000]
     if not text:
         raise ValueError("There is nothing to say.")
+    eng = str(engine or "supertonic").strip().lower()
+    if eng in ("pocket_tts", "chatterbox_turbo"):
+        return _say_clone(text, eng, str(clone_id or "").strip())
     m = _load()
     g = m["so"].GenerationConfig()
     g.sid = int(voice or 0) % VOICES
@@ -170,13 +345,4 @@ def say(text, voice):
     g.extra["lang"] = "na"  # finds the language in the text itself
     with _mouth_lock:
         a = m["tts"].generate(text, g)
-    sound = array.array("h", (max(-32768, min(32767, int(x * 32767))) for x in a.samples))
-    if not sound:
-        raise ValueError("That sentence couldn't be spoken.")
-    out = io.BytesIO()
-    with wave.open(out, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(a.sample_rate)
-        w.writeframes(sound.tobytes())
-    return out.getvalue()
+    return _wav_bytes_from_floats(a.samples, a.sample_rate)

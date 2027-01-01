@@ -25,6 +25,24 @@
   "use strict";
   return [
     {
+      version: "2027-01-01.5",
+      title: "ComfyUI Mirror view with two-way live sync",
+      items: [
+        { title: "ComfyUI Mirror canvas (G)", text: "Click ComfyUI Mirror or press G in Images to switch into a full dark LiteGraph node canvas. Edit widgets, wire or bypass blocks, drag from sockets to add compatible nodes, and switch back anytime — Studio, Animate / Video, and Music stay synced live in both directions.", view: "images", at: "#cm-mirror-toggle" },
+      ],
+    },
+    {
+      version: "2027-01-01.4",
+      title: "New image & music models, voice cloning, OCR, KV cache and MCP",
+      items: [
+        { title: "FLUX.2 Klein, Z-Image-Turbo, Qwen-Image & ACE-Step 1.5", text: "In Images, generate with modern DiT families (including Qwen-Image editing), accelerate steps with SageAttention or TeaCache/MagCache, upscale cleanly with SeedVR2, or switch Studio Mode to Music for local ACE-Step 1.5 songs.", view: "images", at: "#cm-mode" },
+        { title: "Zero-shot voice cloning in Chat", text: "Inside Voice chat, switch engine to Pocket TTS or Chatterbox Turbo and upload a short .wav clip to clone a voice locally.", view: "chat", at: "#voice-btn" },
+        { title: "Scanned PDF & image OCR", text: "Libraries and chat documents now extract text from scans and images automatically via Kreuzberg OCR or your loaded vision model.", view: "libraries", at: "#l-body" },
+        { title: "KV cache precision & Sparse MoE picks", text: "Click Context in Chat to pick f8_e4m3 (FP8), q8_0, q4_0 or TurboQuant KV cache compression, and check Models for Qwen3-Coder-Next, Qwen3.5, Gemma 4 and DeepSeek V3.2 picks.", view: "chat", at: "#ctx-btn" },
+        { title: "Local MCP tools in Coding", text: "Click MCP above the Coding chat to connect local stdio tools like docling-mcp or loopback HTTP MCP servers; Pi asks before every tool call.", view: "coding", at: "#cd-mcp-btn" },
+      ],
+    },
+    {
       version: "2027-01-01.3",
       title: "The best models for your PC come first",
       items: [

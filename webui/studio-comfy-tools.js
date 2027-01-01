@@ -196,6 +196,9 @@
     anima: { label: "Anima", encoder: "Qwen3 0.6B", clip: "qwen_3_06b_base.safetensors", vae: "qwen_image_vae.safetensors" },
     moss: { label: "MOSS Image", encoder: "Qwen3.5 9B", clip: "qwen3.5_9b_w4a8_gptq.safetensors", vae: "flux2-vae_small.safetensors" },
     krea2: { label: "Krea 2", encoder: "Qwen3-VL 4B", clip: "qwen3vl_4b_fp8_scaled.safetensors", vae: "qwen_image_vae.safetensors" },
+    flux2klein: { label: "FLUX.2 Klein", encoder: "Qwen3 4B/8B", clip: "qwen_3_4b.safetensors", vae: "flux2-vae_small.safetensors" },
+    zimage: { label: "Z-Image-Turbo", encoder: "Qwen3 4B", clip: "qwen_3_4b.safetensors", vae: "ae.safetensors" },
+    qwenimage: { label: "Qwen-Image / Edit", encoder: "Qwen2.5-VL 7B", clip: "qwen_2.5_vl_7b_fp8_scaled.safetensors", vae: "qwen_image_vae.safetensors" },
   };
 
   function resolvePipelineForCompile(params = {}) {
@@ -204,7 +207,7 @@
     const explicitFam = String(params.family || "").trim().toLowerCase();
     const inferredFam = fams?.classifyModelByName
       ? fams.classifyModelByName(ckpt).family
-      : (/\banima\b/i.test(ckpt) && !/animagine/i.test(ckpt) ? "anima" : /\bmoss\b/i.test(ckpt) ? "moss" : /krea[-_ ]?2/i.test(ckpt) ? "krea2" : /\bflux\b/i.test(ckpt) ? "flux" : /\bsd3/i.test(ckpt) ? "sd3" : "other");
+      : (/\banima\b/i.test(ckpt) && !/animagine/i.test(ckpt) ? "anima" : /\bmoss\b/i.test(ckpt) ? "moss" : /krea[-_ ]?2/i.test(ckpt) ? "krea2" : /z[-_ ]?image/i.test(ckpt) ? "zimage" : /qwen[-_ ]?image/i.test(ckpt) ? "qwenimage" : /flux[-_. ]?2|klein[-_ ]?[49]b/i.test(ckpt) ? "flux2klein" : /\bflux\b/i.test(ckpt) ? "flux" : /\bsd3/i.test(ckpt) ? "sd3" : "other");
     const family = explicitFam && explicitFam !== "other" ? explicitFam : inferredFam;
     const baseProfile = fams?.getPipelineProfile
       ? fams.getPipelineProfile(family, params.availableClipTypes)
@@ -212,15 +215,51 @@
           family,
           requiresExternalClip: Boolean(SPLIT_FAMILIES[family]),
           requiresExternalVae: Boolean(SPLIT_FAMILIES[family]),
-          clipType: family === "moss" ? "moss_image" : family === "krea2" ? "krea2" : family === "sd3" ? "sd3" : family === "flux" ? "flux" : "stable_diffusion",
+          clipType: family === "moss" ? "moss_image" : family === "krea2" ? "krea2" : family === "qwenimage" ? "qwen_image" : family === "zimage" ? "lumina2" : family === "flux2klein" ? "flux2" : family === "sd3" ? "sd3" : family === "flux" ? "flux" : "stable_diffusion",
           dualClipType: family === "flux" ? "flux" : family === "sd3" ? "sd3" : "",
-          allowsClipSkip: !["flux", "krea2", "moss", "anima", "sd3"].includes(family),
+          allowsClipSkip: !["flux", "flux2klein", "zimage", "qwenimage", "krea2", "moss", "anima", "sd3"].includes(family),
           recommendedClipLabel: SPLIT_FAMILIES[family]?.clip || "",
         };
     return {
       ...baseProfile,
       clipType: String(params.clipType || baseProfile.clipType || "stable_diffusion").trim(),
     };
+  }
+
+  function appendStepCacheNode(graph, addNode, modelRef, params = {}) {
+    const mode = String(params.cacheMode || "none").toLowerCase().trim();
+    if (!mode || mode === "none") return modelRef;
+    const nodes = params.installedNodes || {};
+    if (mode === "teacache" && nodes.TeaCache) {
+      const tcId = addNode("TeaCache", {
+        model: modelRef,
+        model_type: String(params.cacheModelType || "flux"),
+        rel_l1_thresh: clampNum(params.cacheThresh, 0.05, 0.8, 0.25),
+        start_percent: 0.1,
+        end_percent: 1.0,
+        cache_device: "cuda",
+      }, "TeaCache Speedup");
+      return [tcId, 0];
+    }
+    if (mode === "magcache" && nodes.MagCache) {
+      const mcId = addNode("MagCache", {
+        model: modelRef,
+        magcache_thresh: clampNum(params.cacheThresh, 0.02, 0.6, 0.12),
+        start_step: 2,
+        retention_ratio: 0.2,
+      }, "MagCache Speedup");
+      return [mcId, 0];
+    }
+    if (mode === "easycache" && nodes.EasyCache) {
+      const ecId = addNode("EasyCache", {
+        model: modelRef,
+        reuse_threshold: clampNum(params.cacheThresh, 0.05, 0.6, 0.20),
+        start_percent: 0.15,
+        end_percent: 0.95,
+      }, "EasyCache Speedup");
+      return [ecId, 0];
+    }
+    return modelRef;
   }
 
   // Why the fast engine (comfy_nodes/sl_relay) can't run this job, or "" when it can.
@@ -435,7 +474,24 @@
       clipRef = [csId, 0];
     }
 
-    const posId = addNode("CLIPTextEncode", { text: positive, clip: clipRef }, "Positive Prompt");
+    modelRef = appendStepCacheNode(graph, addNode, modelRef, {
+      ...params,
+      cacheModelType: profile.family === "flux2klein" ? "flux2" : profile.family,
+    });
+
+    const editRefName = profile.family === "qwenimage" ? String(params.editRef?.imageName || "").trim() : "";
+    let posId;
+    if (editRefName && params.installedNodes?.TextEncodeQwenImageEdit) {
+      const refImgId = addNode("LoadImage", { image: editRefName }, "Edit Reference Image");
+      posId = addNode("TextEncodeQwenImageEdit", {
+        prompt: positive,
+        clip: clipRef,
+        vae: vaeRef,
+        image: [refImgId, 0],
+      }, "Qwen-Image-Edit Prompt");
+    } else {
+      posId = addNode("CLIPTextEncode", { text: positive, clip: clipRef }, "Positive Prompt");
+    }
     const negId = addNode("CLIPTextEncode", { text: negative, clip: clipRef }, "Negative Prompt");
     let posRef = [posId, 0];
     let negRef = [negId, 0];
@@ -633,7 +689,7 @@
     if (adOrder === "before_upscale") runAdetailerPasses();
 
     if (params.upscale?.enabled && !useTurbo) {
-      const upMode = ["model", "hires", "latent"].includes(params.upscale.mode) ? params.upscale.mode : "model";
+      const upMode = ["model", "hires", "latent", "seedvr2"].includes(params.upscale.mode) ? params.upscale.mode : "model";
       const upModel = String(params.upscale.model || "").trim();
       const upScaleReq = Number(params.upscale.scale);
       const upMethod = ["lanczos", "bicubic", "bilinear", "area", "nearest-exact"].includes(params.upscale.method)
@@ -643,7 +699,7 @@
         ? clampInt(params.upscale.steps, 1, 150, steps)
         : useFast ? steps : Math.max(8, Math.round(steps * 0.65));   // Fast takes its own share of the steps
       const upDenoise = clampNum(params.upscale.denoise, 0.05, 1, 0.40);
-      const canRunUp = upMode === "latent" || !!upModel;
+      const canRunUp = upMode === "latent" || upMode === "seedvr2" || !!upModel;
 
       if (canRunUp) {
         if (params.upscale.saveBase) {
@@ -676,6 +732,32 @@
             vae: vaeRef,
           }, "Hires Decode");
           imgOutRef = [hiDecId, 0];
+        } else if (upMode === "seedvr2") {
+          const ditName = String(params.upscale.seedvr2Model || upModel || "seedvr2_ema_3b_fp8_e4m3fn.safetensors").trim();
+          const svVaeName = String(params.upscale.seedvr2Vae || "ema_vae_fp16.safetensors").trim();
+          const targetRes = Math.max(width, height) * (Number.isFinite(upScaleReq) && upScaleReq > 0 ? clampNum(upScaleReq, 1.05, 4, 2) : 2);
+          const ditId = addNode("SeedVR2LoadDiTModel", {
+            model: ditName,
+            device: "cuda:0",
+            blocks_to_swap: params.upscale.blockSwap ? clampInt(params.upscale.blockSwap, 1, 36, 16) : 0,
+            offload_device: "cpu",
+          }, "SeedVR2 DiT");
+          const svVaeId = addNode("SeedVR2LoadVAEModel", {
+            model: svVaeName,
+            device: "cuda:0",
+            encode_tiled: Boolean(params.upscale.blockSwap),
+            decode_tiled: Boolean(params.upscale.blockSwap),
+          }, "SeedVR2 VAE");
+          const svUpId = addNode("SeedVR2VideoUpscaler", {
+            image: imgOutRef,
+            dit: [ditId, 0],
+            vae: [svVaeId, 0],
+            seed,
+            resolution: clampInt(Math.round(targetRes / 16) * 16, 256, 4096, 2048),
+            batch_size: 1,
+            color_correction: "lab",
+          }, "SeedVR2 1-Step Upscale");
+          imgOutRef = [svUpId, 0];
         } else {
           const upLoadId = addNode("UpscaleModelLoader", {
             model_name: upModel,
@@ -733,6 +815,82 @@
     }, "Save Image");
 
     return { graph, seed, width, height, turbo: useTurbo };
+  }
+
+  function compileMusicWorkflow(params = {}) {
+    const model = String(params.model || params.checkpoint || "").trim();
+    if (!model) throw new Error("Choose an ACE-Step 1.5 music checkpoint first.");
+    const tags = String(params.tags || params.prompt || "").trim();
+    if (!tags) throw new Error("Describe music style tags (genre, instruments, mood) first.");
+    const lyrics = String(params.lyrics || "").trim() || "[instrumental]";
+    const seconds = clampNum(params.duration ?? params.durationSec, 10, 240, 30);
+    const bpm = clampInt(params.bpm, 40, 220, 120);
+    const steps = clampInt(params.steps, 4, 60, 8);
+    const cfg = clampNum(params.cfg, 0.5, 10, 1.0);
+    const seed = params.seed !== "" && params.seed != null && Number.isFinite(Number(params.seed)) && Number(params.seed) >= 0
+      ? Math.floor(Number(params.seed))
+      : Math.floor(Math.random() * 2147483647);
+    const prefix = String(params.prefix || "SLM_Music").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40) || "SLM_Music";
+    const nodes = params.installedNodes || {};
+
+    const graph = {};
+    let nextId = 1;
+    const addNode = (class_type, inputs, metaTitle = "") => {
+      const id = String(nextId++);
+      graph[id] = { class_type, inputs };
+      if (metaTitle) graph[id]._meta = { title: metaTitle };
+      return id;
+    };
+
+    const ckptId = addNode("CheckpointLoaderSimple", { ckpt_name: model }, "Load ACE-Step 1.5");
+    const encId = addNode("TextEncodeAceStepAudio1.5", {
+      clip: [ckptId, 1],
+      tags,
+      lyrics,
+      seed,
+      bpm,
+      duration: seconds,
+      timesignature: String(params.timesig || "4"),
+      language: String(params.language || "en"),
+      cfg_scale: clampNum(params.lyricCfg, 0.5, 8, 2.0),
+    }, "ACE-Step Lyrics & Tags");
+    const negId = addNode("ConditioningZeroOut", { conditioning: [encId, 0] }, "Zero Negative Conditioning");
+    const latId = addNode("EmptyAceStepLatentAudio", {
+      seconds,
+      batch_size: 1,
+    }, "Empty Audio Latent");
+    const ksId = addNode("KSampler", {
+      model: [ckptId, 0],
+      positive: [encId, 0],
+      negative: [negId, 0],
+      latent_image: [latId, 0],
+      seed,
+      steps,
+      cfg,
+      sampler_name: String(params.sampler || "euler"),
+      scheduler: String(params.scheduler || "simple"),
+      denoise: 1.0,
+    }, "ACE-Step Sampler");
+    const decId = addNode("VAEDecodeAudio", {
+      samples: [ksId, 0],
+      vae: [ckptId, 2],
+    }, "Decode Audio");
+
+    const fmt = String(params.format || "mp3").toLowerCase();
+    if (fmt === "mp3" && nodes.SaveAudioMP3 !== false) {
+      addNode("SaveAudioMP3", {
+        audio: [decId, 0],
+        filename_prefix: prefix,
+        quality: String(params.mp3Quality || "V0"),
+      }, "Save Audio MP3");
+    } else {
+      addNode("SaveAudio", {
+        audio: [decId, 0],
+        filename_prefix: prefix,
+      }, "Save Audio");
+    }
+
+    return { graph, seed, seconds, bpm, steps, cfg };
   }
 
   // ---------- pure binary PNG metadata parser (no eval, no HTML injection) ----------
@@ -1261,9 +1419,9 @@
         megapixels: Number(((baseWidth * baseHeight) / 1e6).toFixed(2)),
       };
     }
-    const mode = ["model", "hires", "latent"].includes(up.mode) ? up.mode : "model";
+    const mode = ["model", "hires", "latent", "seedvr2"].includes(up.mode) ? up.mode : "model";
     const model = String(up.model || "").trim();
-    if (mode !== "latent" && !model) {
+    if (mode !== "latent" && mode !== "seedvr2" && !model) {
       return {
         baseWidth,
         baseHeight,
@@ -1276,11 +1434,11 @@
       };
     }
     const reqScale = Number(up.scale);
-    const nativeScale = mode === "latent" ? 1.5 : detectUpscaleNativeScale(model);
+    const nativeScale = mode === "latent" ? 1.5 : mode === "seedvr2" ? 2 : detectUpscaleNativeScale(model);
     const effScale = Number.isFinite(reqScale) && reqScale > 0
       ? Math.max(1.05, Math.min(4, reqScale))
       : nativeScale;
-    const exactMatch = mode !== "latent" && (!Number.isFinite(reqScale) || reqScale <= 0 || Math.abs(reqScale - nativeScale) <= 0.01);
+    const exactMatch = mode !== "latent" && mode !== "seedvr2" && (!Number.isFinite(reqScale) || reqScale <= 0 || Math.abs(reqScale - nativeScale) <= 0.01);
     const width = exactMatch
       ? Math.round(baseWidth * nativeScale)
       : Math.max(64, Math.round((baseWidth * effScale) / 8) * 8);
@@ -1428,6 +1586,7 @@
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
       compileStudioWorkflow,
+      compileMusicWorkflow,
       fastEngineBlocker,
       TURBO_FAMILIES,
       turboFinalSize,
@@ -1474,6 +1633,7 @@
   // ---------- browser helpers: Inpaint canvas + Tag autocomplete ----------
   window.SLMultitaskerComfyTools = {
     compileStudioWorkflow,
+    compileMusicWorkflow,
     fastEngineBlocker,
     TURBO_FAMILIES,
     turboFinalSize,

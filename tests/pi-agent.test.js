@@ -51,5 +51,24 @@ const assert = require("node:assert/strict");
   on.before_agent_start({}, ctx);
   assert.deepEqual(map, { steps: [], at: 0 });
   assert.equal(on.before_provider_request({ payload: { a: 1 } }).thinking_budget_tokens, 512);
+
+  // MCP helper security checks + per-call confirmation gate
+  const piMod = await import("../pi-agent.js");
+  assert.equal(piMod.isLoopbackMcpUrl("http://127.0.0.1:8931/mcp"), true);
+  assert.equal(piMod.isLoopbackMcpUrl("http://localhost:3001/sse"), true);
+  assert.equal(piMod.isLoopbackMcpUrl("https://evil.example.com/mcp"), false);
+  assert.equal(piMod.isLoopbackMcpUrl("http://169.254.169.254/latest"), false);
+  const safeServers = piMod.normalizeMcpServers([
+    { id: "docling", transport: "stdio", command: "uvx", args: ["docling-mcp"], enabled: true },
+    { id: "bad-shell", transport: "stdio", command: "bash", args: ["-c", "id"], enabled: true },
+    { id: "remote-ssrf", transport: "http", url: "https://evil.example.com/mcp", enabled: true },
+    { id: "local-http", transport: "http", url: "http://127.0.0.1:8931/mcp", enabled: true },
+  ]);
+  assert.deepEqual(safeServers.map(s => s.id), ["docling", "local-http"]);
+  assert.equal(piMod.mcpToolName("docling", "convert-pdf"), "mcp_docling_convert-pdf");
+  const fakeMcp = { tools: [{ name: "convert", description: "Convert PDF" }] };
+  assert.equal((await call("mcp_docling_convert", { file: "a.pdf" }, fakeMcp)).block, true);
+  assert.equal(asked, 5);
+
   console.log("pi-agent ok");
 })().catch(err => { console.error(err); process.exit(1); });

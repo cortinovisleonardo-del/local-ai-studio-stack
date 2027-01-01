@@ -339,6 +339,65 @@ def set_model_ctx(model, ctx):
     return {"model": model, "ctx": ctx}
 
 
+VALID_KV_TYPES = ("auto", "f16", "f8_e4m3", "q8_0", "q4_0", "turbo4", "turbo3")
+_llama_caps_cache = {"at": 0.0, "caps": None}
+
+
+def _probe_llama_caps():
+    now = time.time()
+    if _llama_caps_cache["caps"] and now - _llama_caps_cache["at"] < 60:
+        return dict(_llama_caps_cache["caps"])
+    caps = {"fp8": False, "turboQuant": False, "jinja": False, "supported": ["auto", "f16", "q8_0", "q4_0"]}
+    exe = next((p for p in (os.path.join(A.base, n) for n in ("llama-server.exe", "llama-server")) if os.path.isfile(p)), "")
+    if exe:
+        try:
+            r = subprocess.run([exe, "--help"], capture_output=True, text=True, timeout=6, creationflags=NOWIN)
+            help_txt = (r.stdout or "") + "\n" + (r.stderr or "")
+            caps["jinja"] = "--jinja" in help_txt
+            caps["fp8"] = "f8_e4m3" in help_txt
+            caps["turboQuant"] = bool(re.search(r"turbo[34]|turboquant", help_txt, re.I))
+            sup = ["auto", "f16"]
+            if caps["fp8"]:
+                sup.append("f8_e4m3")
+            sup.extend(["q8_0", "q4_0"])
+            for tk in ("turbo4", "turbo3"):
+                if tk in help_txt.lower():
+                    sup.append(tk)
+            caps["supported"] = sup
+        except Exception:
+            pass
+    _llama_caps_cache["at"] = now
+    _llama_caps_cache["caps"] = caps
+    return dict(caps)
+
+
+def get_llm_kv_cache():
+    with config_lock:
+        cfg = _load_config()
+    kv_type = str(cfg.get("llmKvCache") or "auto").strip().lower()
+    if kv_type not in VALID_KV_TYPES:
+        kv_type = "auto"
+    caps = _probe_llama_caps()
+    return {"kvType": kv_type, "supported": caps["supported"], "caps": caps}
+
+
+def set_llm_kv_cache(kv_type):
+    clean = str(kv_type or "auto").strip().lower()
+    if clean not in VALID_KV_TYPES:
+        raise ValueError(f"Unsupported KV cache precision: {clean}")
+    with config_lock:
+        cfg = _load_config()
+        cfg["llmKvCache"] = clean
+        _save_config(cfg)
+    caps = _probe_llama_caps()
+    note = ""
+    if clean in ("f8_e4m3", "turbo4", "turbo3") and clean not in caps["supported"]:
+        note = f"Saved {clean}, though the installed llama-server build did not advertise it (restart or update engine to enable)."
+    else:
+        note = "Saved KV cache setting. Restart SL Multitasker (`code-llm -restart`) for the llama-server startup flag to take effect."
+    return {"ok": True, "kvType": clean, "supported": caps["supported"], "caps": caps, "note": note}
+
+
 def delete_llm_models(names):
     """Safely delete one or more local GGUF LLM files inside MODELS and prune models.ini."""
     if isinstance(names, str):
@@ -3778,7 +3837,13 @@ def _classify_model_filename(rel_path):
         return {"family": "illustrious", "prediction": "vpred" if is_vpred else "epsilon", "variant": "", "source": "filename", "confidence": "high"}
     if re.search(r"\bpony\b|pdxl|autismmix|ebara[_-]?pony|ponyrealism|cyberrealistic[_-]?pony|pony[-_ ]?diff", s):
         return {"family": "pony", "prediction": "epsilon", "variant": "", "source": "filename", "confidence": "high"}
-    if re.search(r"\bmoss\b|moss[-_ ]?image", s):
+    if re.search(r"flux[-_ .]?2[-_ ]?klein|\bklein\b", s):
+        return {"family": "flux2klein", "prediction": "flow", "variant": "4b" if "4b" in s else ("9b" if "9b" in s else ""), "source": "filename", "confidence": "high"}
+    if re.search(r"\bz[-_ ]?image\b|zimage|z[-_ ]?img", s):
+        return {"family": "zimage", "prediction": "flow", "variant": "turbo" if "turbo" in s else "", "source": "filename", "confidence": "high"}
+    if re.search(r"qwen[-_ ]?image", s):
+        return {"family": "qwenimage", "prediction": "flow", "variant": "edit" if "edit" in s else "", "source": "filename", "confidence": "high"}
+    if re.search(r"\bmoss\b|moss[-_ ]?image|flux[-_ ]?2", s):
         return {"family": "moss", "prediction": "flow", "variant": "", "source": "filename", "confidence": "high"}
     if re.search(r"\banima\b|circlestone.*anima", s) and "animagine" not in s:
         return {"family": "anima", "prediction": "flow", "variant": "", "source": "filename", "confidence": "high"}
@@ -3808,6 +3873,12 @@ def _map_civitai_base_model(base_model, base_model_type=""):
         return {"family": "illustrious", "prediction": "vpred" if is_vpred else "epsilon", "variant": ""}
     if "pony" in bm:
         return {"family": "pony", "prediction": "epsilon", "variant": ""}
+    if "flux.2" in bm or "flux 2" in bm or "klein" in bm:
+        return {"family": "flux2klein", "prediction": "flow", "variant": "4b" if "4b" in bm else ("9b" if "9b" in bm else "")}
+    if "z-image" in bm or "z image" in bm or "zimage" in bm:
+        return {"family": "zimage", "prediction": "flow", "variant": "turbo" if "turbo" in bm else ""}
+    if "qwen" in bm and "image" in bm:
+        return {"family": "qwenimage", "prediction": "flow", "variant": "edit" if "edit" in bm else ""}
     if "moss" in bm:
         return {"family": "moss", "prediction": "flow", "variant": ""}
     if "anima" in bm and "animagine" not in bm:
@@ -4847,6 +4918,7 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
     raw_extra = str(extra_args if extra_args != "" else cfg.get("comfyExtraArgs") or "").strip()
     extra_tokens = shlex.split(raw_extra, posix=(os.name != "nt")) if (raw_extra and len(raw_extra) <= 400 and "\x00" not in raw_extra) else []
     launch_desc = launcher["label"]
+    use_sage = bool(cfg.get("comfySageAttention"))
     if launcher["kind"] == "bat":
         emb_py = _find_embedded_python(launcher["cwd"])
         main_py = os.path.join(os.path.realpath(sel["installDir"]), "main.py")
@@ -4854,6 +4926,8 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
             bat_flags = _extract_bat_launch_args(launcher["exe"])
             cmd = [os.path.realpath(emb_py), "-s", main_py, "--listen", "127.0.0.1", "--port", str(port)]
             cmd.extend(bat_flags)
+            if use_sage and "--use-sage-attention" not in [x.lower() for x in cmd + extra_tokens]:
+                cmd.append("--use-sage-attention")
             cmd.extend(extra_tokens)
             launch_desc = f"{launcher['label']} via embedded Python"
         else:
@@ -4865,6 +4939,8 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
         cmd.extend([launcher["script"], "--listen", "127.0.0.1", "--port", str(port)])
         if launcher.get("embedded") and "--windows-standalone-build" not in [x.lower() for x in extra_tokens]:
             cmd.append("--windows-standalone-build")
+        if use_sage and "--use-sage-attention" not in [x.lower() for x in cmd + extra_tokens]:
+            cmd.append("--use-sage-attention")
         cmd.extend(extra_tokens)
     else:
         cmd = [launcher["exe"]]
@@ -4968,8 +5044,18 @@ def comfy_status():
         "ImageScale": False,
         "ImageScaleBy": False,
         "LatentUpscaleBy": False,
+        "TeaCache": False,
+        "MagCache": False,
+        "EasyCache": False,
+        "SeedVR2VideoUpscaler": False,
+        "SeedVR2LoadDiTModel": False,
+        "TextEncodeAceStepAudio1.5": False,
+        "SaveAudioMP3": False,
+        "SaveAudio": False,
+        "TextEncodeQwenImageEdit": False,
         "installedPacks": list(ad_scan.get("installedPacks") or []),
     }
+    installed_nodes = {}
     out = {
         "reachable": False,
         "starting": False,
@@ -4997,6 +5083,7 @@ def comfy_status():
         "samModels": list(ad_scan.get("sams") or []),
         "adetailerOther": list(ad_scan.get("other") or []),
         "detailerNodes": detailer_nodes,
+        "installedNodes": installed_nodes,
         "fastEngine": False,
         "turbo": False,
         "samplers": [],
@@ -5061,11 +5148,16 @@ def comfy_status():
         ("UltralyticsDetectorProvider", "model_name", "ultralyticsDetectors"),
         ("SAMLoader", "model_name", "samModels"),
     )
-    probes = ("FaceDetailer", "DetailerForEach", "ImageScale", "ImageScaleBy", "LatentUpscaleBy")
+    probes = (
+        "FaceDetailer", "DetailerForEach", "ImageScale", "ImageScaleBy", "LatentUpscaleBy",
+        "TeaCache", "MagCache", "EasyCache",
+        "SeedVR2VideoUpscaler", "SeedVR2LoadDiTModel", "SeedVR2LoadVAEModel",
+        "TextEncodeAceStepAudio1.5", "SaveAudioMP3", "SaveAudio", "TextEncodeQwenImageEdit",
+    )
 
     def object_info(node_cls):
         try:
-            return _comfy_json("GET", f"/object_info/{node_cls}", timeout=2.5)
+            return _comfy_json("GET", f"/object_info/{quote(node_cls, safe='')}", timeout=2.5)
         except Exception:
             return {}
 
@@ -5078,6 +5170,8 @@ def comfy_status():
             node_info = oi.get(node_cls)
             if node_cls in detailer_nodes and isinstance(node_info, dict):
                 detailer_nodes[node_cls] = True
+            if isinstance(node_info, dict):
+                installed_nodes[node_cls] = True
             req_in = (node_info or {}).get("input", {}).get("required", {})
             if node_cls == "CLIPLoader":
                 ctypes = req_in.get("type", [[]])[0]
@@ -5103,8 +5197,10 @@ def comfy_status():
         except Exception:
             pass
     for probe_cls in probes:
-        if isinstance(info[probe_cls].get(probe_cls), dict):
-            detailer_nodes[probe_cls] = True
+        has_it = isinstance(info[probe_cls].get(probe_cls), dict)
+        installed_nodes[probe_cls] = has_it
+        if probe_cls in detailer_nodes:
+            detailer_nodes[probe_cls] = has_it
     out["fastEngine"] = "SLRelaySampler" in info["SLRelaySampler"]
     out["turbo"] = "SLRelayTurbo" in info["SLRelayTurbo"]
     try:
@@ -5202,6 +5298,18 @@ _COMFY_NODE_LABELS = {
     "SaveAnimatedWEBP": "Encoding animated WebP",
     "SaveAnimatedPNG": "Encoding animated PNG",
     "VHS_VideoCombine": "Combining frames to video",
+    "TeaCache": "Applying TeaCache speedup",
+    "MagCache": "Applying MagCache speedup",
+    "EasyCache": "Applying EasyCache speedup",
+    "SeedVR2LoadDiTModel": "Loading SeedVR2 DiT upscaler",
+    "SeedVR2LoadVAEModel": "Loading SeedVR2 VAE",
+    "SeedVR2VideoUpscaler": "Upscaling detail with SeedVR2",
+    "TextEncodeAceStepAudio1.5": "Encoding music lyrics & tags",
+    "EmptyAceStepLatentAudio": "Creating music audio latent",
+    "VAEDecodeAudio": "Decoding audio waveform",
+    "SaveAudioMP3": "Encoding & saving MP3 music",
+    "SaveAudio": "Saving lossless WAV music",
+    "TextEncodeQwenImageEdit": "Encoding Qwen reference edit",
 }
 _COMFY_SAMPLER_NODES = ("KSampler", "KSamplerAdvanced", "SLRelaySampler", "SLRelayTurbo", "SamplerCustom", "SamplerCustomAdvanced")
 
@@ -5728,7 +5836,7 @@ def _output_images(outputs):
     for node_out in outputs.values():
         if not isinstance(node_out, dict):
             continue
-        for out_key in ("videos", "gifs", "images"):
+        for out_key in ("videos", "gifs", "images", "audio"):
             for im in (node_out.get(out_key) or []):
                 if not isinstance(im, dict):
                     continue
@@ -5741,7 +5849,9 @@ def _output_images(outputs):
                     if tp == "output" and not sf and _HELD_NAME_RE.fullmatch(fn):
                         tp = _hold_unsaved_file(fn)
                     ext = os.path.splitext(fn)[1].lower()
-                    if ext in (".mp4", ".webm", ".mov", ".mkv", ".avi"):
+                    if ext in (".mp3", ".wav", ".flac", ".ogg") or out_key == "audio":
+                        mtype = "audio"
+                    elif ext in (".mp4", ".webm", ".mov", ".mkv", ".avi"):
                         mtype = "video"
                     elif out_key == "gifs" or ext in (".gif", ".apng"):
                         mtype = "animated"
@@ -5785,6 +5895,15 @@ _VIDEO_NODE_PROBE = (
     "LTXVLatentUpsampler",
     "LTXVAudioVAEDecode",
     "Wan22ImageToVideoLatent",
+    "TeaCache",
+    "MagCache",
+    "EasyCache",
+    "SeedVR2VideoUpscaler",
+    "SeedVR2LoadDiTModel",
+    "SeedVR2LoadVAEModel",
+    "TextEncodeAceStepAudio1.5",
+    "SaveAudioMP3",
+    "SaveAudio",
 )
 
 # The files of the ready-made video models. The keys are also in VIDEO_DOWNLOADS in studio-comfy-animate.js.
@@ -8834,6 +8953,12 @@ def ensure_vae_for_family(body):
         fam = _classify_model_filename(ckpt).get("family") or "other"
     if fam in ("illustrious", "noobai", "pony"):
         group = "sdxl"
+    elif fam == "flux2klein":
+        group = "moss"
+    elif fam == "zimage":
+        group = "flux"
+    elif fam == "qwenimage":
+        group = "anima"
     else:
         group = fam
     spec = AUTO_VAE_CATALOG.get(group)
@@ -9410,8 +9535,10 @@ class Handler(BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length") or 0)
             if not 0 < size <= documents.MAX_FILE:
                 raise ValueError(f"That file is empty or larger than {documents.MAX_FILE >> 20} MB.")
-            name = parse_qs(urlparse(self.path).query).get("name", [""])[0]
-            return self.reply(200, documents.read(name, self.rfile.read(size)))
+            qs = parse_qs(urlparse(self.path).query)
+            name = qs.get("name", [""])[0]
+            ocr = (qs.get("ocr", ["1"])[0] or "1").lower() not in ("0", "false", "no")
+            return self.reply(200, documents.read(name, self.rfile.read(size), use_ocr=ocr))
         except ValueError as e:
             return self.reply(400, {"error": str(e)})
         except Exception as e:
@@ -9465,6 +9592,10 @@ class Handler(BaseHTTPRequestHandler):
                 ".webm": "video/webm",
                 ".mov": "video/quicktime",
                 ".mkv": "video/x-matroska",
+                ".mp3": "audio/mpeg",
+                ".wav": "audio/wav",
+                ".flac": "audio/flac",
+                ".ogg": "audio/ogg",
             }
             try:
                 if tp == "slm":
@@ -9481,11 +9612,11 @@ class Handler(BaseHTTPRequestHandler):
                         ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
                         if not ctype or ctype == "application/octet-stream":
                             ctype = ext_mime.get(os.path.splitext(fn)[1].lower(), "image/png")
-                        if not (ctype.startswith("image/") or ctype.startswith("video/")):
+                        if not (ctype.startswith("image/") or ctype.startswith("video/") or ctype.startswith("audio/")):
                             return self.reply(400, {"error": "unexpected content type"})
                         raw_bytes = resp.read(120 * 1024 * 1024)
                 rng = self.headers.get("Range")
-                if rng and ctype.startswith("video/"):
+                if rng and (ctype.startswith("video/") or ctype.startswith("audio/")):
                     m_rng = re.match(r"bytes=(\d*)-(\d*)", rng.strip())
                     if m_rng and (m_rng.group(1) or m_rng.group(2)):
                         total = len(raw_bytes)
@@ -9567,6 +9698,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, shutdown_status())
             if route == "/voice/status":
                 return self.reply(200, voice_chat.status())
+            if route == "/voice/clones":
+                return self.reply(200, {"clones": voice_chat.list_clones()})
             if route == "/web/status":
                 return self.reply(200, {"ready": web_search.ready()})
             if route == "/docs/status":
@@ -9625,6 +9758,7 @@ class Handler(BaseHTTPRequestHandler):
                     "comfyExtraArgs": disc.get("extraArgs", ""),
                     "launchers": disc.get("launchers", []),
                     "autoStartComfy": bool(cfg.get("autoStartComfy", False)),
+                    "comfySageAttention": bool(cfg.get("comfySageAttention", False)),
                     "subfolders": disc.get("subfolders", {}),
                     "extraModelDirs": disc.get("extraModelDirs", {}),
                     "hasCivitaiKey": bool(_get_token("civitaiKey")),
@@ -9650,8 +9784,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, check_comfy_model_updates(qs))
             if route == "/comfy/model-tips":
                 return self.reply(200, _comfy_model_tips(qs))
+            if route == "/llm/kv-cache":
+                return self.reply(200, get_llm_kv_cache())
             if route == "/code/workspace":
                 return self.reply(200, code_workspace_info())
+            if route == "/code/mcp":
+                return self.reply(200, code_mcp_list())
             if route == "/code/ai/status":
                 return self.reply(200, coding_ai.status())
             if route == "/code/ai/models":
@@ -9767,6 +9905,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"ok": True, "removed": removed})
             if route == "/context":
                 return self.reply(200, set_model_ctx(body.get("model"), body.get("ctx")))
+            if route == "/llm/kv-cache":
+                return self.reply(200, set_llm_kv_cache(body.get("kvType")))
+            if route == "/code/mcp":
+                return self.reply(200, code_mcp_save(body.get("servers")))
+            if route == "/code/mcp/test":
+                return self.reply(200, code_mcp_test(body.get("server")))
             if route == "/slot-cache/save":
                 return self.reply(200, slot_cache_save(body.get("model"), body.get("chat"), body.get("promptHash", "")))
             if route == "/slot-cache/restore":
@@ -9774,7 +9918,20 @@ class Handler(BaseHTTPRequestHandler):
             if route == "/voice/hear":
                 return self.reply(200, voice_chat.hear(body.get("audio")))
             if route == "/voice/say":
-                return self._reply_bytes(200, voice_chat.say(body.get("text"), body.get("voice")), "audio/wav")
+                return self._reply_bytes(
+                    200,
+                    voice_chat.say(
+                        body.get("text"),
+                        body.get("voice"),
+                        engine=body.get("engine") or "supertonic",
+                        clone_id=body.get("clone") or "",
+                    ),
+                    "audio/wav",
+                )
+            if route == "/voice/clones":
+                return self.reply(200, voice_chat.save_clone(body.get("name"), body.get("audio")))
+            if route == "/voice/clones/delete":
+                return self.reply(200, voice_chat.delete_clone(body.get("id")))
             if route == "/voice/start":
                 return self.reply(200, voice_chat.start())
             if route == "/voice/stop":
@@ -9934,6 +10091,8 @@ class Handler(BaseHTTPRequestHandler):
                         cfg["comfyExtraArgs"] = ea
                     if "autoStartComfy" in body:
                         cfg["autoStartComfy"] = bool(body.get("autoStartComfy"))
+                    if "comfySageAttention" in body:
+                        cfg["comfySageAttention"] = bool(body.get("comfySageAttention"))
                     for tk in ("civitaiKey", "hfToken", "githubToken"):
                         if tk in body:
                             val = str(body.get(tk) or "").strip()
@@ -9954,6 +10113,7 @@ class Handler(BaseHTTPRequestHandler):
                     "comfyExtraArgs": disc.get("extraArgs", ""),
                     "launchers": disc.get("launchers", []),
                     "autoStartComfy": bool(cfg.get("autoStartComfy", False)),
+                    "comfySageAttention": bool(cfg.get("comfySageAttention", False)),
                     "hasCivitaiKey": bool(_get_token("civitaiKey")),
                     "hasHfToken": bool(_get_token("hfToken")),
                     "hasGithubToken": bool(_get_token("githubToken")),
@@ -10497,12 +10657,181 @@ def code_pi_stop():
     return {"ok": True, "stopped": 1}
 
 
+_MCP_BLOCKED_CMDS = {
+    "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+    "bash", "bash.exe", "sh", "wscript", "wscript.exe", "cscript", "cscript.exe",
+    "mshta", "mshta.exe", "rundll32", "rundll32.exe",
+}
+_MCP_PRESETS = [
+    {
+        "id": "docling-mcp",
+        "name": "Docling Reader (docling-mcp)",
+        "description": "Structured PDF, table & document parser over local stdio MCP (via uvx docling-mcp).",
+        "transport": "stdio",
+        "command": "uvx",
+        "args": ["docling-mcp"],
+        "enabled": True,
+    },
+    {
+        "id": "context7",
+        "name": "Context7 Docs (@upstash/context7-mcp)",
+        "description": "Up-to-date framework & library documentation lookup via Node npx.",
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@upstash/context7-mcp"],
+        "enabled": True,
+    },
+]
+
+
+def _is_loopback_http_url(url_str):
+    try:
+        u = urlparse(str(url_str or "").strip())
+        if u.scheme != "http" or not u.hostname:
+            return False
+        host = u.hostname.lower().strip("[]")
+        if host == "localhost":
+            return True
+        ip = ipaddress.ip_address(host)
+        return ip.is_loopback
+    except Exception:
+        return False
+
+
+def _sanitize_mcp_servers(servers):
+    if not isinstance(servers, list):
+        raise ValueError("MCP servers list must be a JSON array.")
+    if len(servers) > 20:
+        raise ValueError("Limit MCP configuration to 20 servers.")
+    out = []
+    seen = set()
+    for raw in servers:
+        if not isinstance(raw, dict):
+            continue
+        sid = re.sub(r"[^a-z0-9_-]+", "-", str(raw.get("id") or raw.get("name") or "").strip().lower()).strip("-")[:40]
+        if not sid or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", sid):
+            raise ValueError("Each MCP server needs an ID with letters or digits.")
+        if sid in seen:
+            raise ValueError(f"Duplicate MCP server ID: {sid}")
+        seen.add(sid)
+        name = " ".join(str(raw.get("name") or sid).split())[:80]
+        transport = "http" if str(raw.get("transport") or "stdio").lower() == "http" else "stdio"
+        enabled = bool(raw.get("enabled", True))
+        if transport == "http":
+            url_str = str(raw.get("url") or "").strip()
+            if not _is_loopback_http_url(url_str):
+                raise ValueError(f"MCP HTTP server '{sid}' must use a local loopback URL (http://127.0.0.1 or http://localhost).")
+            out.append({"id": sid, "name": name, "transport": "http", "url": url_str, "enabled": enabled})
+        else:
+            cmd = str(raw.get("command") or "").strip()
+            base = os.path.basename(cmd).lower()
+            if not cmd or len(cmd) > 260 or re.search(r'[;&|`$><\r\n\x00"]', cmd) or base in _MCP_BLOCKED_CMDS:
+                raise ValueError(f"Invalid or blocked executable command for MCP server '{sid}'.")
+            raw_args = raw.get("args") or []
+            if isinstance(raw_args, str):
+                raw_args = [a for a in raw_args.split() if a]
+            if not isinstance(raw_args, list) or len(raw_args) > 24:
+                raise ValueError(f"Invalid argument list for MCP server '{sid}'.")
+            args = []
+            for a in raw_args:
+                s = str(a or "")
+                if len(s) > 256 or re.search(r"[\r\n\x00]", s):
+                    raise ValueError(f"Unsafe argument in MCP server '{sid}'.")
+                if s:
+                    args.append(s)
+            out.append({"id": sid, "name": name, "transport": "stdio", "command": cmd, "args": args, "enabled": enabled})
+    return out
+
+
+def code_mcp_list():
+    with config_lock:
+        cfg = _load_config()
+    raw = cfg.get("mcpServers") or []
+    try:
+        clean = _sanitize_mcp_servers(raw if isinstance(raw, list) else [])
+    except Exception:
+        clean = []
+    return {"servers": clean, "presets": _MCP_PRESETS}
+
+
+def code_mcp_save(servers):
+    clean = _sanitize_mcp_servers(servers)
+    with config_lock:
+        cfg = _load_config()
+        cfg["mcpServers"] = clean
+        _save_config(cfg)
+    code_pi_stop()
+    return {"ok": True, "servers": clean, "presets": _MCP_PRESETS}
+
+
+def code_mcp_test(server):
+    clean_list = _sanitize_mcp_servers([server])
+    if not clean_list:
+        raise ValueError("Missing MCP server config.")
+    srv = clean_list[0]
+    if srv["transport"] == "http":
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        for method, params in (("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "sl-test", "version": "1.0"}}), ("tools/list", {})):
+            req = urllib.request.Request(
+                srv["url"],
+                data=json.dumps({"jsonrpc": "2.0", "id": 1 if method == "initialize" else 2, "method": method, "params": params}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            with opener.open(req, timeout=8) as r:
+                res = json.loads(r.read() or "{}")
+            if method == "tools/list":
+                tools = [{"name": t.get("name", ""), "description": str(t.get("description") or "")[:160]} for t in (res.get("result") or {}).get("tools") or []]
+                return {"ok": True, "tools": tools}
+        return {"ok": True, "tools": []}
+    env = _pi_env()
+    exe = shutil.which(srv["command"], path=env["PATH"]) or (srv["command"] if os.path.isfile(srv["command"]) else "")
+    if not exe:
+        raise ValueError(f"Executable '{srv['command']}' was not found on PATH.")
+    p = subprocess.Popen(
+        [exe, *srv.get("args", [])],
+        cwd=_code_root() or A.base,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=NOWIN,
+    )
+    try:
+        msgs = (
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "sl-test", "version": "1.0"}}}) + "\n"
+            + json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
+            + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n"
+        ).encode("utf-8")
+        out, err = p.communicate(msgs, timeout=10)
+        tools = []
+        for line in out.decode("utf-8", "replace").splitlines():
+            try:
+                obj = json.loads(line)
+                if obj.get("id") == 2:
+                    tools = [{"name": t.get("name", ""), "description": str(t.get("description") or "")[:160]} for t in (obj.get("result") or {}).get("tools") or []]
+            except Exception:
+                pass
+        if not tools and p.returncode not in (0, None):
+            err_tail = err.decode("utf-8", "replace").strip().splitlines()
+            raise ValueError(f"MCP server exited with code {p.returncode}: {(err_tail[-1] if err_tail else 'unknown error')[:220]}")
+        return {"ok": True, "tools": tools}
+    finally:
+        if p.poll() is None:
+            _kill_tree(p)
+
+
 def code_pi_start(model):
     global pi_run
     root = _code_root()
     if not root:
         raise ValueError("Open a project folder first.")
     env = _pi_env()
+    try:
+        mcp_cfg = [s for s in code_mcp_list()["servers"] if s.get("enabled", True)]
+        if mcp_cfg:
+            env["SL_MCP_CONFIG"] = json.dumps(mcp_cfg)
+    except Exception:
+        pass
     exe = shutil.which("pi", path=env["PATH"])
     if not exe:
         raise ValueError("Pi isn't installed yet.")

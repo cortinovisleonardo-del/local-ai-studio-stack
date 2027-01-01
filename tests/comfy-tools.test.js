@@ -697,4 +697,78 @@ assert.throws(() => tools.compileStudioWorkflow({}), /checkpoint/i);
   assert.strictEqual(mossClip.inputs.type, "moss_image");
 }
 
+// 14. FLUX.2 Klein, Z-Image-Turbo, Qwen-Image Edit, Step Cache gating, SeedVR2, and ACE-Step 1.5 Music
+{
+  const byType = (g, t) => Object.values(g).filter(n => n.class_type === t);
+
+  // Step cache nodes only emit when installedNodes has the corresponding class_type
+  const noCache = tools.compileStudioWorkflow({
+    checkpoint: "z-image-turbo_fp8.safetensors",
+    family: "zimage",
+    textEncoder: "qwen_3_4b.safetensors",
+    vae: "ae.safetensors",
+    prompt: "neon alleyway in rain",
+    cacheMode: "teacache",
+    installedNodes: {},
+  });
+  assert.strictEqual(byType(noCache.graph, "TeaCache").length, 0);
+  assert.strictEqual(byType(noCache.graph, "CLIPLoader")[0].inputs.type, "lumina2");
+
+  const withTea = tools.compileStudioWorkflow({
+    checkpoint: "flux-2-klein-9b.safetensors",
+    family: "flux2klein",
+    textEncoder: "qwen_3_4b.safetensors",
+    vae: "flux2-vae_small.safetensors",
+    prompt: "studio portrait",
+    cacheMode: "teacache",
+    installedNodes: { TeaCache: true },
+  });
+  assert.strictEqual(byType(withTea.graph, "TeaCache").length, 1);
+  assert.strictEqual(byType(withTea.graph, "TeaCache")[0].inputs.model_type, "flux2");
+  assert.strictEqual(byType(withTea.graph, "CLIPLoader")[0].inputs.type, "flux2");
+
+  // Qwen-Image Edit wires LoadImage + TextEncodeQwenImageEdit when editRef is set
+  const qEdit = tools.compileStudioWorkflow({
+    checkpoint: "qwen-image-edit-2509.safetensors",
+    family: "qwenimage",
+    textEncoder: "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+    vae: "qwen_image_vae.safetensors",
+    prompt: "turn the jacket deep crimson",
+    editRef: { imageName: "subject.png" },
+    installedNodes: { TextEncodeQwenImageEdit: true },
+  });
+  assert.strictEqual(byType(qEdit.graph, "TextEncodeQwenImageEdit").length, 1);
+  assert.strictEqual(byType(qEdit.graph, "CLIPLoader")[0].inputs.type, "qwen_image");
+
+  // SeedVR2 upscaler + BlockSwap
+  const svBuilt = tools.compileStudioWorkflow({
+    checkpoint: "sdxl.safetensors",
+    width: 832,
+    height: 1216,
+    upscale: { enabled: true, mode: "seedvr2", seedvr2Model: "seedvr2_ema_3b_fp8_e4m3fn.safetensors", blockSwap: 16 },
+  });
+  assert.strictEqual(byType(svBuilt.graph, "SeedVR2LoadDiTModel")[0].inputs.blocks_to_swap, 16);
+  assert.strictEqual(byType(svBuilt.graph, "SeedVR2VideoUpscaler").length, 1);
+  assert.strictEqual(tools.computeExpectedOutputSize({ width: 832, height: 1216, upscale: { enabled: true, mode: "seedvr2" } }).scale, 2);
+
+  // ACE-Step 1.5 music workflow
+  assert.throws(() => tools.compileMusicWorkflow({ prompt: "synthwave" }), /checkpoint/i);
+  assert.throws(() => tools.compileMusicWorkflow({ model: "ace_step_1.5.safetensors" }), /tags/i);
+  const music = tools.compileMusicWorkflow({
+    model: "ace_step_1.5_turbo.safetensors",
+    tags: "synthwave, analog synth, energetic",
+    lyrics: "[verse]\nNeon nights",
+    duration: 45,
+    bpm: 118,
+    steps: 8,
+    cfg: 1.0,
+    seed: 123,
+    format: "mp3",
+  });
+  assert.strictEqual(byType(music.graph, "TextEncodeAceStepAudio1.5")[0].inputs.bpm, 118);
+  assert.strictEqual(byType(music.graph, "EmptyAceStepLatentAudio")[0].inputs.seconds, 45);
+  assert.strictEqual(byType(music.graph, "VAEDecodeAudio").length, 1);
+  assert.strictEqual(byType(music.graph, "SaveAudioMP3").length, 1);
+}
+
 console.log("comfy-tools.test.js: all checks passed");

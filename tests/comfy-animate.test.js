@@ -242,4 +242,26 @@ assert.deepStrictEqual([tall.segmentCount, tall.framesPerSegment, tall.fps], [1,
 const long = anim.planVideoGeneration({ task: "i2v", engine: "wan5bturbo", durationSec: 15, size: "small", ratio: 1 });
 assert.ok(long.segmentCount === 3 && long.framesPerSegment === 121 && Math.abs(long.actualSec - 15) < 0.5);
 
+// 10. Video step cache & SeedVR2 post-upscale
+const wanCached = anim.buildAnimateWorkflow({
+  engine: "wan",
+  task: "i2v",
+  imageName: "hero.png",
+  prompt: "calm ocean waves",
+  modelName: "wan2.1-i2v-14b-Q4_K_M.gguf",
+  textEncoder: "umt5_xxl_fp8_e4m3fn.safetensors",
+  vaeName: "wan_2.1_vae.safetensors",
+  cacheMode: "teacache",
+  seedvr2: { enabled: true, blockSwap: 16, targetResolution: 1080 },
+  installedNodes: { TeaCache: true, SeedVR2VideoUpscaler: true, CreateVideo: true, SaveVideo: true },
+  width: 640,
+  height: 384,
+  frames: 41,
+  fps: 16,
+});
+const cachedTypes = Object.values(wanCached.workflow).map(n => n.class_type);
+assert.ok(cachedTypes.includes("TeaCache"));
+assert.ok(cachedTypes.includes("SeedVR2VideoUpscaler"));
+assert.strictEqual(Object.values(wanCached.workflow).find(n => n.class_type === "SeedVR2LoadDiTModel").inputs.blocks_to_swap, 16);
+
 console.log("comfy-animate tests ok");

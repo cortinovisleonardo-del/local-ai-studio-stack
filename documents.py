@@ -3,7 +3,7 @@
 Kreuzberg (MIT) does the reading. Bekko (MIT), a small multilingual model, turns text into vectors. It runs in the
 llama.cpp engine that is already installed, on the processor only, so the graphics card stays free for the chat model.
 """
-import importlib, json, os, socket, subprocess, sys, tempfile, threading, time
+import base64, importlib, json, os, socket, subprocess, sys, tempfile, threading, time
 from urllib.request import ProxyHandler, Request, build_opener
 
 import web_search
@@ -12,6 +12,15 @@ PACKAGES = ["kreuzberg==4.10.4"]
 MODEL = "https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m-GGUF/resolve/main/bekko-embedding-v1-a25m-Q8_0.gguf"
 MODEL_SIZE, MODEL_SHA = 137000384, "f905325002c0ac60729f0abefaf5ea515a8e233f74fe07445ec2a613b5694795"
 MAX_FILE = 200 << 20
+OCR_IMAGES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+}
 IDLE = 600  # seconds without a question before the small model leaves memory
 app = None  # studio.py
 reader = model = ""
@@ -31,7 +40,15 @@ def configure(studio):
 
 
 def status():
-    return {"ready": os.path.isdir(reader) and os.path.isfile(model), "step": step}
+    return {
+        "ready": os.path.isdir(reader) and os.path.isfile(model),
+        "step": step,
+        "ocr": {
+            "kreuzberg": os.path.isdir(reader),
+            "visionFallback": True,
+            "extensions": sorted([".pdf", *OCR_IMAGES.keys()]),
+        },
+    }
 
 
 def install():
@@ -57,29 +74,110 @@ def install():
         return status()
 
 
-def read(name, data):
-    """The text of a document. A PDF keeps its pages apart with form feeds, so that an answer can name the page."""
-    if not status()["ready"]:
-        raise ValueError("Reading documents isn't set up yet.")
-    if reader not in sys.path:
+def _ocr_via_vision(name, data, ext):
+    mime = OCR_IMAGES.get(ext)
+    if not mime or not data or len(data) > (24 << 20):
+        return ""
+    llama_port = int(getattr(getattr(app, "A", None), "llama_port", 8080) or 8080)
+    url = f"http://127.0.0.1:{llama_port}/v1/chat/completions"
+    try:
+        with _local.open(f"http://127.0.0.1:{llama_port}/v1/models", timeout=2) as mr:
+            models = json.loads(mr.read() or "{}").get("data") or []
+    except Exception:
+        return ""
+    if not models:
+        return ""
+    model_id = str(models[0].get("id") or "")
+    b64 = base64.b64encode(data).decode("ascii")
+    payload = json.dumps({
+        "model": model_id,
+        "temperature": 0,
+        "max_tokens": 2048,
+        "messages": [
+            {
+                "role": "system",
+                "content": "Extract all visible text from this image verbatim as clean plain text or Markdown. Preserve headings, tables, and numbers accurately. If no text is visible, output only NO_TEXT.",
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": f"Transcribe all text in {name}."},
+                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+                ],
+            },
+        ],
+    }).encode("utf-8")
+    try:
+        req = Request(url, payload, {"Content-Type": "application/json"})
+        with _local.open(req, timeout=60) as resp:
+            out = json.loads(resp.read() or "{}")
+        txt = str((out.get("choices") or [{}])[0].get("message", {}).get("content") or "").strip()
+        if not txt or txt == "NO_TEXT":
+            return ""
+        return txt
+    except Exception:
+        return ""
+
+
+def _extract_with_kreuzberg(path, ext, use_ocr=False):
+    if reader and reader not in sys.path:
         sys.path.append(reader)
         importlib.invalidate_caches()
     k = importlib.import_module("kreuzberg")
-    ext = os.path.splitext(name)[1].lower()
+    cfg = k.ExtractionConfig(output_format="markdown", disable_ocr=not use_ocr, use_cache=False, pages=k.PageConfig(extract_pages=True))
+    r = k.extract_file_sync(path, config=cfg)
+    pages = [p["content"].replace("\f", "\n") for p in r.pages or []] if ext == ".pdf" else []
+    return ("\f".join(pages) if pages else (r.content or "")).replace("\r\n", "\n")
+
+
+def read(name, data, use_ocr=True):
+    """The text of a document or OCR-readable image. A PDF keeps its pages apart with form feeds."""
+    ext = os.path.splitext(name or "")[1].lower()
+    is_img = ext in OCR_IMAGES
+    if not is_img and not status()["ready"]:
+        raise ValueError("Reading documents isn't set up yet.")
+    if is_img:
+        if use_ocr and os.path.isdir(reader):
+            fd, path = tempfile.mkstemp(suffix=ext)
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                text = _extract_with_kreuzberg(path, ext, use_ocr=True)
+                if text.strip():
+                    return {"text": text, "ocr": True, "engine": "kreuzberg"}
+            except Exception:
+                pass
+            finally:
+                if os.path.exists(path):
+                    os.remove(path)
+        if use_ocr:
+            vtext = _ocr_via_vision(name, data, ext)
+            if vtext.strip():
+                return {"text": vtext, "ocr": True, "engine": "vision"}
+        raise ValueError(f"{name} couldn't be read as text. Load a vision chat model or install an OCR backend.")
     fd, path = tempfile.mkstemp(suffix=ext)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        r = k.extract_file_sync(path, config=k.ExtractionConfig(output_format="markdown", disable_ocr=True, use_cache=False, pages=k.PageConfig(extract_pages=True)))
-    except Exception as e:  # the reader has its own error types
-        raise ValueError(f"{name} couldn't be read. It may be damaged or have a password.") from e
+        try:
+            text = _extract_with_kreuzberg(path, ext, use_ocr=False)
+        except Exception as e:
+            raise ValueError(f"{name} couldn't be read. It may be damaged or have a password.") from e
+        used_ocr = False
+        if use_ocr and not text.strip() and ext == ".pdf":
+            try:
+                ocr_text = _extract_with_kreuzberg(path, ext, use_ocr=True)
+                if ocr_text.strip():
+                    text = ocr_text
+                    used_ocr = True
+            except Exception:
+                pass
     finally:
-        os.remove(path)
-    pages = [p["content"].replace("\f", "\n") for p in r.pages or []] if ext == ".pdf" else []
-    text = ("\f".join(pages) if pages else r.content).replace("\r\n", "\n")
+        if os.path.exists(path):
+            os.remove(path)
     if not text.strip():
         raise ValueError(f"{name} has no text to read. It may be a scan, which is a picture of text.")
-    return {"text": text}
+    return {"text": text, **({"ocr": True, "engine": "kreuzberg"} if used_ocr else {})}
 
 
 def _start():

@@ -118,8 +118,8 @@ Click the microphone next to **Send** and talk. The reply is read aloud while yo
 
 - **Interrupt it by talking.** The reply stops, and your model is told how much of it you heard. Short sounds such as "yeah" or "mhm" don't stop it, and saying "stop" just makes it quiet. If you were only pausing, the two halves of your sentence become one message.
 - **Languages:** 24 European languages, including English and Italian. There is nothing to set, and you can switch in the middle of a chat.
-- **Voices:** ten, and each character remembers the one you pick.
-- Speech runs on the processor, so the graphics memory stays free for the chat model. It uses about 1 GB of RAM while voice is on. Your voice never leaves the PC.
+- **Voices:** ten built-in voices, plus optional zero-shot `.wav` voice cloning via **Pocket TTS** or **Chatterbox Turbo** when installed. Each character remembers its voice and engine.
+- Speech runs on the processor with Supertonic 3 so the graphics memory stays free for the chat model. Your voice never leaves the PC.
 - The first time, it downloads about 650 MB into the `voice` folder: [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0), [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) for listening (CC BY 4.0) and [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) for speaking (OpenRAIL-M). It needs Python 3.10 or newer.
 - Thinking is off during a voice chat, because it would be a long silence. If the app interrupts itself, use headphones.
 
@@ -127,7 +127,7 @@ Click the microphone next to **Send** and talk. The reply is read aloud while yo
 
 **Documents.** In Chat, click **+** and **Add documents**, or drop files on the chat. Only that chat reads them. To use them elsewhere, open **Libraries**, where they are kept.
 
-- PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB and email files work, as well as text and code. Scans don't, because they are pictures of text.
+- PDF, Word, Excel, PowerPoint, OpenDocument, RTF, EPUB and email files work, as well as text, code, and images (`.png`, `.jpg`, `.webp`, etc.). Scanned PDFs and images extract text via Kreuzberg OCR or your loaded local vision model (can be toggled in **Libraries**).
 - A short document is read whole. From a long one, the model gets up to 10 fitting passages for each message, so it can miss things when you ask for a summary of a whole book. A larger context helps.
 - Numbers in a reply, such as [1], open the passage it used. Small models sometimes leave them out. **Looked in your files** under the reply then lists everything the model was given.
 - The first PDF or Office file asks for one download of about 180 MB, into the `documents` folder: [Kreuzberg](https://pypi.org/project/kreuzberg/) to read files, and [Bekko](https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m), a small model that finds passages by meaning in over 100 languages. Bekko runs on the processor and leaves memory after 10 idle minutes. It needs Python 3.10 or newer.
@@ -136,14 +136,15 @@ Click the microphone next to **Send** and talk. The reply is read aloud while yo
 
 ## Images
 
-There are four ways to work: **Studio** (a normal form), **Animate / Video**, **Node Graph**, and **Workflow JSON**.
+There are four workflow tabs plus a toggleable **ComfyUI Mirror** canvas (`G`): **Studio** (a normal form), **Animate / Video**, **Music**, and **Workflow JSON**.
 
-- **Create and edit:** text to image, image to image, inpainting with a mask brush, LoRAs, ControlNet, upscaling, and ADetailer passes for faces and hands. ADetailer needs the ComfyUI Impact Pack and Impact Subpack.
+- **ComfyUI Mirror (`G`):** toggle between any form mode (**Studio**, **Animate / Video**, or **Music**) and a full dark LiteGraph node canvas. Every change stays synced live in both directions, and the canvas supports dragging bezier wires to add compatible nodes, double-click quick node search, bypass (`Ctrl+B`) / mute (`Ctrl+M`), box marquee selection, a live minimap, live green execution progress highlights, and a corner output peek.
+- **Create and edit:** text to image, image to image, inpainting with a mask brush, **Qwen-Image Edit** reference editing, LoRAs, ControlNet, upscaling (including 1-step **SeedVR2** restoration with BlockSwap), ADetailer passes for faces and hands, and **ACE-Step 1.5** local music generation (**Music** mode). ADetailer needs the ComfyUI Impact Pack and Impact Subpack.
 - **Help with prompts:** tag autocomplete once you add a tag list, a prompting guide and recommended settings for each model type, and **Enhance prompt**, which rewrites a short idea with your local language model.
-- **Compare and reuse:** a searchable gallery, a side-by-side slider, X/Y plots, and settings read back from ComfyUI images. Drop a PNG on the tab to load its settings, or hold **Shift** to use it as the starting image.
-- **Animate / Video:** simple camera motion in the browser, which needs no video model, or AI video from a picture or a text, with sound. See [Video models](#video-models).
+- **Compare and reuse:** a searchable gallery (images, videos and audio), a side-by-side slider, X/Y plots, and settings read back from ComfyUI images. Drop a PNG on the tab to load its settings, or hold **Shift** to use it as the starting image.
+- **Animate / Video:** simple camera motion in the browser, which needs no video model, AI video from a picture or text with sound, optional **TeaCache**/**MagCache**/**EasyCache** step caching, and optional **SeedVR2** video upscaling. See [Video models](#video-models).
 
-The app recognises Illustrious, NoobAI, Pony, SDXL, Anima, MOSS Image, Krea 2, Flux, SD 3.5 and SD 1.5 models. Anima, MOSS Image and Krea 2 each need one specific text encoder. The app picks the matching file and won't use a wrong one.
+The app recognises Illustrious, NoobAI, Pony, SDXL, Anima, MOSS Image, Krea 2, **FLUX.2 Klein**, **Z-Image-Turbo**, **Qwen-Image**, Flux, SD 3.5 and SD 1.5 models. Anima, MOSS Image, Krea 2, FLUX.2 Klein, Z-Image-Turbo and Qwen-Image each pick their matching text encoder automatically. You can also toggle **SageAttention** in Models → Sources → Config when launching ComfyUI.
 
 > [!IMPORTANT]
 > New images and videos are temporary until you click **Save**. ComfyUI deletes unsaved ones when it restarts. Saved files go to ComfyUI's `output` folder. To save several at once, use **Select**.
@@ -274,9 +275,9 @@ In a terminal, `code-llm -agent` opens Pi for the current folder.
 
 What makes a local agent quick:
 
-- **A model that fits your graphics card completely.** On an 8 GB card, try [Ornith 1.5 9B](https://huggingface.co/ornith-ai/Ornith-1.5-9B-GGUF) (Q4_K_M, 5.8 GB).
-- **MTP.** Some models can guess their own next words. The app turns this on for each model that has it, if your llama.cpp build supports it. **Speed up** in Models finds [the fastest settings for any model](#speed-up-a-model).
-- **Short instructions.** Pi starts with about 1,500 tokens, and after that the model only reads what is new in each step.
+- **A model that fits your graphics card completely.** On an 8 GB card, try [Ornith 1.5 9B](https://huggingface.co/ornith-ai/Ornith-1.5-9B-GGUF) (Q4_K_M, 5.8 GB), or a Sparse MoE like **Qwen3-Coder-Next** / **DeepSeek V3.2** on larger RAM/VRAM setups.
+- **MTP & KV cache.** The app turns on MTP and `--jinja` tool-calling support when supported by your `llama-server` build. Under **Context** in Chat you can also switch KV cache precision (`f8_e4m3`, `q8_0`, `q4_0`, or `turbo4`) to fit larger context windows in VRAM.
+- **MCP tools.** Click **MCP** above the Coding chat to connect local stdio tools (like `docling-mcp` or `context7`) or loopback HTTP MCP servers; Pi asks before every MCP tool execution.
 - **Less thinking.** Open **Reply settings** at the top and set **Thinking** to Off or Compact. In a terminal, press `Shift+Tab`.
 
 The agent needs a 48k context, so the app raises it for the model you use. If that makes a larger model slow, lower it again in Chat or use a smaller model.

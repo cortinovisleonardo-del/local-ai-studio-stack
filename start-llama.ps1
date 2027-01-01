@@ -971,7 +971,7 @@ function Start-HelperDaemon {
 
 function Get-LlamaCaps {
     param([string]$ExePath)
-    $caps = @{ noWarmup = $false; flashAttn = $false; slotSave = $false; specType = $false; ngramMod = $false; ngramSimple = $false; mtp = $false; threadsBatch = $false; specNames = @() }
+    $caps = @{ noWarmup = $false; flashAttn = $false; slotSave = $false; specType = $false; ngramMod = $false; ngramSimple = $false; mtp = $false; threadsBatch = $false; jinja = $false; turboQuant = $false; kvCacheTypes = @("f16", "q8_0", "q4_0"); specNames = @() }
     try {
         $helpText = (& $ExePath --help 2>&1 | Out-String)
         $caps.noWarmup     = $helpText -match '--no-warmup'
@@ -983,6 +983,15 @@ function Get-LlamaCaps {
         $caps.mtp          = $helpText -match 'draft-mtp'
         $caps.specNames    = @([regex]::Matches($helpText, '\b(draft|ngram)-[a-z0-9-]+') | ForEach-Object { $_.Value }) + 'none'
         $caps.threadsBatch = $helpText -match '--threads-batch|-tb\b'
+        $caps.jinja        = $helpText -match '--jinja\b'
+        $caps.turboQuant   = $helpText -match 'turbo\d*|turboquant'
+        $kvTypes = New-Object System.Collections.Generic.List[string]
+        foreach ($kt in @("f16", "f8_e4m3", "q8_0", "q4_0", "turbo4", "turbo3")) {
+            if ($kt -in @("f16", "q8_0", "q4_0") -or ($helpText -match [regex]::Escape($kt))) {
+                $kvTypes.Add($kt)
+            }
+        }
+        $caps.kvCacheTypes = $kvTypes.ToArray()
     } catch {}
     return $caps
 }
@@ -1927,18 +1936,31 @@ ThreadingHTTPServer(("127.0.0.1", $port), Handler).serve_forever()
         if ($caps.threadsBatch) { $serverArgs += "-tb", "$batchThreads"; $activeFlags += "-tb $batchThreads" }
         if ($caps.noWarmup)     { $serverArgs += "--no-warmup"; $activeFlags += "--no-warmup" }
         if ($caps.flashAttn)    { $serverArgs += "-fa", "auto"; $activeFlags += "-fa auto" }
+        if ($caps.jinja)        { $serverArgs += "--jinja"; $activeFlags += "--jinja" }
         if ($caps.slotSave)     { $serverArgs += "--slot-save-path", "`"$slotCacheDir`""; $activeFlags += "slot-cache" }
         if ($caps.specType) {
             $specKind = if ($caps.ngramMod) { "ngram-mod" } elseif ($caps.ngramSimple) { "ngram-simple" } else { $null }
             if ($specKind) { $activeFlags += $specKind }
         }
+        $cfgKvType = "auto"
+        $studioCfgPath = Join-Path $llamaDir "studio-config.json"
+        if (Test-Path $studioCfgPath) {
+            try {
+                $studioCfg = Get-Content $studioCfgPath -Raw | ConvertFrom-Json
+                if ($studioCfg.llmKvCache) { $cfgKvType = [string]$studioCfg.llmKvCache }
+            } catch {}
+        }
         $gpuDll = Get-ChildItem $llamaDir -Filter "ggml-*.dll" | Where-Object { $_.Name -match "cuda|vulkan|sycl|hip|rocm|opencl" } | Select-Object -First 1
         if ($gpuDll) {
             $backendName = ($gpuDll.BaseName -replace '^ggml-', '').ToUpper()
-            $serverArgs += "--fit-target", "256", "-np", "1", "-ctk", "q8_0", "-ctv", "q8_0"
+            $kvType = if ($cfgKvType -ne "auto" -and ($caps.kvCacheTypes -contains $cfgKvType)) { $cfgKvType } else { "q8_0" }
+            $serverArgs += "--fit-target", "256", "-np", "1", "-ctk", $kvType, "-ctv", $kvType
+            $activeFlags += "kv:$kvType"
         } else {
             $backendName = "CPU"
+            $kvType = if ($cfgKvType -ne "auto" -and ($caps.kvCacheTypes -contains $cfgKvType)) { $cfgKvType } else { $null }
             $serverArgs += "-ngl", "0"
+            if ($kvType) { $serverArgs += "-ctk", $kvType, "-ctv", $kvType; $activeFlags += "kv:$kvType" }
         }
 
         # Unified router mode: serves both the Web UI and OpenAI-compatible /v1 API simultaneously.

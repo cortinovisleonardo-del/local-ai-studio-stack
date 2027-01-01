@@ -27,6 +27,7 @@
       pcRecs: [
         { title: "Juggernaut XL (Lightning / FP8)", query: "Juggernaut XL", source: "civitai", minVramGB: 6, tiers: ["low", "mid", "high"], reason: "Versatile photoreal & cinematic all-rounder; 4–6 step Lightning works cleanly on 6–8 GB GPUs." },
         { title: "Illustrious XL / NoobAI", query: "Illustrious XL", source: "civitai", minVramGB: 6, tiers: ["low", "mid", "high"], reason: "Sharp anime & stylized illustration base with strong prompt adherence and Danbooru tag support." },
+        { title: "Z-Image-Turbo (6B) / FLUX.2 Klein (4B)", query: "Z-Image-Turbo", source: "hf", minVramGB: 6, tiers: ["low", "mid", "high"], reason: "Ultra-fast 4–8 step next-gen DiTs with crisp bilingual text and clean realism on 6–12 GB GPUs." },
         { title: "Flux.1 Dev / Klein (FP8 / GGUF)", query: "FLUX.1 dev fp8", source: "hf", minVramGB: 8, tiers: ["mid", "high"], reason: "Top typography and natural-language realism; use Q4/FP8 builds on 8–12 GB GPUs." },
       ],
     },
@@ -36,12 +37,15 @@
       source: "civitai",
       civitai: { type: "Checkpoint", sort: "Most Downloaded", period: "Month" },
       hf: { q: "illustrious checkpoint safetensors", sort: "downloads" },
-      tip: "Checkpoints define your base art style & resolution. Match LoRAs, ControlNets, and prompt style to your checkpoint family (SDXL, Illustrious, Pony, Flux, or SD 1.5).",
+      tip: "Checkpoints define your base art style & resolution. Match LoRAs, ControlNets, and prompt style to your checkpoint family (SDXL, Illustrious, Pony, FLUX.2 Klein, Z-Image, or Qwen-Image).",
       pcRecs: [
         { title: "DreamShaper 8 (SD 1.5)", query: "DreamShaper 8", source: "civitai", minVramGB: 4, tiers: ["low"], reason: "Fast 512px/768px generations in under 4 GB VRAM; great for AnimateDiff too." },
+        { title: "Z-Image-Turbo (6B FP8 / Q4)", query: "Comfy-Org z_image_turbo", source: "hf", minVramGB: 6, tiers: ["low", "mid", "high"], reason: "Renders sharp photography & typography in 8 steps at CFG 1.0 using Qwen-3 4B + ae.safetensors." },
+        { title: "FLUX.2 Klein (4B / 9B FP8)", query: "Comfy-Org flux2-klein", source: "hf", minVramGB: 6, tiers: ["low", "mid", "high"], reason: "4-step distilled FLUX.2 generation with compact VRAM footprint and clean prompt following." },
         { title: "Juggernaut XL Ragnarok / v9", query: "Juggernaut XL", source: "civitai", minVramGB: 6, tiers: ["low", "mid", "high"], reason: "Clean photoreal & semi-real 1024px standard (~6.5 GB) — sweet spot for 8 GB+ VRAM." },
         { title: "Illustrious XL / WAI-NSFW-illustrious", query: "WAI Illustrious", source: "civitai", minVramGB: 6, tiers: ["mid", "high"], reason: "Crisp anime & character detail with native Danbooru tag understanding." },
-        { title: "Flux.1 Dev (FP8 / Q4 GGUF)", query: "flux dev gguf", source: "hf", minVramGB: 10, tiers: ["high"], reason: "Best prompt following & text rendering when you have 12+ GB VRAM (or 8 GB + fast offload)." },
+        { title: "Qwen-Image / Qwen-Image-Edit (FP8 / GGUF)", query: "Comfy-Org Qwen-Image", source: "hf", minVramGB: 10, tiers: ["mid", "high"], reason: "Flagship layout & instruction editing architecture; use FP8/Q4 GGUF on 10–16 GB GPUs." },
+        { title: "ACE-Step 1.5 Turbo AIO (Music)", query: "ACE-Step 1.5 ace_step_1.5_turbo_aio", source: "hf", minVramGB: 6, tiers: ["low", "mid", "high"], reason: "Generates full local songs with vocals, lyrics, and BPM control inside ComfyUI (<4 GB VRAM)." },
       ],
     },
     loras: {
@@ -89,11 +93,12 @@
       source: "hybrid",
       civitai: { type: "Upscaler", sort: "Most Downloaded", period: "AllTime" },
       hf: { q: "esrgan upscaler", sort: "downloads" },
-      tip: "Model upscalers (~60 MB) sharpen 2x–4x in seconds. On 4–8 GB GPUs, prefer 2x target scale or Pixel Upscale; with 10+ GB VRAM, Hires Fix adds crisp re-sampled detail.",
+      tip: "Model upscalers (~60 MB) sharpen 2x–4x in seconds. On 4–8 GB GPUs, prefer 2x target scale or Pixel Upscale; with 10+ GB VRAM (or BlockSwap), SeedVR2 1-step diffusion restoration & Hires Fix add freshly reconstructed detail.",
       pcRecs: [
         { title: "4x-UltraSharp", query: "4x-UltraSharp", source: "civitai", minVramGB: 4, tiers: ["low", "mid", "high"], reason: "Fast, crisp general-purpose upscaler (~67 MB) that works smoothly on every GPU." },
         { title: "4x_NMKD-Siax_200k", query: "4x_NMKD-Siax_200k", source: "hf", minVramGB: 4, tiers: ["low", "mid", "high"], reason: "Clean natural skin & painterly textures without over-sharpening artifacts." },
         { title: "4x-AnimeSharp / RealESRGAN x4plus_anime_6B", query: "RealESRGAN_x4plus_anime_6B", source: "hf", minVramGB: 4, tiers: ["low", "mid", "high"], reason: "Tiny & ultra-fast lineart-preserving upscaler for anime & 2D illustrations." },
+        { title: "SeedVR2 3B FP8 (1-Step Video & Image Upscaler)", query: "seedvr2_ema_3b_fp8", source: "hf", minVramGB: 8, tiers: ["mid", "high"], reason: "Temporally consistent 1-step diffusion restoration; enable BlockSwap on 8–12 GB GPUs." },
       ],
     },
     ultralytics: {
@@ -211,42 +216,42 @@
       label: "Trending",
       sort: "trendingScore",
       q: "",
-      tip: "Fresh community GGUF releases. Look for Q4_K_M or IQ4_XS quants for best speed-to-quality balance.",
+      tip: "Fresh community GGUF releases (Qwen3.5, Gemma 4, Sparse MoE, DeepSeek V3.2). Pair with FP8/q8_0 KV cache in Context settings to save VRAM.",
     },
     {
       id: "chat",
       label: "Chat",
       sort: "downloads",
       q: "instruct",
-      tip: "Instruction-tuned general assistants (Qwen3, Llama 3.1/3.3, Gemma 3/4, Mistral). Reliable everyday Q&A and writing.",
+      tip: "Instruction-tuned general assistants (Qwen3.5, Gemma 4, Llama 3.3, Mistral). Sparse MoEs keep only ~3B active params per token for blazing speed.",
     },
     {
       id: "coding",
       label: "Coding",
       sort: "downloads",
       q: "coder",
-      tip: "Code-specialized GGUFs. For the Agent in Coding, search Ornith-1.5-9B (Q4_K_M is 5.8 GB) and look for FULL GPU. It has a built-in speed boost (MTP) that the app turns on.",
+      tip: "Code-specialized GGUFs: try Qwen3-Coder-Next, DeepSeek V3.2, or Ornith-1.5-9B (Q4_K_M 5.8 GB, FULL GPU with MTP speed boost) for the Agent in Coding.",
     },
     {
       id: "roleplay",
       label: "Roleplay",
       sort: "downloads",
       q: "roleplay",
-      tip: "Creative & uncensored storytelling tunes (Mythos, Wayfarer, Nemo, Midnight). Pair with 8k–16k context for long scenes.",
+      tip: "Creative & uncensored storytelling tunes (Mythos, Wayfarer, Nemo, Midnight). Pair with 8k–16k context + q8_0/FP8 KV cache for long scenes.",
     },
     {
       id: "reasoning",
       label: "Reasoning",
       sort: "downloads",
       q: "reasoning",
-      tip: "Step-by-step math, logic & analysis models (DeepSeek-R1, QwQ, Qwen3). Use Compact/Full thinking and higher max reply.",
+      tip: "Step-by-step math, logic & analysis models (DeepSeek-R1/V3.2, QwQ, Qwen3.5, Gemma 4). Use Compact/Full thinking and higher max reply.",
     },
     {
       id: "vision",
       label: "Vision",
       sort: "downloads",
       q: "vl",
-      tip: "Multimodal image-reading LLMs (Qwen2.5-VL, MiniCPM-V, Gemma 3/4). Need matching mmproj file for image input.",
+      tip: "Multimodal & OCR-ready VLMs (Qwen2.5-VL, Qwen3-VL, Gemma 4, LightOnOCR / PaddleOCR-VL). Need matching mmproj file for image & scanned PDF reading.",
     },
     {
       id: "small",
@@ -254,7 +259,7 @@
       sort: "downloads",
       q: "4b",
       maxParamsB: 6,
-      tip: "Sub-6B models (1.5B–4B) stay 100% inside 4–6 GB VRAM for instant responses and zero CPU slowdown.",
+      tip: "Sub-6B dense models (1.5B–4B) and compact Sparse MoEs (Qwen3-30B-A3B Q4 in RAM+GPU) deliver instant responses.",
     },
   ];
 
@@ -339,6 +344,21 @@
       category: "animatediff_models",
       actionLabel: "AnimateDiff picks",
       buildTip: () => "Pairs an SD 1.5 checkpoint + AnimateDiff motion module (v3 or Lightning) for lightweight 16–24f clips.",
+    },
+    music: {
+      category: "checkpoints",
+      actionLabel: "ACE-Step 1.5 picks",
+      buildTip: () => "ACE-Step 1.5 generates complete 30–240s songs with lyrics & vocals in ~8 steps using under 4 GB VRAM.",
+    },
+    speed_cache: {
+      category: "checkpoints",
+      actionLabel: "Speedups",
+      buildTip: () => "SageAttention (Sources -> Config) cuts attention overhead on RTX GPUs; TeaCache/MagCache/EasyCache skip redundant denoising steps when installed.",
+    },
+    qwen_edit: {
+      category: "checkpoints",
+      actionLabel: "Qwen-Image picks",
+      buildTip: () => "Load a Qwen-Image-Edit checkpoint + reference image to edit lighting, outfits, or objects with natural instructions.",
     },
   };
 
@@ -576,17 +596,17 @@
     let quantTip = "Prefer Q4_K_M for speed or Q5_K_M for extra quality.";
     if (hw) {
       if (usableGpuB >= 14) {
-        headline = `${tierInfo.vramLabel} · Sweet spot: 12B–${Math.min(32, Math.round(usableGpuB))}B at Q4_K_M / Q5_K_M runs full GPU.`;
-        quantTip = "Use Q5_K_M or Q6_K on ≤14B models for razor-sharp output while keeping full GPU speed.";
+        headline = `${tierInfo.vramLabel} · Sweet spot: 12B–${Math.min(32, Math.round(usableGpuB))}B at Q4_K_M / Q5_K_M (or Qwen3-Coder-Next / Gemma 4 MoE) full GPU.`;
+        quantTip = "Use Q5_K_M + FP8/q8_0 KV cache (Context panel) for long-context speed and razor-sharp coding.";
       } else if (usableGpuB >= 6) {
-        headline = `${tierInfo.vramLabel}${r ? ` + ${Math.round(r)} GB RAM` : ""} · Sweet spot: 7B–${Math.min(12, Math.max(7, Math.floor(usableGpuB)))}B Q4_K_M full GPU (up to ~${Math.min(24, Math.round(usableRamB))}B split).`;
-        quantTip = "Pick Q4_K_M / IQ4_XS (~4.5–6.5 GB) so the full model & 8k context fit in VRAM without spilling to CPU.";
+        headline = `${tierInfo.vramLabel}${r ? ` + ${Math.round(r)} GB RAM` : ""} · Sweet spot: 7B–${Math.min(12, Math.max(7, Math.floor(usableGpuB)))}B Q4_K_M full GPU (or Sparse MoE like Qwen3-30B-A3B / Qwen3.5 split).`;
+        quantTip = "Pick Q4_K_M / IQ4_XS + q8_0 or FP8 KV cache so the model & 8k–16k context stay fast in VRAM.";
       } else if (usableGpuB >= 2) {
-        headline = `${tierInfo.vramLabel} · Sweet spot: 1.5B–4B Q4_K_M full GPU (7B–9B via GPU + RAM).`;
-        quantTip = "Choose 3B–4B models or IQ4_XS / Q4_K_S quants to stay responsive inside small VRAM.";
+        headline = `${tierInfo.vramLabel} · Sweet spot: 1.5B–4B Q4_K_M (Gemma 4 / Qwen3.5 small) full GPU (7B–9B via GPU + RAM).`;
+        quantTip = "Choose 3B–4B models with q8_0 or q4_0 KV cache to stay responsive inside tight VRAM.";
       } else {
-        headline = `${r ? `${Math.round(r)} GB RAM` : "CPU mode"} · Best speed: 1.5B–7B Q4_K_M (up to ${Math.min(14, Math.max(4, Math.round(usableRamB)))}B).`;
-        quantTip = "In CPU/integrated mode, Q4_K_M 3B–7B models deliver the best tokens/sec.";
+        headline = `${r ? `${Math.round(r)} GB RAM` : "CPU mode"} · Best speed: 1.5B–7B Q4_K_M or compact Sparse MoEs (up to ${Math.min(30, Math.max(4, Math.round(usableRamB)))}B active-3B).`;
+        quantTip = "In CPU/integrated mode, Q4_K_M 3B–7B models or low-active Sparse MoEs deliver the highest tokens/sec.";
       }
     }
     return {

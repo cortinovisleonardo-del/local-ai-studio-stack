@@ -558,6 +558,7 @@
       if ($("cfg-comfy-models")) $("cfg-comfy-models").value = cfg.comfyModelsDir || "";
       if ($("cfg-comfy-port")) $("cfg-comfy-port").value = cfg.comfyPort || 8188;
       if ($("cfg-autostart")) $("cfg-autostart").checked = Boolean(cfg.autoStartComfy);
+      if ($("cfg-sage-attn")) $("cfg-sage-attn").checked = Boolean(cfg.comfySageAttention);
       const setKeyState = (id, has) => { const n = $(id); if (n) { n.textContent = has ? "Saved locally" : "Not set"; n.style.color = has ? "var(--good)" : ""; } };
       setKeyState("cfg-civitai-state", cfg.hasCivitaiKey);
       setKeyState("cfg-hf-state", cfg.hasHfToken);
@@ -3660,6 +3661,7 @@
         comfyModelsDir: $("cfg-comfy-models").value.trim(),
         comfyPort: Number($("cfg-comfy-port").value) || 8188,
         autoStartComfy: $("cfg-autostart").checked,
+        comfySageAttention: Boolean($("cfg-sage-attn")?.checked),
       };
       const ck = $("cfg-civitai-key").value.trim();
       const hk = $("cfg-hf-key").value.trim();

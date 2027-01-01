@@ -154,7 +154,6 @@
 
   // ---------- Model capability & spec tags (video modes, speed, quantization, size) ----------
   const MODEL_TASK_FILTERS = Object.freeze([
-    { id: "ti2v", label: "TI2V" },
     { id: "t2v", label: "Text to Video" },
     { id: "i2v", label: "Image to Video" },
     { id: "fl2v", label: "First/Last Frame" },
@@ -176,7 +175,7 @@
       ...(Array.isArray(meta.tags) ? meta.tags : []),
       ...(Array.isArray(meta.filenames) ? meta.filenames : []),
     ].filter(Boolean).join(" ");
-    const full = [primary, String(meta.description || "").slice(0, 600)].filter(Boolean).join(" ");
+    const desc = String(meta.description || "").slice(0, 600);
 
     const tags = [];
     const seen = new Set();
@@ -186,21 +185,39 @@
       tags.push({ id, label, color, group, glTerm: id, tip: tip || label });
     };
 
-    const hasTi2v = /(?:^|[\s_/|.,(\[-])(ti2v|t2i2v|text[-_\s/]*image[-_\s]*to[-_\s]*video|text[-_\s]*and[-_\s]*image[-_\s]*to[-_\s]*video)(?:$|[\s_/|.,)\]-])/i.test(full);
-    const hasT2v = /(?:^|[\s_/|.,(\[-])(t2v|t2va|text\s*2\s*video|text[-_\s]+to[-_\s]+video|txt2vid|text2vid)(?:$|[\s_/|.,)\]-])/i.test(full);
-    const hasI2v = /(?:^|[\s_/|.,(\[-])(i2v|i2va|img\s*2\s*vid(?:eo)?|image\s*2\s*video|image[-_\s]+to[-_\s]+video|img2video)(?:$|[\s_/|.,)\]-])/i.test(full);
-    const hasFl2v = /(?:^|[\s_/|.,(\[-])(fl2va?|flf2v|first[-_/\s]*last(?:[-_\s]*frame)?|keyframe[-_\s]*to[-_\s]*video)(?:$|[\s_/|.,)\]-])/i.test(full);
-    const hasV2v = /(?:^|[\s_/|.,(\[-])(v2v|vid\s*2\s*vid|video[-_\s]+to[-_\s]+video|video2video)(?:$|[\s_/|.,)\]-])/i.test(full);
-    const hasAv = /(?:^|[\s_/|.,(\[-])(fl2va|t2va|i2va|audio[-_\s+]+video|with[-_\s]+audio|lip[-_\s]?sync|synced[-_\s]+audio)(?:$|[\s_/|.,)\]-])/i.test(full) || /\bltx[-_\s]?2\.?\d?\b/i.test(primary);
+    const D = `(?:^|[\\s_/|.,(\\[\\-+&:;'!*~])`;
+    const E = `(?:$|[\\s_/|.,)\\]\\-+&:;'!*~])`;
+    const ti2vRe = new RegExp(`${D}(ti2v|t2i2v|text[-_\\s/+&]*image[-_\\s]*to[-_\\s]*video|text[-_\\s]+and[-_\\s]+image[-_\\s]+to[-_\\s]+video|image[-_\\s/+&]*text[-_\\s]*to[-_\\s]*video)${E}`, "i");
+    const t2vRe = new RegExp(`${D}(t2v|t2va|text\\s*2\\s*video|text[-_\\s]+to[-_\\s]+video|txt2vid(?:eo)?|text2vid(?:eo)?)${E}`, "i");
+    const i2vRe = new RegExp(`${D}(i2v|i2va|img\\s*2\\s*vid(?:eo)?|image\\s*2\\s*video|image[-_\\s]+to[-_\\s]+video|img2video)${E}`, "i");
+    const fl2vRe = new RegExp(`${D}(fl2va?|flf2v|first[-_/\\s]*last(?:[-_\\s]*frame)?|keyframe[-_\\s]*to[-_\\s]*video)${E}`, "i");
+    const v2vRe = new RegExp(`${D}(v2v|vid\\s*2\\s*vid(?:eo)?|video[-_\\s]+to[-_\\s]+video|video2video)${E}`, "i");
+    const avRe = new RegExp(`${D}(fl2va|t2va|i2va|audio[-_\\s+]+video|with[-_\\s]+audio|lip[-_\\s]?sync|synced[-_\\s]+audio)${E}`, "i");
 
-    if (hasTi2v || (hasT2v && hasI2v)) {
-      push("ti2v", "Text & Image to Video", "#a78bfa", "mode", "Supports both Text to Video and Image to Video");
-    } else {
-      if (hasT2v) push("t2v", "Text to Video", "#2ee59d", "mode", "Generates video clips from a text prompt");
-      if (hasI2v) push("i2v", "Image to Video", "#38bdf8", "mode", "Animates a starting reference image");
+    const detectModes = text => ({
+      ti2v: ti2vRe.test(text),
+      t2v: t2vRe.test(text),
+      i2v: i2vRe.test(text),
+      fl2v: fl2vRe.test(text),
+      v2v: v2vRe.test(text),
+    });
+
+    // Prefer title / version / baseModel / tags / filenames so a sibling link in description
+    // (e.g. "also try my I2V version") never mislabels a T2V-only checkpoint.
+    let modes = detectModes(primary);
+    if (!modes.ti2v && !modes.t2v && !modes.i2v && !modes.fl2v && !modes.v2v && desc) {
+      modes = detectModes(desc);
     }
-    if (hasFl2v) push("fl2v", "First/Last Frame", "#fbbf24", "mode", "Animates between first and last keyframes");
-    if (hasV2v) push("v2v", "Video to Video", "#60a5fa", "mode", "Restyles or edits an existing input video");
+    const hasAv = avRe.test(primary) || /\bltx[-_\s]?2\.?\d?\b/i.test(primary) || (!modes.t2v && !modes.i2v && avRe.test(desc));
+
+    if (modes.ti2v || modes.t2v) {
+      push("t2v", "Text to Video", "#2ee59d", "mode", "Generates video clips from a text prompt");
+    }
+    if (modes.ti2v || modes.i2v) {
+      push("i2v", "Image to Video", "#38bdf8", "mode", "Animates a starting reference image");
+    }
+    if (modes.fl2v) push("fl2v", "First/Last Frame", "#fbbf24", "mode", "Animates between first and last keyframes");
+    if (modes.v2v) push("v2v", "Video to Video", "#60a5fa", "mode", "Restyles or edits an existing input video");
     if (hasAv) push("av", "Audio + Video", "#f59e0b", "mode", "Generates synchronized audio alongside video");
 
     if (/(?:^|[\s_/|.,(\[-])(trellis|pixal3d|hunyuan3d|tripo(?:sr)?|text[-_\s]+to[-_\s]+3d|image[-_\s]+to[-_\s]+3d)(?:$|[\s_/|.,)\]-])/i.test(primary)) {

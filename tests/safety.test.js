@@ -85,11 +85,23 @@ assert.strictEqual(S.safetySubsText(wanTi2v), "");
 const minimax = S.classifyModel({ name: "DaSiWa MiniMax H3", type: "Checkpoint", baseModel: "MiniMax H3", description: "Enabling intuitive reasoning over motion" });
 assert.deepStrictEqual(minimax.subs, []);
 
-// 10. Capability & spec tags for video models
+// 10. Capability & spec tags for video models (TI2V shows BOTH tags so filtering works cleanly)
 const ti2vTags = S.classifyModelTags({ name: "Wan Video 2.2", versionName: "5B Text-Image-to-Video", baseModel: "Wan Video 2.2 TI2V-5B" });
-assert.ok(ti2vTags.some(t => t.id === "ti2v" && t.label === "Text & Image to Video"));
+assert.ok(ti2vTags.some(t => t.id === "t2v" && t.label === "Text to Video"));
+assert.ok(ti2vTags.some(t => t.id === "i2v" && t.label === "Image to Video"));
 assert.ok(ti2vTags.some(t => t.id === "params" && t.label === "5B"));
-assert.ok(S.renderModelTagsHTML(ti2vTags).includes("Text &amp; Image to Video"));
+assert.ok(S.renderModelTagsHTML(ti2vTags).includes("Text to Video"));
+assert.ok(S.renderModelTagsHTML(ti2vTags).includes("Image to Video"));
+
+// Title declaring both modes with separators like + / & / /
+const bothTags = S.classifyModelTags({ name: "MyVideoModel I2V+T2V" });
+assert.ok(bothTags.some(t => t.id === "t2v"));
+assert.ok(bothTags.some(t => t.id === "i2v"));
+
+// Description mentioning a sibling I2V model must NOT mislabel a T2V-only title
+const t2vOnly = S.classifyModelTags({ name: "Wan2.1_14B_FusionX", versionName: "FusionX_Text2Video", baseModel: "Wan Video 14B t2v", description: "Also check out my I2V version!" });
+assert.ok(t2vOnly.some(t => t.id === "t2v"));
+assert.ok(!t2vOnly.some(t => t.id === "i2v"));
 
 const fl2vaTags = S.classifyModelTags({ name: "Minimax H3 INT8/INT6/INT4 ConvRot", versionName: "FL2VA INT8 Pruned", baseModel: "MiniMax H3" });
 assert.ok(fl2vaTags.some(t => t.id === "fl2v"));

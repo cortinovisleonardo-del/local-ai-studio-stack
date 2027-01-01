@@ -3072,7 +3072,7 @@
       const sizes = data.versions.flatMap(v => [v.minBytes, v.maxBytes]).filter(n => n > 0);
       if (sizes.length) notes.push(`Download range across versions: ${size(Math.min(...sizes))} – ${size(Math.max(...sizes))}.`);
     }
-    if (tagIds.has("ti2v")) notes.push("Supports both Text to Video and Image to Video.");
+    if (tagIds.has("t2v") && tagIds.has("i2v")) notes.push("Supports both Text to Video and Image to Video.");
     else if (tagIds.has("i2v")) notes.push("Needs a starting reference image (Image to Video).");
     else if (tagIds.has("t2v")) notes.push("Works directly from text prompts (Text to Video).");
     if (tagIds.has("fl2v")) notes.push("Supports First/Last Frame transitions.");

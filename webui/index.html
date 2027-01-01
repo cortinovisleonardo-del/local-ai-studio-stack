@@ -1038,6 +1038,10 @@
     .auth-device-code { font: 700 18px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .14em; color: var(--fg); padding: 6px 10px; border-radius: 7px; border: 1px dashed var(--line); background: color-mix(in srgb, var(--bg) 70%, transparent); display: inline-block; user-select: all; }
     .auth-setup { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
     .auth-setup-note { color: var(--muted); line-height: 1.45; margin: 0; }
+    .auth-link-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .auth-link-row .quiet { font-size: 11px; padding: 3px 8px; }
+    .auth-setup label { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); min-width: 0; }
+    .auth-setup input { width: 100%; box-sizing: border-box; }
     .auth-cb-row { display: flex; align-items: center; gap: 6px; }
     .auth-cb-row code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; padding: 5px 8px; border-radius: 6px; background: color-mix(in srgb, var(--bg) 80%, transparent); border: 1px solid var(--line); }
     .auth-adv { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; font-size: 12px; color: var(--muted); }
@@ -2436,10 +2440,28 @@
       </div>
       <div id="m-sec-online" class="m-sec-body">
       <div id="src-tabs" role="group" aria-label="Model source">
+        <button type="button" data-src="all" aria-pressed="false" title="Search all 11 global model sites at once">All sites (11)</button>
         <button type="button" data-src="hf-gguf" aria-pressed="true">Hugging Face · LLMs</button>
         <button type="button" data-src="hf-image" aria-pressed="false">Hugging Face · Image</button>
         <button type="button" data-src="civitai" aria-pressed="false">civitai.red</button>
         <button type="button" data-src="github" aria-pressed="false">GitHub</button>
+        <select id="src-site-select" class="src-site-select" aria-label="Browse a specific website">
+          <option value="">More sites…</option>
+          <optgroup label="Asia">
+            <option value="modelscope">ModelScope (China)</option>
+            <option value="opencsg">OpenCSG (China)</option>
+            <option value="seaart">SeaArt (Singapore)</option>
+          </optgroup>
+          <optgroup label="Europe &amp; Global">
+            <option value="gitlab">GitLab (Europe)</option>
+            <option value="civarchive">CivArchive (Tensor/Shakker/PixAI)</option>
+            <option value="openmodeldb">OpenModelDB (Upscalers)</option>
+          </optgroup>
+          <optgroup label="Americas &amp; Archives">
+            <option value="kaggle">Kaggle Models</option>
+            <option value="archive">Internet Archive</option>
+          </optgroup>
+        </select>
       </div>
       <form id="m-form" class="row">
         <input id="m-q" type="text" class="grow" placeholder="Search Hugging Face, e.g. qwen coder" aria-label="Search models">
@@ -2679,6 +2701,7 @@
             <option value="updated">Recently updated</option>
           </select>
         </div>
+        <div id="src-site-filters" class="safety-bar src-site-bar" hidden></div>
         <div id="src-safety-filters" class="safety-bar" hidden></div>
         <div id="src-task-filters" class="safety-bar src-task-bar" hidden></div>
         <div id="src-msg" class="dim" role="status" style="margin:8px 0"></div>
@@ -3932,15 +3955,15 @@
       <div class="auth-adv-body">
         <div class="dim" style="font-size:11.5px">Paste your personal token below (saved locally on this PC; works immediately without creating an OAuth App):</div>
         <div class="row">
-          <label class="grow"><span class="auth-key-head"><span>Civitai API Key</span><a class="src-ext-link" href="https://civitai.com/user/account" target="_blank" rel="noopener noreferrer">Get Civitai key ↗</a></span><input id="auth-key-civitai" type="password" placeholder="Paste Civitai API key…"></label>
+          <label class="grow"><span class="auth-key-head"><span>Civitai API Key</span><a class="src-ext-link" href="https://civitai.com/user/account" data-auth-open="https://civitai.com/user/account" target="_blank" rel="noopener noreferrer">Get Civitai key ↗</a></span><input id="auth-key-civitai" type="password" placeholder="Paste Civitai API key…"></label>
           <button type="button" class="quiet" data-auth-save-key="civitai">Save</button>
         </div>
         <div class="row">
-          <label class="grow"><span class="auth-key-head"><span>Hugging Face Token</span><a class="src-ext-link" href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener noreferrer">Get HF token ↗</a></span><input id="auth-key-hf" type="password" placeholder="Paste Hugging Face token…"></label>
+          <label class="grow"><span class="auth-key-head"><span>Hugging Face Token</span><a class="src-ext-link" href="https://huggingface.co/settings/tokens" data-auth-open="https://huggingface.co/settings/tokens" target="_blank" rel="noopener noreferrer">Get HF token ↗</a></span><input id="auth-key-hf" type="password" placeholder="Paste Hugging Face token…"></label>
           <button type="button" class="quiet" data-auth-save-key="hf">Save</button>
         </div>
         <div class="row">
-          <label class="grow"><span class="auth-key-head"><span>GitHub Token</span><a class="src-ext-link" href="https://github.com/settings/tokens" target="_blank" rel="noopener noreferrer">Get GitHub token ↗</a></span><input id="auth-key-github" type="password" placeholder="Paste GitHub token…"></label>
+          <label class="grow"><span class="auth-key-head"><span>GitHub Token</span><a class="src-ext-link" href="https://github.com/settings/tokens" data-auth-open="https://github.com/settings/tokens" target="_blank" rel="noopener noreferrer">Get GitHub token ↗</a></span><input id="auth-key-github" type="password" placeholder="Paste GitHub token…"></label>
           <button type="button" class="quiet" data-auth-save-key="github">Save</button>
         </div>
       </div>

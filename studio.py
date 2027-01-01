@@ -6701,7 +6701,7 @@ def model3d_collect(body):
     return saved
 
 
-# ---------- external source search & download (HF, civitai.red, GitHub) ----------
+# ---------- external source search & download (11 global model hubs) ----------
 EXT_ALLOWED_HOSTS = (
     "huggingface.co",
     "hf.co",
@@ -6711,6 +6711,19 @@ EXT_ALLOWED_HOSTS = (
     "github.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
+    "www.modelscope.cn",
+    "modelscope.cn",
+    "hub.opencsg.com",
+    "opencsg.com",
+    "www.seaart.ai",
+    "seaart.ai",
+    "civarchive.com",
+    "www.kaggle.com",
+    "kaggle.com",
+    "data.jsdelivr.com",
+    "cdn.jsdelivr.net",
+    "gitlab.com",
+    "archive.org",
 )
 EXT_CDN_SUFFIXES = (
     ".hf.co",
@@ -6720,6 +6733,16 @@ EXT_CDN_SUFFIXES = (
     ".amazonaws.com",
     ".civitai.com",
     ".civitai.red",
+    ".modelscope.cn",
+    ".aliyuncs.com",
+    ".opencsg.com",
+    ".seaart.me",
+    ".tensorartassets.com",
+    ".civarchive.com",
+    ".kaggle.com",
+    ".jsdelivr.net",
+    ".gitlab.com",
+    ".archive.org",
 )
 
 
@@ -6801,6 +6824,20 @@ def _ext_get_json(url, timeout=12):
     headers = {"User-Agent": "SL-Multitasker/1.0", "Accept": "application/json"}
     headers.update(_auth_header_for_url(url))
     with _EXT_OPENER.open(Request(url, headers=headers), timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace") or "{}"), dict(resp.headers)
+
+
+def _ext_send_json(url, method="POST", body=None, timeout=10):
+    if not _is_allowed_ext_url(url, allow_cdn=False):
+        raise ValueError("Blocked external URL host")
+    payload = json.dumps(body if body is not None else {}).encode("utf-8")
+    headers = {
+        "User-Agent": "Mozilla/5.0 SL-Multitasker/1.0",
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    headers.update(_auth_header_for_url(url))
+    with _EXT_OPENER.open(Request(url, data=payload, headers=headers, method=method), timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8", errors="replace") or "{}"), dict(resp.headers)
 
 
@@ -7351,6 +7388,345 @@ def _civitai_video_bases():
     return _video_bases
 
 
+_omdb_index_lock = threading.Lock()
+_omdb_index_cache = {"at": 0.0, "files": []}
+
+
+def _omdb_file_list(timeout=8):
+    now = time.time()
+    with _omdb_index_lock:
+        if _omdb_index_cache["files"] and (now - _omdb_index_cache["at"]) < 3600:
+            return list(_omdb_index_cache["files"])
+    tree, _ = _ext_get_json("https://data.jsdelivr.com/v1/package/gh/OpenModelDB/open-model-database@main", timeout=timeout)
+    data_dir = next((f for f in (tree.get("files") or []) if f.get("name") == "data"), {})
+    models_dir = next((f for f in (data_dir.get("files") or []) if f.get("name") == "models"), {})
+    files = [str(f.get("name") or "") for f in (models_dir.get("files") or []) if str(f.get("name") or "").endswith(".json")]
+    with _omdb_index_lock:
+        _omdb_index_cache["at"] = now
+        _omdb_index_cache["files"] = files
+    return files
+
+
+def _search_modelscope(q, limit=12, animation=False, timeout=8):
+    body = {"PageSize": max(1, min(30, limit)), "PageNumber": 1, "SortBy": "Default"}
+    kw = (q or ("video" if animation else "")).strip()
+    if kw:
+        body["Name"] = kw
+    data, _ = _ext_send_json("https://www.modelscope.cn/api/v1/dolphin/models", method="PUT", body=body, timeout=timeout)
+    raw = ((data.get("Data") or {}).get("Model") or {}).get("Models") or []
+    items = []
+    for m in raw[:limit]:
+        path = str(m.get("Path") or "").strip()
+        name = str(m.get("Name") or "").strip()
+        if not path or not name:
+            continue
+        mid = f"{path}/{name}"
+        tasks = m.get("Tasks") or []
+        mtype = str((tasks[0] or {}).get("Name") or (tasks[0] or {}).get("ChineseName") or "") if tasks and isinstance(tasks[0], dict) else ""
+        tags = [str(t) for t in (m.get("Tags") or [])[:10] if str(t).strip()]
+        base_m = m.get("BaseModel")
+        bm_str = str(base_m[0]) if isinstance(base_m, list) and base_m else (str(base_m) if isinstance(base_m, str) else "")
+        desc = _clean_model_description(m.get("ChineseName") or m.get("Description") or "", 240)
+        ts = m.get("LastUpdatedTime") or m.get("GmtModified") or 0
+        updated = ""
+        try:
+            if isinstance(ts, (int, float)) and ts > 0:
+                updated = time.strftime("%Y-%m-%d", time.gmtime(ts))
+            elif isinstance(ts, str):
+                updated = ts[:10]
+        except Exception:
+            updated = ""
+        items.append({
+            "id": mid,
+            "source": "modelscope",
+            "title": str(m.get("ChineseName") or name),
+            "author": path,
+            "type": mtype or "ModelScope",
+            "baseModel": bm_str[:60],
+            "downloads": int(m.get("Downloads") or 0),
+            "likes": int(m.get("Stars") or 0),
+            "updated": updated,
+            "thumbnail": str(m.get("Avatar") or "") if _is_safe_media_url(m.get("Avatar") or "") else "",
+            "nsfw": False,
+            "url": f"https://www.modelscope.cn/models/{mid}",
+            "description": desc,
+            "tags": tags,
+            "subfolder": _suggest_comfy_subfolder(mtype, mid, title=name, base_model=bm_str, tags=tags, description=desc, source="modelscope"),
+        })
+    return items
+
+
+def _search_opencsg(q, limit=12, animation=False, timeout=8):
+    kw = (q or ("video" if animation else "wan")).strip()
+    qs = urlencode({"search": kw, "per": str(max(1, min(30, limit)))})
+    data, _ = _ext_get_json(f"https://hub.opencsg.com/api/v1/models?{qs}", timeout=timeout)
+    items = []
+    for m in (data.get("data") or [])[:limit]:
+        mid = str(m.get("path") or "").strip()
+        if not mid:
+            continue
+        parts = mid.split("/", 1)
+        tags = [str(t.get("name") or "") for t in (m.get("tags") or [])[:12] if isinstance(t, dict) and t.get("name")]
+        desc = _clean_model_description(m.get("description") or "", 240)
+        items.append({
+            "id": mid,
+            "source": "opencsg",
+            "title": str(m.get("nickname") or m.get("name") or mid),
+            "author": parts[0] if len(parts) > 1 else "",
+            "type": "OpenCSG",
+            "baseModel": "",
+            "downloads": int(m.get("downloads") or 0),
+            "likes": int(m.get("likes") or 0),
+            "updated": str(m.get("updated_at") or "")[:10],
+            "thumbnail": "",
+            "nsfw": False,
+            "url": f"https://hub.opencsg.com/models/{mid}",
+            "description": desc,
+            "tags": tags,
+            "subfolder": _suggest_comfy_subfolder("", mid, title=m.get("name") or mid, tags=tags, description=desc, source="opencsg"),
+        })
+    return items
+
+
+def _search_seaart(q, limit=12, animation=False, timeout=8):
+    kw = (q or ("video" if animation else "")).strip()
+    body = {"page": 1, "page_size": max(1, min(24, limit))}
+    if kw:
+        body["keyword"] = kw
+    data, _ = _ext_send_json("https://www.seaart.ai/api/v1/model/list", method="POST", body=body, timeout=timeout)
+    raw = ((data.get("data") or {}).get("items") or [])
+    items = []
+    for m in raw[:limit]:
+        mid = str(m.get("id") or "").strip()
+        if not mid:
+            continue
+        author_obj = m.get("author") or {}
+        banner = m.get("banner") or {}
+        thumb = str(banner.get("url") or "")
+        tags = [str(t) for t in (m.get("tags") or [])[:10] if isinstance(t, str) and t.strip()]
+        mtype = str(m.get("model_type") or m.get("type") or "SeaArt")
+        bm = str(m.get("base_model") or "")
+        stats = m.get("stat") or {}
+        items.append({
+            "id": mid,
+            "source": "seaart",
+            "title": str(m.get("name") or mid),
+            "author": str(author_obj.get("name") or ""),
+            "type": mtype,
+            "baseModel": bm,
+            "downloads": int(stats.get("num_of_downloads") or m.get("download_count") or 0),
+            "likes": int(stats.get("num_of_like") or stats.get("num_of_collection") or 0),
+            "updated": str(m.get("version_name") or ""),
+            "thumbnail": thumb if _is_safe_media_url(thumb) else "",
+            "nsfw": bool(m.get("nsfw") or banner.get("nsfw_level", 0) >= 2),
+            "url": f"https://www.seaart.ai/models/detail/{mid}",
+            "description": _clean_model_description(m.get("desc") or "", 200),
+            "tags": tags,
+            "subfolder": _suggest_comfy_subfolder(mtype, m.get("name") or "", title=m.get("name") or "", base_model=bm, tags=tags, source="seaart"),
+        })
+    return items
+
+
+def _search_civarchive(q, limit=12, animation=False, timeout=8):
+    kw = (q or ("video" if animation else "flux")).strip()
+    data, _ = _ext_get_json(f"https://civarchive.com/api/search?{urlencode({'q': kw})}", timeout=timeout)
+    raw = data.get("results") or []
+    items = []
+    for r in raw[:limit]:
+        rid = str(r.get("id") or "").strip()
+        if not rid:
+            continue
+        rel_url = str(r.get("url") or "")
+        full_url = f"https://civarchive.com{rel_url}" if rel_url.startswith("/") else rel_url
+        plat = str(r.get("platform") or "archive").strip()
+        thumb = str(r.get("image_url") or "")
+        ts = r.get("created_at") or 0
+        updated = ""
+        try:
+            if isinstance(ts, (int, float)) and ts > 0:
+                updated = time.strftime("%Y-%m-%d", time.gmtime(ts))
+        except Exception:
+            updated = ""
+        mtype = str(r.get("type") or plat)
+        bm = str(r.get("base_model") or "")
+        tags = [str(t) for t in (r.get("tags") or [])[:10] if str(t).strip()]
+        if plat and plat not in tags:
+            tags.insert(0, plat)
+        items.append({
+            "id": rid,
+            "source": "civarchive",
+            "platform": plat,
+            "title": str(r.get("name") or rid),
+            "author": str(r.get("username") or ""),
+            "type": mtype,
+            "baseModel": bm,
+            "downloads": int(r.get("download_count") or 0),
+            "likes": 0,
+            "updated": updated,
+            "thumbnail": thumb if _is_safe_media_url(thumb) else "",
+            "nsfw": bool(r.get("is_nsfw")),
+            "url": full_url if _is_safe_media_url(full_url) else f"https://civarchive.com/search?q={quote(kw)}",
+            "description": f"Archived via CivArchive ({plat})" + (" · deleted on original site" if r.get("is_deleted") else ""),
+            "tags": tags,
+            "subfolder": _suggest_comfy_subfolder(mtype, r.get("name") or "", title=r.get("name") or "", base_model=bm, tags=tags, source="civarchive"),
+        })
+    return items
+
+
+def _search_kaggle(q, limit=12, animation=False, timeout=8):
+    kw = (q or ("video" if animation else "qwen")).strip()
+    qs = urlencode({"search": kw, "pageSize": str(max(1, min(20, limit)))})
+    data, _ = _ext_get_json(f"https://www.kaggle.com/api/v1/models/list?{qs}", timeout=timeout)
+    items = []
+    for m in (data.get("models") or [])[:limit]:
+        ref = str(m.get("ref") or "").strip()
+        if not ref:
+            continue
+        thumb = str(m.get("authorImageUrlNullable") or "")
+        desc = _clean_model_description(m.get("subtitle") or m.get("description") or "", 240)
+        items.append({
+            "id": ref,
+            "source": "kaggle",
+            "title": str(m.get("title") or ref),
+            "author": str(m.get("author") or ref.split("/", 1)[0]),
+            "type": "Kaggle Model",
+            "baseModel": "",
+            "downloads": 0,
+            "likes": int(m.get("voteCountNullable") or 0),
+            "updated": str(m.get("updateTime") or "")[:10],
+            "thumbnail": thumb if _is_safe_media_url(thumb) else "",
+            "nsfw": False,
+            "gated": True,
+            "url": f"https://www.kaggle.com/models/{ref}",
+            "description": desc,
+            "tags": [],
+            "subfolder": _suggest_comfy_subfolder("", ref, title=m.get("title") or ref, description=desc, source="kaggle"),
+        })
+    return items
+
+
+def _search_openmodeldb(q, limit=12, animation=False, timeout=8):
+    files = _omdb_file_list(timeout=timeout)
+    tokens = [t for t in re.split(r"[\s_\-/]+", (q or "").lower()) if len(t) >= 2]
+    if tokens:
+        matched = [f for f in files if all(tok in f.lower() for tok in tokens)]
+        if not matched:
+            matched = [f for f in files if any(tok in f.lower() for tok in tokens)]
+    else:
+        preferred = [f for f in files if re.search(r"ultrasharp|animesharp|realesrgan|remacri|nomos|swinir|span", f, re.I)]
+        matched = preferred or files
+    selected = matched[:min(limit, 10)]
+
+    def _fetch_one(fname):
+        try:
+            d, _ = _ext_get_json(f"https://cdn.jsdelivr.net/gh/OpenModelDB/open-model-database@main/data/models/{quote(fname)}", timeout=6)
+            mid = fname[:-5]
+            return {
+                "id": mid,
+                "source": "openmodeldb",
+                "title": str(d.get("name") or mid),
+                "author": str(d.get("author") or ""),
+                "type": "Upscaler",
+                "baseModel": str(d.get("architecture") or ""),
+                "downloads": 0,
+                "likes": 0,
+                "updated": str(d.get("date") or "")[:10],
+                "thumbnail": "",
+                "nsfw": False,
+                "url": f"https://openmodeldb.info/models/{mid}",
+                "description": _clean_model_description(d.get("description") or "", 240),
+                "tags": [str(t) for t in (d.get("tags") or [])[:10] if str(t).strip()],
+                "subfolder": "upscale_models",
+            }
+        except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=min(6, max(1, len(selected)))) as pool:
+        return [x for x in pool.map(_fetch_one, selected) if x]
+
+
+def _search_gitlab(q, limit=12, animation=False, timeout=8):
+    kw = (q or ("video model" if animation else "safetensors")).strip()
+    qs = urlencode({
+        "search": kw,
+        "visibility": "public",
+        "per_page": str(max(1, min(20, limit))),
+        "order_by": "star_count",
+        "sort": "desc",
+    })
+    data, _ = _ext_get_json(f"https://gitlab.com/api/v4/projects?{qs}", timeout=timeout)
+    items = []
+    for r in (data if isinstance(data, list) else [])[:limit]:
+        pid = str(r.get("id") or "")
+        path = str(r.get("path_with_namespace") or "").strip()
+        if not pid or not path:
+            continue
+        desc = _clean_model_description(r.get("description") or "", 240)
+        items.append({
+            "id": pid,
+            "source": "gitlab",
+            "title": str(r.get("name") or path),
+            "author": path.split("/", 1)[0],
+            "type": "GitLab Repo",
+            "baseModel": "",
+            "downloads": 0,
+            "likes": int(r.get("star_count") or 0),
+            "updated": str(r.get("last_activity_at") or "")[:10],
+            "thumbnail": "",
+            "nsfw": False,
+            "url": str(r.get("web_url") or f"https://gitlab.com/{path}"),
+            "description": desc,
+            "tags": [str(t) for t in (r.get("topics") or r.get("tag_list") or [])[:10]],
+            "subfolder": _suggest_comfy_subfolder("", path, title=r.get("name") or path, description=desc, source="gitlab"),
+        })
+    return items
+
+
+def _search_archive(q, limit=12, animation=False, timeout=8):
+    kw = (q or "").strip()
+    ia_q = f"(safetensors OR gguf) AND ({kw})" if kw else "(safetensors OR gguf)"
+    qs = urlencode([
+        ("q", ia_q),
+        ("fl[]", "identifier"),
+        ("fl[]", "title"),
+        ("fl[]", "description"),
+        ("fl[]", "downloads"),
+        ("fl[]", "date"),
+        ("fl[]", "creator"),
+        ("rows", str(max(1, min(20, limit)))),
+        ("sort[]", "downloads desc"),
+        ("output", "json"),
+    ])
+    data, _ = _ext_get_json(f"https://archive.org/advancedsearch.php?{qs}", timeout=timeout)
+    items = []
+    for d in ((data.get("response") or {}).get("docs") or [])[:limit]:
+        ident = str(d.get("identifier") or "").strip()
+        if not ident:
+            continue
+        title = str(d.get("title") or ident)
+        creator = d.get("creator")
+        author = ", ".join(str(x) for x in creator[:2]) if isinstance(creator, list) else str(creator or "")
+        desc = _clean_model_description(" ".join(d.get("description")) if isinstance(d.get("description"), list) else str(d.get("description") or ""), 240)
+        items.append({
+            "id": ident,
+            "source": "archive",
+            "title": title,
+            "author": author[:60],
+            "type": "Archive.org",
+            "baseModel": "",
+            "downloads": int(d.get("downloads") or 0),
+            "likes": 0,
+            "updated": str(d.get("date") or "")[:10],
+            "thumbnail": "",
+            "nsfw": False,
+            "url": f"https://archive.org/details/{ident}",
+            "description": desc,
+            "tags": [],
+            "subfolder": _suggest_comfy_subfolder("", title, title=title, description=desc, source="archive"),
+        })
+    return items
+
+
 def _sources_search(qs):
     source = (qs.get("source", ["hf"])[0] or "hf").lower()
     q = (qs.get("q", [""])[0] or "").strip()[:160]
@@ -7358,6 +7734,71 @@ def _sources_search(qs):
     limit = max(1, min(40, int(qs.get("limit", ["20"])[0] or 20)))
     animation = (qs.get("animation", ["false"])[0] or "false").lower() in ("true", "1", "yes")
     custom_tag = re.sub(r"[^\w\s.-]+", "", (qs.get("tag", [""])[0] or "")).strip()[:40]
+
+    # Global parallel search across all 11 repositories
+    if source == "all":
+        per_site = max(4, min(10, limit // 4 if limit >= 16 else 6))
+        single_qs_base = {k: list(v) for k, v in qs.items()}
+        single_qs_base["limit"] = [str(per_site)]
+
+        def _run_site(sid):
+            try:
+                if sid == "modelscope":
+                    return sid, _search_modelscope(q, per_site, animation=animation), None
+                if sid == "opencsg":
+                    return sid, _search_opencsg(q, per_site, animation=animation), None
+                if sid == "seaart":
+                    return sid, _search_seaart(q, per_site, animation=animation), None
+                if sid == "civarchive":
+                    return sid, _search_civarchive(q, per_site, animation=animation), None
+                if sid == "kaggle":
+                    return sid, _search_kaggle(q, per_site, animation=animation), None
+                if sid == "openmodeldb":
+                    return sid, _search_openmodeldb(q, per_site, animation=animation), None
+                if sid == "gitlab":
+                    return sid, _search_gitlab(q, per_site, animation=animation), None
+                if sid == "archive":
+                    return sid, _search_archive(q, per_site, animation=animation), None
+                sub_qs = dict(single_qs_base)
+                sub_qs["source"] = [sid]
+                res = _sources_search(sub_qs)
+                return sid, list(res.get("items") or []), None
+            except Exception as ex:
+                return sid, [], str(ex)[:120]
+
+        site_order = ["civitai", "hf", "modelscope", "opencsg", "seaart", "civarchive", "github", "openmodeldb", "kaggle", "gitlab", "archive"]
+        buckets = {}
+        stats = {}
+        with ThreadPoolExecutor(max_workers=len(site_order)) as pool:
+            for sid, sitems, err in pool.map(_run_site, site_order):
+                buckets[sid] = sitems
+                stats[sid] = {"count": len(sitems), "ok": err is None, "error": err or ""}
+
+        # Interleave round-robin so every region/site appears together near the top
+        merged = []
+        max_len = max((len(v) for v in buckets.values()), default=0)
+        for i in range(max_len):
+            for sid in site_order:
+                if i < len(buckets[sid]):
+                    merged.append(buckets[sid][i])
+        return {"source": "all", "items": merged, "sources": stats, "next": ""}
+
+    if source == "modelscope":
+        return {"source": "modelscope", "items": _search_modelscope(q, limit, animation=animation), "next": ""}
+    if source == "opencsg":
+        return {"source": "opencsg", "items": _search_opencsg(q, limit, animation=animation), "next": ""}
+    if source == "seaart":
+        return {"source": "seaart", "items": _search_seaart(q, limit, animation=animation), "next": ""}
+    if source == "civarchive":
+        return {"source": "civarchive", "items": _search_civarchive(q, limit, animation=animation), "next": ""}
+    if source == "kaggle":
+        return {"source": "kaggle", "items": _search_kaggle(q, limit, animation=animation), "next": ""}
+    if source == "openmodeldb":
+        return {"source": "openmodeldb", "items": _search_openmodeldb(q, limit, animation=animation), "next": ""}
+    if source == "gitlab":
+        return {"source": "gitlab", "items": _search_gitlab(q, limit, animation=animation), "next": ""}
+    if source == "archive":
+        return {"source": "archive", "items": _search_archive(q, limit, animation=animation), "next": ""}
 
     if source == "civitai":
         # Allow pasting a direct Civitai model URL or id:<num>
@@ -7680,6 +8121,178 @@ def _sources_detail(qs):
                     "subfolderReason": sf_reason,
                 })
         return {"source": "github", "id": item_id, "title": item_id, "files": files}
+
+    if source == "modelscope":
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", item_id):
+            raise ValueError("Invalid ModelScope model id")
+        mf, _ = _ext_get_json(f"https://www.modelscope.cn/api/v1/models/{quote(item_id, safe='/')}/repo/files?Revision=master&Recursive=true", timeout=12)
+        files = []
+        for f in ((mf.get("Data") or {}).get("Files") or []):
+            if f.get("Type") != "blob":
+                continue
+            fp = str(f.get("Path") or "")
+            if not fp or ".." in fp.split("/"):
+                continue
+            fname = os.path.basename(fp)
+            ext = os.path.splitext(fname)[1].lower()
+            if ext not in MODEL_EXTS:
+                continue
+            sha = str(f.get("Sha256") or "").lower()
+            sf, sf_reason = _classify_comfy_subfolder("", fname, title=item_id, source="modelscope", path=fp)
+            files.append({
+                "name": fname,
+                "path": fp,
+                "version": "master",
+                "baseModel": "",
+                "size": int(f.get("Size") or 0),
+                "url": f"https://www.modelscope.cn/models/{quote(item_id, safe='/')}/resolve/master/{quote(fp, safe='/')}",
+                "sha": sha if re.fullmatch(r"[0-9a-f]{64}", sha) else "",
+                "ext": ext,
+                "pickle": ext in PICKLE_EXTS,
+                "triggerWords": [],
+                "subfolder": sf,
+                "subfolderReason": sf_reason,
+            })
+        return {"source": "modelscope", "id": item_id, "title": item_id, "files": files}
+
+    if source == "opencsg":
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", item_id):
+            raise ValueError("Invalid OpenCSG model id")
+        of, _ = _ext_get_json(f"https://hub.opencsg.com/api/v1/models/{quote(item_id, safe='/')}/all_files", timeout=12)
+        files = []
+        for f in (of.get("data") or []):
+            if f.get("type") not in ("file", "blob", None):
+                continue
+            fp = str(f.get("path") or "")
+            if not fp or ".." in fp.split("/"):
+                continue
+            fname = os.path.basename(fp)
+            ext = os.path.splitext(fname)[1].lower()
+            if ext not in MODEL_EXTS:
+                continue
+            sha = str(f.get("lfs_sha256") or "").lower()
+            sf, sf_reason = _classify_comfy_subfolder("", fname, title=item_id, source="opencsg", path=fp)
+            files.append({
+                "name": fname,
+                "path": fp,
+                "version": "main",
+                "baseModel": "",
+                "size": int(f.get("size") or 0),
+                "url": f"https://hub.opencsg.com/api/v1/models/{quote(item_id, safe='/')}/resolve/{quote(fp, safe='/')}",
+                "sha": sha if re.fullmatch(r"[0-9a-f]{64}", sha) else "",
+                "ext": ext,
+                "pickle": ext in PICKLE_EXTS,
+                "triggerWords": [],
+                "subfolder": sf,
+                "subfolderReason": sf_reason,
+            })
+        return {"source": "opencsg", "id": item_id, "title": item_id, "files": files}
+
+    if source == "archive":
+        if not re.fullmatch(r"[\w.-]{1,120}", item_id):
+            raise ValueError("Invalid Internet Archive identifier")
+        meta, _ = _ext_get_json(f"https://archive.org/metadata/{quote(item_id)}", timeout=12)
+        files = []
+        for f in (meta.get("files") or []):
+            fname = str(f.get("name") or "")
+            if not fname or ".." in fname.split("/"):
+                continue
+            ext = os.path.splitext(fname)[1].lower()
+            if ext not in MODEL_EXTS:
+                continue
+            sha = str(f.get("sha256") or "").lower()
+            sf, sf_reason = _classify_comfy_subfolder("", os.path.basename(fname), title=item_id, source="archive", path=fname)
+            files.append({
+                "name": os.path.basename(fname),
+                "path": fname,
+                "version": "archive",
+                "baseModel": "",
+                "size": int(f.get("size") or 0),
+                "url": f"https://archive.org/download/{quote(item_id)}/{quote(fname, safe='/')}",
+                "sha": sha if re.fullmatch(r"[0-9a-f]{64}", sha) else "",
+                "ext": ext,
+                "pickle": ext in PICKLE_EXTS,
+                "triggerWords": [],
+                "subfolder": sf,
+                "subfolderReason": sf_reason,
+            })
+        return {"source": "archive", "id": item_id, "title": item_id, "files": files}
+
+    if source == "gitlab":
+        if not re.fullmatch(r"\d{1,12}", item_id):
+            raise ValueError("Invalid GitLab project id")
+        rels, _ = _ext_get_json(f"https://gitlab.com/api/v4/projects/{item_id}/releases", timeout=12)
+        files = []
+        for rel in (rels if isinstance(rels, list) else []):
+            tag = str(rel.get("tag_name") or "")
+            for link in ((rel.get("assets") or {}).get("links") or []):
+                u = str(link.get("direct_asset_url") or link.get("url") or "")
+                fname = os.path.basename(urlparse(u).path) or str(link.get("name") or "")
+                ext = os.path.splitext(fname)[1].lower()
+                if ext not in MODEL_EXTS or not _is_allowed_ext_url(u, allow_cdn=True):
+                    continue
+                sf, sf_reason = _classify_comfy_subfolder("", fname, version_name=tag, source="gitlab")
+                files.append({
+                    "name": fname,
+                    "version": tag,
+                    "baseModel": "",
+                    "size": 0,
+                    "url": u,
+                    "sha": "",
+                    "ext": ext,
+                    "pickle": ext in PICKLE_EXTS,
+                    "triggerWords": [],
+                    "subfolder": sf,
+                    "subfolderReason": sf_reason,
+                })
+        return {"source": "gitlab", "id": item_id, "title": item_id, "files": files, "note": "" if files else "No direct release weights found — click Source to browse the GitLab repo."}
+
+    if source == "openmodeldb":
+        if not re.fullmatch(r"[\w.-]{1,120}", item_id):
+            raise ValueError("Invalid OpenModelDB model id")
+        d, _ = _ext_get_json(f"https://cdn.jsdelivr.net/gh/OpenModelDB/open-model-database@main/data/models/{quote(item_id)}.json", timeout=10)
+        files = []
+        ext_links = []
+        for res in (d.get("resources") or []):
+            sha = str(res.get("sha256") or "").lower()
+            size = int(res.get("size") or 0)
+            ext = "." + str(res.get("type") or "pth").lstrip(".").lower()
+            for u in (res.get("urls") or []):
+                u_str = str(u or "").strip()
+                if not u_str.startswith("https://"):
+                    continue
+                if _is_allowed_ext_url(u_str, allow_cdn=False):
+                    fname = os.path.basename(urlparse(u_str).path) or f"{item_id}{ext}"
+                    files.append({
+                        "name": fname,
+                        "version": str(res.get("platform") or "pytorch"),
+                        "baseModel": str(d.get("architecture") or ""),
+                        "size": size,
+                        "url": u_str,
+                        "sha": sha if re.fullmatch(r"[0-9a-f]{64}", sha) else "",
+                        "ext": ext,
+                        "pickle": ext in PICKLE_EXTS,
+                        "triggerWords": [],
+                        "subfolder": "upscale_models",
+                        "subfolderReason": "OpenModelDB upscaler → upscale_models/",
+                    })
+                else:
+                    ext_links.append(u_str)
+        note = "" if files else f"External host download on OpenModelDB ({len(ext_links)} link{'s' if len(ext_links) != 1 else ''}). Click Source to download."
+        return {"source": "openmodeldb", "id": item_id, "title": str(d.get("name") or item_id), "files": files, "note": note, "pageUrl": f"https://openmodeldb.info/models/{item_id}"}
+
+    if source in ("seaart", "civarchive", "kaggle"):
+        page_url = (
+            f"https://www.seaart.ai/models/detail/{item_id}" if source == "seaart"
+            else f"https://www.kaggle.com/models/{item_id}" if source == "kaggle"
+            else f"https://civarchive.com/search?q={quote(item_id)}"
+        )
+        note = (
+            "Direct downloads on SeaArt require opening the model page." if source == "seaart"
+            else "Kaggle model weights require signing in on Kaggle. Click Source to download." if source == "kaggle"
+            else "CivArchive indexes mirrors across Tensor.Art, Shakker, PixAI & more. Click Source to open mirror links."
+        )
+        return {"source": source, "id": item_id, "title": item_id, "files": [], "note": note, "pageUrl": page_url}
 
     # Hugging Face repo file tree + lightweight repo metadata for smart folder detection
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", item_id):
@@ -10832,6 +11445,38 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, _oauth_status_payload())
             if route == "/api/auth/logout":
                 return self.reply(200, _oauth_logout(body.get("provider")))
+            if route == "/api/auth/open-url":
+                raw_url = str(body.get("url") or "").strip()
+                parsed = urlsplit(raw_url)
+                host = (parsed.hostname or "").lower().rstrip(".")
+                allowed_domains = (
+                    "github.com", "huggingface.co", "hf.co",
+                    "civitai.com", "civitai.red", "polyhaven.com",
+                    "modelscope.cn", "opencsg.com", "seaart.ai",
+                    "civarchive.com", "kaggle.com", "openmodeldb.info",
+                    "gitlab.com", "archive.org",
+                    "comfy.org", "arxiv.org", "reddit.com",
+                    "youtube.com", "youtu.be", "openrouter.ai",
+                    "ollama.com", "google.com", "openai.com",
+                    "anthropic.com", "groq.com", "deepseek.com",
+                    "x.ai", "mistral.ai", "together.ai",
+                    "fireworks.ai", "cohere.com", "perplexity.ai",
+                )
+                host_ok = any(host == d or host.endswith("." + d) for d in allowed_domains)
+                if (
+                    len(raw_url) > 2048
+                    or parsed.scheme != "https"
+                    or parsed.username
+                    or parsed.password
+                    or any(ch in raw_url for ch in ("\r", "\n", "\x00"))
+                    or not host_ok
+                ):
+                    raise ValueError("URL not allowed")
+                try:
+                    opened = bool(webbrowser.open(raw_url, new=2))
+                except Exception as ex:
+                    return self.reply(200, {"ok": False, "error": str(ex)})
+                return self.reply(200, {"ok": opened})
             if route == "/sources/config":
                 with config_lock:
                     cfg = _load_config()

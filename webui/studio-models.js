@@ -1425,7 +1425,7 @@
         : { label: "Load model", run: () => card.querySelector("[data-load]")?.click() });
     }
     items.push({ label: "Copy model ID", run: () => navigator.clipboard?.writeText(mid).then(() => window.SLMultitasker?.toast?.("Model ID copied")) });
-    if (url) items.push({ label: "Open Hugging Face page", run: () => window.open(url, "_blank", "noopener") });
+    if (url) items.push({ label: "Open Hugging Face page", run: () => (window.SLMultitaskerSources?.openExternalUrl ? window.SLMultitaskerSources.openExternalUrl(url) : window.open(url, "_blank", "noopener")) });
     items.push({ label: "Delete file…", run: () => triggerLlmBulkDelete([mid]) });
     window.SLMultitaskerQoL.openContextMenu(e.clientX, e.clientY, items);
   });

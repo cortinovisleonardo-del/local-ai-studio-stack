@@ -183,6 +183,10 @@
         "civitai.red", "civitai.com",
         "api.github.com", "github.com",
         "objects.githubusercontent.com", "release-assets.githubusercontent.com",
+        "www.modelscope.cn", "modelscope.cn",
+        "hub.opencsg.com", "opencsg.com",
+        "gitlab.com", "archive.org",
+        "cdn.jsdelivr.net",
       ].includes(h);
     } catch {
       return false;
@@ -271,6 +275,7 @@
     return {
       id: String(raw.id || ""),
       source: raw.source || source,
+      platform: String(raw.platform || ""),
       versionId: String((isCiv && v0?.id) || raw.versionId || ""),
       versionName: String((isCiv && v0?.name) || raw.versionName || ""),
       title: String(raw.title || raw.name || raw.id || ""),
@@ -460,7 +465,24 @@
   const toast = msg => window.SLMultitasker?.toast?.(msg);
   const copyText = (txt, msg = "Copied") => navigator.clipboard?.writeText(String(txt || "")).then(() => toast(msg)).catch(() => {});
 
-  let activeSource = "hf-gguf"; // "hf-gguf" | "hf-image" | "civitai" | "github"
+  const SOURCE_META = {
+    all: { label: "All 11 sites", short: "All", region: "Global", color: "#2ee59d" },
+    civitai: { label: "Civitai", short: "Civitai", region: "US", color: "#38bdf8" },
+    hf: { label: "Hugging Face", short: "Hugging Face", region: "US/EU", color: "#fbbf24" },
+    github: { label: "GitHub", short: "GitHub", region: "US", color: "#a78bfa" },
+    modelscope: { label: "ModelScope", short: "ModelScope · CN", region: "China", color: "#f97316" },
+    opencsg: { label: "OpenCSG", short: "OpenCSG · CN", region: "China", color: "#fb7185" },
+    seaart: { label: "SeaArt", short: "SeaArt · SG", region: "Singapore", color: "#2dd4bf" },
+    civarchive: { label: "CivArchive", short: "CivArchive", region: "Global", color: "#c084fc" },
+    openmodeldb: { label: "OpenModelDB", short: "OpenModelDB", region: "Global", color: "#4ade80" },
+    kaggle: { label: "Kaggle", short: "Kaggle", region: "US", color: "#60a5fa" },
+    gitlab: { label: "GitLab", short: "GitLab · EU", region: "Europe", color: "#fb923c" },
+    archive: { label: "Archive.org", short: "Archive.org", region: "US", color: "#94a3b8" },
+  };
+  const EXTRA_SOURCE_IDS = new Set(["modelscope", "opencsg", "seaart", "civarchive", "openmodeldb", "kaggle", "gitlab", "archive"]);
+  let activeSource = "hf-gguf"; // "all" | "hf-gguf" | "hf-image" | "civitai" | "github" | EXTRA_SOURCE_IDS
+  const srcSiteFilter = new Set();
+  let lastSiteStats = null;
   let items = [], nextCursor = "", details = new Map(), opened = new Set(), blurNsfw = true;
   let invFilter = "all", invQuery = "", invData = null;
   let invSort = "name", invView = "grid", invLimit = 24, srcLimit = 0;
@@ -628,6 +650,11 @@
     const extBox = $("src-panel");
     if (extBox) extBox.hidden = isLegacyHf;
     document.querySelectorAll("#src-tabs button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.src === activeSource)));
+    const siteSel = $("src-site-select");
+    if (siteSel) {
+      siteSel.value = EXTRA_SOURCE_IDS.has(activeSource) ? activeSource : "";
+      siteSel.classList.toggle("is-active", EXTRA_SOURCE_IDS.has(activeSource));
+    }
     const civOpts = $("src-civitai-opts");
     if (civOpts) civOpts.hidden = activeSource !== "civitai";
     const civAdv = $("src-civitai-adv");
@@ -638,11 +665,16 @@
     if (ghOpts) ghOpts.hidden = activeSource !== "github";
     const q = $("src-q");
     if (q) {
-      q.placeholder = activeSource === "civitai"
-        ? "Search civitai.red (keyword, or paste model URL / id:12345)"
-        : activeSource === "github"
-          ? "Search GitHub or paste owner/repo"
-          : "Search Hugging Face image models (e.g. flux, sdxl, lora)";
+      const meta = SOURCE_META[activeSource];
+      q.placeholder = activeSource === "all"
+        ? "Search all 11 model sites at once (e.g. wan 2.2, flux, lora, upscaler)…"
+        : activeSource === "civitai"
+          ? "Search civitai.red (keyword, or paste model URL / id:12345)"
+          : activeSource === "github"
+            ? "Search GitHub or paste owner/repo"
+            : meta
+              ? `Search ${meta.label} (${meta.region})…`
+              : "Search Hugging Face image models (e.g. flux, sdxl, lora)";
     }
     updateSrcResetVisibility();
     window.SLMultitaskerModels?.syncTabScope?.();
@@ -709,6 +741,50 @@
       return u.protocol === "https:" ? u.toString() : "";
     } catch {
       return "";
+    }
+  }
+  const ALLOWED_OPEN_DOMAINS = [
+    "github.com", "huggingface.co", "hf.co",
+    "civitai.com", "civitai.red", "polyhaven.com",
+    "modelscope.cn", "opencsg.com", "seaart.ai",
+    "civarchive.com", "kaggle.com", "openmodeldb.info",
+    "gitlab.com", "archive.org",
+    "comfy.org", "arxiv.org", "reddit.com",
+    "youtube.com", "youtu.be", "openrouter.ai",
+    "ollama.com", "google.com", "openai.com",
+    "anthropic.com", "groq.com", "deepseek.com",
+    "x.ai", "mistral.ai", "together.ai",
+    "fireworks.ai", "cohere.com", "perplexity.ai",
+  ];
+  function isAllowedOpenUrl(raw) {
+    const safe = safeHttpUrl(raw);
+    if (!safe || safe.length > 2048) return "";
+    try {
+      const host = new URL(safe).hostname.toLowerCase().replace(/\.+$/, "");
+      return ALLOWED_OPEN_DOMAINS.some(d => host === d || host.endsWith("." + d)) ? safe : "";
+    } catch {
+      return "";
+    }
+  }
+  async function openExternalUrl(raw) {
+    const url = safeHttpUrl(raw);
+    if (!url) return false;
+    if (authState.runtime === "cloud" || !isAllowedOpenUrl(url)) {
+      const win = window.open(url, "_blank", "noopener,noreferrer");
+      if (!win) toast("Link blocked — right-click and copy the link address.");
+      return Boolean(win);
+    }
+    try {
+      const res = await helper("/api/auth/open-url", { url });
+      if (res && res.ok === false) {
+        toast("Could not open browser — right-click and copy the link address.");
+        return false;
+      }
+      return true;
+    } catch {
+      const win = window.open(url, "_blank", "noopener,noreferrer");
+      if (!win) toast("Link blocked — right-click and copy the link address.");
+      return Boolean(win);
     }
   }
   const AUTH_META = {
@@ -813,11 +889,11 @@
       }
 
       const devHtml = dev ? `<div class="auth-device">
-        <div>Open <a class="src-ext-link" href="${esc(safeHttpUrl(dev.verificationUri))}" target="_blank" rel="noopener noreferrer">${esc(dev.verificationUri)}</a> and enter this code:</div>
+        <div>Open <a class="src-ext-link" href="${esc(safeHttpUrl(dev.verificationUri))}" data-auth-open="${esc(safeHttpUrl(dev.verificationUri))}" target="_blank" rel="noopener noreferrer">${esc(dev.verificationUri)}</a> and enter this code:</div>
         <div class="row" style="gap:8px;align-items:center">
           <span class="auth-device-code">${esc(dev.userCode)}</span>
           <button type="button" class="quiet" data-auth-copy="${esc(dev.userCode)}">Copy code</button>
-          <a class="quiet" href="${esc(safeHttpUrl(dev.verificationUri))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;padding:6px 10px;border-radius:8px;border:1px solid var(--line)">Open GitHub</a>
+          <a class="quiet" href="${esc(safeHttpUrl(dev.verificationUri))}" data-auth-open="${esc(safeHttpUrl(dev.verificationUri))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;padding:6px 10px;border-radius:8px;border:1px solid var(--line)">Open GitHub</a>
           <span class="grow"></span>
           <button type="button" class="quiet" data-auth-dev-cancel="${esc(pid)}">Cancel</button>
         </div>
@@ -831,7 +907,7 @@
           setupHtml = `<div class="auth-setup">
             <p class="auth-setup-note">Add <code>${esc(p.envClientId || `${pid.toUpperCase()}_CLIENT_ID`)}</code>${p.envClientSecret ? ` (and optional <code>${esc(p.envClientSecret)}</code>)` : ""} in <b>Settings → Secrets</b>, then click Sign in.</p>
             <div class="auth-cb-row"><code>${esc(cbUrl)}</code><button type="button" class="quiet" data-auth-copy="${esc(cbUrl)}">Copy URL</button></div>
-            ${setupLink ? `<div><a class="src-ext-link" href="${esc(setupLink)}" target="_blank" rel="noopener noreferrer">Open ${esc(p.label)} developer settings ↗</a></div>` : ""}
+            ${setupLink ? `<div class="auth-link-row"><a class="src-ext-link" href="${esc(setupLink)}" target="_blank" rel="noopener noreferrer">Open ${esc(p.label)} developer settings ↗</a><button type="button" class="quiet" data-auth-copy="${esc(setupLink)}">Copy URL</button></div>` : ""}
           </div>`;
         } else {
           const isDevFlow = p.flow === "device";
@@ -840,7 +916,7 @@
               ? `Create an OAuth App in ${esc(p.label)} settings, enable <b>Device Flow</b>, then paste its Client ID below (no secret needed).`
               : `One-time setup: create a free OAuth App in ${esc(p.label)} settings using the callback URL below, then paste the Client ID.`}</p>
             ${isDevFlow ? "" : `<div class="auth-cb-row"><code>${esc(cbUrl)}</code><button type="button" class="quiet" data-auth-copy="${esc(cbUrl)}">Copy URL</button></div>`}
-            ${setupLink ? `<div><a class="src-ext-link" href="${esc(setupLink)}" target="_blank" rel="noopener noreferrer">Open ${esc(p.label)} OAuth app settings ↗</a></div>` : ""}
+            ${setupLink ? `<div class="auth-link-row"><a class="src-ext-link" href="${esc(setupLink)}" data-auth-open="${esc(setupLink)}" target="_blank" rel="noopener noreferrer">Open ${esc(p.label)} OAuth app settings ↗</a><button type="button" class="quiet" data-auth-copy="${esc(setupLink)}">Copy URL</button></div>` : ""}
             <div class="row" style="gap:8px;flex-wrap:wrap">
               <label class="grow">Client ID<input type="text" data-auth-cid="${esc(pid)}" placeholder="Paste ${esc(p.label)} OAuth Client ID…" autocomplete="off"></label>
               ${isDevFlow ? "" : `<label class="grow">Client Secret <span class="dim">(optional)</span><input type="password" data-auth-csec="${esc(pid)}" placeholder="${p.hasClientSecret ? "Saved (leave blank to keep)" : "Optional for confidential apps"}" autocomplete="off"></label>`}
@@ -2224,10 +2300,11 @@
     const mine = ++searchSeq; // a slow answer to an earlier search must not replace the newer one
     if (activeSource === "hf-gguf") return;
     const msg = $("src-msg");
-    if (!more) { items = []; nextCursor = ""; opened.clear(); srcTaskFilter.clear(); window.SLMultitaskerSafety?.clearSafetyFilter?.(srcSafetyFilter); }
-    msg.textContent = `Searching ${activeSource === "civitai" ? "civitai.red" : activeSource === "github" ? "GitHub" : "Hugging Face"}…`;
-    const params = new URLSearchParams({ limit: "40" });   // enough to choose the best fits from
-    const src = activeSource === "civitai" ? "civitai" : activeSource === "github" ? "github" : "hf";
+    if (!more) { items = []; nextCursor = ""; opened.clear(); srcTaskFilter.clear(); srcSiteFilter.clear(); lastSiteStats = null; window.SLMultitaskerSafety?.clearSafetyFilter?.(srcSafetyFilter); }
+    const src = activeSource === "hf-image" ? "hf" : activeSource;
+    const srcLabel = SOURCE_META[src]?.label || src;
+    msg.textContent = src === "all" ? "Searching 11 model sites worldwide…" : `Searching ${srcLabel}…`;
+    const params = new URLSearchParams({ limit: src === "all" ? "40" : "40" });
     params.set("source", src);
     const q = ($("src-q")?.value || "").trim();
     if (q) params.set("q", q);
@@ -2258,18 +2335,27 @@
     try {
       const res = await helper("/sources/search?" + params.toString());
       if (mine !== searchSeq) return;
-      if (!window.SLMultitaskerModels.getHw()) await window.SLMultitaskerModels.loadInfo();   // the order depends on the PC
+      if (!window.SLMultitaskerModels.getHw()) await window.SLMultitaskerModels.loadInfo();
       if (mine !== searchSeq) return;
-      const before = more ? items : [];   // earlier pages stay where they are
-      const norm = fitFirst((res.items || []).map(x => normalizeSourceResult(x, src)));
+      const before = more ? items : [];
+      const rawNorm = (res.items || []).map(x => normalizeSourceResult(x, x.source || (src === "all" ? "hf" : src)));
+      // Keep round-robin mix on global search so every site appears near the top; fitFirst for single-site.
+      const norm = src === "all" ? rawNorm : fitFirst(rawNorm);
       items = more ? [...items, ...norm.filter(n => !items.some(x => x.source === n.source && x.id === n.id))] : norm;
+      lastSiteStats = res.sources || null;
       nextCursor = res.next || "";
       const via = res.apiDomain && res.apiDomain !== "civitai.red" ? ` (via ${res.apiDomain} fallback)` : "";
-      msg.textContent = items.length ? `${items.length} results${via}` : "No matching models found.";
+      if (src === "all" && lastSiteStats) {
+        const hitSites = Object.values(lastSiteStats).filter(st => st && st.count > 0).length;
+        msg.textContent = items.length ? `${items.length} results from ${hitSites} of ${Object.keys(lastSiteStats).length} sites` : "No matching models found across sites.";
+      } else {
+        msg.textContent = items.length ? `${items.length} results${via}` : "No matching models found.";
+      }
       $("src-more").hidden = !nextCursor;
       renderResults();
-      if (src === "hf" && norm.length) {
-        await addHfSizes(norm);
+      const hfNorm = norm.filter(x => x.source === "hf");
+      if (hfNorm.length && src === "hf") {
+        await addHfSizes(hfNorm);
         if (mine !== searchSeq) return;
         items = [...before, ...fitFirst(items.slice(before.length))];
         renderResults();
@@ -2344,6 +2430,25 @@
         filenames,
       }) : [];
     });
+    const siteBox = $("src-site-filters");
+    if (siteBox) {
+      const sCounts = {};
+      for (const it of items) sCounts[it.source] = (sCounts[it.source] || 0) + 1;
+      const siteIds = Object.keys(sCounts);
+      const showSites = activeSource === "all" && siteIds.length > 0;
+      siteBox.hidden = !showSites;
+      if (showSites) {
+        siteIds.sort((a, b) => (sCounts[b] || 0) - (sCounts[a] || 0));
+        const allBtn = `<button type="button" class="chip src-site-chip" data-site-flt="" aria-pressed="${srcSiteFilter.size === 0}">All sites <span class="safety-cnt">${items.length}</span></button>`;
+        const chips = siteIds.map(sid => {
+          const sm = SOURCE_META[sid] || { label: sid, color: "#94a3b8" };
+          return `<button type="button" class="chip src-site-chip" data-site-flt="${esc(sid)}" style="--c:${sm.color}" aria-pressed="${srcSiteFilter.has(sid)}">${esc(sm.label)} <span class="safety-cnt">${sCounts[sid]}</span></button>`;
+        }).join("");
+        siteBox.innerHTML = allBtn + chips;
+      } else {
+        siteBox.innerHTML = "";
+      }
+    }
     const sfBox = $("src-safety-filters");
     if (sfBox && s) {
       sfBox.hidden = !items.length;
@@ -2358,7 +2463,8 @@
       tfBox.innerHTML = chips.map(f => `<button type="button" class="chip src-task-chip" data-task-tag="${esc(f.id)}" aria-pressed="${srcTaskFilter.has(f.id)}">${esc(f.label)} <span class="safety-cnt">${tCounts[f.id] || 0}</span></button>`).join("");
     }
     const pairs = items.map((m, i) => ({ m, idx: i, cls: clsList[i], capTags: tagsList[i] }))
-      .filter(({ cls, capTags }) => (!s || s.matchesSafetyFilter(cls, srcSafetyFilter))
+      .filter(({ m, cls, capTags }) => (!srcSiteFilter.size || srcSiteFilter.has(m.source))
+        && (!s || s.matchesSafetyFilter(cls, srcSafetyFilter))
         && (!srcTaskFilter.size || capTags.some(t => srcTaskFilter.has(t.id))));
     const srcLimEl = $("src-limit");
     if (srcLimEl && Number(srcLimEl.value) !== srcLimit) srcLimEl.value = String(srcLimit);
@@ -2370,7 +2476,7 @@
     }
     const msg = $("src-msg");
     if (msg && items.length) {
-      if (s?.hasActiveSafetyFilter?.(srcSafetyFilter) || srcTaskFilter.size) {
+      if (srcSiteFilter.size || s?.hasActiveSafetyFilter?.(srcSafetyFilter) || srcTaskFilter.size) {
         msg.textContent = `${visiblePairs.length < pairs.length ? `Showing ${visiblePairs.length} of ${pairs.length}` : `${pairs.length}`} of ${items.length} results matching filter`;
       } else if (visiblePairs.length < pairs.length) {
         msg.textContent = `Showing ${visiblePairs.length} of ${pairs.length} results`;
@@ -2431,7 +2537,9 @@
         if (!det) {
           filesHtml = `<div class="src-files-drawer"><div class="dim">Loading files for this version…</div></div>`;
         } else if (!det.files?.length) {
-          filesHtml = `<div class="src-files-drawer"><div class="dim">No downloadable model files (.safetensors / .gguf / .ckpt) found in this entry.</div></div>`;
+          const noteTxt = det.note || "No downloadable model files (.safetensors / .gguf / .ckpt) found in this entry.";
+          const pageLink = safeHttpUrl(det.pageUrl || m.url);
+          filesHtml = `<div class="src-files-drawer"><div class="dim">${esc(noteTxt)}${pageLink ? ` <a href="${esc(pageLink)}" target="_blank" rel="noopener" style="color:var(--mint)">Open on ${esc(SOURCE_META[m.source]?.label || m.source)} ↗</a>` : ""}</div></div>`;
         } else {
           const indexedFiles = det.files.map((f, origIdx) => ({ f, origIdx }));
           const scopedFiles = activeVer
@@ -2481,12 +2589,18 @@
       const fetchAttrs = needLazyDesc
         ? ` data-fetch-desc="${esc(key)}" data-desc-src="${esc(m.source)}" data-desc-id="${esc(m.id)}"`
         : "";
+      const sm = SOURCE_META[m.source] || { label: m.source, short: m.source, region: "", color: "#94a3b8" };
+      const originLabel = m.source === "civarchive" && m.platform ? `CivArchive · ${m.platform}` : sm.short;
+      const originBadge = `<span class="src-origin-tag" style="--c:${sm.color}" title="Source: ${esc(sm.label)}${sm.region ? ` (${esc(sm.region)})` : ""}">${esc(originLabel)}</span>`;
+      const showGalBtn = isCiv || m.source === "hf";
+      const showInsBtn = isCiv || m.source === "hf" || m.source === "github";
       return `<article class="card src-card"${fetchAttrs}>
         <div class="src-card-head">
           ${renderCoverHtml(m, cardThumb, cardBase)}
           <div class="src-card-body">
             <div class="src-title-row">
               <b class="src-title grow">${esc(m.title)}</b>
+              ${originBadge}
               ${fitHTML(m)}
               ${cls && s?.safetyBadgeHTML ? s.safetyBadgeHTML(cls) : ""}
             </div>
@@ -2497,8 +2611,8 @@
             ${trigHtml}
             <div class="src-actions">
               <button type="button" data-expand-key="${esc(key)}" data-src="${esc(m.source)}" data-id="${esc(m.id)}" data-ver-id="${esc(activeVer?.id || "")}">${isOpen ? "Hide files" : "Files"}</button>
-              <button type="button" data-gal-idx="${idx}">Gallery</button>
-              <button type="button" class="quiet" data-ins-idx="${idx}" title="Quick benchmarks, stats &amp; reviews">Reviews</button>
+              ${showGalBtn ? `<button type="button" data-gal-idx="${idx}">Gallery</button>` : ""}
+              ${showInsBtn ? `<button type="button" class="quiet" data-ins-idx="${idx}" title="Quick benchmarks, stats &amp; reviews">Reviews</button>` : ""}
               ${m.url ? `<a class="src-ext-link" href="${esc(m.url)}" target="_blank" rel="noopener">Source</a>` : ""}
             </div>
           </div>
@@ -3374,14 +3488,38 @@
       insState.tab = b.dataset.insTab;
       renderInsightsModal();
     });
+    $("src-site-filters")?.addEventListener("click", e => {
+      const btn = e.target.closest("[data-site-flt]");
+      if (!btn) return;
+      const sid = btn.dataset.siteFlt || "";
+      if (!sid) {
+        srcSiteFilter.clear();
+      } else if (srcSiteFilter.has(sid)) {
+        srcSiteFilter.delete(sid);
+      } else {
+        srcSiteFilter.add(sid);
+      }
+      renderResults();
+    });
     $("src-tabs").onclick = e => {
       const b = e.target.closest("button"); if (!b) return;
       activeSource = b.dataset.src;
       srcTaskFilter.clear();
+      srcSiteFilter.clear();
       Safety()?.clearSafetyFilter?.(srcSafetyFilter);
       syncSourcePanels();
       if (activeSource !== "hf-gguf") searchExt(false);
     };
+    $("src-site-select")?.addEventListener("change", e => {
+      const val = e.currentTarget.value;
+      if (!val) return;
+      activeSource = val;
+      srcTaskFilter.clear();
+      srcSiteFilter.clear();
+      Safety()?.clearSafetyFilter?.(srcSafetyFilter);
+      syncSourcePanels();
+      searchExt(false);
+    });
     $("src-form")?.addEventListener("submit", e => { e.preventDefault(); searchExt(false); });
     $("src-more")?.addEventListener("click", () => searchExt(true));
     $("src-tag-anim")?.addEventListener("click", e => {
@@ -4083,7 +4221,7 @@
       items.push({ sep: true });
       items.push({ label: "Copy filename", run: () => navigator.clipboard?.writeText(x.name || "").then(() => toast("Filename copied")) });
       if (x.relPath) items.push({ label: "Copy relative path", run: () => navigator.clipboard?.writeText(x.relPath).then(() => toast("Path copied")) });
-      if (x.civitaiUrl) items.push({ label: "Open source page", run: () => window.open(x.civitaiUrl, "_blank", "noopener") });
+      if (x.civitaiUrl) items.push({ label: "Open source page", run: () => openExternalUrl(x.civitaiUrl) });
       items.push({ sep: true });
       items.push({ label: "Delete file…", danger: true, run: () => card.querySelector("[data-del-path]")?.click() });
       window.SLMultitaskerQoL.openContextMenu(e.clientX, e.clientY, items);
@@ -4126,6 +4264,18 @@
     }
     syncSourcePanels();
     loadAuthStatus(true);
+    // Route external model/source/OAuth links through the local helper so they always open in the desktop app.
+    document.addEventListener("click", e => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      if (authState.runtime === "cloud") return;
+      const a = e.target instanceof Element ? e.target.closest('a[target="_blank"], a[data-auth-open]') : null;
+      if (!a) return;
+      const raw = a.getAttribute("data-auth-open") || a.getAttribute("href") || "";
+      const url = isAllowedOpenUrl(raw);
+      if (!url) return;
+      e.preventDefault();
+      openExternalUrl(url);
+    });
   }
 
   window.addEventListener("sl-view", e => {
@@ -4144,6 +4294,7 @@
     loadInventory,
     loadConfig,
     loadAuthStatus,
+    openExternalUrl,
     openAuth: openAuthDialog,
     openConfig: async (focusSource = "") => {
       await loadConfig();

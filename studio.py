@@ -5189,6 +5189,80 @@ def _append_module_log(line):
             job["logTail"] = tail[-60:]
 
 
+def _git_capture(argv, cwd, timeout=30):
+    try:
+        rp = subprocess.run(
+            argv,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+            creationflags=NOWIN if os.name == "nt" else 0,
+        )
+        return rp.returncode, (rp.stdout or "").strip()
+    except Exception:
+        return 1, ""
+
+
+def _git_default_remote_branch(repo_dir):
+    rc, ref = _git_capture(["git", "-C", repo_dir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], repo_dir)
+    if rc == 0 and ref.startswith("origin/"):
+        return ref.split("/", 1)[1].strip()
+    for cand in ("master", "main"):
+        rc, _ = _git_capture(["git", "-C", repo_dir, "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{cand}"], repo_dir)
+        if rc == 0:
+            return cand
+    return ""
+
+
+def _git_update_repo(repo_dir, label, timeout=240):
+    """Safely update a git repo, including detached HEAD checkouts used by ComfyUI Portable."""
+    rc_br, branch = _git_capture(["git", "-C", repo_dir, "symbolic-ref", "--quiet", "--short", "HEAD"], repo_dir)
+    if rc_br == 0 and branch:
+        _append_module_log(f"Updating {label} on branch '{branch}' (git pull --ff-only)…")
+        rc = _run_module_cmd(["git", "-C", repo_dir, "pull", "--ff-only"], cwd=repo_dir, timeout=timeout)
+        if rc == 0:
+            return
+        rc_up, _ = _git_capture(["git", "-C", repo_dir, "rev-parse", "--abbrev-ref", "@{u}"], repo_dir)
+        if rc_up != 0:
+            _append_module_log(f"No upstream set for '{branch}' — fetching origin…")
+            if _run_module_cmd(["git", "-C", repo_dir, "fetch", "origin", "--prune"], cwd=repo_dir, timeout=timeout) == 0:
+                rc_rb, _ = _git_capture(["git", "-C", repo_dir, "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{branch}"], repo_dir)
+                target = branch if rc_rb == 0 else _git_default_remote_branch(repo_dir)
+                if target and _run_module_cmd(["git", "-C", repo_dir, "merge", "--ff-only", f"origin/{target}"], cwd=repo_dir, timeout=timeout) == 0:
+                    return
+        raise RuntimeError(f"git pull failed for {label} (exit code {rc}). Check the log output above.")
+
+    # Detached HEAD (standard on ComfyUI Portable & tagged releases).
+    rc_st, dirty = _git_capture(["git", "-C", repo_dir, "status", "--porcelain", "--untracked-files=no"], repo_dir)
+    if rc_st != 0:
+        raise RuntimeError(f"Could not inspect git status for {label}.")
+    if dirty:
+        raise RuntimeError(
+            f"{label} is on a detached commit with local edits to tracked files. "
+            "Stash/revert those edits or run ComfyUI's built-in updater first."
+        )
+    _append_module_log(f"{label} is on a detached HEAD — fetching latest origin…")
+    rc = _run_module_cmd(["git", "-C", repo_dir, "fetch", "origin", "--prune"], cwd=repo_dir, timeout=timeout)
+    if rc != 0:
+        raise RuntimeError(f"git fetch failed for {label} (exit code {rc}). Check your network connection.")
+    target = _git_default_remote_branch(repo_dir)
+    if not target:
+        raise RuntimeError(f"Could not detect origin's default branch (master/main) for {label}.")
+    _append_module_log(f"Updating {label} to origin/{target}…")
+    rc_ff = _run_module_cmd(["git", "-C", repo_dir, "merge", "--ff-only", f"origin/{target}"], cwd=repo_dir, timeout=timeout)
+    if rc_ff != 0:
+        _append_module_log(f"Release commit is not a direct ancestor of origin/{target}; switching detached HEAD to origin/{target}…")
+        rc_co = _run_module_cmd(["git", "-C", repo_dir, "checkout", "--detach", f"origin/{target}"], cwd=repo_dir, timeout=timeout)
+        if rc_co != 0:
+            raise RuntimeError(f"Could not switch {label} to origin/{target} (exit code {rc_co}).")
+    rc_log, head_line = _git_capture(["git", "-C", repo_dir, "log", "-1", "--oneline"], repo_dir)
+    if rc_log == 0 and head_line:
+        _append_module_log(f"Now at {head_line}")
+
+
 def _run_module_cmd(argv, cwd, timeout=420):
     proc = subprocess.Popen(
         argv,
@@ -5271,10 +5345,7 @@ def install_comfy_module(module_id):
                 if not dst_real.startswith(custom_root + os.sep):
                     raise RuntimeError("Destination path escaped custom_nodes.")
                 if os.path.isdir(os.path.join(dst_real, ".git")):
-                    _append_module_log(f"Updating {spec['folder']}…")
-                    rc = _run_module_cmd(["git", "-C", dst_real, "pull", "--ff-only"], cwd=dst_real, timeout=180)
-                    if rc != 0:
-                        raise RuntimeError(f"git pull failed (exit code {rc}).")
+                    _git_update_repo(dst_real, spec["folder"], timeout=180)
                 else:
                     if os.path.exists(dst_real):
                         raise RuntimeError(f"{spec['folder']} already exists without .git — remove or update it manually.")
@@ -5295,10 +5366,7 @@ def install_comfy_module(module_id):
                 if rc != 0:
                     raise RuntimeError(f"pip install failed (exit code {rc}). Check the log output above.")
             elif kind == "update_comfy":
-                _append_module_log("Updating ComfyUI core (git pull --ff-only)…")
-                rc = _run_module_cmd(["git", "-C", install_dir, "pull", "--ff-only"], cwd=install_dir, timeout=240)
-                if rc != 0:
-                    raise RuntimeError(f"git pull failed (exit code {rc}). Local edits may be blocking fast-forward update.")
+                _git_update_repo(install_dir, "ComfyUI core", timeout=240)
                 req_path = os.path.join(install_dir, "requirements.txt")
                 if py_exe and os.path.isfile(req_path):
                     _append_module_log("Syncing ComfyUI requirements…")

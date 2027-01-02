@@ -2418,7 +2418,7 @@ button.src-tag:hover { filter: brightness(1.14); border-color: var(--tc, var(--l
 }
 
 /* Consistent geometry, alignment & single-line text across standard buttons */
-button:not(#views button):not(.pickchat):not(.home .cast button):not(.cm-card-fav):not(.lb-nav-btn):not(.icon-btn):not(.cm-inline-btn):not(.ng-pal-item):not(.hud-task-btn):not(.chat-item .x):not(.m-sec-toggle):not(#buddy-cat):not(#buddy-x):not(.bd-links button) {
+button:not(#views button):not(.pickchat):not(.home .cast button):not(.cm-card-fav):not(.lb-nav-btn):not(.icon-btn):not(.cm-inline-btn):not(.ng-pal-item):not(.hud-task-btn):not(.chat-item .x):not(.m-sec-toggle):not(#buddy-cat):not(#buddy-x):not(.bd-links button):not(#qol-side-bar button) {
   display: inline-flex;
   align-items: center;
   justify-content: center;

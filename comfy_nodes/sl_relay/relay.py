@@ -13,10 +13,12 @@ negative prompt in every step.
 import logging
 import math
 import time
+import weakref
 
 import torch
 
 import comfy.latent_formats
+import comfy.model_management as mm
 import comfy.model_sampling
 import comfy.sample
 import comfy.samplers
@@ -26,6 +28,7 @@ import nodes
 from comfy.patcher_extension import WrappersMP
 
 from .canvas import Canvas, cut_schedule, schedule_share
+from .resident import Resident, keep_setup
 
 MAX_AREA = 0.8          # above this the draft saves too little
 MIN_STEPS = 10
@@ -86,27 +89,71 @@ def _why_not(kind, latent, steps, turbo, conds):
     return None
 
 
-def _guide_early(model, steps):
-    """Run the negative prompt only in the first `steps` steps. The rest draw fine
-    detail, where it changes little. One change-over instead of several also keeps
-    multistep samplers from mixing guided and unguided results."""
-    model = model.clone()
-    count = [0]
+_SIGMA_CACHE = weakref.WeakKeyDictionary()
 
+
+def _cached_dense_sigmas(ms, scheduler):
+    """Cache the 1000-step sigma schedule per model_sampling object to avoid recomputing it each job."""
+    def _scalar(name):
+        v = getattr(ms, name, None)
+        return v if v is None or isinstance(v, (int, float, str, bool)) else ...
+
+    vals = (_scalar("shift"), _scalar("multiplier"), _scalar("sigma_min"), _scalar("sigma_max"))
+    if ... in vals:
+        return comfy.samplers.calculate_sigmas(ms, scheduler, 1000)
+
+    sigmas = getattr(ms, "sigmas", None)
+    sig_ver = getattr(sigmas, "_version", None) if isinstance(sigmas, torch.Tensor) else None
+    key = (vals, sig_ver)
+    try:
+        bucket = _SIGMA_CACHE.get(ms)
+        if bucket is not None:
+            hit = bucket.get(scheduler)
+            if hit is not None and hit[0] == key and hit[1] is sigmas:
+                return hit[2]
+        dense = comfy.samplers.calculate_sigmas(ms, scheduler, 1000)
+        if bucket is None:
+            bucket = _SIGMA_CACHE[ms] = {}
+        elif len(bucket) > 16:
+            bucket.clear()
+        bucket[scheduler] = (key, sigmas, dense)
+        return dense
+    except TypeError:
+        return comfy.samplers.calculate_sigmas(ms, scheduler, 1000)
+
+
+def _attach_relay_wrapper(model, resident, state):
+    """Pin resident weights after the first step, recover on OOM, and optionally stop CFG
+    after the first `state['limit']` steps so the finish pass only guides early detail."""
     def predict(executor, *args, **kwargs):
-        guider = executor.class_obj
-        cfg = guider.cfg
-        count[0] += 1
-        if count[0] <= steps:
-            return executor(*args, **kwargs)
-        guider.cfg = 1.0        # ComfyUI skips the negative prompt at 1.0
+        state["calls"] += 1
+        if state["calls"] <= 2:
+            # First step brings in any missing pages; pin them for the rest of the job.
+            resident.take()
+        limit = state["limit"]
+        if limit is None:
+            use_unguided = False
+        else:
+            use_unguided = state["finish_steps"] >= limit
+            state["finish_steps"] += 1
+        guider = executor.class_obj if use_unguided else None
+        saved_cfg = guider.cfg if use_unguided else None
+        if use_unguided:
+            guider.cfg = 1.0        # ComfyUI skips the negative prompt at 1.0
         try:
-            return executor(*args, **kwargs)
+            try:
+                return executor(*args, **kwargs)
+            except torch.OutOfMemoryError:
+                if not resident.layers:
+                    raise
+                resident.release()
+                mm.soft_empty_cache()
+                return executor(*args, **kwargs)
         finally:
-            guider.cfg = cfg
+            if use_unguided:
+                guider.cfg = saved_cfg
 
     model.add_wrapper_with_key(WrappersMP.PREDICT_NOISE, "sl_relay", predict)
-    return model
 
 
 class SLRelaySampler:
@@ -155,7 +202,7 @@ class SLRelaySampler:
         height, width = latent.shape[-2:]
         scale = min(t["scale"], t["native"] / fmt.spacial_downscale_ratio / math.sqrt(height * width))
         canvas = Canvas(height, width, scale, t["side"] / fmt.spacial_downscale_ratio, kind == "packed")
-        dense = comfy.samplers.calculate_sigmas(ms, scheduler, 1000)
+        dense = _cached_dense_sigmas(ms, scheduler)
         start = float(dense[round((1.0 - min(denoise, 1.0)) * (len(dense) - 1))])
         switch = t["switch"] if flow else t["switch"] / (1.0 - t["switch"])
         drafting = start > switch * 1.05
@@ -169,39 +216,60 @@ class SLRelaySampler:
             n1 = max(3, round(steps * (TURBO_DRAFT if turbo else DRAFT) * schedule_share(dense, top, low)))
         n2 = max(4, round(steps * (TURBO_FINISH if turbo else FINISH)))
 
+        # Clone once and reuse both the model setup and pinned weights across draft and finish.
+        work_model = model.clone()
+        keep_setup(work_model)
+        resident = Resident(work_model)
+        wrapper_state = {"calls": 0, "limit": None, "finish_steps": 0}
+        _attach_relay_wrapper(work_model, resident, wrapper_state)
+
         noise = comfy.sample.prepare_noise
-        show = latent_preview.prepare_callback(model, n1 + n2)
+        show = latent_preview.prepare_callback(work_model, n1 + n2)
         sampler = comfy.samplers.sampler_object(t["sampler"])
 
-        def run(m, eps, base, sigmas, done):
-            return comfy.sample.sample_custom(m, eps, cfg, sampler, sigmas, positive, negative, base, noise_mask=mask, seed=seed,
+        def run(eps, base, sigmas, done):
+            return comfy.sample.sample_custom(work_model, eps, cfg, sampler, sigmas, positive, negative, base, noise_mask=mask, seed=seed,
                                               disable_pbar=not comfy.utils.PROGRESS_BAR_ENABLED,
                                               callback=lambda step, x0, x, _: show(done + step, x0, x, n1 + n2))
 
         t0 = time.perf_counter()
-        eps = noise(latent, seed)
-        if drafting:
-            has_image = torch.count_nonzero(latent) > 0
-            clean = model.model.process_latent_in(latent.float()) if has_image else latent.float()
-            small = canvas.shrink(clean) / canvas.gain
-            x = run(model, noise(small, seed), model.model.process_latent_out(small) if has_image else small, cut_schedule(dense, top, low, n1), 0)
+        t1 = t0
+        try:
+            if drafting:
+                has_image = bool(torch.any(latent))
+                if has_image:
+                    clean = work_model.model.process_latent_in(latent.float())
+                    small = canvas.shrink(clean) / canvas.gain
+                    base_small = work_model.model.process_latent_out(small)
+                else:
+                    clean = None
+                    base_small = latent.new_zeros((*latent.shape[:-2], *canvas.small), dtype=torch.float32)
+                x = run(noise(base_small, seed), base_small, cut_schedule(dense, top, low, n1), 0)
 
-            # Samplers work in the model's own scaling, and flow models also hand back
-            # x / (1 - sigma). Undo that before growing.
-            x = model.model.process_latent_in(x.float()) * (1.0 - low if flow else 1.0)
-            fresh = noise(latent, (seed + 1) & 0xffffffffffffffff)
-            x, start = canvas.grow_noisy(x, low, flow, fresh)
-            # The finish starts from this noisy picture: pass it as the noise that turns `clean` into it.
-            kept = (1.0 - start) * clean if flow else clean
-            eps = (x - kept) / start
-            if mask is not None:    # outside the mask the noise has to stay plain noise
-                m = comfy.utils.reshape_mask(mask, latent.shape).to(eps)
-                eps = eps * m + fresh.to(eps) * (1.0 - m)
-        t1 = time.perf_counter()
+                # Samplers work in the model's own scaling, and flow models also hand back
+                # x / (1 - sigma). Undo that before growing.
+                x = work_model.model.process_latent_in(x.float()) * (1.0 - low if flow else 1.0)
+                fresh = noise(latent, (seed + 1) & 0xffffffffffffffff)
+                x, start = canvas.grow_noisy(x, low, flow, fresh)
+                # The finish starts from this noisy picture: pass it as the noise that turns `clean` into it.
+                if has_image:
+                    kept = (1.0 - start) * clean if flow else clean
+                    eps = (x - kept) / start
+                else:
+                    eps = x / start
+                if mask is not None:    # outside the mask the noise has to stay plain noise
+                    m = comfy.utils.reshape_mask(mask, latent.shape).to(eps)
+                    eps = eps * m + fresh.to(eps) * (1.0 - m)
+            else:
+                eps = noise(latent, seed)
+            t1 = time.perf_counter()
 
-        # Without a draft the finish also has to turn the old image into the prompt, so it stays guided.
-        finisher = model if math.isclose(cfg, 1.0) or not drafting else _guide_early(model, max(1, round(n2 * LEAD)))
-        x = run(finisher, eps, latent, cut_schedule(dense, start, 0.0, n2), n1)
+            # Without a draft the finish also has to turn the old image into the prompt, so it stays guided.
+            wrapper_state["limit"] = None if (math.isclose(cfg, 1.0) or not drafting) else max(1, round(n2 * LEAD))
+            wrapper_state["finish_steps"] = 0
+            x = run(eps, latent, cut_schedule(dense, start, 0.0, n2), n1)
+        finally:
+            resident.release()
         logging.info("SL Relay: %d draft steps at %dx%d in %.1fs, %d full steps at %dx%d in %.1fs.",
                      n1, *canvas.small, t1 - t0, n2, *canvas.big, time.perf_counter() - t1)
 

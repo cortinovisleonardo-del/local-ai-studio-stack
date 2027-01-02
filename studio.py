@@ -5,6 +5,7 @@ Listens on 127.0.0.1 and only answers the SL Multitasker page (Host + Origin che
 import argparse, base64, csv, ctypes, glob, hashlib, hmac, html as html_mod, io, ipaddress, json, os, re, secrets, shutil, socket, struct, subprocess, sys, tempfile, threading, time, types, uuid, webbrowser, winreg, zlib
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes as W
+import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlparse, urlsplit, urlunsplit
@@ -3212,13 +3213,13 @@ def _check_comfy_http(port=None, timeout=1.5):
     p = int(port or _effective_comfy_port())
     try:
         # Fast TCP probe avoids multi-second Windows Winsock loopback retries on closed ports
-        with socket.create_connection(("127.0.0.1", p), timeout=min(0.25, float(timeout or 1.5))):
+        with socket.create_connection(("127.0.0.1", p), timeout=min(0.15, float(timeout or 1.5))):
             pass
     except OSError:
         return None
     url = _comfy_base_url(p) + "/system_stats"
     try:
-        with _LOCAL_OPENER.open(Request(url), timeout=max(timeout, 3.0)) as resp:
+        with _LOCAL_OPENER.open(Request(url), timeout=max(timeout, 2.5)) as resp:
             if resp.status == 200:
                 return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
     except Exception:
@@ -3360,7 +3361,7 @@ def _rescan_comfyui():
         comfy_state["rescanning"] = False
 
 
-def discover_comfyui(force=False):
+def discover_comfyui(force=False, check_running=True):
     """Scan PC for ComfyUI installs. A scan takes seconds, so results older than 30s are
     returned as they are while a new scan runs in the background, unless force=True or a
     change to the settings or files reset last_scan_at."""
@@ -3372,7 +3373,7 @@ def discover_comfyui(force=False):
                 threading.Thread(target=_rescan_comfyui, daemon=True).start()
             cached = dict(comfy_state["last_scan"])
             cfg_live = _load_config()
-            cached["running"] = _check_comfy_http(cached.get("port")) is not None
+            cached["running"] = _check_comfy_http(cached.get("port")) is not None if check_running else False
             proc = comfy_state.get("proc")
             cached["starting"] = bool(proc is not None and proc.poll() is None and not cached["running"])
             cached["startedBySL"] = bool(comfy_state["started_by_sl"])
@@ -3438,7 +3439,7 @@ def discover_comfyui(force=False):
     offline_by_cat = _scan_offline_by_category(models_dir, extra_dirs) if models_dir or extra_dirs else {}
     adetailer_scan = _scan_adetailer_models(models_dir, extra_dirs, install_dir=install_dir)
     model_meta = _build_offline_model_meta(models_dir, extra_dirs, offline_by_cat) if offline_by_cat else {}
-    running = _check_comfy_http(port, timeout=1.2) is not None
+    running = _check_comfy_http(port, timeout=1.2) is not None if check_running else False
     datasets = _load_dataset_registry()
     active_ds = [d for d in datasets if d.get("enabled")]
     tag_file = active_ds[0]["file"] if active_ds else ""
@@ -4958,10 +4959,65 @@ def _install_comfy_nodes(install_dir):
                 f.write(data)
 
 
+def _probe_comfy_packages_fast(py_exe, mods):
+    """Check site-packages directly on disk (<1ms) to avoid spawning a Python subprocess during startup."""
+    py_dir = os.path.dirname(os.path.realpath(py_exe))
+    roots = [py_dir, os.path.dirname(py_dir)]
+    sp_dirs = []
+    seen_sp = set()
+    for r in roots:
+        for rel in (("Lib", "site-packages"), ("lib", "site-packages")):
+            cand = os.path.join(r, *rel)
+            if os.path.isdir(cand):
+                rp = os.path.realpath(cand).lower()
+                if rp not in seen_sp:
+                    seen_sp.add(rp)
+                    sp_dirs.append(cand)
+        for lib_name in ("lib", "lib64"):
+            lib_dir = os.path.join(r, lib_name)
+            if not os.path.isdir(lib_dir):
+                continue
+            try:
+                for entry in os.scandir(lib_dir):
+                    if entry.is_dir() and entry.name.startswith("python"):
+                        for sub in ("site-packages", "dist-packages"):
+                            cand = os.path.join(entry.path, sub)
+                            if os.path.isdir(cand):
+                                rp = os.path.realpath(cand).lower()
+                                if rp not in seen_sp:
+                                    seen_sp.add(rp)
+                                    sp_dirs.append(cand)
+            except OSError:
+                pass
+    if not sp_dirs:
+        return None
+    found = {m: False for m in mods}
+    prefixes = {m: (m.lower(), m.lower().replace("_", "-")) for m in mods}
+    for sp in sp_dirs:
+        try:
+            with os.scandir(sp) as it:
+                for entry in it:
+                    name = entry.name.lower()
+                    for m, (p_us, p_hy) in prefixes.items():
+                        if found[m]:
+                            continue
+                        if (
+                            name == p_us
+                            or name == f"{p_us}.py"
+                            or name.startswith(f"{p_us}.cp")
+                            or name.startswith(f"{p_us}.") and name.endswith((".pyd", ".so"))
+                            or (name.endswith(".dist-info") and (name.startswith(f"{p_us}-") or name.startswith(f"{p_hy}-")))
+                        ):
+                            found[m] = True
+        except OSError:
+            pass
+    return found
+
+
 def _probe_comfy_accel(sel=None, launcher_id="", system_stats=None, force=False):
     """Lightweight cached probe of ComfyUI's Python attention packages, CLI flags, and Blackwell/cu130 readiness."""
     if sel is None:
-        disc = discover_comfyui(force=False)
+        disc = discover_comfyui(force=False, check_running=False)
         sel = disc.get("selected")
         launcher_id = launcher_id or disc.get("launcherId") or ""
     install_dir = (sel or {}).get("installDir") or ""
@@ -4996,21 +5052,26 @@ def _probe_comfy_accel(sel=None, launcher_id="", system_stats=None, force=False)
                 elif launcher.get("kind") == "bat":
                     py_exe = _find_embedded_python(launcher.get("cwd") or install_dir) or ""
             if py_exe and os.path.isfile(py_exe):
-                probe_code = (
-                    "import importlib.util, json; "
-                    "mods = ['sageattention','flash_attn','comfy_kitchen','triton','nunchaku','xformers']; "
-                    "out = {'mods': {m: importlib.util.find_spec(m) is not None for m in mods}}; "
-                    "print(json.dumps(out))"
-                )
-                try:
-                    rp = subprocess.run([py_exe, "-c", probe_code], capture_output=True, text=True, errors="replace", timeout=8, creationflags=NOWIN)
-                    if rp.returncode == 0 and rp.stdout.strip():
-                        parsed = json.loads(rp.stdout.strip().splitlines()[-1])
-                        for k, v in (parsed.get("mods") or {}).items():
-                            if k in installed:
-                                installed[k] = bool(v)
-                except Exception:
-                    pass
+                mods = list(installed.keys())
+                fast_found = None if force else _probe_comfy_packages_fast(py_exe, mods)
+                if fast_found is not None:
+                    installed.update(fast_found)
+                else:
+                    probe_code = (
+                        "import importlib.util, json; "
+                        "mods = ['sageattention','flash_attn','comfy_kitchen','triton','nunchaku','xformers']; "
+                        "out = {'mods': {m: importlib.util.find_spec(m) is not None for m in mods}}; "
+                        "print(json.dumps(out))"
+                    )
+                    try:
+                        rp = subprocess.run([py_exe, "-c", probe_code], capture_output=True, text=True, errors="replace", timeout=8, creationflags=NOWIN)
+                        if rp.returncode == 0 and rp.stdout.strip():
+                            parsed = json.loads(rp.stdout.strip().splitlines()[-1])
+                            for k, v in (parsed.get("mods") or {}).items():
+                                if k in installed:
+                                    installed[k] = bool(v)
+                    except Exception:
+                        pass
             try:
                 cli_args_py = os.path.join(os.path.realpath(install_dir), "comfy", "cli_args.py")
                 if os.path.isfile(cli_args_py):
@@ -5142,7 +5203,7 @@ def _probe_comfy_accel(sel=None, launcher_id="", system_stats=None, force=False)
 
 def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
     import shlex
-    disc = discover_comfyui(force=False)
+    disc = discover_comfyui(force=False, check_running=False)
     port = disc.get("port") or 8188
     if disc.get("selected"):
         try:
@@ -5159,9 +5220,9 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
         while time.monotonic() < deadline:
             if existing_proc.poll() is not None:
                 break
-            if _check_comfy_http(port, timeout=0.8) is not None:
+            if _check_comfy_http(port, timeout=0.6) is not None:
                 return {"ok": True, "started": True, "startedBySL": True, "url": _comfy_base_url(port), "pid": existing_proc.pid}
-            time.sleep(0.4)
+            time.sleep(0.15)
         if existing_proc.poll() is None:
             return {"ok": True, "starting": True, "alreadyStarting": True, "startedBySL": True, "url": _comfy_base_url(port), "pid": existing_proc.pid}
     sel = disc.get("selected")
@@ -5265,7 +5326,6 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
         comfy_state["last_scan_at"] = 0.0
         comfy_state["object_info_cache"] = None
         comfy_state["quick_preview_cache"] = None
-        comfy_state["accel_cache"] = None
     wait_limit = max(0, min(60, int(wait_secs if wait_secs is not None else 2)))
     deadline = time.monotonic() + max(0.35, float(wait_limit))
     while time.monotonic() < deadline:
@@ -5278,9 +5338,9 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
                 comfy_state["started_by_sl"] = False
                 comfy_state["last_error"] = msg
             raise RuntimeError(msg)
-        if _check_comfy_http(port, timeout=0.8) is not None:
+        if _check_comfy_http(port, timeout=0.6) is not None:
             return {"ok": True, "started": True, "startedBySL": True, "launcherId": launcher["id"], "url": _comfy_base_url(port), "pid": proc.pid, "attentionBackend": chosen_backend}
-        time.sleep(0.35)
+        time.sleep(0.15)
     return {"ok": True, "starting": True, "startedBySL": True, "launcherId": launcher["id"], "url": _comfy_base_url(port), "pid": proc.pid, "attentionBackend": chosen_backend}
 
 
@@ -5382,8 +5442,8 @@ def _comfy_json(method, path, payload=None, timeout=10):
         raise RuntimeError(detail) from err
 
 
-def comfy_status():
-    disc = discover_comfyui(force=False)
+def comfy_status(lite=False):
+    disc = discover_comfyui(force=False, check_running=False)
     off = disc.get("offlineModels") or {}
     ad_scan = disc.get("adetailerModels") or {}
     port = _effective_comfy_port()
@@ -5446,9 +5506,9 @@ def comfy_status():
         "startedBySL": bool(comfy_state["started_by_sl"]),
     }
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.35):
+        with socket.create_connection(("127.0.0.1", port), timeout=0.15):
             pass
-        st = _comfy_json("GET", "/system_stats", timeout=4)
+        st = _comfy_json("GET", "/system_stats", timeout=2.5 if lite else 4)
         out["reachable"] = True
         out["offline"] = False
         with comfy_lock:
@@ -5457,6 +5517,8 @@ def comfy_status():
         if devs:
             out["vramFree"] = int(devs[0].get("vram_free") or 0)
             out["vramTotal"] = int(devs[0].get("vram_total") or 0)
+        if lite:
+            return out
     except Exception:
         with comfy_lock:
             proc = comfy_state.get("proc")
@@ -5466,6 +5528,8 @@ def comfy_status():
             if rc is None:
                 out["starting"] = True
                 out["bootPid"] = proc.pid
+                if lite:
+                    out["logCue"] = _last_comfy_log_line()
             else:
                 tail = _last_comfy_log_line()
                 err = last_err or (f"ComfyUI exited early (code {rc})." + (f" {tail}" if tail else ""))
@@ -5514,17 +5578,49 @@ def comfy_status():
         oi_cache = comfy_state.get("object_info_cache")
         oi_port = comfy_state.get("object_info_port")
         oi_at = float(comfy_state.get("object_info_at") or 0.0)
-    if isinstance(oi_cache, dict) and oi_port == port and (time.monotonic() - oi_at) < 30.0:
+    if isinstance(oi_cache, dict) and oi_port == port and (time.monotonic() - oi_at) < 60.0:
         info = oi_cache
     else:
-        def object_info(node_cls):
-            try:
-                return _comfy_json("GET", f"/object_info/{quote(node_cls, safe='')}", timeout=2.5)
-            except Exception:
-                return {}
+        tls = threading.local()
+        conns = []
+        conns_lock = threading.Lock()
 
-        with ThreadPoolExecutor(8) as pool:
-            info = dict(zip(wanted, pool.map(object_info, wanted)))
+        def object_info(node_cls):
+            path = f"/object_info/{quote(node_cls, safe='')}"
+            for attempt in range(2):
+                conn = getattr(tls, "conn", None)
+                try:
+                    if conn is None:
+                        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2.5)
+                        tls.conn = conn
+                        with conns_lock:
+                            conns.append(conn)
+                    conn.request("GET", path, headers={"Connection": "keep-alive"})
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                    if resp.status == 200:
+                        return json.loads(raw.decode("utf-8", errors="replace") or "{}")
+                    return {}
+                except Exception:
+                    try:
+                        if conn is not None:
+                            conn.close()
+                    except Exception:
+                        pass
+                    tls.conn = None
+                    if attempt == 1:
+                        return {}
+            return {}
+
+        try:
+            with ThreadPoolExecutor(8) as pool:
+                info = dict(zip(wanted, pool.map(object_info, wanted)))
+        finally:
+            for c in conns:
+                try:
+                    c.close()
+                except Exception:
+                    pass
         with comfy_lock:
             comfy_state["object_info_cache"] = info
             comfy_state["object_info_port"] = port
@@ -11402,9 +11498,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, models_3d.find(qs.get("q", [""])[0], int(qs.get("page", ["0"])[0])))
             if route == "/comfy/discover":
                 force = (qs.get("force", ["0"])[0] or "0") in ("1", "true", "yes")
-                return self.reply(200, discover_comfyui(force=force))
+                fast = (qs.get("fast", ["0"])[0] or "0") in ("1", "true", "yes")
+                return self.reply(200, discover_comfyui(force=force, check_running=not fast))
             if route == "/comfy/status":
-                return self.reply(200, comfy_status())
+                lite = (qs.get("lite", ["0"])[0] or "0") in ("1", "true", "yes")
+                return self.reply(200, comfy_status(lite=lite))
             if route == "/comfy/accel":
                 force = (qs.get("force", ["0"])[0] or "0") in ("1", "true", "yes")
                 return self.reply(200, _probe_comfy_accel(force=force))

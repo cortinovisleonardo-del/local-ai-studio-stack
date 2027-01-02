@@ -545,13 +545,24 @@
 
   async function refreshDiscovery(force = false) {
     try {
-      lastDisc = await helper(`/comfy/discover${force ? "?force=1" : ""}`);
-      if (typeof lastDisc.autoStartComfy === "boolean") {
+      if (force) {
+        lastDisc = await helper("/comfy/discover?force=1&fast=1");
+        try { lastStatus = await helper("/comfy/status"); lastStatusAt = Date.now(); } catch { lastStatus = null; lastStatusAt = 0; }
+      } else {
+        const [discRes, stRes] = await Promise.all([
+          helper("/comfy/discover?fast=1").catch(() => null),
+          helper("/comfy/status").catch(() => null),
+        ]);
+        lastDisc = discRes;
+        lastStatus = stRes;
+        lastStatusAt = stRes ? Date.now() : 0;
+      }
+      if (lastDisc && typeof lastDisc.autoStartComfy === "boolean") {
         settings.autoStartComfy = lastDisc.autoStartComfy;
         saveSettings();
         if ($("cm-autostart")) $("cm-autostart").checked = settings.autoStartComfy;
       }
-      if (typeof lastDisc.comfySageAttention === "boolean" || typeof lastDisc.comfyFlashAttention === "boolean" || typeof lastDisc.comfyKitchenAttention === "boolean" || typeof lastDisc.comfyAutoAttention === "boolean") {
+      if (lastDisc && (typeof lastDisc.comfySageAttention === "boolean" || typeof lastDisc.comfyFlashAttention === "boolean" || typeof lastDisc.comfyKitchenAttention === "boolean" || typeof lastDisc.comfyAutoAttention === "boolean")) {
         attnConfig.backend = lastDisc.comfyAutoAttention ? "auto"
           : lastDisc.comfySageAttention ? "sage"
           : lastDisc.comfyKitchenAttention ? "ck"
@@ -561,7 +572,6 @@
         attnConfig.autoFix = lastDisc.comfyAutoFixErrors !== false;
       }
     } catch { lastDisc = null; }
-    try { lastStatus = await helper("/comfy/status"); lastStatusAt = Date.now(); } catch { lastStatus = null; lastStatusAt = 0; }
     renderAttentionBar();
     renderStatusBar();
     populateSelectors();
@@ -3516,38 +3526,36 @@
     renderStatusBar();
     try {
       while (Date.now() < deadline) {
-        await new Promise(r => setTimeout(r, 800));
+        const delayMs = i < 12 ? 300 : i < 40 ? 500 : 750;
+        await new Promise(r => setTimeout(r, delayMs));
         let st = null;
-        try { st = await helper("/comfy/status"); } catch {}
+        try { st = await helper("/comfy/status?lite=1"); } catch {}
         if (st) lastStatus = st;
         if (st?.reachable) {
+          // One full handshake now that the HTTP server is up
+          let full = st;
+          try { full = await helper("/comfy/status"); } catch {}
+          if (full) { lastStatus = full; lastStatusAt = Date.now(); }
           bootState = null;
           renderStatusBar();
-          return st;
+          return full || st;
         }
         if (st?.exited || st?.lastError) {
           throw new Error(st.lastError || `ComfyUI exited early (code ${st.exitCode ?? "?"}). Open Startup Log for details.`);
         }
         if (st && !st.starting) {
           notStartingStreak++;
-          if (notStartingStreak >= 5) {
+          if (notStartingStreak >= 8) {
             throw new Error("ComfyUI stopped booting before the server became reachable. Check Startup Log for details.");
           }
         } else {
           notStartingStreak = 0;
         }
         const pct = 8 + Math.min(8, Math.floor(i / 4));
-        let cue = `waiting for port ${port}…`;
-        try {
-          const logRes = await helper("/comfy/log?lines=10");
-          const lastLine = String(logRes?.text || "")
-            .split(/\r?\n/)
-            .map(l => stripAnsi(l))
-            .filter(Boolean)
-            .reverse()
-            .find(l => !/^---/.test(l));
-          if (lastLine) cue = `${lastLine.slice(0, 64)}${lastLine.length > 64 ? "…" : ""}`;
-        } catch {}
+        const rawCue = stripAnsi(String(st?.logCue || "")).trim();
+        const cue = rawCue && !/^---/.test(rawCue)
+          ? `${rawCue.slice(0, 64)}${rawCue.length > 64 ? "…" : ""}`
+          : `waiting for port ${port}…`;
         bootState = { ...bootState, active: true, port, pct, cue };
         renderStatusBar();
         onStatus?.(`Starting ComfyUI — ${cue}`, pct);

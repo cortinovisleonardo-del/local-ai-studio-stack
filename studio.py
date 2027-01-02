@@ -2,7 +2,7 @@
 
 Listens on 127.0.0.1 and only answers the SL Multitasker page (Host + Origin checks), so other sites can't start downloads.
 """
-import argparse, base64, csv, ctypes, glob, hashlib, hmac, html as html_mod, io, ipaddress, json, os, re, secrets, shutil, socket, struct, subprocess, sys, tempfile, threading, time, types, uuid, webbrowser, winreg, zlib
+import argparse, base64, csv, ctypes, glob, hashlib, hmac, html as html_mod, io, ipaddress, json, os, re, secrets, shutil, socket, struct, subprocess, sys, tempfile, threading, time, types, uuid, webbrowser, winreg, zipfile, zlib
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes as W
 import http.client
@@ -5045,10 +5045,19 @@ _COMFY_MODULE_CATALOG = {
         "category": "accel",
         "kind": "pip",
         "packageKey": "triton",
-        "pipArgs": ["triton-windows"] if os.name == "nt" else ["triton"],
+        "pipArgs": ["--upgrade", "triton-windows"] if os.name == "nt" else ["triton"],
         "summary": "GPU kernel compiler used by SageAttention and --enable-triton-backend.",
-        "speedNote": "Installs triton-windows on Windows or triton on Linux.",
-        "repoUrl": "https://github.com/triton-lang/triton",
+        "speedNote": "Installs/updates triton-windows (+ Python headers on Portable) or triton on Linux.",
+        "repoUrl": "https://github.com/woct0rdho/triton-windows" if os.name == "nt" else "https://github.com/triton-lang/triton",
+        "requires": "cuda_or_rocm",
+    },
+    "triton_py_dev": {
+        "name": "Triton / SageAttention Python Headers",
+        "category": "accel",
+        "kind": "py_dev_headers",
+        "summary": "Installs missing Include/ (Python.h) & libs/ (python3XX.lib) into Windows ComfyUI Portable and links it for tcc.exe.",
+        "speedNote": "Fixes 'Error running sage attention: tcc.exe returned non-zero exit status 1'.",
+        "repoUrl": "https://github.com/woct0rdho/triton-windows",
         "requires": "cuda_or_rocm",
     },
     "flash_attn": {
@@ -5128,7 +5137,11 @@ def _comfy_modules_status():
         if spec["kind"] == "git" and custom_nodes_dir:
             folder_ok = os.path.isdir(os.path.join(custom_nodes_dir, spec["folder"]))
         pkg_ok = bool(inst_pkgs.get(spec.get("packageKey", ""))) if spec["kind"] == "pip" else False
-        installed = bool(node_live or folder_ok or pkg_ok)
+        py_dev = _comfy_py_dev_status(py_exe) if spec["kind"] == "py_dev_headers" else None
+        if spec["kind"] == "py_dev_headers":
+            installed = bool(py_dev and py_dev.get("needed") and py_dev.get("ready"))
+        else:
+            installed = bool(node_live or folder_ok or pkg_ok)
         supported = True
         reason = ""
         if not install_dir:
@@ -5146,6 +5159,9 @@ def _comfy_modules_status():
         elif spec["kind"] == "pip" and not py_exe:
             supported = False
             reason = "Could not locate ComfyUI's Python executable."
+        elif spec["kind"] == "py_dev_headers" and not (py_dev and py_dev.get("needed")):
+            supported = False
+            reason = "Only needed for Windows ComfyUI Portable (embedded Python)."
         elif spec["kind"] == "update_comfy" and (not can_git or not is_git_comfy):
             supported = False
             reason = "ComfyUI is not a git clone here — update it with your ComfyUI updater."
@@ -5175,6 +5191,276 @@ def _comfy_modules_status():
         "modules": items,
         "job": job,
     }
+
+
+def _strip_win_long_prefix(path):
+    s = str(path or "")
+    if s.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + s[8:]
+    if s.startswith("\\\\?\\"):
+        return s[4:]
+    return s
+
+
+def _detect_embedded_py_ver(py_dir):
+    try:
+        names = os.listdir(py_dir)
+    except OSError:
+        return None
+    for n in names:
+        m = re.fullmatch(r"python(3)(\d+)\.(?:dll|_pth)", n, re.I)
+        if m:
+            return int(m.group(1)), int(m.group(2))
+    return None
+
+
+def _comfy_py_dev_status(py_exe):
+    """Inspect Windows embedded Python for Include/Python.h and libs/python3XX.lib needed by Triton's tcc.exe."""
+    if not py_exe or os.name != "nt":
+        return {"needed": False, "ready": True, "hasInclude": True, "hasLib": True, "hasTritonLib": True}
+    py_dir = _strip_win_long_prefix(os.path.dirname(os.path.realpath(py_exe)))
+    folder_name = os.path.basename(py_dir).lower()
+    is_embedded = folder_name in ("python_embedded", "python_embeded") or bool(glob.glob(os.path.join(py_dir, "python3*._pth")))
+    if not is_embedded:
+        return {"needed": False, "ready": True, "hasInclude": True, "hasLib": True, "hasTritonLib": True, "pyDir": py_dir}
+    ver = _detect_embedded_py_ver(py_dir)
+    if not ver:
+        return {"needed": False, "ready": True, "hasInclude": True, "hasLib": True, "hasTritonLib": True, "pyDir": py_dir}
+    major, minor = ver
+    lib_name = f"python{major}{minor}.lib"
+    inc_dir = ""
+    has_inc = False
+    for cand in (os.path.join(py_dir, "Include"), os.path.join(py_dir, "include")):
+        if os.path.isfile(os.path.join(cand, "Python.h")):
+            has_inc = True
+            inc_dir = cand
+            break
+    if not inc_dir:
+        inc_dir = os.path.join(py_dir, "Include")
+    libs_dir = os.path.join(py_dir, "libs")
+    has_lib = os.path.isfile(os.path.join(libs_dir, lib_name))
+    triton_lib_dir = os.path.join(py_dir, "Lib", "site-packages", "triton", "backends", "nvidia", "lib")
+    has_triton_lib = True if not os.path.isdir(triton_lib_dir) else os.path.isfile(os.path.join(triton_lib_dir, lib_name))
+    ready = bool(has_inc and has_lib and has_triton_lib)
+    return {
+        "needed": True,
+        "ready": ready,
+        "hasInclude": has_inc,
+        "hasLib": has_lib,
+        "hasTritonLib": has_triton_lib,
+        "major": major,
+        "minor": minor,
+        "libName": lib_name,
+        "pyDir": py_dir,
+        "includeDir": inc_dir,
+        "libsDir": libs_dir,
+        "tritonLibDir": triton_lib_dir if os.path.isdir(triton_lib_dir) else "",
+    }
+
+
+def _sync_triton_python_lib(py_exe):
+    """Ensure python3XX.lib is also visible inside triton/backends/nvidia/lib since tcc.exe omits python_embedded/libs."""
+    info = _comfy_py_dev_status(py_exe)
+    if not info.get("needed") or not info.get("hasLib"):
+        return False
+    triton_lib_dir = info.get("tritonLibDir") or ""
+    if not triton_lib_dir or not os.path.isdir(triton_lib_dir):
+        return False
+    lib_name = info["libName"]
+    src = os.path.join(info["libsDir"], lib_name)
+    dst = os.path.join(triton_lib_dir, lib_name)
+    if os.path.isfile(src) and not os.path.isfile(dst):
+        try:
+            shutil.copyfile(src, dst)
+            return True
+        except OSError:
+            return False
+    return False
+
+
+def _triton_probe_env(py_exe, base_env=None):
+    env = dict(base_env if base_env is not None else os.environ)
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    if os.name == "nt":
+        for tv in ("TMP", "TEMP"):
+            if env.get(tv):
+                env[tv] = _strip_win_long_prefix(env[tv])
+        if not env.get("TRITON_CACHE_DIR"):
+            base_tmp = _strip_win_long_prefix(env.get("TEMP") or tempfile.gettempdir())
+            env["TRITON_CACHE_DIR"] = os.path.join(base_tmp, "triton_cache")
+        if py_exe and os.path.isfile(py_exe):
+            py_dev = _comfy_py_dev_status(py_exe)
+            if py_dev.get("needed"):
+                inc_dir = py_dev.get("includeDir") or ""
+                libs_dir = py_dev.get("libsDir") or ""
+                if py_dev.get("hasLib") and os.path.isdir(libs_dir):
+                    for ek in ("LIBRARY_PATH", "LIB"):
+                        cur = env.get(ek, "")
+                        env[ek] = f"{libs_dir};{cur}" if cur else libs_dir
+                if py_dev.get("hasInclude") and os.path.isdir(inc_dir):
+                    for ek in ("C_INCLUDE_PATH", "INCLUDE"):
+                        cur = env.get(ek, "")
+                        env[ek] = f"{inc_dir};{cur}" if cur else inc_dir
+    return env
+
+
+def _probe_triton_cuda_utils(py_exe, env=None, force=False):
+    """Verify Triton's tcc.exe can compile CudaUtils (pre-warming the cache and catching \\\\?\\\\ / missing-lib failures)."""
+    if os.name != "nt" or not py_exe or not os.path.isfile(py_exe):
+        return {"checked": False, "ok": True, "reason": "", "detail": ""}
+    _sync_triton_python_lib(py_exe)
+    py_dev = _comfy_py_dev_status(py_exe)
+    if py_dev.get("needed") and not py_dev.get("ready"):
+        return {
+            "checked": True,
+            "ok": False,
+            "reason": "missing_headers",
+            "detail": f"Missing Include/Python.h or {py_dev.get('libName') or 'python3XX.lib'}",
+        }
+    py_dir = _strip_win_long_prefix(os.path.dirname(os.path.realpath(py_exe)))
+    driver_py = os.path.join(py_dir, "Lib", "site-packages", "triton", "backends", "nvidia", "driver.py")
+    if not os.path.isfile(driver_py):
+        return {"checked": False, "ok": True, "reason": "", "detail": ""}
+    try:
+        drv_mtime = os.stat(driver_py).st_mtime_ns
+    except OSError:
+        drv_mtime = 0
+    cache_key = (os.path.realpath(py_exe).lower(), bool(py_dev.get("ready")), drv_mtime)
+    if not force:
+        with comfy_lock:
+            cached = (comfy_state.get("triton_probe_cache") or {}).get(cache_key)
+        if isinstance(cached, dict):
+            return dict(cached)
+    run_env = _triton_probe_env(py_exe, env)
+    try:
+        rp = subprocess.run(
+            [py_exe, "-c", "import triton.backends.nvidia.driver as d; d.CudaUtils()"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            env=run_env,
+            timeout=15,
+            creationflags=NOWIN,
+        )
+        out_txt = f"{rp.stdout or ''}\n{rp.stderr or ''}".strip()
+        if rp.returncode == 0:
+            res = {"checked": True, "ok": True, "reason": "", "detail": ""}
+        else:
+            low = out_txt.lower()
+            if "\\\\?\\" in out_txt or "\\\\?\\" in low:
+                reason = "long_path"
+            elif "python.h" in low or "lpython" in low:
+                reason = "missing_headers"
+            elif "cuda.h" in low or "lcuda" in low:
+                reason = "cuda_lib"
+            else:
+                reason = "tcc_failed"
+            snippet = re.sub(r"\s+", " ", out_txt)[-260:]
+            res = {"checked": True, "ok": False, "reason": reason, "detail": snippet}
+    except Exception as e:
+        res = {"checked": True, "ok": False, "reason": "tcc_failed", "detail": str(e)[:200]}
+    with comfy_lock:
+        cache = comfy_state.setdefault("triton_probe_cache", {})
+        if len(cache) > 16:
+            cache.clear()
+        cache[cache_key] = dict(res)
+    return res
+
+
+def _install_windows_py_dev_headers(py_exe):
+    """Download Python include/ & libs/ from woct0rdho/triton-windows releases into Windows embedded Python."""
+    info = _comfy_py_dev_status(py_exe)
+    if not info.get("needed"):
+        _append_module_log("Not a Windows embedded Python folder; no header fix needed.")
+        return
+    if info["hasInclude"] and info["hasLib"]:
+        copied = _sync_triton_python_lib(py_exe)
+        _append_module_log(
+            f"Python {info['major']}.{info['minor']} headers and {info['libName']} are already installed"
+            + (" (linked into Triton nvidia/lib)." if copied else ".")
+        )
+        return
+    major, minor = info["major"], info["minor"]
+    py_dir = os.path.realpath(info["pyDir"])
+    _append_module_log(f"Looking up Python {major}.{minor} include/libs package from triton-windows releases…")
+    req = Request(
+        "https://api.github.com/repos/woct0rdho/triton-windows/releases?per_page=15",
+        headers={"User-Agent": "SLMultitasker", "Accept": "application/vnd.github+json"},
+    )
+    try:
+        with urlopen(req, timeout=20) as resp:
+            releases = json.loads(resp.read().decode("utf-8", errors="replace") or "[]")
+    except Exception as e:
+        raise RuntimeError(f"Could not query triton-windows releases on GitHub: {e}")
+    pat = re.compile(rf"^python_{major}\.{minor}(?:\.(\d+))?_include_libs\.zip$", re.I)
+    best = None
+    for rel in releases if isinstance(releases, list) else []:
+        for asset in (rel.get("assets") or []) if isinstance(rel, dict) else []:
+            name = str(asset.get("name") or "")
+            url = str(asset.get("browser_download_url") or "")
+            m = pat.match(name)
+            if not m or not url.startswith("https://github.com/woct0rdho/triton-windows/releases/download/"):
+                continue
+            patch_num = int(m.group(1) or 0)
+            size = int(asset.get("size") or 0)
+            if size > 30 * 1024 * 1024:
+                continue
+            cand = (patch_num, name, url)
+            if best is None or cand[0] > best[0]:
+                best = cand
+    if not best:
+        raise RuntimeError(
+            f"No python_{major}.{minor}.*_include_libs.zip found in triton-windows releases. "
+            "Check https://github.com/woct0rdho/triton-windows/releases."
+        )
+    _, asset_name, dl_url = best
+    _append_module_log(f"Downloading {asset_name}…")
+    dl_req = Request(dl_url, headers={"User-Agent": "SLMultitasker"})
+    with urlopen(dl_req, timeout=60) as resp:
+        blob = resp.read(30 * 1024 * 1024 + 1)
+    if len(blob) > 30 * 1024 * 1024:
+        raise RuntimeError("Downloaded header archive exceeded 30 MB limit.")
+    extracted = 0
+    with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+        for zinfo in zf.infolist():
+            if zinfo.is_dir():
+                continue
+            norm = zinfo.filename.replace("\\", "/").lstrip("/")
+            parts = [p for p in norm.split("/") if p and p != "."]
+            if not parts or ".." in parts:
+                continue
+            # Handle optional wrapper directory (e.g. python_3.13.2_include_libs/include/...)
+            idx = -1
+            target_root = ""
+            for i, p in enumerate(parts):
+                low_p = p.lower()
+                if low_p == "include":
+                    idx = i
+                    target_root = os.path.join(py_dir, "Include")
+                    break
+                if low_p == "libs":
+                    idx = i
+                    target_root = os.path.join(py_dir, "libs")
+                    break
+            if idx < 0 or idx + 1 >= len(parts):
+                continue
+            rel_sub = os.path.join(*parts[idx + 1:])
+            dst = os.path.realpath(os.path.join(target_root, rel_sub))
+            root_real = os.path.realpath(target_root)
+            if not dst.startswith(root_real + os.sep):
+                continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with zf.open(zinfo, "r") as src_f, open(dst, "wb") as out_f:
+                shutil.copyfileobj(src_f, out_f)
+            extracted += 1
+    if extracted == 0:
+        raise RuntimeError("Archive contained no include/ or libs/ files.")
+    copied = _sync_triton_python_lib(py_exe)
+    _append_module_log(
+        f"Extracted {extracted} header/lib files into {py_dir}"
+        + (" and copied " + info["libName"] + " into triton/backends/nvidia/lib." if copied else ".")
+    )
 
 
 def _append_module_log(line):
@@ -5311,8 +5597,10 @@ def install_comfy_module(module_id):
         kind = spec["kind"]
         if kind in ("git", "update_comfy") and shutil.which("git") is None:
             raise ValueError("Git is not installed or not on PATH.")
-        if kind == "pip" and not py_exe:
+        if kind in ("pip", "py_dev_headers") and not py_exe:
             raise ValueError("Could not locate ComfyUI's Python executable.")
+        if kind == "py_dev_headers" and not _comfy_py_dev_status(py_exe).get("needed"):
+            raise ValueError("This fix is only needed for Windows ComfyUI Portable (embedded Python).")
         if kind == "update_comfy" and not os.path.isdir(os.path.join(install_dir, ".git")):
             raise ValueError("This ComfyUI folder is not a git clone. Update it with your ComfyUI updater.")
 
@@ -5365,6 +5653,29 @@ def install_comfy_module(module_id):
                 rc = _run_module_cmd(argv, cwd=install_dir, timeout=600)
                 if rc != 0:
                     raise RuntimeError(f"pip install failed (exit code {rc}). Check the log output above.")
+                if mod_id in ("triton", "sageattention") and os.name == "nt":
+                    py_dev = _comfy_py_dev_status(py_exe)
+                    if py_dev.get("needed") and not py_dev.get("ready"):
+                        _append_module_log("Checking Windows embedded Python headers/libs for Triton tcc.exe…")
+                        try:
+                            _install_windows_py_dev_headers(py_exe)
+                        except Exception as he:
+                            _append_module_log(f"Warning: could not auto-install Python headers ({he}). Run 'Triton / SageAttention Python Headers' later.")
+                    _sync_triton_python_lib(py_exe)
+                    tp = _probe_triton_cuda_utils(py_exe, force=True)
+                    if tp.get("checked"):
+                        if tp.get("ok"):
+                            _append_module_log("Verified: Triton CudaUtils compiled cleanly for SageAttention.")
+                        else:
+                            _append_module_log(f"Triton preflight warning ({tp.get('reason')}): {tp.get('detail')}")
+            elif kind == "py_dev_headers":
+                _install_windows_py_dev_headers(py_exe)
+                tp = _probe_triton_cuda_utils(py_exe, force=True)
+                if tp.get("checked"):
+                    if tp.get("ok"):
+                        _append_module_log("Verified: Triton CudaUtils compiled cleanly for SageAttention.")
+                    else:
+                        _append_module_log(f"Triton check still failed ({tp.get('reason')}): {tp.get('detail')}. Try updating Triton in ComfyUI Modules.")
             elif kind == "update_comfy":
                 _git_update_repo(install_dir, "ComfyUI core", timeout=240)
                 req_path = os.path.join(install_dir, "requirements.txt")
@@ -5378,6 +5689,7 @@ def install_comfy_module(module_id):
                 comfy_state["accel_cache"] = None
                 comfy_state["object_info_cache"] = None
                 comfy_state["node_schema_cache"] = {}
+                comfy_state["triton_probe_cache"] = {}
                 comfy_state["modules_need_restart"] = True
         except Exception as e:
             err_msg = str(e)
@@ -5523,9 +5835,28 @@ def _probe_comfy_accel(sel=None, launcher_id="", system_stats=None, force=False)
                     flags["disable_auto_launch"] = "--disable-auto-launch" in txt
             except Exception:
                 pass
+        py_dev_info = {"needed": False, "ready": True}
+        triton_probe = {"checked": False, "ok": True, "reason": "", "detail": ""}
+        if install_dir and os.path.isdir(install_dir):
+            launcher_probe = _detect_comfy_launcher(install_dir, variant, launcher_id)
+            py_probe = launcher_probe["exe"] if (launcher_probe and launcher_probe.get("kind") == "python") else _find_embedded_python(install_dir)
+            if py_probe and os.path.isfile(py_probe):
+                py_dev_info = _comfy_py_dev_status(py_probe)
+                if os.name == "nt" and (installed.get("sageattention") or installed.get("triton")):
+                    triton_probe = _probe_triton_cuda_utils(py_probe, force=force)
         base = {
             "installedBackends": installed,
             "supportedFlags": flags,
+            "pyDev": {
+                "needed": bool(py_dev_info.get("needed")),
+                "ready": bool(py_dev_info.get("ready", True)),
+                "hasInclude": bool(py_dev_info.get("hasInclude", True)),
+                "hasLib": bool(py_dev_info.get("hasLib", True)),
+                "hasTritonLib": bool(py_dev_info.get("hasTritonLib", True)),
+                "libName": py_dev_info.get("libName", ""),
+                "version": f"{py_dev_info['major']}.{py_dev_info['minor']}" if py_dev_info.get("major") else "",
+            },
+            "tritonProbe": triton_probe,
         }
         with comfy_lock:
             comfy_state["accel_cache"] = dict(base)
@@ -5571,9 +5902,12 @@ def _probe_comfy_accel(sel=None, launcher_id="", system_stats=None, force=False)
     nvfp4_ready = bool(is_blackwell and is_cu130)
     inst = out["installedBackends"]
     flg = out["supportedFlags"]
+    py_dev = out.get("pyDev") or {}
+    tp = out.get("tritonProbe") or {}
+    sage_blocked = bool((py_dev.get("needed") and not py_dev.get("ready", True)) or (tp.get("checked") and not tp.get("ok", True)))
     # Pick the safest, fastest attention backend for this hardware
     if vendor == "nvidia":
-        if inst.get("sageattention") and flg.get("sage"):
+        if inst.get("sageattention") and flg.get("sage") and not sage_blocked:
             rec = "sage"
         elif inst.get("comfy_kitchen") and flg.get("ck"):
             rec = "ck"
@@ -5588,7 +5922,7 @@ def _probe_comfy_accel(sel=None, launcher_id="", system_stats=None, force=False)
         rec = "default"
     else:
         # Before ComfyUI connects and reports device info, only auto-pick if installed
-        if inst.get("sageattention") and flg.get("sage"):
+        if inst.get("sageattention") and flg.get("sage") and not sage_blocked:
             rec = "sage"
         elif inst.get("comfy_kitchen") and flg.get("ck"):
             rec = "ck"
@@ -5598,6 +5932,24 @@ def _probe_comfy_accel(sel=None, launcher_id="", system_stats=None, force=False)
             rec = "default"
     warnings = []
     tips = []
+    if py_dev.get("needed") and not py_dev.get("ready", True) and (inst.get("sageattention") or inst.get("triton")):
+        ver_lbl = f"Python {py_dev.get('version')}" if py_dev.get("version") else "embedded Python"
+        lib_lbl = py_dev.get("libName") or "python3XX.lib"
+        warnings.append(
+            f"ComfyUI Portable ({ver_lbl}) is missing Include/Python.h or {lib_lbl} — SageAttention skipped so generation stays fast. "
+            "Open ComfyUI Modules and click Fix on 'Triton / SageAttention Python Headers'."
+        )
+    elif tp.get("checked") and not tp.get("ok", True) and (inst.get("sageattention") or inst.get("triton")):
+        if tp.get("reason") == "long_path":
+            warnings.append(
+                "Triton tcc.exe failed on a Windows \\\\?\\ path — SageAttention skipped so generation stays fast. "
+                "Open ComfyUI Modules and click Update on 'Triton' (or use Default/CK attention)."
+            )
+        else:
+            warnings.append(
+                "Triton / SageAttention failed its compiler check — SageAttention skipped so ComfyUI won't stall retrying tcc.exe. "
+                "Open ComfyUI Modules and Update Triton + SageAttention."
+            )
     if is_blackwell and cuda_tag and not is_cu130:
         warnings.append(f"RTX 50-series GPU detected on PyTorch {cuda_tag}. Upgrade ComfyUI to PyTorch cu130 for native NVFP4 (~2x faster than FP8).")
     if is_blackwell and inst.get("xformers"):
@@ -5701,6 +6053,44 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
         chosen_backend = "flash"
     else:
         chosen_backend = "default"
+
+    py_for_env = (
+        _find_embedded_python(launcher["cwd"])
+        if launcher["kind"] == "bat"
+        else (launcher.get("exe") if launcher["kind"] == "python" else "")
+    )
+    py_dev_warn = ""
+    if os.name == "nt" and py_for_env and os.path.isfile(py_for_env):
+        _sync_triton_python_lib(py_for_env)
+        if chosen_backend == "sage" or use_triton or (use_auto and inst.get("sageattention")):
+            py_dev = _comfy_py_dev_status(py_for_env)
+            if py_dev.get("needed") and (not py_dev.get("hasInclude") or not py_dev.get("hasLib")):
+                try:
+                    _install_windows_py_dev_headers(py_for_env)
+                    with comfy_lock:
+                        comfy_state["accel_cache"] = None
+                        comfy_state["triton_probe_cache"] = {}
+                except Exception as he:
+                    py_dev_warn = f"[SL Multitasker] Auto-fix for embedded Python headers failed: {he}\n"
+            tp = _probe_triton_cuda_utils(py_for_env)
+            if tp.get("checked") and not tp.get("ok", True):
+                if chosen_backend == "sage" or (use_auto and inst.get("sageattention")):
+                    fallback_backend = (
+                        "ck" if (allow_ck and flg.get("ck") and inst.get("comfy_kitchen"))
+                        else "flash" if (cuda_ok and flg.get("flash") and inst.get("flash_attn"))
+                        else "default"
+                    )
+                    py_dev_warn += (
+                        f"[SL Multitasker] Triton tcc.exe preflight failed ({tp.get('reason')}: {tp.get('detail')}); "
+                        f"switching from SageAttention to {fallback_backend} so generation won't stall.\n"
+                    )
+                    chosen_backend = fallback_backend
+                if use_triton:
+                    use_triton = False
+                    py_dev_warn += "[SL Multitasker] Disabled --enable-triton-backend because Triton compiler check failed.\n"
+            elif tp.get("checked") and tp.get("ok") and use_auto and inst.get("sageattention") and cuda_ok and flg.get("sage"):
+                chosen_backend = "sage"
+
     attn_flags = []
     if chosen_backend == "sage":
         attn_flags.append("--use-sage-attention")
@@ -5744,14 +6134,14 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
     else:
         cmd = [launcher["exe"]]
     flags = NOWIN if os.name == "nt" else 0
-    env = dict(os.environ)
-    env["PYTHONUNBUFFERED"] = "1"
-    env["PYTHONIOENCODING"] = "utf-8"
+    env = _triton_probe_env(py_for_env)
     if use_triton:
         env["TORCH_COMPILE_DISABLE"] = "0"
     log_fp = open(COMFY_LOG, "a", encoding="utf-8", errors="replace")
     try:
         log_fp.write(f"\n--- SL Multitasker starting ComfyUI via {launch_desc} on port {port} ({time.strftime('%Y-%m-%d %H:%M:%S')}) ---\n")
+        if py_dev_warn:
+            log_fp.write(py_dev_warn)
         log_fp.flush()
         proc = subprocess.Popen(
             cmd,

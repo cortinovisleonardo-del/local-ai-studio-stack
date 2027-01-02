@@ -1982,7 +1982,9 @@
           ? "Installing…"
           : m.kind === "update_comfy"
             ? (m.installed ? "Update" : "Update ComfyUI")
-            : m.installed ? "Update" : "Install";
+            : m.kind === "py_dev_headers"
+              ? (m.installed ? "Re-check" : "Fix")
+              : m.installed ? "Update" : "Install";
         row.appendChild(info);
         row.appendChild(act);
         list.appendChild(row);

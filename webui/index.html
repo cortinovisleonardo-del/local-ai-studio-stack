@@ -1672,7 +1672,19 @@
               <button type="button" id="cm-enhance-undo" class="quiet" hidden title="Restore your previous prompt text">Undo</button>
               <button type="button" id="cm-prompt-clean" class="quiet" title="Clean extra commas/spaces and deduplicate tags (keeps weights)">Clean</button>
               <button type="button" id="qol-tpl-open-img" class="quiet" title="Insert or save prompt templates">Templates</button>
-              <span id="cm-prompt-tokens" class="cm-tok-count" title="Approximate CLIP tokens (75 per chunk). Tip: Ctrl+↑/↓ adjusts tag weight.">0 / 75</span>
+              <span id="cm-prompt-tokens" class="cm-tok-count" title="Approximate CLIP tokens (75 per chunk). Tip: Ctrl+↑/↓ adjusts weight (±0.1), Ctrl+Shift+↑/↓ (±0.05).">0 / 75</span>
+            </div>
+            <div id="cm-weight-bar" class="cm-weight-bar" role="group" aria-label="Prompt word weight">
+              <span class="cm-w-lbl" title="Select text or place cursor inside a tag, then adjust weight like (dark_skin:2)">Weight</span>
+              <div class="cm-w-step">
+                <button type="button" data-w-delta="-0.1" title="Decrease weight by 0.1 (Ctrl+↓)">−</button>
+                <button type="button" id="cm-w-val" data-w-set="1" title="Current tag weight — click to reset to 1.0">1.0</button>
+                <button type="button" data-w-delta="0.1" title="Increase weight by 0.1 (Ctrl+↑)">+</button>
+              </div>
+              <button type="button" class="chipbtn" data-w-set="0.8" title="Soften tag (0.8×)">0.8</button>
+              <button type="button" class="chipbtn" data-w-set="1.2" title="Boost tag (1.2×)">1.2</button>
+              <button type="button" class="chipbtn" data-w-set="1.5" title="Strong boost (1.5×)">1.5</button>
+              <button type="button" class="chipbtn" data-w-set="2" title="Double weight like (word:2)">2×</button>
             </div>
             <div id="cm-trig-bar" class="cm-trig-bar" hidden role="group" aria-label="Active model trigger words"></div>
             <div id="cm-prompt-lint" hidden></div>

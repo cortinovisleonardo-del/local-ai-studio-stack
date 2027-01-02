@@ -5038,36 +5038,104 @@ def _probe_comfy_accel(sel=None, launcher_id="", system_stats=None, force=False)
     sys_info = st.get("system") or {}
     devs = st.get("devices") or []
     pt_live = str(sys_info.get("pytorch_version") or "")
-    gpu_name = str(devs[0].get("name") or "") if devs else ""
+    dev0 = devs[0] if devs else {}
+    gpu_name = str(dev0.get("name") or "")
+    dev_type = str(dev0.get("type") or "").lower()
+    vram_total = int(dev0.get("vram_total") or 0)
     cuda_match = re.search(r"\+cu(\d+)", pt_live, re.I)
     cuda_tag = f"cu{cuda_match.group(1)}" if cuda_match else ""
     is_cu130 = bool(cuda_match and int(cuda_match.group(1)) >= 130)
+    is_rocm = bool(re.search(r"\+rocm|hip", pt_live, re.I))
+    is_xpu = bool(dev_type == "xpu" or re.search(r"\+xpu|\bintel\b|\barc\b", f"{pt_live} {gpu_name}", re.I))
+    is_mps = bool(dev_type == "mps" or re.search(r"\bmps\b|apple\s*m\d", gpu_name, re.I) or (not devs and sys.platform == "darwin"))
+    is_dml = bool(dev_type in ("privateuseone", "directml") or "directml" in gpu_name.lower())
+    is_amd = bool(is_rocm or is_dml or re.search(r"\bamd\b|\bradeon\b|\brx\s*\d", gpu_name, re.I))
+    is_cpu = bool(dev_type == "cpu" or re.search(r"\+cpu\b", pt_live, re.I) or (bool(devs) and "cpu" in gpu_name.lower() and not (is_amd or is_xpu or is_mps)))
     is_blackwell = bool(re.search(r"rtx\s*50\d\d|blackwell|gb20\d|b100|b200|rtx\s*pro\s*6000", gpu_name, re.I))
+    is_ada = bool(re.search(r"rtx\s*40\d\d|\bl40s?\b|\bl4\b", gpu_name, re.I))
+    is_ampere_turing = bool(re.search(r"rtx\s*[23]\d\d\d|gtx\s*16\d\d|a100|a10|a40|t4", gpu_name, re.I))
+    is_nvidia = bool((dev_type == "cuda" and not is_rocm) or is_blackwell or is_ada or is_ampere_turing or re.search(r"nvidia|geforce|quadro|tesla|rtx|gtx", gpu_name, re.I) or cuda_match)
+    if is_nvidia:
+        vendor = "nvidia"
+    elif is_amd:
+        vendor = "amd"
+    elif is_xpu:
+        vendor = "intel"
+    elif is_mps:
+        vendor = "apple"
+    elif is_cpu:
+        vendor = "cpu"
+    else:
+        vendor = "unknown"
     nvfp4_ready = bool(is_blackwell and is_cu130)
     inst = out["installedBackends"]
     flg = out["supportedFlags"]
-    if inst.get("sageattention") and flg.get("sage"):
-        rec = "sage"
-    elif inst.get("comfy_kitchen") and flg.get("ck"):
-        rec = "ck"
-    elif inst.get("flash_attn") and flg.get("flash"):
-        rec = "flash"
-    else:
+    # Pick the safest, fastest attention backend for this hardware
+    if vendor == "nvidia":
+        if inst.get("sageattention") and flg.get("sage"):
+            rec = "sage"
+        elif inst.get("comfy_kitchen") and flg.get("ck"):
+            rec = "ck"
+        elif inst.get("flash_attn") and flg.get("flash"):
+            rec = "flash"
+        else:
+            rec = "default"
+    elif vendor == "amd" and is_rocm:
+        # Comfy Kitchen has a native HIP/ROCm backend; avoid CUDA-only Sage/Flash by default
+        rec = "ck" if (inst.get("comfy_kitchen") and flg.get("ck")) else "default"
+    elif vendor in ("amd", "intel", "apple", "cpu"):
         rec = "default"
+    else:
+        # Before ComfyUI connects and reports device info, only auto-pick if installed
+        if inst.get("sageattention") and flg.get("sage"):
+            rec = "sage"
+        elif inst.get("comfy_kitchen") and flg.get("ck"):
+            rec = "ck"
+        elif inst.get("flash_attn") and flg.get("flash"):
+            rec = "flash"
+        else:
+            rec = "default"
     warnings = []
+    tips = []
     if is_blackwell and cuda_tag and not is_cu130:
         warnings.append(f"RTX 50-series GPU detected on PyTorch {cuda_tag}. Upgrade ComfyUI to PyTorch cu130 for native NVFP4 (~2x faster than FP8).")
     if is_blackwell and inst.get("xformers"):
         warnings.append("xFormers is installed — avoid updating it on RTX 50-series so it doesn't downgrade PyTorch away from cu130.")
+    if is_ada:
+        tips.append("RTX 40-series: best speed uses FP8/INT8 models + SageAttention + ForecastCache.")
+    elif is_ampere_turing:
+        tips.append("RTX 20/30-series: best speed uses INT8/FP16 models + SageAttention + ForecastCache (no native NVFP4).")
+    elif vendor == "amd" and is_rocm:
+        tips.append("AMD ROCm: Comfy Kitchen (CK) or SDPA + ForecastCache gives the best speedup.")
+    elif vendor == "amd" and is_dml:
+        tips.append("AMD DirectML: use SDPA + ForecastCache + Fast Tiny VAE (CUDA/Triton flags skipped).")
+    elif vendor == "intel":
+        tips.append("Intel Arc/XPU: use SDPA + ForecastCache + Fast Tiny VAE (CUDA/Triton flags skipped).")
+    elif vendor == "apple":
+        tips.append("Apple Silicon (MPS): use SDPA + ForecastCache + Fast Tiny VAE (CUDA/Triton flags skipped).")
+    elif vendor == "cpu":
+        tips.append("CPU mode: enable ForecastCache + Fast Tiny VAE and use small/distilled models.")
+    if 0 < vram_total <= 6.5 * (1024 ** 3):
+        tips.append("Low VRAM (≤6 GB): turn on Fast Tiny VAE + ForecastCache to avoid slow offloading.")
     out.update({
+        "vendor": vendor,
+        "isRoCM": is_rocm,
+        "isDirectML": is_dml,
+        "isXPU": is_xpu,
+        "isMPS": is_mps,
+        "isCPU": is_cpu,
+        "cudaOnlySupported": vendor in ("nvidia", "unknown"),
         "pytorchVersion": pt_live,
         "cudaTag": cuda_tag,
         "isCu130": is_cu130,
         "isBlackwell": is_blackwell,
+        "isAda": is_ada,
+        "isAmpereTuring": is_ampere_turing,
         "nvfp4Ready": nvfp4_ready,
         "gpuName": gpu_name,
         "recommendedBackend": rec,
         "warning": " ".join(warnings),
+        "tip": " ".join(tips),
     })
     return out
 
@@ -5119,13 +5187,15 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
     use_ck = bool(cfg.get("comfyKitchenAttention"))
     use_triton = bool(cfg.get("comfyTritonAttention"))
     use_flash = bool(cfg.get("comfyFlashAttention"))
+    cuda_ok = bool(accel.get("cudaOnlySupported", True))
+    allow_ck = cuda_ok or bool(accel.get("isRoCM"))
     if use_auto:
         chosen_backend = accel.get("recommendedBackend") or "default"
-    elif use_sage and (flg.get("sage") or not any(flg.values())):
+    elif use_sage and cuda_ok and (flg.get("sage") or not any(flg.values())):
         chosen_backend = "sage"
-    elif use_ck and flg.get("ck") and (inst.get("comfy_kitchen") or not any(inst.values())):
+    elif use_ck and allow_ck and flg.get("ck") and (inst.get("comfy_kitchen") or not any(inst.values())):
         chosen_backend = "ck"
-    elif use_flash and (flg.get("flash") or not any(flg.values())):
+    elif use_flash and cuda_ok and (flg.get("flash") or not any(flg.values())):
         chosen_backend = "flash"
     else:
         chosen_backend = "default"
@@ -5136,7 +5206,7 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
         attn_flags.append("--use-ck-attention")
     elif chosen_backend == "flash":
         attn_flags.append("--use-flash-attention")
-    if use_triton and flg.get("triton_backend"):
+    if use_triton and (cuda_ok or bool(accel.get("isRoCM"))) and flg.get("triton_backend"):
         attn_flags.append("--enable-triton-backend")
     if launcher["kind"] == "bat":
         emb_py = _find_embedded_python(launcher["cwd"])

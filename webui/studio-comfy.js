@@ -1187,19 +1187,19 @@
     const accel = lastStatus?.accel || null;
     const inst = accel?.installedBackends || {};
     const flg = accel?.supportedFlags || {};
+    const cudaOk = accel ? accel.cudaOnlySupported !== false : true;
+    const ckOk = cudaOk || Boolean(accel?.isRoCM);
     bar.querySelectorAll("[data-attn]").forEach(btn => {
       const k = btn.dataset.attn;
       btn.setAttribute("aria-pressed", String(k === attnConfig.backend));
+      btn.disabled = Boolean(accel && ((k === "sage" || k === "flash") && !cudaOk || (k === "ck" && !ckOk)));
       if (accel) {
         if (k === "sage") {
-          const ok = inst.sageattention && flg.sage;
-          btn.title = ok ? "SageAttention installed & ready" : "SageAttention not detected in ComfyUI Python";
+          btn.title = !cudaOk ? "SageAttention is NVIDIA/CUDA-only" : (inst.sageattention && flg.sage) ? "SageAttention installed & ready" : "SageAttention not detected in ComfyUI Python";
         } else if (k === "ck") {
-          const ok = inst.comfy_kitchen && flg.ck;
-          btn.title = ok ? "Comfy Kitchen installed & ready (--use-ck-attention)" : "Comfy Kitchen (--use-ck-attention) not detected; will safely fall back";
+          btn.title = !ckOk ? "Comfy Kitchen requires NVIDIA CUDA or AMD ROCm" : (inst.comfy_kitchen && flg.ck) ? "Comfy Kitchen installed & ready (--use-ck-attention)" : "Comfy Kitchen (--use-ck-attention) not detected; will safely fall back";
         } else if (k === "flash") {
-          const ok = inst.flash_attn && flg.flash;
-          btn.title = ok ? "FlashAttention installed & ready" : "FlashAttention not detected in ComfyUI Python";
+          btn.title = !cudaOk ? "FlashAttention is NVIDIA/CUDA-only" : (inst.flash_attn && flg.flash) ? "FlashAttention installed & ready" : "FlashAttention not detected in ComfyUI Python";
         } else if (k === "auto") {
           const rec = accel.recommendedBackend || "default";
           btn.title = `Auto-pick fastest installed backend (current pick: ${rec.toUpperCase()})`;
@@ -1207,7 +1207,10 @@
       }
     });
     const trBtn = $("cm-attn-triton");
-    if (trBtn) trBtn.setAttribute("aria-pressed", String(Boolean(attnConfig.triton)));
+    if (trBtn) {
+      trBtn.setAttribute("aria-pressed", String(Boolean(attnConfig.triton)));
+      trBtn.disabled = Boolean(accel && !ckOk);
+    }
     const afBtn = $("cm-auto-fix");
     if (afBtn) afBtn.setAttribute("aria-pressed", String(Boolean(attnConfig.autoFix)));
     const rsBtn = $("cm-attn-restart");
@@ -1222,6 +1225,10 @@
         hint.hidden = false;
         hint.className = "cm-accel-hint ok";
         hint.textContent = `Blackwell NVFP4 ready (${accel.cudaTag || "cu130"}) · Fastest backend: ${(accel.recommendedBackend || "default").toUpperCase()}`;
+      } else if (accel?.tip) {
+        hint.hidden = false;
+        hint.className = "cm-accel-hint";
+        hint.textContent = accel.tip;
       } else if (accel?.recommendedBackend && accel.recommendedBackend !== "default" && attnConfig.backend === "default") {
         hint.hidden = false;
         hint.className = "cm-accel-hint";
@@ -4920,24 +4927,71 @@
         toast("Prompt is already clean");
       }
     });
+    let lastPromptId = "cm-prompt";
+    const syncWeightReadout = () => {
+      const valBtn = $("cm-w-val");
+      const getW = window.SLMultitaskerComfyTools?.getPromptTokenWeight;
+      const ta = $(lastPromptId) || $("cm-prompt");
+      if (!valBtn || !getW || !ta) return;
+      const info = getW(ta.value, ta.selectionStart, ta.selectionEnd);
+      const w = Number(info?.weight ?? 1);
+      valBtn.textContent = Math.abs(w - Math.round(w)) < 0.001 ? `${Math.round(w)}.0` : w.toFixed(2).replace(/0$/, "");
+      valBtn.title = info?.hasToken
+        ? `"${info.label}" weight: ${valBtn.textContent}× — click to reset to 1.0`
+        : "Select text or place cursor inside a tag to adjust weight (e.g. (dark_skin:2))";
+      $("cm-weight-bar")?.querySelectorAll("[data-w-set]").forEach(b => {
+        if (b.id === "cm-w-val") return;
+        b.setAttribute("aria-pressed", String(info?.hasToken && Math.abs(w - Number(b.dataset.wSet)) < 0.01));
+      });
+    };
+    const applyWeightEdit = (opts = {}) => {
+      const ta = $(lastPromptId) || $("cm-prompt");
+      const fn = window.SLMultitaskerComfyTools?.adjustPromptTokenWeight;
+      if (!ta || !fn) return;
+      const res = fn(ta.value, ta.selectionStart, ta.selectionEnd, opts.delta ?? 0, {
+        targetWeight: opts.targetWeight,
+        step: opts.step,
+      });
+      ta.focus();
+      ta.value = res.text;
+      ta.setSelectionRange(res.selStart, res.selEnd);
+      settings[lastPromptId === "cm-negative" ? "negative" : "prompt"] = ta.value;
+      saveSettings();
+      if (lastPromptId === "cm-prompt") updatePromptTokenCounter();
+      syncWeightReadout();
+    };
     ["cm-prompt", "cm-negative"].forEach(id => {
       const ta = $(id);
       if (!ta) return;
-      ta.addEventListener("input", () => { if (id === "cm-prompt") updatePromptTokenCounter(); });
+      ta.addEventListener("focus", () => { lastPromptId = id; syncWeightReadout(); });
+      ta.addEventListener("click", () => { lastPromptId = id; syncWeightReadout(); });
+      ta.addEventListener("keyup", syncWeightReadout);
+      ta.addEventListener("input", () => { if (id === "cm-prompt") updatePromptTokenCounter(); syncWeightReadout(); });
       ta.addEventListener("keydown", e => {
         if ((e.ctrlKey || e.metaKey) && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-          const fn = window.SLMultitaskerComfyTools?.adjustPromptTokenWeight;
-          if (!fn) return;
           e.preventDefault();
-          const res = fn(ta.value, ta.selectionStart, ta.selectionEnd, e.key === "ArrowUp" ? 0.1 : -0.1);
-          ta.value = res.text;
-          ta.setSelectionRange(res.selStart, res.selEnd);
-          settings[id === "cm-prompt" ? "prompt" : "negative"] = ta.value;
-          saveSettings();
-          if (id === "cm-prompt") updatePromptTokenCounter();
+          lastPromptId = id;
+          const step = e.shiftKey ? 0.05 : 0.1;
+          applyWeightEdit({ delta: e.key === "ArrowUp" ? step : -step, step });
         }
       });
     });
+    // Keep text selection alive when clicking the inline weight buttons
+    $("cm-weight-bar")?.addEventListener("mousedown", e => {
+      if (e.target.closest("button")) e.preventDefault();
+    });
+    $("cm-weight-bar")?.addEventListener("click", e => {
+      const deltaBtn = e.target.closest("[data-w-delta]");
+      if (deltaBtn) {
+        applyWeightEdit({ delta: Number(deltaBtn.dataset.wDelta) || 0, step: 0.1 });
+        return;
+      }
+      const setBtn = e.target.closest("[data-w-set]");
+      if (setBtn) {
+        applyWeightEdit({ targetWeight: Number(setBtn.dataset.wSet) || 1, step: 0.1 });
+      }
+    });
+    syncWeightReadout();
     $("cm-queue-body")?.addEventListener("click", e => {
       if (e.target.closest("[data-q-int]")) {
         helper("/comfy/interrupt", {}).then(() => toast("Interrupt sent")).catch(() => {});

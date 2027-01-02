@@ -1544,8 +1544,7 @@
     return out.join(", ");
   }
 
-  function adjustPromptTokenWeight(text = "", selStart = 0, selEnd = 0, delta = 0.1) {
-    const s = String(text ?? "");
+  function _promptTokenRange(s, selStart, selEnd) {
     let a = Math.max(0, Math.min(s.length, Number(selStart) || 0));
     let b = Math.max(a, Math.min(s.length, Number(selEnd) || a));
     if (a === b) {
@@ -1555,24 +1554,47 @@
       while (a < b && /\s/.test(s[a])) a++;
       while (b > a && /\s/.test(s[b - 1])) b--;
     }
-    if (a === b) return { text: s, selStart: a, selEnd: b };
-    const chunk = s.slice(a, b);
+    return [a, b];
+  }
+
+  function _parsePromptChunkWeight(chunk) {
     const m = chunk.match(/^\((.+):([0-9]+(?:\.[0-9]+)?)\)$/);
-    let inner = chunk;
-    let weight = 1.0;
-    if (m) {
-      inner = m[1];
-      weight = Number(m[2]);
-    } else if (/^\((.+)\)$/.test(chunk)) {
-      inner = chunk.slice(1, -1);
-      weight = 1.1;
-    }
-    const nextW = Math.max(0.1, Math.min(2.0, Math.round((weight + delta) * 10) / 10));
-    const replacement = Math.abs(nextW - 1.0) < 0.01 ? inner : `(${inner}:${nextW.toFixed(1)})`;
+    if (m) return { inner: m[1], weight: Number(m[2]) || 1.0 };
+    if (/^\((.+)\)$/.test(chunk)) return { inner: chunk.slice(1, -1), weight: 1.1 };
+    if (/^\[(.+)\]$/.test(chunk)) return { inner: chunk.slice(1, -1), weight: 0.9 };
+    return { inner: chunk, weight: 1.0 };
+  }
+
+  function _formatPromptWeight(w) {
+    const rounded = Math.round(w * 100) / 100;
+    if (Math.abs(rounded - Math.round(rounded)) < 0.001) return String(Math.round(rounded));
+    return rounded.toFixed(2).replace(/0$/, "");
+  }
+
+  function getPromptTokenWeight(text = "", selStart = 0, selEnd = 0) {
+    const s = String(text ?? "");
+    const [a, b] = _promptTokenRange(s, selStart, selEnd);
+    if (a === b) return { label: "", weight: 1.0, hasToken: false };
+    const { inner, weight } = _parsePromptChunkWeight(s.slice(a, b));
+    return { label: inner.trim(), weight: Math.round(weight * 100) / 100, hasToken: Boolean(inner.trim()) };
+  }
+
+  function adjustPromptTokenWeight(text = "", selStart = 0, selEnd = 0, delta = 0.1, opts = {}) {
+    const s = String(text ?? "");
+    const [a, b] = _promptTokenRange(s, selStart, selEnd);
+    if (a === b) return { text: s, selStart: a, selEnd: b, weight: 1.0 };
+    const { inner, weight } = _parsePromptChunkWeight(s.slice(a, b));
+    const rawNext = opts && Number.isFinite(Number(opts.targetWeight))
+      ? Number(opts.targetWeight)
+      : (weight + Number(delta || 0));
+    const step = opts && Number(opts.step) === 0.05 ? 20 : 10;
+    const nextW = Math.max(0.1, Math.min(3.0, Math.round(rawNext * step) / step));
+    const replacement = Math.abs(nextW - 1.0) < 0.01 ? inner : `(${inner}:${_formatPromptWeight(nextW)})`;
     return {
       text: s.slice(0, a) + replacement + s.slice(b),
       selStart: a,
       selEnd: a + replacement.length,
+      weight: nextW,
     };
   }
 
@@ -1643,6 +1665,7 @@
       computeExpectedOutputSize,
       estimateClipTokens,
       cleanPromptTags,
+      getPromptTokenWeight,
       adjustPromptTokenWeight,
       ADETAILER_STACK_PRESETS,
       buildAdetailerStackPreset,
@@ -1674,6 +1697,7 @@
     computeExpectedOutputSize,
     estimateClipTokens,
     cleanPromptTags,
+    getPromptTokenWeight,
     adjustPromptTokenWeight,
     extractFromComfyPromptGraph,
     parsePngMetadata,

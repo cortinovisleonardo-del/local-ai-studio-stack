@@ -2418,7 +2418,7 @@ button.src-tag:hover { filter: brightness(1.14); border-color: var(--tc, var(--l
 }
 
 /* Consistent geometry, alignment & single-line text across standard buttons */
-button:not(#views button):not(.pickchat):not(.home .cast button):not(.cm-card-fav):not(.lb-nav-btn):not(.icon-btn):not(.cm-inline-btn):not(.ng-pal-item):not(.hud-task-btn):not(.chat-item .x):not(.m-sec-toggle) {
+button:not(#views button):not(.pickchat):not(.home .cast button):not(.cm-card-fav):not(.lb-nav-btn):not(.icon-btn):not(.cm-inline-btn):not(.ng-pal-item):not(.hud-task-btn):not(.chat-item .x):not(.m-sec-toggle):not(#buddy-cat):not(#buddy-x):not(.bd-links button) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2712,4 +2712,66 @@ button.danger:hover:not(:disabled) {
   font-size: 12px;
 }
 
+/* Keep Tabby floating cleanly with no button box */
+#buddy-cat {
+  background: none !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  min-height: 0 !important;
+}
+#buddy-x {
+  background: none !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  min-height: 0 !important;
+}
 
+/* Compact ComfyUI-style prompt weight bar */
+.cm-weight-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.cm-weight-bar .cm-w-lbl {
+  font-size: 11px;
+  color: var(--muted);
+  margin-right: 1px;
+}
+.cm-w-step {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: calc(var(--btn-r) - 1px);
+  background: var(--bg);
+  overflow: hidden;
+}
+.cm-w-step button {
+  min-height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.cm-w-step button:hover:not(:disabled) {
+  background: var(--raise);
+}
+#cm-w-val {
+  min-width: 34px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  border-left: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+  color: var(--mint);
+}
+.cm-weight-bar .chipbtn {
+  min-height: 24px;
+  padding: 0 7px;
+  font-size: 11px;
+  font-family: var(--mono);
+}

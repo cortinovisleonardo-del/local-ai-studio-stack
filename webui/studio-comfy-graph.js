@@ -279,6 +279,7 @@
         reuse_threshold: { type: "FLOAT", default: 0.20, min: 0.05, max: 0.6, step: 0.05 },
         start_percent: { type: "FLOAT", default: 0.15, min: 0, max: 1, step: 0.05 },
         end_percent: { type: "FLOAT", default: 0.95, min: 0, max: 1, step: 0.05 },
+        max_skip: { type: "INT", default: 2, min: 1, max: 8, step: 1 },
       },
       outputs: [{ name: "MODEL", type: "MODEL" }],
     },

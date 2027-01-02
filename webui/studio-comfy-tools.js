@@ -236,6 +236,7 @@
         reuse_threshold: clampNum(params.cacheThresh, 0.05, 0.6, 0.20),
         start_percent: 0.15,
         end_percent: 0.95,
+        max_skip: clampInt(params.cacheMaxSkip, 1, 8, 2),
       }, "ForecastCache Speedup");
       return [fcId, 0];
     }

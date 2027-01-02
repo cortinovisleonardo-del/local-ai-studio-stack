@@ -4027,118 +4027,353 @@
         await helper("/comfy/free", { unload_models: true, free_memory: true }).catch(() => {});
         loadedComfyPipeline = "";
       }
-      checkStopped();
-      setStage("Submitting workflow to ComfyUI queue…", 18);
-      const gen = await helper("/comfy/generate", { prompt: workflow });
-      if (!gen.promptId) throw new Error("ComfyUI did not return a prompt id.");
-      if (generatingJob !== job) {       // stopped while it was being sent
-        await helper("/comfy/queue/delete", { delete: [gen.promptId] }).catch(() => {});
-        await helper("/comfy/interrupt", {}).catch(() => {});
-        checkStopped();
-      }
-      loadedComfyPipeline = targetPipelineKey;
-      activePromptId = gen.promptId;
-      genPhase = "render";
-      genPhaseStart = Date.now();
-      setStage("Queued in ComfyUI — waiting to start…", 20);
-      refreshQueueLive();
-      let useHistoryOnly = false;
-      let misses = 0;
-      const deadline = Date.now() + (opts.workflowOverride ? 90 : 45) * 60 * 1000;
-      while (Date.now() < deadline && generatingJob === job) {
-        // While ComfyUI reports its progress by itself, asking the helper costs almost nothing.
-        await new Promise(r => setTimeout(r, lastLiveProg?.wsConnected && lastLiveProg.phase !== "queued" ? 120 : 250));
-        if (generatingJob !== job) break;
-        let h = null;
-        try {
-          if (!useHistoryOnly) {
-            try {
-              h = await helper(`/comfy/progress?id=${encodeURIComponent(gen.promptId)}`);
-            } catch (err) {
-              if (/404|not implemented|unknown/i.test(err?.message || "")) useHistoryOnly = true;
+      const SPEED_CACHE_CLS = new Set(["ForecastCache", "EasyCache", "TeaCache", "MagCache", "ApplyFBCacheOnModel"]);
+      const MODIFIER_CLS = new Set([
+        ...SPEED_CACHE_CLS,
+        "FreeU", "FreeU_V2", "PerturbedAttentionGuidance", "RescaleCFG", "DifferentialDiffusion",
+        "ModelSamplingDiscrete", "ModelSamplingSD3", "ModelSamplingAuraFlow", "ModelSamplingFlux",
+        "ModelSamplingContinuousEDM", "ModelSamplingContinuousV", "PatchModelAddDownscale",
+        "LoraLoaderModelOnly", "LoraLoader", "Tomesd", "VideoLinearCFGGuidance",
+        "ImageSharpen", "ImageBlur", "CLIPSetLastLayer",
+      ]);
+      const PRIMARY_IN = ["model", "samples", "latent_image", "latent", "images", "image", "conditioning", "positive", "clip", "vae", "audio", "video"];
+      const isLinkRef = v => Array.isArray(v) && v.length === 2 && typeof v[0] === "string" && Number.isInteger(v[1]);
+      const isModifierNode = cls => MODIFIER_CLS.has(cls) || /^(IPAdapter|LoraLoader|FreeU|ModelSampling|TeaCache|MagCache|EasyCache|ForecastCache|ApplyFBCache)/.test(String(cls || ""));
+      const bypassGraphNode = (g, nid) => {
+        const node = g[nid];
+        if (!node || typeof node !== "object") return false;
+        const ins = node.inputs && typeof node.inputs === "object" ? node.inputs : {};
+        const cls = String(node.class_type || "");
+        const slotMap = {};
+        if (cls === "LoraLoader") {
+          if (isLinkRef(ins.model) && g[ins.model[0]]) slotMap[0] = [...ins.model];
+          if (isLinkRef(ins.clip) && g[ins.clip[0]]) slotMap[1] = [...ins.clip];
+        } else {
+          let primary = null;
+          for (const k of PRIMARY_IN) {
+            if (isLinkRef(ins[k]) && g[ins[k][0]]) { primary = [...ins[k]]; break; }
+          }
+          if (!primary) {
+            const links = Object.values(ins).filter(v => isLinkRef(v) && g[v[0]]);
+            if (links.length === 1) primary = [...links[0]];
+          }
+          if (primary) slotMap[0] = primary;
+        }
+        if (!Object.keys(slotMap).length) return false;
+        const updates = [];
+        for (const [oid, onode] of Object.entries(g)) {
+          if (oid === nid || !onode?.inputs) continue;
+          for (const [k, v] of Object.entries(onode.inputs)) {
+            if (isLinkRef(v) && v[0] === nid) {
+              if (!(v[1] in slotMap)) return false;
+              updates.push([onode.inputs, k, [...slotMap[v[1]]]]);
             }
           }
-          if (!h) h = await helper(`/comfy/history?id=${encodeURIComponent(gen.promptId)}`);
-          misses = 0;
-        } catch (err) {
-          // One lost answer must not throw away a picture that is still rendering.
-          if (++misses >= 8) throw err;
-          await new Promise(r => setTimeout(r, 500 * misses));
+        }
+        for (const [obj, k, val] of updates) obj[k] = val;
+        delete g[nid];
+        return true;
+      };
+      const applyRuntimeAutoFix = (wfSrc, errInfo, tried) => {
+        const msg = String(errInfo?.error || "");
+        const low = msg.toLowerCase();
+        const cat = String(errInfo?.errorCategory || "");
+        const nid = String(errInfo?.errorNodeId || "");
+        const ntype = String(errInfo?.errorNodeType || "");
+        if (cat === "interrupted" || msg === "Cancelled." || /cancelled|canceled|interrupted/i.test(msg)) return null;
+        if (cat === "missing_file") return null;
+        const g = JSON.parse(JSON.stringify(wfSrc));
+        const tryKey = (key, fn) => {
+          if (tried.has(key)) return null;
+          const reason = fn();
+          if (!reason) return null;
+          tried.add(key);
+          return { workflow: g, reason, key };
+        };
+        // 1) Preview / Save node fallback
+        if (ntype === "SLQuickPreview" || ntype === "PreviewImage") {
+          const hit = tryKey(`preview:${ntype}`, () => {
+            let changed = false;
+            for (const node of Object.values(g)) {
+              if (node?.class_type === "SLQuickPreview") { node.class_type = "PreviewImage"; changed = true; }
+              else if (node?.class_type === "PreviewImage" && ntype === "PreviewImage") {
+                node.class_type = "SaveImage";
+                node.inputs = { ...(node.inputs || {}), filename_prefix: "SLMultitasker" };
+                changed = true;
+              }
+            }
+            return changed ? `replaced ${ntype} with fallback output node` : "";
+          });
+          if (hit) return hit;
+        }
+        // 2) TeaCache CUDA -> CPU before full bypass
+        if ((ntype === "TeaCache" || /teacache/i.test(low)) && /cuda|device|memory|oom|allocation|triton/i.test(low)) {
+          const hit = tryKey("teacache:cpu", () => {
+            let changed = false;
+            for (const node of Object.values(g)) {
+              if (node?.class_type === "TeaCache" && node.inputs?.cache_device === "cuda") {
+                node.inputs.cache_device = "cpu";
+                changed = true;
+              }
+            }
+            return changed ? "switched TeaCache device to CPU" : "";
+          });
+          if (hit) return hit;
+        }
+        // 3) Failing speed-cache or modifier node bypass
+        if (nid && g[nid] && (SPEED_CACHE_CLS.has(g[nid].class_type) || isModifierNode(g[nid].class_type))) {
+          const cls = g[nid].class_type;
+          const hit = tryKey(`bypass:${nid}:${cls}`, () => bypassGraphNode(g, nid) ? `bypassed ${cls}` : "");
+          if (hit) return hit;
+        }
+        // 4) Any active speed-cache node on cache / dtype / attention / shape / nan / oom errors
+        if (["cache", "dtype", "attention", "shape", "nan", "oom"].includes(cat) || /forecastcache|easycache|teacache|magcache|fbcache|max_skip/i.test(low)) {
+          const hit = tryKey("bypass:caches", () => {
+            const removed = [];
+            for (const [id, node] of Object.entries(g)) {
+              if (SPEED_CACHE_CLS.has(node?.class_type) && bypassGraphNode(g, id)) removed.push(node.class_type);
+            }
+            return removed.length ? `bypassed ${[...new Set(removed)].join(", ")}` : "";
+          });
+          if (hit) return hit;
+        }
+        // 5) OOM / VAE decode recovery
+        if (cat === "oom" || ntype === "VAEDecode" || /out of memory|allocation on device|not enough memory/i.test(low)) {
+          const hitTiled = tryKey("oom:tiled_and_batch", () => {
+            const acts = [];
+            for (const node of Object.values(g)) {
+              if (node?.class_type === "VAEDecode" && node.inputs) {
+                node.class_type = "VAEDecodeTiled";
+                node.inputs = { ...node.inputs, tile_size: 512, overlap: 64 };
+                if (!acts.includes("tiled VAE decode")) acts.push("tiled VAE decode");
+              }
+              if (node?.inputs && Number(node.inputs.batch_size) > 1 && /Latent/i.test(node.class_type || "")) {
+                node.inputs.batch_size = 1;
+                if (!acts.includes("batch size 1")) acts.push("batch size 1");
+              }
+            }
+            return acts.length ? `freed VRAM + ${acts.join(" & ")}` : "";
+          });
+          if (hitTiled) return hitTiled;
+          const hitDown = tryKey("oom:downscale", () => {
+            let changed = false;
+            for (const node of Object.values(g)) {
+              if (node?.inputs && /Empty.*Latent/i.test(node.class_type || "") && Number(node.inputs.width) > 512 && Number(node.inputs.height) > 512) {
+                node.inputs.width = Math.max(512, Math.round((Number(node.inputs.width) * 0.75) / 64) * 64);
+                node.inputs.height = Math.max(512, Math.round((Number(node.inputs.height) * 0.75) / 64) * 64);
+                changed = true;
+              }
+            }
+            return changed ? "freed VRAM + lowered resolution 25%" : "";
+          });
+          if (hitDown) return hitDown;
+        }
+        // 6) Dtype / FP8 / attention backend fallback to default dtype
+        if (["dtype", "attention"].includes(cat) || /float8|fp8|bfloat16|same dtype|expected scalar type|sageattention|flash_attn|triton/i.test(low)) {
+          const hit = tryKey("dtype:default", () => {
+            let changed = false;
+            for (const node of Object.values(g)) {
+              if ((node?.class_type === "UNETLoader" || node?.class_type === "CLIPLoader") && node.inputs?.weight_dtype && node.inputs.weight_dtype !== "default") {
+                node.inputs.weight_dtype = "default";
+                changed = true;
+              }
+            }
+            return changed ? "reset model dtype to default" : "";
+          });
+          if (hit) return hit;
+        }
+        // 7) NaN / Inf / probability tensor stabilization
+        if (cat === "nan" || /probability tensor|contains either inf|\bnan\b/i.test(low)) {
+          const hit = tryKey("nan:safe_sampler", () => {
+            let changed = false;
+            for (const node of Object.values(g)) {
+              if (node?.inputs && /KSampler|SLRelay/i.test(node.class_type || "")) {
+                if (Number(node.inputs.cfg) > 6.5) { node.inputs.cfg = 6.5; changed = true; }
+                if (node.inputs.sampler_name && node.inputs.sampler_name !== "euler") { node.inputs.sampler_name = "euler"; changed = true; }
+                if (node.inputs.scheduler && node.inputs.scheduler !== "normal") { node.inputs.scheduler = "normal"; changed = true; }
+              }
+            }
+            return changed ? "switched to safe euler/normal + lower CFG" : "";
+          });
+          if (hit) return hit;
+        }
+        // 8) Shape / latent dimension alignment
+        if (cat === "shape" || /sizes of tensors must match|expected size|dimension|shape/i.test(low)) {
+          const hit = tryKey("shape:snap64", () => {
+            let changed = false;
+            for (const node of Object.values(g)) {
+              if (node?.inputs && /Empty.*Latent/i.test(node.class_type || "")) {
+                const nw = Math.max(64, Math.round(Number(node.inputs.width || 1024) / 64) * 64);
+                const nh = Math.max(64, Math.round(Number(node.inputs.height || 1024) / 64) * 64);
+                if (nw !== node.inputs.width || nh !== node.inputs.height) {
+                  node.inputs.width = nw;
+                  node.inputs.height = nh;
+                  changed = true;
+                }
+              }
+            }
+            return changed ? "aligned latent dimensions to multiples of 64" : "";
+          });
+          if (hit) return hit;
+        }
+        // 9) Transient network / 502 / 503 / 504 retry once
+        if (/502|503|504|connection reset|econnreset|socket|temporarily/i.test(low)) {
+          const hit = tryKey("transient:retry", () => "retrying after transient connection hiccup");
+          if (hit) return { ...hit, waitMs: 1500 };
+        }
+        // 10) General node crash fallback: bypass any optional modifier still in graph
+        if (cat === "node_crash" || cat === "shape") {
+          const hit = tryKey("bypass:optional", () => {
+            for (const [id, node] of Object.entries(g)) {
+              if (isModifierNode(node?.class_type) && bypassGraphNode(g, id)) return `bypassed ${node.class_type}`;
+            }
+            return "";
+          });
+          if (hit) return hit;
+        }
+        return null;
+      };
+
+      let activeWorkflow = workflow;
+      const canAutoFix = attnConfig.autoFix !== false && !opts.noAutoFix;
+      const maxAutoRetries = canAutoFix ? 2 : 0;
+      const triedFixes = new Set();
+
+      for (let autoAttempt = 0; autoAttempt <= maxAutoRetries; autoAttempt++) {
+        checkStopped();
+        setStage(autoAttempt > 0 ? `Resubmitting repaired workflow (retry ${autoAttempt}/${maxAutoRetries})…` : "Submitting workflow to ComfyUI queue…", 18);
+        const gen = await helper("/comfy/generate", { prompt: activeWorkflow });
+        if (Array.isArray(gen.autoFixes) && gen.autoFixes.length) {
+          toast(`Auto-fixed: ${gen.autoFixes[0]}${gen.autoFixes.length > 1 ? ` (+${gen.autoFixes.length - 1} more)` : ""}`);
+        }
+        if (!gen.promptId) throw new Error("ComfyUI did not return a prompt id.");
+        if (generatingJob !== job) {       // stopped while it was being sent
+          await helper("/comfy/queue/delete", { delete: [gen.promptId] }).catch(() => {});
+          await helper("/comfy/interrupt", {}).catch(() => {});
+          checkStopped();
+        }
+        loadedComfyPipeline = targetPipelineKey;
+        activePromptId = gen.promptId;
+        genPhase = "render";
+        genPhaseStart = Date.now();
+        setStage("Queued in ComfyUI — waiting to start…", 20);
+        refreshQueueLive();
+        let useHistoryOnly = false;
+        let misses = 0;
+        let retryFix = null;
+        const deadline = Date.now() + (opts.workflowOverride ? 90 : 45) * 60 * 1000;
+        while (Date.now() < deadline && generatingJob === job) {
+          // While ComfyUI reports its progress by itself, asking the helper costs almost nothing.
+          await new Promise(r => setTimeout(r, lastLiveProg?.wsConnected && lastLiveProg.phase !== "queued" ? 120 : 250));
+          if (generatingJob !== job) break;
+          let h = null;
+          try {
+            if (!useHistoryOnly) {
+              try {
+                h = await helper(`/comfy/progress?id=${encodeURIComponent(gen.promptId)}`);
+              } catch (err) {
+                if (/404|not implemented|unknown/i.test(err?.message || "")) useHistoryOnly = true;
+              }
+            }
+            if (!h) h = await helper(`/comfy/history?id=${encodeURIComponent(gen.promptId)}`);
+            misses = 0;
+          } catch (err) {
+            // One lost answer must not throw away a picture that is still rendering.
+            if (++misses >= 8) throw err;
+            await new Promise(r => setTimeout(r, 500 * misses));
+            continue;
+          }
+          if (h.error) {
+            if (canAutoFix && autoAttempt < maxAutoRetries) {
+              retryFix = applyRuntimeAutoFix(activeWorkflow, h, triedFixes);
+              if (retryFix) break;
+            }
+            throw new Error(h.error);
+          }
+          if (!h.done) {
+            lastLiveProg = h;
+            const gs = Math.max(0, (Date.now() - genPhaseStart) / 1000);
+            const fallbackPct = h.wsConnected
+              ? jobPct
+              : Math.max(jobPct, Math.min(92, Math.round(20 + 72 * (1 - Math.exp((-gs * 1.45) / estTotalSec)))));
+            const fmt = formatComfyProgress({ ...h, fallbackPct }, elapsedSec());
+            if (h.currentNode) {
+              const curNodeId = String(h.currentNode);
+              if (lastExecNode && lastExecNode !== curNodeId) executedNodeSet.add(lastExecNode);
+              lastExecNode = curNodeId;
+            }
+            graphEditor?.setExecutionState?.({
+              currentNode: String(h.currentNode || ""),
+              executedNodes: [...executedNodeSet],
+              step: Number(h.step || 0),
+              maxSteps: Number(h.maxSteps || 0),
+              pct: fmt.pct,
+            });
+            setStage(fmt.shortLabel, fmt.pct, fmt.etaSec);
+          }
+          if (h.done && h.images?.length) {
+            const curMeta = activeCkptMeta?.() || {};
+            const tools = window.SLMultitaskerComfyTools;
+            const outInfo = tools?.computeExpectedOutputSize
+              ? tools.computeExpectedOutputSize(params)
+              : { baseWidth: params.width, baseHeight: params.height, width: params.width, height: params.height, scale: 1, upscaled: false, mode: "" };
+            const activeAdCount = params.adetailer?.enabled && Array.isArray(params.adetailer.passes)
+              ? params.adetailer.passes.filter(p => p && p.enabled !== false && p.model).length
+              : 0;
+            const added = h.images.map(img => ({
+              ...img,
+              prompt: params.prompt,
+              negative: params.negative,
+              seed: params.seed,
+              baseWidth: params.canvasWidth || outInfo.baseWidth,
+              baseHeight: params.canvasHeight || outInfo.baseHeight,
+              width: outInfo.width,
+              height: outInfo.height,
+              upscaleScale: outInfo.upscaled ? outInfo.scale : 0,
+              upscaleMode: outInfo.upscaled ? (outInfo.mode || "model") : "",
+              adetailerCount: activeAdCount,
+              steps: params.steps || null,
+              cfg: params.cfg || null,
+              sampler: params.sampler || "",
+              scheduler: params.scheduler || "",
+              frames: params.frames || null,
+              fps: params.fps || null,
+              bpm: params.bpm || null,
+              durationSec: params.durationSec || null,
+              model: params.checkpoint || params.modelName || settings.checkpoint || "",
+              family: params.family || (opts.workflowOverride ? params.engine : "") || curMeta.family || "",
+              ...(params.clipSkip ? { clipSkip: params.clipSkip } : {}),
+              ...(params.vae ? { vae: params.vae } : {}),
+              ...(Array.isArray(params.loras) ? { loras: params.loras.map(l => ({ ...l })) } : {}),
+              turbo: Boolean(params.turbo),
+              favorite: false,
+              at: Date.now(),
+            }));
+            if (!opts.skipGalleryAppend) {
+              gallery = [...added, ...gallery.filter(x => !added.some(a => a.filename === x.filename && a.subfolder === x.subfolder))].slice(0, 60);
+              saveGallery();
+              renderGallery();
+            }
+            finishedOk = true;
+            opts.collect?.push(...added);
+            return added[0];
+          }
+          if (h.done && !h.images?.length) throw new Error("Workflow finished without producing an output.");
+        }
+        if (retryFix && generatingJob === job) {
+          activeWorkflow = retryFix.workflow;
+          lastLiveProg = null;
+          lastExecNode = "";
+          executedNodeSet.clear();
+          setStage(`Auto-fixing: ${retryFix.reason} (retry ${autoAttempt + 1}/${maxAutoRetries})…`, 18);
+          toast(`Auto-fixing: ${retryFix.reason}`);
+          await helper("/comfy/free", { unload_models: true, free_memory: true }).catch(() => {});
+          await new Promise(r => setTimeout(r, retryFix.waitMs || 350));
           continue;
         }
-        if (h.error) throw new Error(h.error);
-        if (!h.done) {
-          lastLiveProg = h;
-          const gs = Math.max(0, (Date.now() - genPhaseStart) / 1000);
-          const fallbackPct = h.wsConnected
-            ? jobPct
-            : Math.max(jobPct, Math.min(92, Math.round(20 + 72 * (1 - Math.exp((-gs * 1.45) / estTotalSec)))));
-          const fmt = formatComfyProgress({ ...h, fallbackPct }, elapsedSec());
-          if (h.currentNode) {
-            const curNodeId = String(h.currentNode);
-            if (lastExecNode && lastExecNode !== curNodeId) executedNodeSet.add(lastExecNode);
-            lastExecNode = curNodeId;
-          }
-          graphEditor?.setExecutionState?.({
-            currentNode: String(h.currentNode || ""),
-            executedNodes: [...executedNodeSet],
-            step: Number(h.step || 0),
-            maxSteps: Number(h.maxSteps || 0),
-            pct: fmt.pct,
-          });
-          setStage(fmt.shortLabel, fmt.pct, fmt.etaSec);
-        }
-        if (h.done && h.images?.length) {
-          const curMeta = activeCkptMeta?.() || {};
-          const tools = window.SLMultitaskerComfyTools;
-          const outInfo = tools?.computeExpectedOutputSize
-            ? tools.computeExpectedOutputSize(params)
-            : { baseWidth: params.width, baseHeight: params.height, width: params.width, height: params.height, scale: 1, upscaled: false, mode: "" };
-          const activeAdCount = params.adetailer?.enabled && Array.isArray(params.adetailer.passes)
-            ? params.adetailer.passes.filter(p => p && p.enabled !== false && p.model).length
-            : 0;
-          const added = h.images.map(img => ({
-            ...img,
-            prompt: params.prompt,
-            negative: params.negative,
-            seed: params.seed,
-            baseWidth: params.canvasWidth || outInfo.baseWidth,
-            baseHeight: params.canvasHeight || outInfo.baseHeight,
-            width: outInfo.width,
-            height: outInfo.height,
-            upscaleScale: outInfo.upscaled ? outInfo.scale : 0,
-            upscaleMode: outInfo.upscaled ? (outInfo.mode || "model") : "",
-            adetailerCount: activeAdCount,
-            steps: params.steps || null,
-            cfg: params.cfg || null,
-            sampler: params.sampler || "",
-            scheduler: params.scheduler || "",
-            frames: params.frames || null,
-            fps: params.fps || null,
-            bpm: params.bpm || null,
-            durationSec: params.durationSec || null,
-            model: params.checkpoint || params.modelName || settings.checkpoint || "",
-            family: params.family || (opts.workflowOverride ? params.engine : "") || curMeta.family || "",
-            ...(params.clipSkip ? { clipSkip: params.clipSkip } : {}),
-            ...(params.vae ? { vae: params.vae } : {}),
-            ...(Array.isArray(params.loras) ? { loras: params.loras.map(l => ({ ...l })) } : {}),
-            turbo: Boolean(params.turbo),
-            favorite: false,
-            at: Date.now(),
-          }));
-          if (!opts.skipGalleryAppend) {
-            gallery = [...added, ...gallery.filter(x => !added.some(a => a.filename === x.filename && a.subfolder === x.subfolder))].slice(0, 60);
-            saveGallery();
-            renderGallery();
-          }
-          finishedOk = true;
-          opts.collect?.push(...added);
-          return added[0];
-        }
-        if (h.done && !h.images?.length) throw new Error("Workflow finished without producing an output.");
+        checkStopped();
+        throw new Error("Timed out waiting for ComfyUI.");
       }
-      checkStopped();
-      throw new Error("Timed out waiting for ComfyUI.");
     } catch (err) {
       finishedErr = err?.message || "Generation failed.";
       throw err;

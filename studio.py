@@ -5377,6 +5377,7 @@ def install_comfy_module(module_id):
             with comfy_lock:
                 comfy_state["accel_cache"] = None
                 comfy_state["object_info_cache"] = None
+                comfy_state["node_schema_cache"] = {}
                 comfy_state["modules_need_restart"] = True
         except Exception as e:
             err_msg = str(e)
@@ -5870,6 +5871,13 @@ def _format_comfy_http_error(err):
     return str(err)
 
 
+class _ComfyValidationError(ValueError):
+    def __init__(self, message, status_code=400, data=None):
+        super().__init__(message)
+        self.status_code = int(status_code or 400)
+        self.data = data if isinstance(data, dict) else None
+
+
 def _comfy_json(method, path, payload=None, timeout=10):
     if not path.startswith("/"):
         raise ValueError("Invalid ComfyUI path")
@@ -5881,9 +5889,24 @@ def _comfy_json(method, path, payload=None, timeout=10):
         with _LOCAL_OPENER.open(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
     except HTTPError as err:
-        detail = _format_comfy_http_error(err)
-        if 400 <= int(getattr(err, "code", 0) or 0) < 500:
-            raise ValueError(detail) from err
+        raw = ""
+        try:
+            raw = err.read(32768).decode("utf-8", errors="replace")
+        except Exception:
+            raw = ""
+        parsed = None
+        if raw.strip():
+            try:
+                obj = json.loads(raw)
+                if isinstance(obj, dict):
+                    parsed = obj
+            except Exception:
+                parsed = None
+        replay = HTTPError(err.url, err.code, err.msg, err.hdrs, io.BytesIO(raw.encode("utf-8", errors="replace")))
+        detail = _format_comfy_http_error(replay)
+        code = int(getattr(err, "code", 0) or 0)
+        if 400 <= code < 500:
+            raise _ComfyValidationError(detail, code, parsed) from err
         raise RuntimeError(detail) from err
 
 
@@ -6382,10 +6405,15 @@ def _handle_comfy_ws_event(ev):
         elif etype == "execution_error":
             job["phase"] = "error"
             job["done"] = True
-            err = str(data.get("exception_message") or "ComfyUI execution error")[:400]
+            err, emeta = _parse_comfy_exec_error(data)
             job["error"] = err
-            if data.get("node_type"):
-                job["nodeLabel"] = f"Error in {data['node_type']}"
+            job["errorNodeId"] = emeta.get("errorNodeId", "")
+            job["errorNodeType"] = emeta.get("errorNodeType", "")
+            job["errorType"] = emeta.get("errorType", "")
+            job["errorCategory"] = emeta.get("errorCategory", "unknown")
+            job["autoFixable"] = bool(emeta.get("autoFixable"))
+            if emeta.get("errorNodeType"):
+                job["nodeLabel"] = f"Error in {emeta['errorNodeType']}"
 
 
 def _comfy_ws_loop(sock, port, initial_buf):
@@ -6674,10 +6702,577 @@ def comfy_save_output(body):
     return {"ok": True, "item": {"filename": name, "subfolder": "", "type": "output"}, "path": dst}
 
 
+_SPEED_CACHE_NODES = frozenset({
+    "ForecastCache",
+    "EasyCache",
+    "TeaCache",
+    "MagCache",
+    "ApplyFBCacheOnModel",
+})
+
+_PASSTHROUGH_MODIFIER_NODES = _SPEED_CACHE_NODES | frozenset({
+    "FreeU",
+    "FreeU_V2",
+    "PerturbedAttentionGuidance",
+    "RescaleCFG",
+    "DifferentialDiffusion",
+    "ModelSamplingDiscrete",
+    "ModelSamplingSD3",
+    "ModelSamplingAuraFlow",
+    "ModelSamplingFlux",
+    "ModelSamplingContinuousEDM",
+    "ModelSamplingContinuousV",
+    "PatchModelAddDownscale",
+    "LoraLoaderModelOnly",
+    "LoraLoader",
+    "Tomesd",
+    "VideoLinearCFGGuidance",
+    "ImageSharpen",
+    "ImageBlur",
+    "CLIPSetLastLayer",
+})
+
+_PRIMARY_PASSTHROUGH_INPUTS = (
+    "model", "samples", "latent_image", "latent", "images", "image",
+    "conditioning", "positive", "clip", "vae", "audio", "video",
+)
+
+_LINK_TYPE_NAMES = frozenset({
+    "MODEL", "CLIP", "VAE", "CONDITIONING", "LATENT", "IMAGE", "MASK",
+    "CONTROL_NET", "STYLE_MODEL", "CLIP_VISION", "CLIP_VISION_OUTPUT",
+    "UPSCALE_MODEL", "GLIGEN", "SIGMAS", "NOISE", "SAMPLER", "GUIDER",
+    "AUDIO", "VIDEO", "BBOX_DETECTOR", "SEGM_DETECTOR", "SAM_MODEL",
+    "SEGS", "DETAILER_PIPE", "BASIC_PIPE", "WAN_VID_EMBEDS", "IPADAPTER",
+})
+
+_MISSING_LINK_SENTINEL = object()
+
+
+def _is_link_ref(val):
+    return (
+        isinstance(val, list)
+        and len(val) == 2
+        and isinstance(val[0], str)
+        and isinstance(val[1], int)
+        and not isinstance(val[1], bool)
+    )
+
+
+def _comfy_get_node_schema(cls_name, port=None):
+    name = str(cls_name or "").strip()
+    if not name or not re.fullmatch(r"[A-Za-z0-9_.\-]{1,120}", name):
+        return None
+    eff_port = port if port is not None else _effective_comfy_port()
+    now = time.monotonic()
+    with comfy_lock:
+        cache = comfy_state.setdefault("node_schema_cache", {})
+        hit = cache.get((eff_port, name))
+        if isinstance(hit, tuple) and len(hit) == 2 and (now - hit[1]) < 120.0:
+            return hit[0]
+    try:
+        data = _comfy_json("GET", f"/object_info/{quote(name)}", timeout=3.0)
+        schema = data.get(name) if isinstance(data, dict) else None
+        if not isinstance(schema, dict):
+            schema = None
+    except Exception:
+        return None
+    with comfy_lock:
+        cache = comfy_state.setdefault("node_schema_cache", {})
+        if len(cache) > 256:
+            cache.clear()
+        cache[(eff_port, name)] = (schema, now)
+    return schema
+
+
+def _comfy_prompt_post(payload, timeout=15):
+    try:
+        res = _comfy_json("POST", "/prompt", payload, timeout=timeout)
+        return True, res if isinstance(res, dict) else {}, 200, ""
+    except _ComfyValidationError as err:
+        return False, err.data, err.status_code, str(err)
+    except ValueError as err:
+        return False, None, 400, str(err)
+
+
+def _comfy_input_choices(spec):
+    if not isinstance(spec, (list, tuple)) or not spec:
+        return None
+    first = spec[0]
+    opts = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+    if isinstance(first, list):
+        return first
+    if first == "COMBO" and isinstance(opts.get("options"), list):
+        return opts["options"]
+    return None
+
+
+def _is_passthrough_node(cls_name, node):
+    if cls_name in _PASSTHROUGH_MODIFIER_NODES:
+        return True
+    if cls_name.startswith(("IPAdapter", "LoraLoader", "FreeU", "ModelSampling", "TeaCache", "MagCache", "EasyCache", "ForecastCache", "ApplyFBCache")):
+        return True
+    return False
+
+
+def _bypass_comfy_node(workflow, nid, node_errors_only=False):
+    node = workflow.get(nid)
+    if not isinstance(node, dict):
+        return False
+    inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
+    cls_name = str(node.get("class_type") or "")
+    slot_map = {}
+    if cls_name == "LoraLoader":
+        if _is_link_ref(inputs.get("model")) and inputs["model"][0] in workflow:
+            slot_map[0] = list(inputs["model"])
+        if _is_link_ref(inputs.get("clip")) and inputs["clip"][0] in workflow:
+            slot_map[1] = list(inputs["clip"])
+    else:
+        primary = None
+        for key in _PRIMARY_PASSTHROUGH_INPUTS:
+            val = inputs.get(key)
+            if _is_link_ref(val) and val[0] in workflow:
+                primary = list(val)
+                break
+        if primary is None:
+            link_vals = [list(v) for v in inputs.values() if _is_link_ref(v) and v[0] in workflow]
+            if len(link_vals) == 1:
+                primary = link_vals[0]
+        if primary is not None:
+            slot_map[0] = primary
+    if not slot_map:
+        return False
+    # Ensure every consumer referencing nid maps to a valid replacement slot.
+    refs = []
+    for oid, onode in workflow.items():
+        if oid == nid or not isinstance(onode, dict):
+            continue
+        oins = onode.get("inputs")
+        if not isinstance(oins, dict):
+            continue
+        for k, v in oins.items():
+            if _is_link_ref(v) and v[0] == nid:
+                if v[1] not in slot_map:
+                    if not node_errors_only:
+                        return False
+                    refs.append((oins, k, None))
+                else:
+                    refs.append((oins, k, list(slot_map[v[1]])))
+    for oins, k, repl in refs:
+        if repl is None:
+            oins.pop(k, None)
+        else:
+            oins[k] = repl
+    workflow.pop(nid, None)
+    return True
+
+
+def _snap_numeric(num, opts, is_int):
+    mn = opts.get("min")
+    mx = opts.get("max")
+    step = opts.get("step")
+    val = float(num)
+    if isinstance(mn, (int, float)):
+        val = max(float(mn), val)
+    if isinstance(mx, (int, float)):
+        val = min(float(mx), val)
+    if isinstance(step, (int, float)) and step > 0 and isinstance(mn, (int, float)):
+        val = float(mn) + round((val - float(mn)) / float(step)) * float(step)
+        if isinstance(mx, (int, float)):
+            val = min(float(mx), val)
+        val = max(float(mn), val)
+    if is_int:
+        return int(round(val))
+    return round(val, 6)
+
+
+_SMART_INPUT_DEFAULTS = {
+    "max_skip": 2,
+    "reuse_threshold": 0.20,
+    "start_percent": 0.15,
+    "end_percent": 0.95,
+    "start": 0.0,
+    "end": 1.0,
+    "max_consecutive_cache_hits": -1,
+    "rel_l1_thresh": 0.25,
+    "magcache_thresh": 0.12,
+    "retention_ratio": 0.2,
+    "start_step": 2,
+    "batch_size": 1,
+    "steps": 20,
+    "cfg": 7.0,
+    "denoise": 1.0,
+    "seed": 0,
+    "tile_size": 512,
+    "overlap": 64,
+    "temporal_size": 32,
+    "temporal_overlap": 8,
+    "clip_skip": -2,
+    "stop_at_clip_layer": -2,
+    "strength_model": 1.0,
+    "strength_clip": 1.0,
+    "strength": 1.0,
+    "fps": 16,
+    "crf": 19,
+    "quality": 85,
+}
+
+
+def _default_for_comfy_input(spec, input_name):
+    if not isinstance(spec, (list, tuple)) or not spec:
+        return _SMART_INPUT_DEFAULTS.get(input_name, _MISSING_LINK_SENTINEL)
+    first = spec[0]
+    opts = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+    choices = _comfy_input_choices(spec)
+    if choices is not None:
+        if "default" in opts and opts["default"] in choices:
+            return opts["default"]
+        return choices[0] if choices else ""
+    if "default" in opts and opts["default"] is not None:
+        val = opts["default"]
+        if first == "INT" and isinstance(val, (int, float)) and not isinstance(val, bool):
+            return _snap_numeric(val, opts, True)
+        if first == "FLOAT" and isinstance(val, (int, float)) and not isinstance(val, bool):
+            return _snap_numeric(val, opts, False)
+        return val
+    if first == "INT":
+        seed_val = _SMART_INPUT_DEFAULTS.get(input_name, 0)
+        return _snap_numeric(seed_val, opts, True)
+    if first == "FLOAT":
+        seed_val = _SMART_INPUT_DEFAULTS.get(input_name, 0.0)
+        return _snap_numeric(seed_val, opts, False)
+    if first == "BOOLEAN":
+        return False
+    if first == "STRING":
+        return ""
+    if isinstance(first, str) and (first.upper() in _LINK_TYPE_NAMES or first.isupper()):
+        return _MISSING_LINK_SENTINEL
+    if input_name in _SMART_INPUT_DEFAULTS:
+        return _SMART_INPUT_DEFAULTS[input_name]
+    return _MISSING_LINK_SENTINEL
+
+
+def _pick_combo_choice(val, choices, opts):
+    if not choices:
+        return None
+    if val in choices:
+        return val
+    s = str(val or "").strip()
+    s_norm = s.replace("\\", "/").lower()
+    base_norm = os.path.basename(s_norm)
+    for c in choices:
+        if str(c).replace("\\", "/").lower() == s_norm:
+            return c
+    if base_norm:
+        for c in choices:
+            if os.path.basename(str(c).replace("\\", "/").lower()) == base_norm:
+                return c
+    alias_map = {
+        "cuda": ("cpu", "mps", "auto", "offload_device", "main_device"),
+        "euler_a": ("euler_ancestral", "euler"),
+        "euler_ancestral": ("euler",),
+        "dpmpp_2m_karras": ("dpmpp_2m", "euler"),
+        "dpmpp_2m_sde_karras": ("dpmpp_2m_sde", "dpmpp_2m", "euler"),
+        "karras": ("normal", "simple"),
+        "beta": ("normal", "simple"),
+        "sgm_uniform": ("normal", "simple"),
+        "fp8_e4m3fn": ("default", "fp8_e4m3fn_fast", "fp16"),
+        "fp8_e4m3fn_fast": ("fp8_e4m3fn", "default"),
+        "fp8_e5m2": ("default", "fp8_e4m3fn"),
+        "webm": ("mp4", "auto"),
+        "mp4": ("auto", "webm"),
+        "mp3": ("wav", "flac", "auto"),
+        "auto": choices[:1],
+    }
+    for cand in alias_map.get(s_norm, ()):
+        for c in choices:
+            if str(c).lower() == str(cand).lower():
+                return c
+    if "default" in opts and opts["default"] in choices:
+        return opts["default"]
+    return choices[0]
+
+
+def _coerce_comfy_input_value(val, spec, input_name):
+    if _is_link_ref(val):
+        return val
+    if not isinstance(spec, (list, tuple)) or not spec:
+        return val
+    first = spec[0]
+    opts = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+    choices = _comfy_input_choices(spec)
+    if choices is not None:
+        picked = _pick_combo_choice(val, choices, opts)
+        return val if picked is None else picked
+    if first == "INT":
+        try:
+            n = float(str(val).strip()) if isinstance(val, str) else float(val)
+        except Exception:
+            return _default_for_comfy_input(spec, input_name)
+        return _snap_numeric(n, opts, True)
+    if first == "FLOAT":
+        try:
+            n = float(str(val).strip()) if isinstance(val, str) else float(val)
+        except Exception:
+            return _default_for_comfy_input(spec, input_name)
+        return _snap_numeric(n, opts, False)
+    if first == "BOOLEAN":
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, (int, float)):
+            return bool(val)
+        return str(val or "").strip().lower() in ("1", "true", "yes", "on")
+    if first == "STRING":
+        return str("" if val is None else val)
+    return val
+
+
+def _autofix_workflow_from_error(workflow, err_data, port, fixes_out, attempt=0):
+    """Repair ComfyUI /prompt validation errors using live /object_info schemas and safe node bypasses."""
+    if not isinstance(workflow, dict) or not isinstance(err_data, dict):
+        return False
+    changed = False
+
+    def note(msg):
+        if msg not in fixes_out and len(fixes_out) < 12:
+            fixes_out.append(msg)
+
+    # First check top-level error (e.g. missing_node_type on a node not listed in node_errors)
+    top_err = err_data.get("error") if isinstance(err_data.get("error"), dict) else {}
+    top_type = str(top_err.get("type") or "").strip()
+    top_msg = str(top_err.get("message") or "").strip()
+    top_extra = top_err.get("extra_info") if isinstance(top_err.get("extra_info"), dict) else {}
+
+    if top_type == "missing_node_type" or "does not exist" in top_msg.lower():
+        bad_cls = str(top_extra.get("class_type") or "").strip()
+        bad_nid = str(top_extra.get("node_id") or "").strip()
+        targets = []
+        if bad_nid and bad_nid in workflow:
+            targets.append(bad_nid)
+        elif bad_cls:
+            targets = [nid for nid, n in list(workflow.items()) if isinstance(n, dict) and n.get("class_type") == bad_cls]
+        for nid in targets:
+            node = workflow.get(nid)
+            if not isinstance(node, dict):
+                continue
+            cls = str(node.get("class_type") or "")
+            if cls == "SLQuickPreview":
+                node["class_type"] = "PreviewImage"
+                note("Replaced SLQuickPreview with PreviewImage")
+                changed = True
+            elif cls == "PreviewImage":
+                node["class_type"] = "SaveImage"
+                node.setdefault("inputs", {})["filename_prefix"] = "SLMultitasker"
+                note("Replaced PreviewImage with SaveImage")
+                changed = True
+            elif cls == "VAEDecodeTiled":
+                node["class_type"] = "VAEDecode"
+                ins = node.get("inputs")
+                if isinstance(ins, dict):
+                    for k in ("tile_size", "overlap", "temporal_size", "temporal_overlap"):
+                        ins.pop(k, None)
+                note("Replaced VAEDecodeTiled with VAEDecode")
+                changed = True
+            elif _is_passthrough_node(cls, node) and _bypass_comfy_node(workflow, nid):
+                note(f"Bypassed missing node {cls}")
+                changed = True
+
+    # Repair per-node validation errors using live /object_info schema
+    node_errors = err_data.get("node_errors") if isinstance(err_data.get("node_errors"), dict) else {}
+    for nid, ninfo in list(node_errors.items()):
+        nid = str(nid)
+        node = workflow.get(nid)
+        if not isinstance(node, dict) or not isinstance(ninfo, dict):
+            continue
+        cls = str(ninfo.get("class_type") or node.get("class_type") or "").strip()
+        inputs = node.setdefault("inputs", {})
+        if not isinstance(inputs, dict):
+            node["inputs"] = {}
+            inputs = node["inputs"]
+        errors = ninfo.get("errors") if isinstance(ninfo.get("errors"), list) else []
+
+        # On later attempts, if a speed-cache or optional modifier still won't validate, bypass it cleanly.
+        if attempt >= 1 and _is_passthrough_node(cls, node) and errors:
+            if _bypass_comfy_node(workflow, nid):
+                note(f"Bypassed {cls} (incompatible with installed ComfyUI)")
+                changed = True
+                continue
+
+        schema = _comfy_get_node_schema(cls, port)
+        req_map = {}
+        opt_map = {}
+        if isinstance(schema, dict):
+            inp_sec = schema.get("input") if isinstance(schema.get("input"), dict) else {}
+            if isinstance(inp_sec.get("required"), dict):
+                req_map = inp_sec["required"]
+            if isinstance(inp_sec.get("optional"), dict):
+                opt_map = inp_sec["optional"]
+        all_specs = {**opt_map, **req_map}
+
+        # Sync all known inputs against the node's live schema if available
+        if all_specs:
+            # 1) Add any missing required inputs (e.g. ForecastCache.max_skip)
+            for k, spec in req_map.items():
+                if k not in inputs:
+                    def_val = _default_for_comfy_input(spec, k)
+                    if def_val is not _MISSING_LINK_SENTINEL:
+                        inputs[k] = def_val
+                        note(f"{cls}: added missing {k}={def_val}")
+                        changed = True
+            # 2) Strip unknown extra keys that ComfyUI no longer accepts
+            for k in list(inputs.keys()):
+                if k not in all_specs:
+                    inputs.pop(k, None)
+                    note(f"{cls}: removed unsupported {k}")
+                    changed = True
+            # 3) Remove dangling optional links pointing at missing nodes
+            for k, val in list(inputs.items()):
+                if _is_link_ref(val) and val[0] not in workflow:
+                    if k in opt_map:
+                        inputs.pop(k, None)
+                        note(f"{cls}: removed broken optional link {k}")
+                        changed = True
+            # 4) Coerce & clamp values matching errors (and proactively all scalar inputs on this node)
+            for k, val in list(inputs.items()):
+                if _is_link_ref(val) or k not in all_specs:
+                    continue
+                new_val = _coerce_comfy_input_value(val, all_specs[k], k)
+                if new_val != val:
+                    inputs[k] = new_val
+                    note(f"{cls}: adjusted {k} ({val} → {new_val})")
+                    changed = True
+
+        # Handle specific error entries when schema wasn't fetched or couldn't fix alone
+        for e in errors:
+            if not isinstance(e, dict):
+                continue
+            etype = str(e.get("type") or "").strip()
+            extra = e.get("extra_info") if isinstance(e.get("extra_info"), dict) else {}
+            iname = str(extra.get("input_name") or "").strip()
+            if etype == "required_input_missing" and iname and iname not in inputs:
+                if iname in all_specs:
+                    dv = _default_for_comfy_input(all_specs[iname], iname)
+                    if dv is not _MISSING_LINK_SENTINEL:
+                        inputs[iname] = dv
+                        note(f"{cls}: added missing {iname}={dv}")
+                        changed = True
+                        continue
+                elif iname in _SMART_INPUT_DEFAULTS:
+                    inputs[iname] = _SMART_INPUT_DEFAULTS[iname]
+                    note(f"{cls}: added default {iname}={inputs[iname]}")
+                    changed = True
+                    continue
+                if _is_passthrough_node(cls, node) and _bypass_comfy_node(workflow, nid):
+                    note(f"Bypassed {cls} (missing {iname})")
+                    changed = True
+                    break
+            elif etype in ("return_type_mismatch", "invalid_output_slot", "bad_linked_input", "exception_during_inner_validation"):
+                if _is_passthrough_node(cls, node) and _bypass_comfy_node(workflow, nid):
+                    note(f"Bypassed {cls} ({etype.replace('_', ' ')})")
+                    changed = True
+                    break
+            elif etype == "value_not_in_list" and iname and iname in inputs:
+                choices = extra.get("received_value")
+                allowed = extra.get("input_config")
+                if isinstance(allowed, (list, tuple)):
+                    c_list = _comfy_input_choices(allowed)
+                    if c_list:
+                        opts = allowed[1] if len(allowed) > 1 and isinstance(allowed[1], dict) else {}
+                        picked = _pick_combo_choice(inputs[iname], c_list, opts)
+                        if picked is not None and picked != inputs[iname]:
+                            note(f"{cls}: switched {iname} to {picked}")
+                            inputs[iname] = picked
+                            changed = True
+
+        # If a speed cache node still has unresolved errors with no schema fix applied, bypass it right away.
+        if not changed and cls in _SPEED_CACHE_NODES and _bypass_comfy_node(workflow, nid):
+            note(f"Bypassed {cls} (validation failed)")
+            changed = True
+
+    # Clean up dangling optional links anywhere in the graph after bypasses
+    for nid, node in list(workflow.items()):
+        if not isinstance(node, dict) or not isinstance(node.get("inputs"), dict):
+            continue
+        for k, v in list(node["inputs"].items()):
+            if _is_link_ref(v) and v[0] not in workflow:
+                schema = _comfy_get_node_schema(node.get("class_type"), port)
+                opt = (schema or {}).get("input", {}).get("optional") if isinstance(schema, dict) else None
+                if isinstance(opt, dict) and k in opt:
+                    node["inputs"].pop(k, None)
+                    changed = True
+
+    return changed
+
+
+def _classify_comfy_error(text, node_type=""):
+    low = (text or "").lower()
+    nt = str(node_type or "")
+    if "interrupt" in low or "cancelled" in low or "canceled" in low:
+        return "interrupted", False
+    if any(w in low for w in ("out of memory", "oom", "allocation on device", "cuda error: memory", "not enough memory", "could not allocate")):
+        return "oom", True
+    if nt in _SPEED_CACHE_NODES or any(w in low for w in ("forecastcache", "easycache", "teacache", "magcache", "fbcache", "applyfbcache", "max_skip")):
+        return "cache", True
+    if any(w in low for w in ("sageattention", "sage_attn", "flash_attn", "flashattention", "xformers", "triton", "sdpa", "torch.compile", "inductor", "dynamo")):
+        return "attention", True
+    if any(w in low for w in ("expected scalar type", "same dtype", "float8", "fp8", "bfloat16", "half", "cublas", "cudnn", "not implemented for")):
+        return "dtype", True
+    if any(w in low for w in ("sizes of tensors must match", "expected size", "shape", "dimension", "mismatch", "channel", "mat1 and mat2")):
+        return "shape", True
+    if any(w in low for w in ("nan", "inf", "probability tensor", "contains either inf")):
+        return "nan", True
+    if any(w in low for w in ("filenotfounderror", "no such file", "safetensors", "could not load checkpoint", "missing file")):
+        return "missing_file", False
+    if any(w in low for w in ("does not exist", "missing_node_type", "unknown node")):
+        return "missing_node", True
+    if _is_passthrough_node(nt, {}) or nt in ("SLRelaySampler", "SLRelayTurbo", "VAEDecode", "VAEDecodeTiled", "SLQuickPreview"):
+        return "node_crash", True
+    return "unknown", bool(nt)
+
+
+def _parse_comfy_exec_error(messages_or_data):
+    """Extract structured error info from ComfyUI's /history status.messages or WS execution_error payload."""
+    info = {}
+    if isinstance(messages_or_data, dict):
+        info = messages_or_data
+    elif isinstance(messages_or_data, list):
+        for item in reversed(messages_or_data):
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                ev, payload = str(item[0] or ""), item[1]
+                if ev == "execution_error" and isinstance(payload, dict):
+                    info = payload
+                    break
+                if ev == "execution_interrupted" and not info:
+                    info = {"exception_message": "Generation interrupted.", "exception_type": "Interrupted"}
+        if not info and messages_or_data:
+            return str(messages_or_data[-1])[:500], {
+                "errorNodeId": "",
+                "errorNodeType": "",
+                "errorType": "",
+                "errorCategory": "unknown",
+                "autoFixable": False,
+            }
+    node_id = str(info.get("node_id") or "").strip()
+    node_type = str(info.get("node_type") or "").strip()
+    exc_type = str(info.get("exception_type") or "").strip()
+    exc_msg = re.sub(r"\s+", " ", str(info.get("exception_message") or "")).strip()
+    if not exc_msg:
+        exc_msg = exc_type or "ComfyUI generation failed"
+    cat, fixable = _classify_comfy_error(f"{exc_type} {exc_msg}", node_type)
+    label = f"{node_type}: {exc_msg}" if node_type and node_type.lower() not in exc_msg.lower() else exc_msg
+    return label[:500], {
+        "errorNodeId": node_id,
+        "errorNodeType": node_type,
+        "errorType": exc_type,
+        "errorCategory": cat,
+        "autoFixable": fixable,
+    }
+
+
 def comfy_generate(body):
     workflow = body.get("prompt")
     if not isinstance(workflow, dict) or not workflow:
         raise ValueError("Missing ComfyUI workflow graph")
+    workflow = json.loads(json.dumps(workflow))
     port = _effective_comfy_port()
     with comfy_lock:
         qp = comfy_state.get("quick_preview_cache")
@@ -6695,7 +7290,30 @@ def comfy_generate(body):
     if holds_files:
         _sweep_held_files()
     client_id = _ensure_comfy_ws(port)
-    res = _comfy_json("POST", "/prompt", {"prompt": workflow, "client_id": client_id}, timeout=15)
+    auto_fix = bool(_load_config().get("comfyAutoFixErrors", True))
+    fixes_log = []
+    seen_sigs = set()
+    res = None
+    last_err = ""
+    for attempt in range(7):
+        sig = json.dumps(workflow, sort_keys=True)
+        seen_sigs.add(sig)
+        ok, data, status_code, err_msg = _comfy_prompt_post({"prompt": workflow, "client_id": client_id}, timeout=15)
+        if ok:
+            res = data if isinstance(data, dict) else {}
+            break
+        last_err = err_msg or "ComfyUI rejected workflow"
+        if not auto_fix or not (400 <= status_code < 500) or attempt >= 6:
+            if 400 <= status_code < 500:
+                raise ValueError(last_err)
+            raise RuntimeError(last_err)
+        fixed = _autofix_workflow_from_error(workflow, data or {}, port, fixes_log, attempt=attempt)
+        if not fixed:
+            raise ValueError(last_err)
+        if json.dumps(workflow, sort_keys=True) in seen_sigs:
+            raise ValueError(last_err)
+    if res is None:
+        raise ValueError(last_err or "ComfyUI rejected workflow")
     pid = str(res.get("prompt_id") or "")
     nodes_meta = _describe_workflow_nodes(workflow)
     if pid:
@@ -6731,6 +7349,7 @@ def comfy_generate(body):
                 "startedAt": 0.0,
                 "done": False,
                 "error": "",
+                "autoFixes": list(fixes_log),
             }
     return {
         "ok": True,
@@ -6738,6 +7357,7 @@ def comfy_generate(body):
         "queueNumber": res.get("number"),
         "nodeErrors": res.get("node_errors") or {},
         "wsConnected": bool(comfy_state.get("ws_connected")),
+        "autoFixes": fixes_log,
     }
 
 
@@ -6752,20 +7372,23 @@ def comfy_history(prompt_id):
     status = entry.get("status") or {}
     if status.get("status_str") == "error":
         msgs = status.get("messages") or []
-        err_msg = str(msgs[-1] if msgs else "ComfyUI generation failed")[:400]
+        err_msg, emeta = _parse_comfy_exec_error(msgs)
         cfg = _load_config()
-        if cfg.get("comfyAutoFixErrors", True):
+        if cfg.get("comfyAutoFixErrors", True) and emeta.get("errorCategory") in ("oom", "cache", "attention", "dtype", "shape", "nan", "node_crash"):
             try:
                 _comfy_json("POST", "/free", {"unload_models": True, "free_memory": True}, timeout=5)
             except Exception:
                 pass
-            try:
-                _comfy_json("POST", "/interrupt", {}, timeout=3)
-            except Exception:
-                pass
-            if any(w in err_msg.lower() for w in ("sizes of tensors must match", "tensor", "dimension", "shape", "mismatch", "expected size", "nan", "inf", "cuda", "vram")):
-                err_msg = f"[Auto-Fixed] Tensor dimension/shape mismatch or VRAM error automatically repaired. Memory freed. Please retry generation."
-        return {"done": True, "images": [], "error": err_msg}
+        return {
+            "done": True,
+            "images": [],
+            "error": err_msg,
+            "errorNodeId": emeta.get("errorNodeId", ""),
+            "errorNodeType": emeta.get("errorNodeType", ""),
+            "errorType": emeta.get("errorType", ""),
+            "errorCategory": emeta.get("errorCategory", "unknown"),
+            "autoFixable": bool(emeta.get("autoFixable")),
+        }
     images = _output_images(entry.get("outputs") or {})
     return {"done": bool(images or status.get("completed")), "images": images, "error": ""}
 
@@ -7391,6 +8014,11 @@ def comfy_progress(prompt_id):
             "done": bool(hist.get("done")),
             "images": hist.get("images") or [],
             "error": hist.get("error") or "",
+            "errorNodeId": hist.get("errorNodeId") or "",
+            "errorNodeType": hist.get("errorNodeType") or "",
+            "errorType": hist.get("errorType") or "",
+            "errorCategory": hist.get("errorCategory") or "",
+            "autoFixable": bool(hist.get("autoFixable")),
             "phase": "error" if hist.get("error") else "done",
             "nodeLabel": "Error" if hist.get("error") else "Finished",
             "nodeDetail": "",

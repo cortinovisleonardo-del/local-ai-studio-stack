@@ -425,6 +425,7 @@
           reuse_threshold: clampNum(params.cacheThresh, 0.05, 0.6, 0.20),
           start_percent: 0.15,
           end_percent: 0.95,
+          max_skip: 2,
         },
       };
       return [id, 0];

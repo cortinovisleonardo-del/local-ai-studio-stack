@@ -1209,6 +1209,32 @@
       ${e.output && !e.refused && (d.kind === "run" || e.failed) ? `<pre class="mono dim">${esc(e.output)}</pre>` : ""}
     </div>`;
   }
+  function renderOneChatMsg(m, mi) {
+    if (m.role === "user") {
+      return `<div class="cd-msg user"><div class="cd-msg-text">${esc(m.content)}</div></div>`;
+    }
+    const by = m.from ? `<div class="cd-msg-by">${esc(m.from)}</div>` : "";
+    const note = m.note ? `<div class="note-warn" role="alert">${esc(m.note)}</div>` : "";
+    if (m.log) {
+      const busy = state.chatWriting && mi === state.chat.length - 1 && !askingCall();
+      const now = m.status || (m.thinking ? `Thinking… ~${Math.ceil(m.thinking / 4)} tokens` : "Working…");
+      return `<div class="cd-msg assistant">${by}${m.log.map((e, ei) => drawAgentStep(e, mi, ei)).join("")}${busy ? `<div class="dim">${esc(now)}</div>` : ""}${note}</div>`;
+    }
+    const blocks = parseCodeBlocks(m.content || "");
+    const between = String(m.content || "").split(/```[^\n`]*\n[\s\S]*?```/);
+    const text = t => t?.trim() ? `<div class="cd-msg-text text">${prose(t.trim())}</div>` : "";
+    const blocksHtml = text(between[0]) + blocks.map((b, bi) => `
+      <div class="cd-code-card">
+        <div class="row">
+          <span class="mono dim grow" style="font-size:11px">${esc(b.isDiff ? "DIFF" : b.lang.toUpperCase())}${b.hintPath ? " · " + esc(b.hintPath) : ""}</span>
+          <button type="button" class="quiet" data-copy-blk="${mi}:${bi}">Copy</button>
+          <button type="button" class="quiet" data-apply-blk="${mi}:${bi}">${b.isDiff ? "Preview & Apply Patch" : "Preview & Apply"}</button>
+        </div>
+        <pre class="mono">${window.SLMultitaskerMarkdown ? window.SLMultitaskerMarkdown.highlight(b.code, b.isDiff ? "diff" : b.lang) : esc(b.code)}</pre>
+      </div>${text(between[bi + 1])}`).join("");
+    const waiting = state.chatWriting && mi === state.chat.length - 1 && !m.content ? `<div class="dim">${m.thinking ? `Thinking… ~${Math.ceil(m.thinking / 4)} tokens` : `Waiting for ${esc(m.from || "the model")}…`}</div>` : "";
+    return `<div class="cd-msg assistant">${by}${waiting}${blocksHtml}${note}</div>`;
+  }
   function drawChat() {
     const box = $("cd-ai-log");
     if (!box) return;
@@ -1217,32 +1243,14 @@
       box.innerHTML = `<div class="dim" style="font-size:12.5px;padding:10px">Say what you want changed or explained. The agent looks through the open folder by itself, and asks you before it saves a file or runs a command.</div>`;
       return;
     }
-    box.innerHTML = state.chat.map((m, mi) => {
-      if (m.role === "user") {
-        return `<div class="cd-msg user"><div class="cd-msg-text">${esc(m.content)}</div></div>`;
-      }
-      const by = m.from ? `<div class="cd-msg-by">${esc(m.from)}</div>` : "";
-      const note = m.note ? `<div class="note-warn" role="alert">${esc(m.note)}</div>` : "";
-      if (m.log) {
-        const busy = state.chatWriting && mi === state.chat.length - 1 && !askingCall();
-        const now = m.status || (m.thinking ? `Thinking… ~${Math.ceil(m.thinking / 4)} tokens` : "Working…");
-        return `<div class="cd-msg assistant">${by}${m.log.map((e, ei) => drawAgentStep(e, mi, ei)).join("")}${busy ? `<div class="dim">${esc(now)}</div>` : ""}${note}</div>`;
-      }
-      const blocks = parseCodeBlocks(m.content || "");
-      const between = String(m.content || "").split(/```[^\n`]*\n[\s\S]*?```/);
-      const text = t => t?.trim() ? `<div class="cd-msg-text text">${prose(t.trim())}</div>` : "";
-      const blocksHtml = text(between[0]) + blocks.map((b, bi) => `
-        <div class="cd-code-card">
-          <div class="row">
-            <span class="mono dim grow" style="font-size:11px">${esc(b.isDiff ? "DIFF" : b.lang.toUpperCase())}${b.hintPath ? " · " + esc(b.hintPath) : ""}</span>
-            <button type="button" class="quiet" data-copy-blk="${mi}:${bi}">Copy</button>
-            <button type="button" class="quiet" data-apply-blk="${mi}:${bi}">${b.isDiff ? "Preview & Apply Patch" : "Preview & Apply"}</button>
-          </div>
-          <pre class="mono">${window.SLMultitaskerMarkdown ? window.SLMultitaskerMarkdown.highlight(b.code, b.isDiff ? "diff" : b.lang) : esc(b.code)}</pre>
-        </div>${text(between[bi + 1])}`).join("");
-      const waiting = state.chatWriting && mi === state.chat.length - 1 && !m.content ? `<div class="dim">${m.thinking ? `Thinking… ~${Math.ceil(m.thinking / 4)} tokens` : `Waiting for ${esc(m.from || "the model")}…`}</div>` : "";
-      return `<div class="cd-msg assistant">${by}${waiting}${blocksHtml}${note}</div>`;
-    }).join("");
+    if (state.chatWriting && box.children.length === state.chat.length && box.lastElementChild?.classList?.contains("cd-msg")) {
+      const lastIdx = state.chat.length - 1;
+      const tmp = document.createElement("div");
+      tmp.innerHTML = renderOneChatMsg(state.chat[lastIdx], lastIdx);
+      if (tmp.firstElementChild) box.replaceChild(tmp.firstElementChild, box.lastElementChild);
+    } else {
+      box.innerHTML = state.chat.map((m, mi) => renderOneChatMsg(m, mi)).join("");
+    }
     if (atEnd) box.scrollTop = box.scrollHeight;
   }
 

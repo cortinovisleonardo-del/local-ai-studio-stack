@@ -11,30 +11,69 @@
   const DASH_COMMENT = /^(?:sql|lua|haskell|hs|ada)$/;
   const PLAIN = /^(?:|text|txt|plain|plaintext|output|console|log|md|markdown)$/;
 
+  const _RE_CACHE = new Map();
+  const _HL_CACHE = new Map();
+  const _MD_CACHE = new Map();
+  const _HL_MAX = 120;
+  const _MD_MAX = 80;
+  const _lruGet = (map, key) => {
+    if (!map.has(key)) return undefined;
+    const v = map.get(key);
+    map.delete(key);
+    map.set(key, v);
+    return v;
+  };
+  const _lruSet = (map, key, val, max) => {
+    if (map.has(key)) map.delete(key);
+    map.set(key, val);
+    if (map.size > max) map.delete(map.keys().next().value);
+    return val;
+  };
+  const _isCallAhead = (code, at) => {
+    let i = at;
+    const end = code.length;
+    while (i < end && (code.charCodeAt(i) === 32 || code.charCodeAt(i) === 9)) i++;
+    return i < end && code.charCodeAt(i) === 40;
+  };
+
   // One pass over the code: comments, strings, numbers and keywords. Unknown languages stay readable.
   function highlight(code, lang = "") {
     const l = String(lang || "").toLowerCase();
     if (PLAIN.test(l) || code.length > 20000) return esc(code);
+    const cacheKey = code.length <= 8000 ? `${l}\0${code}` : "";
+    if (cacheKey) {
+      const hit = _lruGet(_HL_CACHE, cacheKey);
+      if (hit !== undefined) return hit;
+    }
+    let result;
     if (l === "diff" || l === "patch") {
-      return code.split("\n").map(line => {
+      result = code.split("\n").map(line => {
         const cls = /^(?:\+\+\+|---|diff |index )/.test(line) ? "t-c" : line[0] === "+" ? "t-add" : line[0] === "-" ? "t-del" : line.startsWith("@@") ? "t-k" : "";
         return cls ? `<span class="${cls}">${esc(line)}</span>` : esc(line);
       }).join("\n");
+    } else {
+      const comment = HASH_COMMENT.test(l) ? "#[^\\n]*" : DASH_COMMENT.test(l) ? "--[^\\n]*" : /^(?:html|xml|svg|vue)$/.test(l) ? "<!--[\\s\\S]*?(?:-->|$)" : "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?(?:\\*\\/|$)";
+      let re = _RE_CACHE.get(comment);
+      if (!re) {
+        re = new RegExp(`(${comment})|("""[\\s\\S]*?(?:"""|$)|'''[\\s\\S]*?(?:'''|$)|"(?:\\\\.|[^"\\\\\\n])*"?|'(?:\\\\.|[^'\\\\\\n])*'?|\`(?:\\\\.|[^\`\\\\])*\`?)|(\\b(?:0x[\\da-f]+|\\d[\\d_]*(?:\\.\\d+)?(?:e[+-]?\\d+)?)\\b)|([A-Za-z_$][\\w$]*)`, "gi");
+        _RE_CACHE.set(comment, re);
+      }
+      re.lastIndex = 0;
+      const isSql = l === "sql", isPy = /^py/.test(l);
+      let out = "", at = 0, m;
+      while ((m = re.exec(code))) {
+        out += esc(code.slice(at, m.index));
+        at = re.lastIndex;
+        if (m[1]) out += `<span class="t-c">${esc(m[1])}</span>`;
+        else if (m[2]) out += `<span class="t-s">${esc(m[2])}</span>`;
+        else if (m[3]) out += `<span class="t-n">${esc(m[3])}</span>`;
+        else if (KEYWORDS.has(isSql ? m[4].toLowerCase() : m[4]) || (isPy && (m[4] === "None" || m[4] === "True" || m[4] === "False"))) out += `<span class="t-k">${esc(m[4])}</span>`;
+        else if (_isCallAhead(code, at)) out += `<span class="t-f">${esc(m[4])}</span>`;
+        else out += esc(m[4]);
+      }
+      result = out + esc(code.slice(at));
     }
-    const comment = HASH_COMMENT.test(l) ? "#[^\\n]*" : DASH_COMMENT.test(l) ? "--[^\\n]*" : /^(?:html|xml|svg|vue)$/.test(l) ? "<!--[\\s\\S]*?(?:-->|$)" : "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?(?:\\*\\/|$)";
-    const re = new RegExp(`(${comment})|("""[\\s\\S]*?(?:"""|$)|'''[\\s\\S]*?(?:'''|$)|"(?:\\\\.|[^"\\\\\\n])*"?|'(?:\\\\.|[^'\\\\\\n])*'?|\`(?:\\\\.|[^\`\\\\])*\`?)|(\\b(?:0x[\\da-f]+|\\d[\\d_]*(?:\\.\\d+)?(?:e[+-]?\\d+)?)\\b)|([A-Za-z_$][\\w$]*)`, "gi");
-    let out = "", at = 0, m;
-    while ((m = re.exec(code))) {
-      out += esc(code.slice(at, m.index));
-      at = re.lastIndex;
-      if (m[1]) out += `<span class="t-c">${esc(m[1])}</span>`;
-      else if (m[2]) out += `<span class="t-s">${esc(m[2])}</span>`;
-      else if (m[3]) out += `<span class="t-n">${esc(m[3])}</span>`;
-      else if (KEYWORDS.has(l === "sql" ? m[4].toLowerCase() : m[4]) || (/^py/.test(l) && /^(?:None|True|False)$/.test(m[4]))) out += `<span class="t-k">${esc(m[4])}</span>`;
-      else if (/^\s*\(/.test(code.slice(at, at + 4))) out += `<span class="t-f">${esc(m[4])}</span>`;
-      else out += esc(m[4]);
-    }
-    return out + esc(code.slice(at));
+    return cacheKey ? _lruSet(_HL_CACHE, cacheKey, result, _HL_MAX) : result;
   }
 
   const LIST = /^(\s*)([*+-]|\d{1,9}[.)]) +(.*)$/;
@@ -49,8 +88,14 @@
 
   // text -> HTML. opts.inline(html) may decorate the finished text (library @file links).
   function toHtml(text, opts = {}) {
+    const rawText = String(text ?? "");
+    const mdKey = !opts.inline && rawText.length <= 16000 ? rawText : "";
+    if (mdKey) {
+      const hit = _lruGet(_MD_CACHE, mdKey);
+      if (hit !== undefined) return hit;
+    }
     const kept = [], keep = h => { kept.push(h); return `\u0001${kept.length - 1}\u0001`; };
-    const src = String(text ?? "").replace(/\u0001/g, "").replace(/\r\n?/g, "\n")
+    const src = rawText.replace(/\u0001/g, "").replace(/\r\n?/g, "\n")
       .replace(/^([ \t]*)(```+|~~~+)([^\n`]*)\n([\s\S]*?)(?:\n?^[ \t]*\2[ \t]*$|$(?![\s\S]))/gm, (_, pad, fence, info, code) => {
         const lang = (info.trim().split(/\s+/)[0] || "").toLowerCase().replace(/[^\w+#.-]/g, "").slice(0, 20);
         const body = (pad ? code.replace(new RegExp(`^[ \\t]{1,${pad.length}}`, "gm"), "") : code).replace(/\n$/, "");
@@ -150,7 +195,7 @@
     if (opts.inline) html = opts.inline(html);
     // Kept pieces can hold other kept pieces (a link whose label has code in it).
     for (let n = 0; n < 4 && html.includes("\u0001"); n++) html = html.replace(/\u0001(\d+)\u0001/g, (_, i) => kept[i] ?? "");
-    return html;
+    return mdKey ? _lruSet(_MD_CACHE, mdKey, html, _MD_MAX) : html;
   }
 
   const api = { toHtml, highlight, esc };

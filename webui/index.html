@@ -1765,6 +1765,9 @@
                     </select>
                   </label>
                   <div id="cm-cache-hint" class="dim" style="font-size:11px;margin-top:-2px" hidden></div>
+                  <div id="cm-cache-install-row" class="cm-cache-install-row" hidden>
+                    <button type="button" id="cm-cache-install-btn" class="chipbtn">Install module</button>
+                  </div>
                   <div class="cm-field-hint" data-field-guide="speed_cache"></div>
                 </div>
               </details>
@@ -2101,8 +2104,10 @@
                 <button type="button" data-attn="ck" aria-pressed="false" title="Comfy Kitchen attention (--use-ck-attention, native CUDA/Triton kernels)">CK</button>
               </div>
               <button type="button" id="cm-attn-triton" class="cm-attn-toggle" aria-pressed="false" title="Enable Triton kernel compilation (TORCH_COMPILE_DISABLE=0 and --enable-triton-backend when supported)">Triton</button>
+              <button type="button" id="cm-attn-fast" class="cm-attn-toggle" aria-pressed="false" title="Pass ComfyUI --fast (fp16 accumulation &amp; cuBLAS fast kernels on NVIDIA CUDA when supported)">Fast</button>
               <button type="button" id="cm-auto-fix" class="cm-attn-toggle" aria-pressed="true" title="Automatically free VRAM and interrupt stuck jobs on tensor/CUDA errors">Auto-fix</button>
-              <button type="button" id="cm-attn-restart" class="quiet cm-attn-restart" hidden title="Restart ComfyUI to apply the new attention backend">Restart</button>
+              <button type="button" id="cm-modules-btn" class="cm-attn-toggle" title="Install or update ComfyUI step-cache nodes, attention backends, and Impact Pack">Modules</button>
+              <button type="button" id="cm-attn-restart" class="quiet cm-attn-restart" hidden title="Restart ComfyUI to apply changes">Restart</button>
             </div>
             <div id="cm-accel-hint" class="cm-accel-hint" hidden></div>
             <div class="cm-dock-checks">
@@ -3164,13 +3169,24 @@
       writing = m; delete m.stopped; delete m.heard; aborter = new AbortController(); render();
       const talking = window.SLMultitaskerVoice?.isOn(), turnThinkMode = talking ? "off" : thinkMode; // thinking would be a long silence
       $("messages").scrollTop = $("messages").scrollHeight;
-      let painting = 0;
+      let painting = 0, lastPaintAt = 0, cachedBox = null, cachedChatPane = $("messages");
       const paint = () => { painting ||= requestAnimationFrame(paintNow); };
       const paintNow = () => {
         painting = 0;
         if (writing !== m) return;
-        const box = currentChat() === chat && $("messages").querySelector(`[data-i="${chat.messages.indexOf(m)}"] .text`); if (!box) return;
-        const pane = $("messages"), atEnd = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80, open = box.querySelector("details")?.open;
+        const now = performance.now();
+        if (m.content && m.content.length > 4000 && now - lastPaintAt < 50) {
+          painting = setTimeout(() => { painting = 0; paint(); }, 50 - (now - lastPaintAt));
+          return;
+        }
+        lastPaintAt = now;
+        if (currentChat() !== chat) return;
+        if (!cachedBox || !cachedBox.isConnected) {
+          cachedBox = cachedChatPane?.querySelector(`[data-i="${chat.messages.indexOf(m)}"] .text`) || null;
+        }
+        const box = cachedBox;
+        if (!box) return;
+        const pane = cachedChatPane, atEnd = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80, open = box.querySelector("details")?.open;
         const liveState = open ? "open" : (!m.content ? (turnThinkMode === "off" ? "collapsed" : true) : false);
         box.innerHTML = msgHTML(m, liveState);
         if (atEnd) pane.scrollTop = pane.scrollHeight;
@@ -3189,6 +3205,7 @@
           const p = { model: activeModel, messages: web ? [...thinkCfg.messages, ...web.messages] : thinkCfg.messages, temperature: parseFloat($("temp").value), max_tokens: req.maxTokens, stream: true, ...thinkCfg.extraBody };
           if (web) Object.assign(p, web.body());
           if (streamOptsOk) p.stream_options = { include_usage: true };
+          if (llamaSamplingOk) p.cache_prompt = true;
           if (antiRepeatOn() && !web) { // these penalties also punish copying an address, so links would come out wrong
             if (penaltyOk) { p.presence_penalty = 0.3; p.frequency_penalty = 0.2; }
             if (llamaSamplingOk) { p.repeat_penalty = 1.08; p.repeat_last_n = 128; p.dry_multiplier = 0.8; p.min_p = 0.05; }
@@ -3202,7 +3219,7 @@
             if (streamOptsOk && /stream_options/i.test(cloneMsg)) streamOptsOk = false;
             else if (thinkKwargsOk && /chat_template_kwargs|enable_thinking/i.test(cloneMsg)) thinkKwargsOk = false;
             else if (reasoningBudgetOk && /reasoning_budget/i.test(cloneMsg)) reasoningBudgetOk = false;
-            else if (llamaSamplingOk && /repeat_penalty|repeat_last_n|dry_multiplier|min_p|unknown|unexpected|additional propert|not allowed|extra/i.test(cloneMsg)) llamaSamplingOk = false;
+            else if (llamaSamplingOk && /cache_prompt|repeat_penalty|repeat_last_n|dry_multiplier|min_p|unknown|unexpected|additional propert|not allowed|extra/i.test(cloneMsg)) llamaSamplingOk = false;
             else if (penaltyOk && /presence_penalty|frequency_penalty/i.test(cloneMsg)) penaltyOk = false;
             else break;
             r = await fetch(apiUrl, { method: "POST", headers: { "Content-Type": "application/json" }, signal: aborter.signal, body: JSON.stringify(buildPayload(req)) });
@@ -4833,6 +4850,25 @@
       <div class="gd-foot"><span id="gd-count"></span><div id="gd-acts"></div></div>
     </div>
   </div>
+
+  <dialog id="cm-modules-dlg" class="cm-modules-dlg" aria-labelledby="cm-mod-title">
+    <div class="cm-mod-head">
+      <div>
+        <h3 id="cm-mod-title">ComfyUI Modules</h3>
+        <div id="cm-mod-sub" class="dim">Install or update speedup caches, attention backends, and detailer nodes.</div>
+      </div>
+      <div class="row" style="gap:6px">
+        <button type="button" id="cm-mod-restart" class="main-btn" hidden>Restart ComfyUI</button>
+        <button type="button" id="cm-mod-refresh" class="quiet">Refresh</button>
+        <button type="button" id="cm-mod-close" class="quiet" aria-label="Close">Close</button>
+      </div>
+    </div>
+    <div id="cm-mod-list" class="cm-mod-list"></div>
+    <div id="cm-mod-job" class="cm-mod-job" hidden>
+      <div id="cm-mod-job-status" class="cm-mod-job-status"></div>
+      <pre id="cm-mod-job-log" class="cm-mod-job-log"></pre>
+    </div>
+  </dialog>
 
   <div id="qol-drop-overlay" hidden aria-hidden="true">
     <strong>Drop files to open</strong>

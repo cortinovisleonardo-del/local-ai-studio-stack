@@ -401,7 +401,8 @@
   }
 
   let lastDisc = null, lastStatus = null, lastStatusAt = 0, bootState = null, generatingJob = false, activePromptId = "", timerTick = 0, jobStart = 0;
-  let attnConfig = { backend: "default", triton: false, autoFix: true, dirty: false };
+  let attnConfig = { backend: "default", triton: false, fastMode: false, autoFix: true, dirty: false };
+  let modPollTimer = null;
   let unloadTimer = 0, unloadInFlight = false, pendingUnloadLabel = "", loadedComfyPipeline = "";
   const MODEL_UNLOAD_LABELS = {
     checkpoint: "checkpoint",
@@ -562,13 +563,14 @@
         saveSettings();
         if ($("cm-autostart")) $("cm-autostart").checked = settings.autoStartComfy;
       }
-      if (lastDisc && (typeof lastDisc.comfySageAttention === "boolean" || typeof lastDisc.comfyFlashAttention === "boolean" || typeof lastDisc.comfyKitchenAttention === "boolean" || typeof lastDisc.comfyAutoAttention === "boolean")) {
+      if (lastDisc && (typeof lastDisc.comfySageAttention === "boolean" || typeof lastDisc.comfyFlashAttention === "boolean" || typeof lastDisc.comfyKitchenAttention === "boolean" || typeof lastDisc.comfyAutoAttention === "boolean" || typeof lastDisc.comfyFastMode === "boolean")) {
         attnConfig.backend = lastDisc.comfyAutoAttention ? "auto"
           : lastDisc.comfySageAttention ? "sage"
           : lastDisc.comfyKitchenAttention ? "ck"
           : lastDisc.comfyFlashAttention ? "flash"
           : "default";
         attnConfig.triton = Boolean(lastDisc.comfyTritonAttention);
+        attnConfig.fastMode = Boolean(lastDisc.comfyFastMode);
         attnConfig.autoFix = lastDisc.comfyAutoFixErrors !== false;
       }
     } catch { lastDisc = null; }
@@ -1147,13 +1149,19 @@
         const res = await helper("/comfy/start", { waitSecs: 2, launcherId: lid });
         if (res.started || res.alreadyRunning) {
           toast("ComfyUI is ready");
+          await refreshDiscovery(false);
         } else {
           toast("Starting ComfyUI… streaming boot log");
           await waitForComfyBoot(syncBootUi, 360000);
           toast("ComfyUI is ready");
+          renderAttentionBar();
+          renderStatusBar();
+          populateSelectors();
+          renderEngineHint();
+          renderStepCacheHint();
+          renderQueuePanel();
         }
-        await refreshDiscovery(false);
-        await refreshLog();
+        refreshLog().catch(() => {});
       } catch (err) {
         toast("Start failed: " + err.message);
         const stEl = $("cm-job-status");
@@ -1220,6 +1228,12 @@
     if (trBtn) {
       trBtn.setAttribute("aria-pressed", String(Boolean(attnConfig.triton)));
       trBtn.disabled = Boolean(accel && !ckOk);
+    }
+    const fastBtn = $("cm-attn-fast");
+    if (fastBtn) {
+      fastBtn.setAttribute("aria-pressed", String(Boolean(attnConfig.fastMode)));
+      const fastOk = accel ? (cudaOk && flg.fast !== false) : true;
+      fastBtn.disabled = !fastOk;
     }
     const afBtn = $("cm-auto-fix");
     if (afBtn) afBtn.setAttribute("aria-pressed", String(Boolean(attnConfig.autoFix)));
@@ -1844,9 +1858,16 @@
 
   function renderStepCacheHint() {
     const hint = $("cm-cache-hint");
+    const instRow = $("cm-cache-install-row");
+    const instBtn = $("cm-cache-install-btn");
     if (!hint) return;
     const mode = String(settings.cacheMode || "none");
-    if (mode === "none") { hint.hidden = true; hint.textContent = ""; return; }
+    if (mode === "none") {
+      hint.hidden = true;
+      hint.textContent = "";
+      if (instRow) instRow.hidden = true;
+      return;
+    }
     const nodes = lastStatus?.installedNodes || lastVideoCaps?.installedNodes || {};
     const map = {
       forecast: "ForecastCache",
@@ -1855,15 +1876,29 @@
       easycache: "EasyCache",
       teacache: "TeaCache",
     };
+    const labels = {
+      forecast: "Update ComfyUI for ForecastCache",
+      wavespeed: "Install WaveSpeed Cache",
+      magcache: "Install MagCache",
+      easycache: "Update ComfyUI for EasyCache",
+      teacache: "Install TeaCache",
+    };
     const nodeCls = map[mode] || "TeaCache";
-    if (lastStatus?.reachable && nodes && nodes[nodeCls] === false) {
+    const missing = Boolean(lastStatus?.reachable && nodes && nodes[nodeCls] === false);
+    if (missing) {
       hint.hidden = false;
       hint.textContent = mode === "forecast"
         ? "ForecastCache requires ComfyUI v0.50.0+ — update ComfyUI or pick another cache (auto-bypasses until available)."
         : mode === "wavespeed"
-          ? "WaveSpeed First-Block Cache node not installed (wavespeed-comfyui) — will automatically bypass."
-          : `${nodeCls} custom node not detected in ComfyUI — install it or run without cache (will automatically bypass).`;
+          ? "WaveSpeed First-Block Cache node not installed (Comfy-WaveSpeed) — will automatically bypass."
+          : `${nodeCls} custom node not detected in ComfyUI — install it below or run without cache.`;
+      if (instRow && instBtn) {
+        instRow.hidden = false;
+        instBtn.dataset.modId = mode;
+        instBtn.textContent = labels[mode] || "Install module";
+      }
     } else {
+      if (instRow) instRow.hidden = true;
       hint.hidden = false;
       hint.textContent = mode === "forecast"
         ? "ForecastCache (LiteCa-style) cuts cache VRAM by ~90%+ while skipping redundant sampling steps."
@@ -1871,6 +1906,128 @@
           ? "WaveSpeed skips full transformer blocks when block-1 residuals barely change."
           : `${nodeCls} accelerates DiT/Flow sampling steps with minimal quality loss.`;
     }
+  }
+
+  function renderModulesDialog(data) {
+    const list = $("cm-mod-list");
+    const sub = $("cm-mod-sub");
+    const rsBtn = $("cm-mod-restart");
+    const jobBox = $("cm-mod-job");
+    const jobSt = $("cm-mod-job-status");
+    const jobLog = $("cm-mod-job-log");
+    if (!list) return;
+    if (rsBtn) rsBtn.hidden = !(data?.needsRestart && lastStatus?.reachable);
+    if (sub) {
+      sub.textContent = data?.comfyInstalled
+        ? `Target GPU: ${(data.vendor || "unknown").toUpperCase()}${data.canGit ? "" : " · Git not found on PATH"}`
+        : "ComfyUI folder not detected yet. Click Rescan PC first.";
+    }
+    const job = data?.job || null;
+    if (jobBox && jobSt && jobLog) {
+      if (job) {
+        jobBox.hidden = false;
+        jobSt.textContent = job.running
+          ? `Installing ${job.name}…`
+          : job.state === "done"
+            ? `${job.name} ready — restart ComfyUI to load it.`
+            : `${job.name} failed: ${job.error || "Unknown error"}`;
+        jobLog.textContent = (job.logTail || []).join("\n");
+        jobLog.scrollTop = jobLog.scrollHeight;
+      } else {
+        jobBox.hidden = true;
+        jobSt.textContent = "";
+        jobLog.textContent = "";
+      }
+    }
+    const groups = [
+      { key: "cache", title: "Step cache speedups" },
+      { key: "accel", title: "Attention & kernels" },
+      { key: "nodes", title: "Detailers & utilities" },
+    ];
+    list.textContent = "";
+    const busy = Boolean(job?.running);
+    for (const g of groups) {
+      const items = (data?.modules || []).filter(m => m.category === g.key);
+      if (!items.length) continue;
+      const head = document.createElement("div");
+      head.className = "cm-mod-group";
+      head.textContent = g.title;
+      list.appendChild(head);
+      for (const m of items) {
+        const row = document.createElement("div");
+        row.className = "cm-mod-row";
+        const info = document.createElement("div");
+        info.className = "cm-mod-info";
+        const titleLine = document.createElement("div");
+        titleLine.className = "cm-mod-name-row";
+        const nm = document.createElement("strong");
+        nm.textContent = m.name;
+        const badge = document.createElement("span");
+        badge.className = `cm-mod-badge${m.installed ? " ok" : ""}`;
+        badge.textContent = m.installed ? "Installed" : "Not installed";
+        titleLine.appendChild(nm);
+        titleLine.appendChild(badge);
+        const desc = document.createElement("div");
+        desc.className = "dim";
+        desc.textContent = m.supported ? `${m.summary} ${m.speedNote || ""}`.trim() : `${m.summary} (${m.unsupportedReason})`;
+        info.appendChild(titleLine);
+        info.appendChild(desc);
+        const act = document.createElement("button");
+        act.type = "button";
+        act.dataset.installMod = m.id;
+        act.className = m.installed ? "quiet" : "main-btn";
+        const activeThis = busy && job?.moduleId === m.id;
+        act.disabled = busy || !m.supported;
+        act.textContent = activeThis
+          ? "Installing…"
+          : m.kind === "update_comfy"
+            ? (m.installed ? "Update" : "Update ComfyUI")
+            : m.installed ? "Update" : "Install";
+        row.appendChild(info);
+        row.appendChild(act);
+        list.appendChild(row);
+      }
+    }
+  }
+
+  async function refreshModulesDialog() {
+    try {
+      const data = await helper("/comfy/modules");
+      renderModulesDialog(data);
+      if (data?.needsRestart) {
+        attnConfig.dirty = true;
+        renderAttentionBar();
+      }
+      if (data?.job?.running) {
+        clearTimeout(modPollTimer);
+        modPollTimer = setTimeout(refreshModulesDialog, 1200);
+      } else {
+        clearTimeout(modPollTimer);
+        modPollTimer = null;
+      }
+      return data;
+    } catch (err) {
+      toast("Could not load ComfyUI modules: " + (err?.message || err));
+      return null;
+    }
+  }
+
+  async function startModuleInstall(moduleId) {
+    try {
+      const res = await helper("/comfy/modules/install", { moduleId });
+      if (res?.job) toast(`Installing ${res.job.name}…`);
+      await refreshModulesDialog();
+    } catch (err) {
+      toast("Install failed: " + (err?.message || err));
+    }
+  }
+
+  async function openModulesDialog(autoInstallId = "") {
+    const dlg = $("cm-modules-dlg");
+    if (!dlg) return;
+    if (!dlg.open) dlg.showModal();
+    await refreshModulesDialog();
+    if (autoInstallId) await startModuleInstall(autoInstallId);
   }
 
   function syncClipSkipControlState(meta, f) {
@@ -5673,6 +5830,16 @@
         await saveAttentionConfig({ comfyTritonAttention: attnConfig.triton }, true);
         return;
       }
+      if (e.target.closest("#cm-attn-fast")) {
+        attnConfig.fastMode = !attnConfig.fastMode;
+        renderAttentionBar();
+        await saveAttentionConfig({ comfyFastMode: attnConfig.fastMode }, true);
+        return;
+      }
+      if (e.target.closest("#cm-modules-btn")) {
+        openModulesDialog();
+        return;
+      }
       if (e.target.closest("#cm-auto-fix")) {
         attnConfig.autoFix = !attnConfig.autoFix;
         renderAttentionBar();
@@ -5685,12 +5852,16 @@
         rsBtn.textContent = "Restarting…";
         try {
           await helper("/comfy/stop", {});
-          await new Promise(r => setTimeout(r, 800));
+          await new Promise(r => setTimeout(r, 600));
           attnConfig.dirty = false;
           const lid = $("cm-launcher-pick")?.value || lastDisc?.launcherId || "";
           await helper("/comfy/start", { waitSecs: 2, launcherId: lid });
-          toast("Restarting ComfyUI with new attention settings…");
-          await refreshDiscovery(false);
+          toast("Restarting ComfyUI with new settings…");
+          await waitForComfyBoot(null, 360000);
+          renderAttentionBar();
+          renderStatusBar();
+          populateSelectors();
+          renderStepCacheHint();
         } catch (err) {
           toast("Restart failed: " + (err?.message || err));
         } finally {
@@ -5699,6 +5870,38 @@
           renderAttentionBar();
         }
       }
+    });
+    $("cm-cache-install-btn")?.addEventListener("click", () => {
+      const modId = $("cm-cache-install-btn")?.dataset.modId || "";
+      if (modId) openModulesDialog(modId);
+    });
+    $("cm-mod-close")?.addEventListener("click", () => $("cm-modules-dlg")?.close());
+    $("cm-mod-refresh")?.addEventListener("click", () => refreshModulesDialog());
+    $("cm-mod-restart")?.addEventListener("click", async () => {
+      const btn = $("cm-mod-restart");
+      if (btn) { btn.disabled = true; btn.textContent = "Restarting…"; }
+      try {
+        await helper("/comfy/stop", {});
+        await new Promise(r => setTimeout(r, 600));
+        attnConfig.dirty = false;
+        const lid = $("cm-launcher-pick")?.value || lastDisc?.launcherId || "";
+        await helper("/comfy/start", { waitSecs: 2, launcherId: lid });
+        toast("Restarting ComfyUI to load installed modules…");
+        $("cm-modules-dlg")?.close();
+        await waitForComfyBoot(null, 360000);
+        renderAttentionBar();
+        renderStatusBar();
+        populateSelectors();
+        renderStepCacheHint();
+      } catch (err) {
+        toast("Restart failed: " + (err?.message || err));
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "Restart ComfyUI"; }
+      }
+    });
+    $("cm-mod-list")?.addEventListener("click", e => {
+      const btn = e.target.closest("[data-install-mod]");
+      if (btn && !btn.disabled) startModuleInstall(btn.dataset.installMod);
     });
     $("cm-seed-rand")?.addEventListener("click", () => { settings.seed = ""; $("cm-seed").value = ""; saveSettings(); });
 

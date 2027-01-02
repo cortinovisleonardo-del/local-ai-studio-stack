@@ -845,7 +845,6 @@ def slot_cache_restore(model_id, chat_id, prompt_hash=""):
     except Exception as e:
         return {"ok": False, "found": True, "error": str(e)}
     with slot_lock:
-        idx = _load_slot_index()
         if fname in idx:
             idx[fname]["lastUsed"] = time.time()
             _save_slot_index(idx)
@@ -1686,7 +1685,10 @@ comfy_state = {
     "accel_cache": None,
     "accel_cache_at": 0.0,
     "accel_cache_key": "",
+    "modules_need_restart": False,
+    "module_install_job": None,
 }
+comfy_module_lock = threading.Lock()
 meta_cache_lock = threading.Lock()
 _VALID_FAMILIES = ("illustrious", "noobai", "pony", "sdxl", "flux", "krea2", "moss", "anima", "sd3", "sd15", "other")
 _MAX_ST_HEADER_BYTES = 4 * 1024 * 1024
@@ -3383,6 +3385,7 @@ def discover_comfyui(force=False, check_running=True):
             cached["comfyFlashAttention"] = bool(cfg_live.get("comfyFlashAttention", False))
             cached["comfyKitchenAttention"] = bool(cfg_live.get("comfyKitchenAttention", False))
             cached["comfyAutoAttention"] = bool(cfg_live.get("comfyAutoAttention", False))
+            cached["comfyFastMode"] = bool(cfg_live.get("comfyFastMode", False))
             cached["comfyAutoFixErrors"] = bool(cfg_live.get("comfyAutoFixErrors", True))
             cached["extraArgs"] = str(cfg_live.get("comfyExtraArgs") or "")
             return cached
@@ -3477,6 +3480,7 @@ def discover_comfyui(force=False, check_running=True):
         "comfyFlashAttention": bool(cfg.get("comfyFlashAttention", False)),
         "comfyKitchenAttention": bool(cfg.get("comfyKitchenAttention", False)),
         "comfyAutoAttention": bool(cfg.get("comfyAutoAttention", False)),
+        "comfyFastMode": bool(cfg.get("comfyFastMode", False)),
         "comfyAutoFixErrors": bool(cfg.get("comfyAutoFixErrors", True)),
     }
     with comfy_lock:
@@ -4959,6 +4963,371 @@ def _install_comfy_nodes(install_dir):
                 f.write(data)
 
 
+# Strict server-side allowlist for one-click ComfyUI module installation.
+_COMFY_MODULE_CATALOG = {
+    "forecast": {
+        "name": "ForecastCache",
+        "category": "cache",
+        "kind": "update_comfy",
+        "nodeClass": "ForecastCache",
+        "summary": "Built into ComfyUI v0.50+ (low-VRAM step cache).",
+        "speedNote": "Updates ComfyUI core via git pull --ff-only.",
+        "repoUrl": "https://github.com/comfyanonymous/ComfyUI",
+        "requires": "any",
+    },
+    "wavespeed": {
+        "name": "WaveSpeed First-Block Cache",
+        "category": "cache",
+        "kind": "git",
+        "folder": "Comfy-WaveSpeed",
+        "repoUrl": "https://github.com/chengzeyi/Comfy-WaveSpeed.git",
+        "nodeClass": "ApplyFBCacheOnModel",
+        "summary": "Skips transformer blocks when block-1 residuals barely change.",
+        "speedNote": "Author claims up to ~2x on compatible DiT/Flux/Wan models.",
+        "requires": "any",
+    },
+    "teacache": {
+        "name": "TeaCache",
+        "category": "cache",
+        "kind": "git",
+        "folder": "ComfyUI-TeaCache",
+        "repoUrl": "https://github.com/welltop-cn/ComfyUI-TeaCache.git",
+        "nodeClass": "TeaCache",
+        "summary": "Caches matching DiT timesteps to cut sampling steps.",
+        "speedNote": "Author claims up to ~2x on Flux/Wan/SD3-style models.",
+        "requires": "any",
+    },
+    "magcache": {
+        "name": "MagCache",
+        "category": "cache",
+        "kind": "git",
+        "folder": "ComfyUI-MagCache",
+        "repoUrl": "https://github.com/Zehong-Ma/ComfyUI-MagCache.git",
+        "nodeClass": "MagCache",
+        "summary": "Adaptive magnitude-aware step skipping for image & video DiTs.",
+        "speedNote": "Works across Flux, Wan, HunyuanVideo & more.",
+        "requires": "any",
+    },
+    "easycache": {
+        "name": "EasyCache",
+        "category": "cache",
+        "kind": "update_comfy",
+        "nodeClass": "EasyCache",
+        "summary": "Built into recent ComfyUI core (runtime step reuse).",
+        "speedNote": "Updates ComfyUI core via git pull --ff-only.",
+        "repoUrl": "https://github.com/comfyanonymous/ComfyUI",
+        "requires": "any",
+    },
+    "comfy_kitchen": {
+        "name": "Comfy Kitchen (CK)",
+        "category": "accel",
+        "kind": "pip",
+        "packageKey": "comfy_kitchen",
+        "pipArgs": ["comfy-kitchen"],
+        "summary": "Comfy-Org fast attention & quantized kernel library (--use-ck-attention).",
+        "speedNote": "Supports NVIDIA CUDA and AMD ROCm.",
+        "repoUrl": "https://pypi.org/project/comfy-kitchen/",
+        "requires": "cuda_or_rocm",
+    },
+    "sageattention": {
+        "name": "SageAttention",
+        "category": "accel",
+        "kind": "pip",
+        "packageKey": "sageattention",
+        "pipArgs": ["sageattention"],
+        "summary": "Fast quantized attention (--use-sage-attention) for RTX GPUs.",
+        "speedNote": "NVIDIA CUDA only. Prebuilt wheels may be needed on Windows if build tools are absent.",
+        "repoUrl": "https://github.com/thu-ml/SageAttention",
+        "requires": "cuda",
+    },
+    "triton": {
+        "name": "Triton",
+        "category": "accel",
+        "kind": "pip",
+        "packageKey": "triton",
+        "pipArgs": ["triton-windows"] if os.name == "nt" else ["triton"],
+        "summary": "GPU kernel compiler used by SageAttention and --enable-triton-backend.",
+        "speedNote": "Installs triton-windows on Windows or triton on Linux.",
+        "repoUrl": "https://github.com/triton-lang/triton",
+        "requires": "cuda_or_rocm",
+    },
+    "flash_attn": {
+        "name": "FlashAttention",
+        "category": "accel",
+        "kind": "pip",
+        "packageKey": "flash_attn",
+        "pipArgs": ["--no-build-isolation", "flash-attn"],
+        "summary": "Memory-efficient fused attention (--use-flash-attention).",
+        "speedNote": "NVIDIA CUDA only. May take several minutes to build if no wheel matches.",
+        "repoUrl": "https://github.com/Dao-AILab/flash-attention",
+        "requires": "cuda",
+    },
+    "impact_pack": {
+        "name": "ComfyUI-Impact-Pack",
+        "category": "nodes",
+        "kind": "git",
+        "folder": "ComfyUI-Impact-Pack",
+        "repoUrl": "https://github.com/ltdrdata/ComfyUI-Impact-Pack.git",
+        "nodeClass": "FaceDetailer",
+        "summary": "FaceDetailer, detailer passes, regional helpers & detectors.",
+        "speedNote": "Required for ADetailer face/hand cleanup.",
+        "requires": "any",
+    },
+    "impact_subpack": {
+        "name": "ComfyUI-Impact-Subpack",
+        "category": "nodes",
+        "kind": "git",
+        "folder": "ComfyUI-Impact-Subpack",
+        "repoUrl": "https://github.com/ltdrdata/ComfyUI-Impact-Subpack.git",
+        "nodeClass": "UltralyticsDetectorProvider",
+        "summary": "Ultralytics YOLO detector loader used by Impact Pack.",
+        "speedNote": "Pair with ComfyUI-Impact-Pack for ADetailer.",
+        "requires": "any",
+    },
+}
+
+
+def _comfy_module_py_exe(install_dir, variant="", launcher_id=""):
+    if not install_dir or not os.path.isdir(install_dir):
+        return ""
+    launcher = _detect_comfy_launcher(install_dir, variant, launcher_id)
+    if not launcher:
+        return _find_embedded_python(install_dir) or ""
+    if launcher.get("kind") == "python":
+        exe = launcher.get("exe") or ""
+        return exe if os.path.isfile(exe) else ""
+    if launcher.get("kind") == "bat":
+        exe = _find_embedded_python(launcher.get("cwd") or install_dir) or ""
+        return exe if os.path.isfile(exe) else ""
+    return _find_embedded_python(install_dir) or ""
+
+
+def _comfy_modules_status():
+    disc = discover_comfyui(force=False, check_running=False)
+    sel = disc.get("selected") or {}
+    install_dir = sel.get("installDir") or ""
+    variant = sel.get("variant") or ""
+    launcher_id = disc.get("launcherId") or ""
+    custom_nodes_dir = os.path.join(install_dir, "custom_nodes") if install_dir else ""
+    py_exe = _comfy_module_py_exe(install_dir, variant, launcher_id) if install_dir else ""
+    can_git = shutil.which("git") is not None
+    is_git_comfy = bool(install_dir and os.path.isdir(os.path.join(install_dir, ".git")))
+    accel = _probe_comfy_accel(sel if install_dir else None, launcher_id, force=False)
+    inst_pkgs = accel.get("installedBackends") or {}
+    cuda_ok = bool(accel.get("cudaOnlySupported", True))
+    ck_ok = cuda_ok or bool(accel.get("isRoCM"))
+    with comfy_lock:
+        oi_cache = comfy_state.get("object_info_cache") or {}
+        needs_restart = bool(comfy_state.get("modules_need_restart"))
+        job = dict(comfy_state["module_install_job"]) if isinstance(comfy_state.get("module_install_job"), dict) else None
+    items = []
+    for mod_id, spec in _COMFY_MODULE_CATALOG.items():
+        node_cls = spec.get("nodeClass") or ""
+        node_live = isinstance((oi_cache.get(node_cls) or {}).get(node_cls), dict) if node_cls and isinstance(oi_cache, dict) else False
+        folder_ok = False
+        if spec["kind"] == "git" and custom_nodes_dir:
+            folder_ok = os.path.isdir(os.path.join(custom_nodes_dir, spec["folder"]))
+        pkg_ok = bool(inst_pkgs.get(spec.get("packageKey", ""))) if spec["kind"] == "pip" else False
+        installed = bool(node_live or folder_ok or pkg_ok)
+        supported = True
+        reason = ""
+        if not install_dir:
+            supported = False
+            reason = "ComfyUI folder not detected yet."
+        elif spec["requires"] == "cuda" and not cuda_ok:
+            supported = False
+            reason = "NVIDIA CUDA only (skipped on this GPU)."
+        elif spec["requires"] == "cuda_or_rocm" and not ck_ok:
+            supported = False
+            reason = "Requires NVIDIA CUDA or AMD ROCm."
+        elif spec["kind"] == "git" and not can_git:
+            supported = False
+            reason = "Git is not installed or not on PATH."
+        elif spec["kind"] == "pip" and not py_exe:
+            supported = False
+            reason = "Could not locate ComfyUI's Python executable."
+        elif spec["kind"] == "update_comfy" and (not can_git or not is_git_comfy):
+            supported = False
+            reason = "ComfyUI is not a git clone here — update it with your ComfyUI updater."
+        items.append({
+            "id": mod_id,
+            "name": spec["name"],
+            "category": spec["category"],
+            "kind": spec["kind"],
+            "nodeClass": node_cls,
+            "summary": spec["summary"],
+            "speedNote": spec["speedNote"],
+            "repoUrl": spec["repoUrl"],
+            "installed": installed,
+            "supported": supported,
+            "unsupportedReason": reason,
+        })
+    return {
+        "ok": True,
+        "comfyInstalled": bool(install_dir),
+        "canGit": can_git,
+        "isGitComfy": is_git_comfy,
+        "hasPython": bool(py_exe),
+        "vendor": accel.get("vendor") or "unknown",
+        "cudaOnlySupported": cuda_ok,
+        "isRoCM": bool(accel.get("isRoCM")),
+        "needsRestart": needs_restart,
+        "modules": items,
+        "job": job,
+    }
+
+
+def _append_module_log(line):
+    clean = str(line or "").rstrip()
+    if not clean:
+        return
+    with comfy_lock:
+        job = comfy_state.get("module_install_job")
+        if isinstance(job, dict):
+            tail = list(job.get("logTail") or [])
+            tail.append(clean[:300])
+            job["logTail"] = tail[-60:]
+
+
+def _run_module_cmd(argv, cwd, timeout=420):
+    proc = subprocess.Popen(
+        argv,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+        creationflags=NOWIN if os.name == "nt" else 0,
+    )
+    deadline = time.monotonic() + timeout
+    if proc.stdout is not None:
+        for line in proc.stdout:
+            _append_module_log(line)
+            if time.monotonic() > deadline:
+                proc.kill()
+                raise RuntimeError("Installer timed out.")
+    rc = proc.wait(timeout=max(1, int(deadline - time.monotonic())))
+    return rc
+
+
+def install_comfy_module(module_id):
+    mod_id = str(module_id or "").strip()
+    spec = _COMFY_MODULE_CATALOG.get(mod_id)
+    if not spec:
+        raise ValueError("Unknown ComfyUI module.")
+    if not comfy_module_lock.acquire(blocking=False):
+        raise ValueError("Another ComfyUI module install is already running. Wait for it to finish.")
+    try:
+        disc = discover_comfyui(force=False, check_running=False)
+        sel = disc.get("selected") or {}
+        install_dir = sel.get("installDir") or ""
+        if not install_dir or not os.path.isdir(install_dir):
+            raise ValueError("ComfyUI folder was not found on this PC.")
+        variant = sel.get("variant") or ""
+        launcher_id = disc.get("launcherId") or ""
+        py_exe = _comfy_module_py_exe(install_dir, variant, launcher_id)
+        accel = _probe_comfy_accel(sel, launcher_id, force=False)
+        cuda_ok = bool(accel.get("cudaOnlySupported", True))
+        ck_ok = cuda_ok or bool(accel.get("isRoCM"))
+        if spec["requires"] == "cuda" and not cuda_ok:
+            raise ValueError(f"{spec['name']} requires an NVIDIA CUDA GPU.")
+        if spec["requires"] == "cuda_or_rocm" and not ck_ok:
+            raise ValueError(f"{spec['name']} requires an NVIDIA CUDA or AMD ROCm GPU.")
+        kind = spec["kind"]
+        if kind in ("git", "update_comfy") and shutil.which("git") is None:
+            raise ValueError("Git is not installed or not on PATH.")
+        if kind == "pip" and not py_exe:
+            raise ValueError("Could not locate ComfyUI's Python executable.")
+        if kind == "update_comfy" and not os.path.isdir(os.path.join(install_dir, ".git")):
+            raise ValueError("This ComfyUI folder is not a git clone. Update it with your ComfyUI updater.")
+
+        job = {
+            "running": True,
+            "moduleId": mod_id,
+            "name": spec["name"],
+            "state": "installing",
+            "error": "",
+            "logTail": [f"Starting install: {spec['name']}…"],
+            "startedAt": time.time(),
+            "finishedAt": 0.0,
+        }
+        with comfy_lock:
+            comfy_state["module_install_job"] = job
+    except Exception:
+        comfy_module_lock.release()
+        raise
+
+    def worker():
+        err_msg = ""
+        try:
+            if kind == "git":
+                custom_root = os.path.realpath(os.path.join(install_dir, "custom_nodes"))
+                os.makedirs(custom_root, exist_ok=True)
+                dst_raw = os.path.join(custom_root, spec["folder"])
+                if os.path.islink(dst_raw):
+                    raise RuntimeError("Destination custom_nodes path is a symlink; refusing to modify.")
+                dst_real = os.path.realpath(dst_raw)
+                if not dst_real.startswith(custom_root + os.sep):
+                    raise RuntimeError("Destination path escaped custom_nodes.")
+                if os.path.isdir(os.path.join(dst_real, ".git")):
+                    _append_module_log(f"Updating {spec['folder']}…")
+                    rc = _run_module_cmd(["git", "-C", dst_real, "pull", "--ff-only"], cwd=dst_real, timeout=180)
+                    if rc != 0:
+                        raise RuntimeError(f"git pull failed (exit code {rc}).")
+                else:
+                    if os.path.exists(dst_real):
+                        raise RuntimeError(f"{spec['folder']} already exists without .git — remove or update it manually.")
+                    _append_module_log(f"Cloning {spec['repoUrl']}…")
+                    rc = _run_module_cmd(["git", "clone", "--depth", "1", spec["repoUrl"], dst_real], cwd=custom_root, timeout=240)
+                    if rc != 0:
+                        raise RuntimeError(f"git clone failed (exit code {rc}).")
+                req_path = os.path.join(dst_real, "requirements.txt")
+                if py_exe and os.path.isfile(req_path):
+                    _append_module_log("Installing Python requirements…")
+                    rc = _run_module_cmd([py_exe, "-m", "pip", "install", "--no-warn-script-location", "-r", req_path], cwd=dst_real, timeout=420)
+                    if rc != 0:
+                        raise RuntimeError(f"pip requirements install failed (exit code {rc}).")
+            elif kind == "pip":
+                argv = [py_exe, "-m", "pip", "install", "--no-warn-script-location", *spec["pipArgs"]]
+                _append_module_log(f"Installing {' '.join(spec['pipArgs'])}…")
+                rc = _run_module_cmd(argv, cwd=install_dir, timeout=600)
+                if rc != 0:
+                    raise RuntimeError(f"pip install failed (exit code {rc}). Check the log output above.")
+            elif kind == "update_comfy":
+                _append_module_log("Updating ComfyUI core (git pull --ff-only)…")
+                rc = _run_module_cmd(["git", "-C", install_dir, "pull", "--ff-only"], cwd=install_dir, timeout=240)
+                if rc != 0:
+                    raise RuntimeError(f"git pull failed (exit code {rc}). Local edits may be blocking fast-forward update.")
+                req_path = os.path.join(install_dir, "requirements.txt")
+                if py_exe and os.path.isfile(req_path):
+                    _append_module_log("Syncing ComfyUI requirements…")
+                    rc = _run_module_cmd([py_exe, "-m", "pip", "install", "--no-warn-script-location", "-r", req_path], cwd=install_dir, timeout=420)
+                    if rc != 0:
+                        raise RuntimeError(f"pip requirements sync failed (exit code {rc}).")
+            _append_module_log(f"Done! Restart ComfyUI to load {spec['name']}.")
+            with comfy_lock:
+                comfy_state["accel_cache"] = None
+                comfy_state["object_info_cache"] = None
+                comfy_state["modules_need_restart"] = True
+        except Exception as e:
+            err_msg = str(e)
+            _append_module_log(f"Error: {err_msg}")
+        finally:
+            with comfy_lock:
+                j = comfy_state.get("module_install_job")
+                if isinstance(j, dict):
+                    j["running"] = False
+                    j["state"] = "error" if err_msg else "done"
+                    j["error"] = err_msg
+                    j["finishedAt"] = time.time()
+            comfy_module_lock.release()
+
+    threading.Thread(target=worker, daemon=True).start()
+    return {"ok": True, "started": True, "job": dict(job)}
+
+
+
 def _probe_comfy_packages_fast(py_exe, mods):
     """Check site-packages directly on disk (<1ms) to avoid spawning a Python subprocess during startup."""
     py_dir = os.path.dirname(os.path.realpath(py_exe))
@@ -5081,6 +5450,8 @@ def _probe_comfy_accel(sel=None, launcher_id="", system_stats=None, force=False)
                     flags["flash"] = "--use-flash-attention" in txt
                     flags["ck"] = "--use-ck-attention" in txt
                     flags["triton_backend"] = "--enable-triton-backend" in txt
+                    flags["fast"] = '"--fast"' in txt or "'--fast'" in txt or "--fast " in txt
+                    flags["disable_auto_launch"] = "--disable-auto-launch" in txt
             except Exception:
                 pass
         base = {
@@ -5248,6 +5619,7 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
     use_ck = bool(cfg.get("comfyKitchenAttention"))
     use_triton = bool(cfg.get("comfyTritonAttention"))
     use_flash = bool(cfg.get("comfyFlashAttention"))
+    use_fast = bool(cfg.get("comfyFastMode"))
     cuda_ok = bool(accel.get("cudaOnlySupported", True))
     allow_ck = cuda_ok or bool(accel.get("isRoCM"))
     if use_auto:
@@ -5269,6 +5641,10 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
         attn_flags.append("--use-flash-attention")
     if use_triton and (cuda_ok or bool(accel.get("isRoCM"))) and flg.get("triton_backend"):
         attn_flags.append("--enable-triton-backend")
+    if flg.get("disable_auto_launch", True):
+        attn_flags.append("--disable-auto-launch")
+    if use_fast and cuda_ok and flg.get("fast"):
+        attn_flags.append("--fast")
     if launcher["kind"] == "bat":
         emb_py = _find_embedded_python(launcher["cwd"])
         main_py = os.path.join(os.path.realpath(sel["installDir"]), "main.py")
@@ -5326,6 +5702,7 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
         comfy_state["last_scan_at"] = 0.0
         comfy_state["object_info_cache"] = None
         comfy_state["quick_preview_cache"] = None
+        comfy_state["modules_need_restart"] = False
     wait_limit = max(0, min(60, int(wait_secs if wait_secs is not None else 2)))
     deadline = time.monotonic() + max(0.35, float(wait_limit))
     while time.monotonic() < deadline:
@@ -5543,18 +5920,6 @@ def comfy_status(lite=False):
         elif last_err:
             out["lastError"] = last_err
         return out
-    try:
-        q = _comfy_json("GET", "/queue", timeout=2)
-        qr = q.get("queue_running") or []
-        qp = q.get("queue_pending") or []
-        out["queueRunning"] = len(qr)
-        out["queuePending"] = len(qp)
-        out["queueItems"] = {
-            "running": [{"number": it[0], "promptId": str(it[1])} for it in qr if isinstance(it, list) and len(it) >= 2],
-            "pending": [{"number": it[0], "promptId": str(it[1])} for it in qp if isinstance(it, list) and len(it) >= 2],
-        }
-    except Exception:
-        pass
     node_map = (
         ("CheckpointLoaderSimple", "ckpt_name", "checkpoints"),
         ("UNETLoader", "unet_name", "unetModels"),
@@ -5578,7 +5943,16 @@ def comfy_status(lite=False):
         oi_cache = comfy_state.get("object_info_cache")
         oi_port = comfy_state.get("object_info_port")
         oi_at = float(comfy_state.get("object_info_at") or 0.0)
-    if isinstance(oi_cache, dict) and oi_port == port and (time.monotonic() - oi_at) < 60.0:
+    use_cached_oi = isinstance(oi_cache, dict) and oi_port == port and (time.monotonic() - oi_at) < 60.0
+
+    def _fetch_queue():
+        try:
+            return _comfy_json("GET", "/queue", timeout=2)
+        except Exception:
+            return {}
+
+    if use_cached_oi:
+        q = _fetch_queue()
         info = oi_cache
     else:
         tls = threading.local()
@@ -5612,9 +5986,12 @@ def comfy_status(lite=False):
                         return {}
             return {}
 
+        # Fetch /queue concurrently with all /object_info/* probes to cut handshake time.
         try:
-            with ThreadPoolExecutor(8) as pool:
+            with ThreadPoolExecutor(9) as pool:
+                q_fut = pool.submit(_fetch_queue)
                 info = dict(zip(wanted, pool.map(object_info, wanted)))
+                q = q_fut.result()
         finally:
             for c in conns:
                 try:
@@ -5626,6 +6003,14 @@ def comfy_status(lite=False):
             comfy_state["object_info_port"] = port
             comfy_state["object_info_at"] = time.monotonic()
             comfy_state["quick_preview_cache"] = (port, "SLQuickPreview" in info.get("SLQuickPreview", {}), time.monotonic())
+    qr = q.get("queue_running") or []
+    qp = q.get("queue_pending") or []
+    out["queueRunning"] = len(qr)
+    out["queuePending"] = len(qp)
+    out["queueItems"] = {
+        "running": [{"number": it[0], "promptId": str(it[1])} for it in qr if isinstance(it, list) and len(it) >= 2],
+        "pending": [{"number": it[0], "promptId": str(it[1])} for it in qp if isinstance(it, list) and len(it) >= 2],
+    }
     for node_cls, field, key in node_map:
         try:
             oi = info[node_cls]
@@ -6919,7 +7304,7 @@ def comfy_progress(prompt_id):
     if snap and snap["lastNodes"] and all(n in snap["outputs"] for n in snap["lastNodes"]):
         # Every picture is written. ComfyUI lists the job as finished up to a second later.
         hist = {"done": True, "images": _output_images(snap["outputs"]), "error": ""}
-    elif ws_up and snap and snap["lastNodes"] and snap["startedAt"] and not snap["done"] and time.monotonic() - snap["historyAt"] < 1.2:
+    elif ws_up and snap and snap["lastNodes"] and snap["startedAt"] and not snap["done"] and time.monotonic() - snap["historyAt"] < 2.0:
         hist = {}       # ComfyUI reports the end by itself, so asking it now and then is enough
     else:
         if snap:
@@ -11506,6 +11891,8 @@ class Handler(BaseHTTPRequestHandler):
             if route == "/comfy/accel":
                 force = (qs.get("force", ["0"])[0] or "0") in ("1", "true", "yes")
                 return self.reply(200, _probe_comfy_accel(force=force))
+            if route == "/comfy/modules":
+                return self.reply(200, _comfy_modules_status())
             if route == "/comfy/adetailer/scan":
                 return self.reply(200, scan_comfy_adetailer())
             if route == "/comfy/video-capabilities":
@@ -11552,6 +11939,7 @@ class Handler(BaseHTTPRequestHandler):
                     "comfyFlashAttention": bool(cfg.get("comfyFlashAttention", False)),
                     "comfyKitchenAttention": bool(cfg.get("comfyKitchenAttention", False)),
                     "comfyAutoAttention": bool(cfg.get("comfyAutoAttention", False)),
+                    "comfyFastMode": bool(cfg.get("comfyFastMode", False)),
                     "comfyAutoFixErrors": bool(cfg.get("comfyAutoFixErrors", True)),
                     "subfolders": disc.get("subfolders", {}),
                     "extraModelDirs": disc.get("extraModelDirs", {}),
@@ -11754,6 +12142,8 @@ class Handler(BaseHTTPRequestHandler):
                 ))
             if route == "/comfy/stop":
                 return self.reply(200, stop_comfyui())
+            if route == "/comfy/modules/install":
+                return self.reply(200, install_comfy_module(body.get("moduleId", "")))
             if route == "/comfy/generate":
                 return self.reply(200, comfy_generate(body))
             if route == "/comfy/ensure-vae":
@@ -11931,6 +12321,8 @@ class Handler(BaseHTTPRequestHandler):
                         cfg["comfyKitchenAttention"] = bool(body.get("comfyKitchenAttention"))
                     if "comfyAutoAttention" in body:
                         cfg["comfyAutoAttention"] = bool(body.get("comfyAutoAttention"))
+                    if "comfyFastMode" in body:
+                        cfg["comfyFastMode"] = bool(body.get("comfyFastMode"))
                     if "comfyAutoFixErrors" in body:
                         cfg["comfyAutoFixErrors"] = bool(body.get("comfyAutoFixErrors"))
                     for tk in ("civitaiKey", "hfToken", "githubToken"):
@@ -11958,6 +12350,7 @@ class Handler(BaseHTTPRequestHandler):
                     "comfyFlashAttention": bool(cfg.get("comfyFlashAttention", False)),
                     "comfyKitchenAttention": bool(cfg.get("comfyKitchenAttention", False)),
                     "comfyAutoAttention": bool(cfg.get("comfyAutoAttention", False)),
+                    "comfyFastMode": bool(cfg.get("comfyFastMode", False)),
                     "comfyAutoFixErrors": bool(cfg.get("comfyAutoFixErrors", True)),
                     "hasCivitaiKey": bool(_get_token("civitaiKey")),
                     "hasHfToken": bool(_get_token("hfToken")),
@@ -12124,17 +12517,29 @@ def code_tree():
     return {"root": root, "entries": entries, "truncated": truncated}
 
 
+_CODE_BIN_EXTS = frozenset({
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".avif", ".mp4", ".webm", ".mov", ".avi",
+    ".mp3", ".wav", ".ogg", ".flac", ".m4a", ".zip", ".tar", ".gz", ".7z", ".rar", ".pdf", ".woff", ".woff2",
+    ".ttf", ".otf", ".eot", ".wasm", ".pyc", ".pyo", ".pyd", ".so", ".dll", ".exe", ".bin", ".safetensors",
+    ".gguf", ".ckpt", ".pt", ".pth", ".onnx", ".glb", ".gltf", ".fbx", ".obj", ".sqlite", ".db",
+})
+
+
 def code_search(query):
     root = _code_root()
     q = str(query or "").strip()
     if not root or len(q) < 2:
         return {"hits": [], "truncated": False}
     ql = q.lower()
+    ql_b = ql.encode("utf-8", errors="ignore")
+    is_ascii = ql.isascii()
     hits = []
     truncated = False
     for dirpath, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs if d not in CODE_SKIP_DIRS]
         for fn in files:
+            if os.path.splitext(fn)[1].lower() in _CODE_BIN_EXTS:
+                continue
             fp = os.path.join(dirpath, fn)
             try:
                 if os.path.getsize(fp) > 512 * 1024:
@@ -12143,10 +12548,13 @@ def code_search(query):
                     raw = bf.read(512 * 1024)
                 if b"\x00" in raw[:4096]:
                     continue
+                # Fast byte pre-check skips decoding non-matching files for ASCII queries.
+                if is_ascii and ql_b not in raw.lower():
+                    continue
                 text = raw.decode("utf-8", errors="replace")
             except OSError:
                 continue
-            if ql not in text.lower():
+            if not is_ascii and ql not in text.lower():
                 continue
             rel_fp = os.path.relpath(fp, root).replace("\\", "/")
             for ln, line in enumerate(text.splitlines(), 1):

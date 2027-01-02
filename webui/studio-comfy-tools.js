@@ -1880,6 +1880,211 @@
     return passes;
   }
 
+  // ---------- ADetailer Body-Piece Tag Extraction & Bidirectional Prompt Sync ----------
+  const BODY_PIECE_TAG_RULES = {
+    eyes: {
+      exclude: /\b(?:bird'?s|worm'?s|frog'?s|fish)[- ]?eye\b|\bfisheye\b|\beye[- ]contact\b/,
+      include: /\b(?:eyes?|eyeballs?|iris(?:es)?|pupils?|sclera|eyelids?|eyelashes?|epicanthic|bags under eyes|crow'?s feet|heterochromia|mismatched eyes|multi[- ]colored eyes|two[- ]tone eyes|tareme|tsurime|sanpaku|jitome|wide[- ]eyed|[a-z]+[- ]eyed|wink(?:ing)?|ahegao|cross[- ]eyed|eyeshadow|eyeliner|mascara|eye makeup|eyepatch|blindfold)\b/,
+    },
+    mouth: {
+      exclude: /\bmouthwash\b/,
+      include: /\b(?:mouth|lips?|lipstick|lip gloss|fangs?|teeth|canines?|buck teeth|shark teeth|sharp teeth|tongue|licking lips|saliva|drool(?:ing)?|parted lips|open mouth|closed mouth|mouth hold|pursed lips|yawn(?:ing)?|biting lip|upper teeth|lower teeth|braces|toothy grin|tongue out)\b/,
+    },
+    face: {
+      exclude: /\b(?:face[- ]to[- ]face|facing away|facing another|background)\b/,
+      include: /\b(?:face|facial|cheeks?|blush(?:ing)?|full[- ]face blush|nosebleed|nose|freckles|mole|beauty mark|facial scar|scar on face|facepaint|face mark|whisker markings|whiskers|eyebrows?|brow|forehead|chin|jaw(?:line)?|dimples|ears?|elf ears?|pointy ears?|pointed ears?|animal ears?|cat ears?|fox ears?|dog ears?|wolf ears?|bunny ears?|rabbit ears?|horse ears?|earrings?|skin|pale skin|fair skin|dark skin|tanned skin|tan|skin texture|pores|wrinkles|makeup|rouge|beard|mustache|stubble|goatee|facial hair|glasses|eyeglasses|sunglasses|monocle|eyewear|smile|smiling|smirk|grin(?:ning)?|pout(?:ing)?|frown(?:ing)?|scowl|expressionless|crying|tears|tearstreak|sweatdrop)\b/,
+    },
+    hands: {
+      exclude: /\b(?:second[- ]hand|backhand|handbag|handkerchief|handgun|handheld)\b/,
+      include: /\b(?:hands?|palms?|fingers?|fingertips?|fingernails?|nails?|nail polish|manicure|knuckles?|thumbs?|thumb up|thumbs up|peace sign|v sign|double v|middle finger|pointing|clenched hand|open hand|fist|fists|cupped hands|clasped hands|interlocked fingers|hand on hip|hand on chest|hand on cheek|hands up|waving|wrists?|wristband|bracelets?|gloves?|fingerless gloves?|mittens?|gauntlets?|holding|grabbing|gripping)\b/,
+    },
+    hair: {
+      exclude: /\b(?:pubic hair|armpit hair|facial hair|body hair|chest hair|hairband|hair ornament|hairpin|hairclip|hair ribbon|hair bow|scrunchie)\b/,
+      include: /\b(?:hair|hairstyle|haircut|bangs|sidelocks|ahoge|antenna hair|ponytail|side ponytail|high ponytail|twintails|twin tails|braid|braids|braided|bun|hair bun|double bun|chignon|bob cut|pixie cut|hime cut|drill hair|ringlets|curly hair|wavy hair|straight hair|spiky hair|messy hair|disheveled hair|floating hair|flowing hair|long hair|short hair|medium hair|very long hair|absurdly long hair|multicolored hair|two[- ]tone hair|gradient hair|streaked hair|split[- ]color hair|bald|shaved head|mohawk|dreadlocks|cornrows)\b/,
+    },
+    feet: {
+      exclude: /\b(?:footstep|footbridge|ball and chain|on foot)\b/,
+      include: /\b(?:feet|foot|barefoot|toes?|toenails?|soles?|heels?|ankles?|anklet|legs?|bare legs|thighs?|calves|knees?|kneecaps?|thighhighs|thigh highs|stockings?|socks?|knee highs|ankle socks|kneehighs|pantyhose|tights|fishnets?|legwear|shoes?|boots?|sneakers?|sandals?|slippers?|high heels?|pumps|loafers?|mary janes|geta)\b/,
+    },
+    fashion: {
+      exclude: /\b(?:undressed)\b/,
+      include: /\b(?:clothes|clothing|outfit|attire|costume|uniform|school uniform|serafuku|sailor uniform|dress|sundress|wedding dress|gown|skirt|miniskirt|pleated skirt|shirt|t[- ]shirt|blouse|tank top|camisole|crop top|sweater|hoodie|cardigan|jacket|coat|trench coat|blazer|vest|suit|tuxedo|pants|trousers|jeans|shorts|denim|leggings|bikini|swimsuit|lingerie|underwear|bra|panties|corset|kimono|yukata|hanfu|qipao|cheongsam|armor|plate armor|cloak|cape|scarf|necktie|tie|bowtie|ribbon|choker|collar|belt|hat|cap|beret|beanie|witch hat|crown|tiara|apron|robe|sleeves?|long sleeves|short sleeves|detached sleeves|puffy sleeves)\b/,
+    },
+    anatomy: {
+      exclude: /\b(?:breastplate)\b/,
+      include: /\b(?:breasts?|large breasts?|medium breasts?|small breasts?|flat chest|cleavage|nipples?|areolae?|areola|navel|midriff|stomach|abs|abdomen|belly|waist|hips?|wide hips|ass|butt|buttocks|groin|crotch|genitals?|genitalia|pussy|vulva|vagina|penis|cock|dick|testicles|pubic hair|armpit|armpits|armpit hair|body hair|nude|naked|topless|bottomless|completely nude|uncensored|thigh gap)\b/,
+    },
+    person: {
+      exclude: /\b(?:background|backlit|flashback|backpack|short hair|short sleeves)\b/,
+      include: /\b(?:full body|upper body|cowboy shot|standing|sitting|kneeling|crouching|lying|leaning|walking|running|jumping|dancing|dynamic pose|contrapposto|from behind|from side|from above|from below|back view|spine|shoulders?|collarbone|clavicle|neck|muscular|slender|petite|curvy|chubby|plump|silhouette|anatomy|body)\b/,
+    },
+  };
+
+  function splitPromptChunks(text = "") {
+    const raw = String(text ?? "").replace(/\r\n/g, "\n").trim();
+    if (!raw) return [];
+    const out = [];
+    let buf = "";
+    let depth = 0;
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+      if (ch === "\\" && i + 1 < raw.length) {
+        buf += ch + raw[i + 1];
+        i++;
+        continue;
+      }
+      if (ch === "(" || ch === "[" || ch === "<") depth++;
+      else if ((ch === ")" || ch === "]" || ch === ">") && depth > 0) depth--;
+      if ((ch === "," || ch === "\n") && depth === 0) {
+        const cleaned = buf.replace(/\s+/g, " ").trim();
+        if (cleaned) out.push(cleaned);
+        buf = "";
+      } else {
+        buf += ch;
+      }
+    }
+    const tail = buf.replace(/\s+/g, " ").trim();
+    if (tail) out.push(tail);
+    return out;
+  }
+
+  function canonicalPromptChunkKey(chunk = "") {
+    const { core } = _stripTagWrapper(String(chunk || ""));
+    return String(core || chunk || "")
+      .replace(/_/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+  }
+
+  function resolveAdetailerBodyTarget(passOrTarget, modelName = "") {
+    let target = "";
+    let model = String(modelName || "").trim();
+    if (passOrTarget && typeof passOrTarget === "object") {
+      target = String(passOrTarget.target || "").trim().toLowerCase();
+      if (!model) model = String(passOrTarget.model || "").trim();
+    } else {
+      target = String(passOrTarget || "").trim().toLowerCase();
+    }
+    if (BODY_PIECE_TAG_RULES[target]) return target;
+    if (model) {
+      const cls = classifyAdetailerModel(model);
+      if (cls?.target && BODY_PIECE_TAG_RULES[cls.target]) return cls.target;
+    }
+    return "";
+  }
+
+  function tagMatchesBodyTarget(chunkOrTag, target) {
+    const tgt = String(target || "").trim().toLowerCase();
+    const rule = BODY_PIECE_TAG_RULES[tgt];
+    if (!rule) return false;
+    const raw = String(chunkOrTag || "").trim();
+    if (!raw) return false;
+    const { core } = _stripTagWrapper(raw);
+    if (!core || /^BREAK$/i.test(core) || /^<(?:lora|lyco):/i.test(core) || /^(?:embedding|ti):/i.test(core)) {
+      return false;
+    }
+    const norm = core.replace(/_/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+    if (!norm) return false;
+    if (rule.exclude && rule.exclude.test(norm)) return false;
+    return rule.include.test(norm);
+  }
+
+  function extractBodyPieceTags(mainPrompt = "", passOrTarget = "", modelName = "", extraKeepKeys = []) {
+    const target = resolveAdetailerBodyTarget(passOrTarget, modelName);
+    const chunks = splitPromptChunks(mainPrompt);
+    const keepSet = new Set(
+      (Array.isArray(extraKeepKeys) ? extraKeepKeys : []).map(canonicalPromptChunkKey).filter(Boolean)
+    );
+    const matched = [];
+    const seen = new Set();
+    for (const chunk of chunks) {
+      const key = canonicalPromptChunkKey(chunk);
+      if (!key || seen.has(key)) continue;
+      if ((target && tagMatchesBodyTarget(chunk, target)) || keepSet.has(key)) {
+        seen.add(key);
+        matched.push(chunk);
+      }
+    }
+    return { target, chunks: matched, text: matched.join(", ") };
+  }
+
+  function syncAdetailerPassFromMainPrompt(pass, mainPrompt = "") {
+    if (!pass || typeof pass !== "object") return { changed: false, prompt: "", syncedTags: [] };
+    const prevSynced = Array.isArray(pass._syncedMainTags) ? pass._syncedMainTags : [];
+    const prevSyncedSet = new Set(prevSynced.map(canonicalPromptChunkKey).filter(Boolean));
+    const { chunks: matchedFromMain } = extractBodyPieceTags(mainPrompt, pass, "", prevSynced);
+    const curChunks = splitPromptChunks(pass.prompt || "");
+    const out = [...matchedFromMain];
+    const seen = new Set(out.map(canonicalPromptChunkKey).filter(Boolean));
+    for (const ch of curChunks) {
+      const k = canonicalPromptChunkKey(ch);
+      if (!k || seen.has(k) || prevSyncedSet.has(k)) continue;
+      seen.add(k);
+      out.push(ch);
+    }
+    const nextPrompt = out.join(", ");
+    const prevPromptNorm = curChunks.join(", ");
+    const changed = nextPrompt !== prevPromptNorm || String(pass.prompt || "").trim() !== nextPrompt;
+    pass.prompt = nextPrompt;
+    pass._syncedMainTags = [...matchedFromMain];
+    return { changed, prompt: nextPrompt, syncedTags: pass._syncedMainTags };
+  }
+
+  function applyAdetailerPromptEditToMain(mainPrompt = "", passPrompt = "", pass = {}) {
+    const target = resolveAdetailerBodyTarget(pass);
+    const newPassChunks = splitPromptChunks(passPrompt);
+    const mainChunks = splitPromptChunks(mainPrompt);
+    const prevSynced = Array.isArray(pass?._syncedMainTags) ? pass._syncedMainTags : [];
+    const prevSyncedSet = new Set(prevSynced.map(canonicalPromptChunkKey).filter(Boolean));
+
+    const hitIndices = [];
+    for (let i = 0; i < mainChunks.length; i++) {
+      const chunk = mainChunks[i];
+      const key = canonicalPromptChunkKey(chunk);
+      if ((key && prevSyncedSet.has(key)) || (target && tagMatchesBodyTarget(chunk, target))) {
+        hitIndices.push(i);
+      }
+    }
+
+    const hitSet = new Set(hitIndices);
+    const keptOtherKeys = new Set();
+    for (let i = 0; i < mainChunks.length; i++) {
+      if (!hitSet.has(i)) keptOtherKeys.add(canonicalPromptChunkKey(mainChunks[i]));
+    }
+
+    const dedupPass = [];
+    const seenPass = new Set();
+    for (const ch of newPassChunks) {
+      const k = canonicalPromptChunkKey(ch);
+      if (!k || seenPass.has(k) || keptOtherKeys.has(k)) continue;
+      seenPass.add(k);
+      dedupPass.push(ch);
+    }
+
+    const nextMainChunks = [];
+    if (hitIndices.length > 0) {
+      const insertAt = hitIndices[0];
+      for (let i = 0; i < mainChunks.length; i++) {
+        if (i === insertAt) nextMainChunks.push(...dedupPass);
+        if (!hitSet.has(i)) nextMainChunks.push(mainChunks[i]);
+      }
+    } else {
+      nextMainChunks.push(...mainChunks, ...dedupPass);
+    }
+
+    const nextMain = nextMainChunks.join(", ");
+    const prevMainNorm = mainChunks.join(", ");
+    if (pass && typeof pass === "object") {
+      pass._syncedMainTags = [...newPassChunks];
+    }
+    return {
+      changed: nextMain !== prevMainNorm || nextMain !== String(mainPrompt ?? "").trim(),
+      mainPrompt: nextMain,
+      syncedTags: [...newPassChunks],
+    };
+  }
+
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
       compileStudioWorkflow,
@@ -1926,6 +2131,14 @@
       adjustPromptTokenWeight,
       ADETAILER_STACK_PRESETS,
       buildAdetailerStackPreset,
+      BODY_PIECE_TAG_RULES,
+      splitPromptChunks,
+      canonicalPromptChunkKey,
+      resolveAdetailerBodyTarget,
+      tagMatchesBodyTarget,
+      extractBodyPieceTags,
+      syncAdetailerPassFromMainPrompt,
+      applyAdetailerPromptEditToMain,
     };
   }
   if (typeof document === "undefined") return;
@@ -1951,6 +2164,14 @@
     matchBestAdetailerModel,
     createDefaultAdetailerPass,
     buildAdetailerStackPreset,
+    BODY_PIECE_TAG_RULES,
+    splitPromptChunks,
+    canonicalPromptChunkKey,
+    resolveAdetailerBodyTarget,
+    tagMatchesBodyTarget,
+    extractBodyPieceTags,
+    syncAdetailerPassFromMainPrompt,
+    applyAdetailerPromptEditToMain,
     computeExpectedOutputSize,
     estimateClipTokens,
     cleanPromptTags,

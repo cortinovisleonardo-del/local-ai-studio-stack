@@ -831,5 +831,46 @@ assert.throws(() => tools.compileStudioWorkflow({}), /checkpoint/i);
   assert.match(exUnknown.text, /No entry found on Danbooru, Gelbooru, e621, or Civitai/i);
 }
 
-console.log("comfy-tools.test.js: all checks passed");
+// 18. ADetailer body-piece tag extraction + bidirectional Main <-> Pass prompt sync
+{
+  const main = "1girl, masterpiece, (green_eyes:1.2), blush, slender hands, long silver hair, fisheye, <lora:test:0.8>, BREAK";
+  assert.deepStrictEqual(tools.extractBodyPieceTags(main, "eyes").chunks, ["(green_eyes:1.2)"]);
+  assert.deepStrictEqual(tools.extractBodyPieceTags(main, "face").chunks, ["blush"]);
+  assert.deepStrictEqual(tools.extractBodyPieceTags(main, "hands").chunks, ["slender hands"]);
+  assert.deepStrictEqual(tools.extractBodyPieceTags(main, "hair").chunks, ["long silver hair"]);
 
+  // Custom target infers body piece from detector filename
+  assert.strictEqual(
+    tools.resolveAdetailerBodyTarget({ target: "custom", model: "bbox/Eyeful_v2-Paired.pt" }),
+    "eyes"
+  );
+
+  // Loading an eyes pass auto-fetches "green eyes" from main prompt
+  const eyesPass = tools.createDefaultAdetailerPass("eyes", ["bbox/Eyeful_v2-Paired.pt"]);
+  const s1 = tools.syncAdetailerPassFromMainPrompt(eyesPass, "1girl, green eyes, long hair");
+  assert.strictEqual(s1.changed, true);
+  assert.strictEqual(eyesPass.prompt, "green eyes");
+
+  // Updating main prompt automatically updates the eyes pass
+  const s2 = tools.syncAdetailerPassFromMainPrompt(eyesPass, "1girl, blue eyes, glowing eyes, long hair");
+  assert.strictEqual(s2.changed, true);
+  assert.strictEqual(eyesPass.prompt, "blue eyes, glowing eyes");
+
+  // Updating the eyes pass prompt reflects back into the main prompt in place
+  eyesPass.prompt = "amber eyes, slit pupils";
+  const m1 = tools.applyAdetailerPromptEditToMain("1girl, blue eyes, glowing eyes, long hair", eyesPass.prompt, eyesPass);
+  assert.strictEqual(m1.changed, true);
+  assert.strictEqual(m1.mainPrompt, "1girl, amber eyes, slit pupils, long hair");
+
+  // Subsequent edits to unrelated tags in main prompt preserve tags introduced from the ADetailer pass
+  const s3 = tools.syncAdetailerPassFromMainPrompt(eyesPass, "1girl, amber eyes, slit pupils, short hair");
+  assert.strictEqual(s3.changed, false);
+  assert.strictEqual(eyesPass.prompt, "amber eyes, slit pupils");
+
+  // Clearing the tag in main prompt clears it from the ADetailer pass
+  const s4 = tools.syncAdetailerPassFromMainPrompt(eyesPass, "1girl, short hair");
+  assert.strictEqual(s4.changed, true);
+  assert.strictEqual(eyesPass.prompt, "");
+}
+
+console.log("comfy-tools.test.js: all checks passed");

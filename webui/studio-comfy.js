@@ -297,6 +297,7 @@
     upscaleSteps: 0,
     upscaleSaveBase: false,
     adetailerEnabled: false,
+    adetailerSyncTags: true,
     adetailerOrder: "after_upscale", // after_upscale | before_upscale
     adetailerPasses: [],
     unloadLlmFirst: false,
@@ -2580,6 +2581,64 @@
     }
   }
 
+  let adTagSyncLock = false;
+  function isAdetailerTagSyncEnabled() {
+    return settings.adetailerSyncTags !== false;
+  }
+
+  function syncAdetailerPassesFromMain(opts = {}) {
+    if (adTagSyncLock || !isAdetailerTagSyncEnabled()) return false;
+    const tools = window.SLMultitaskerComfyTools;
+    if (!tools?.syncAdetailerPassFromMainPrompt) return false;
+    const passes = Array.isArray(settings.adetailerPasses) ? settings.adetailerPasses : [];
+    const mainPrompt = String(settings.prompt || "");
+    const skipIdx = Number.isInteger(opts.skipIdx) ? opts.skipIdx : -1;
+    let anyChanged = false;
+    passes.forEach((p, idx) => {
+      if (!p || idx === skipIdx) return;
+      const res = tools.syncAdetailerPassFromMainPrompt(p, mainPrompt);
+      if (res.changed) {
+        anyChanged = true;
+        const inp = $("cm-ad-list")?.querySelector(`[data-ad-idx="${idx}"] input[data-ad-field="prompt"]`);
+        if (inp && document.activeElement !== inp) inp.value = p.prompt || "";
+      }
+    });
+    return anyChanged;
+  }
+
+  function applyAdetailerPassPromptToMain(idx) {
+    if (adTagSyncLock || !isAdetailerTagSyncEnabled()) return;
+    const tools = window.SLMultitaskerComfyTools;
+    const passes = Array.isArray(settings.adetailerPasses) ? settings.adetailerPasses : [];
+    const pass = passes[idx];
+    if (!pass || !tools?.applyAdetailerPromptEditToMain) return;
+    adTagSyncLock = true;
+    try {
+      const res = tools.applyAdetailerPromptEditToMain(settings.prompt || "", pass.prompt || "", pass);
+      if (res.changed) {
+        settings.prompt = res.mainPrompt;
+        const ta = $("cm-prompt");
+        if (ta && document.activeElement !== ta) ta.value = res.mainPrompt;
+        updatePromptTokenCounter();
+        renderPromptLint();
+        renderTriggerChips();
+        refreshTagMirrors();
+      }
+      if (tools.syncAdetailerPassFromMainPrompt) {
+        passes.forEach((other, j) => {
+          if (!other || j === idx) return;
+          const r2 = tools.syncAdetailerPassFromMainPrompt(other, settings.prompt || "");
+          if (r2.changed) {
+            const inp = $("cm-ad-list")?.querySelector(`[data-ad-idx="${j}"] input[data-ad-field="prompt"]`);
+            if (inp && document.activeElement !== inp) inp.value = other.prompt || "";
+          }
+        });
+      }
+    } finally {
+      adTagSyncLock = false;
+    }
+  }
+
   function renderAdetailerPasses() {
     const box = $("cm-ad-list");
     syncToolBadges();
@@ -2643,7 +2702,7 @@
             <label>Max size<input type="number" data-ad-field="maxSize" min="256" max="4096" step="32" value="${Number(p.maxSize ?? 1024)}"></label>
           </div>
           <div class="cm-ad-prompt-row">
-            <label><span>Pass prompt <span class="dim" style="font-size:10px">(optional)</span></span><input type="text" data-ad-field="prompt" value="${esc(p.prompt || "")}" placeholder="detailed eyes, natural skin texture…"></label>
+            <label><span>Pass prompt <span class="dim" style="font-size:10px">${isAdetailerTagSyncEnabled() && tools?.resolveAdetailerBodyTarget?.(p) ? `(synced: ${esc(tools.resolveAdetailerBodyTarget(p))})` : "(optional)"}</span></span><input type="text" data-ad-field="prompt" value="${esc(p.prompt || "")}" placeholder="${isAdetailerTagSyncEnabled() ? "auto-synced with main prompt tags…" : "detailed eyes, natural skin texture…"}"></label>
             <select data-ad-field="promptMode" aria-label="Pass prompt mode">
               <option value="append" ${(p.promptMode || "append") === "append" ? "selected" : ""}>Append</option>
               <option value="replace" ${p.promptMode === "replace" ? "selected" : ""}>Replace</option>
@@ -3067,6 +3126,7 @@
     setVal("cm-up-steps", settings.upscaleSteps ?? 0);
     setChk("cm-up-save-base", settings.upscaleSaveBase);
     setChk("cm-ad-enable", settings.adetailerEnabled);
+    setChk("cm-ad-sync-tags", isAdetailerTagSyncEnabled());
     setVal("cm-ad-order", settings.adetailerOrder || "after_upscale");
     setVal("cm-cache-mode", settings.cacheMode || "none");
     setChk("cm-fast-vae", Boolean(settings.fastVae));
@@ -4619,6 +4679,9 @@
   let activeExplainTarget = null;
 
   function refreshTagMirrors() {
+    if (!adTagSyncLock && syncAdetailerPassesFromMain({ preserveFocus: true })) {
+      saveSettings();
+    }
     tagMirrorUpdaters.forEach(fn => { try { fn(); } catch {} });
   }
 
@@ -5741,6 +5804,7 @@
       settings.adetailerPasses = passes;
       settings.adetailerEnabled = passes.length > 0;
       if ($("cm-ad-enable")) $("cm-ad-enable").checked = settings.adetailerEnabled;
+      syncAdetailerPassesFromMain();
       saveSettings();
       renderAdetailerInventory();
       renderAdetailerPasses();
@@ -5805,6 +5869,9 @@
         }
         else if (id === "cm-prompt" || id === "cm-negative" || id === "cm-cfg" || id === "cm-steps" || id === "cm-scheduler" || id === "cm-sampler" || id === "cm-width" || id === "cm-height") {
           renderPromptLint();
+          if (id === "cm-prompt" && syncAdetailerPassesFromMain({ preserveFocus: true })) {
+            saveSettings();
+          }
         }
       });
     };
@@ -6050,6 +6117,18 @@
     bindInput("cm-cache-mode", "cacheMode");
     bindInput("cm-ad-enable", "adetailerEnabled");
     bindInput("cm-ad-order", "adetailerOrder");
+    $("cm-ad-sync-tags")?.addEventListener("change", (ev) => {
+      settings.adetailerSyncTags = Boolean(ev.target.checked);
+      if (settings.adetailerSyncTags) {
+        syncAdetailerPassesFromMain();
+        toast("Auto-syncing body-part tags with main prompt");
+      } else {
+        (settings.adetailerPasses || []).forEach(p => { if (p) delete p._syncedMainTags; });
+        toast("Paused ADetailer body-tag sync");
+      }
+      saveSettings();
+      renderAdetailerPasses();
+    });
     ["cm-width", "cm-height", "cm-up-enable", "cm-up-model", "cm-up-mode", "cm-up-scale", "cm-up-denoise"].forEach(id => {
       const el = $(id);
       if (el) el.addEventListener("input", () => {
@@ -6080,6 +6159,7 @@
       settings.adetailerPasses.push(pass);
       settings.adetailerEnabled = true;
       if ($("cm-ad-enable")) $("cm-ad-enable").checked = true;
+      syncAdetailerPassesFromMain();
       saveSettings();
       renderAdetailerPasses();
     });
@@ -6105,6 +6185,7 @@
       }
       settings.adetailerEnabled = true;
       if ($("cm-ad-enable")) $("cm-ad-enable").checked = true;
+      syncAdetailerPassesFromMain();
       saveSettings();
       renderAdetailerPasses();
     });
@@ -6123,7 +6204,7 @@
           scheduleComfyUnload("ADetailer model");
         }
       }
-      else if (act === "dup") passes.splice(idx + 1, 0, { ...passes[idx], id: `ad_${Date.now().toString(36)}` });
+      else if (act === "dup") passes.splice(idx + 1, 0, { ...passes[idx], id: `ad_${Date.now().toString(36)}`, _syncedMainTags: Array.isArray(passes[idx]._syncedMainTags) ? [...passes[idx]._syncedMainTags] : undefined });
       else if (act === "up" && idx > 0) [passes[idx - 1], passes[idx]] = [passes[idx], passes[idx - 1]];
       else if (act === "down" && idx < passes.length - 1) [passes[idx + 1], passes[idx]] = [passes[idx], passes[idx + 1]];
       saveSettings();
@@ -6146,6 +6227,9 @@
         const valEl = card.querySelector(`[data-ad-val="${field}"]`);
         if (valEl) valEl.textContent = Number(pass[field] || 0).toFixed(2);
       }
+      if (field === "prompt") {
+        applyAdetailerPassPromptToMain(idx);
+      }
       if (field === "enabled") {
         card.classList.toggle("is-off", !pass.enabled);
         if (prevVal && !pass.enabled && (shouldUnloadModelChange(pass.model, "") || shouldUnloadModelChange(pass.samModel, ""))) {
@@ -6157,6 +6241,9 @@
         const tools = window.SLMultitaskerComfyTools;
         if (kEl) kEl.textContent = pass.model ? (tools?.classifyAdetailerModel?.(pass.model)?.kind || "bbox") : "no model";
         if (shouldUnloadModelChange(prevVal, pass.model)) scheduleComfyUnload("ADetailer detector");
+        if (pass.target === "custom" && syncAdetailerPassesFromMain({ preserveFocus: true })) {
+          renderAdetailerPasses();
+        }
       } else if (field === "samModel" && shouldUnloadModelChange(prevVal, pass.samModel)) {
         scheduleComfyUnload("SAM model");
       }
@@ -7826,6 +7913,7 @@
       }
       settings.adetailerEnabled = true;
       settings.mode = "simple";
+      syncAdetailerPassesFromMain();
       saveSettings(); syncForm();
       window.SLMultitaskerModels?.show("images");
       setTimeout(() => {

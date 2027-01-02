@@ -271,6 +271,30 @@
       },
       outputs: [{ name: "MODEL", type: "MODEL" }],
     },
+    ForecastCache: {
+      title: "ForecastCache (Low VRAM)",
+      category: "Speedup",
+      inputs: {
+        model: { type: "MODEL", linkOnly: true },
+        reuse_threshold: { type: "FLOAT", default: 0.20, min: 0.05, max: 0.6, step: 0.05 },
+        start_percent: { type: "FLOAT", default: 0.15, min: 0, max: 1, step: 0.05 },
+        end_percent: { type: "FLOAT", default: 0.95, min: 0, max: 1, step: 0.05 },
+      },
+      outputs: [{ name: "MODEL", type: "MODEL" }],
+    },
+    ApplyFBCacheOnModel: {
+      title: "WaveSpeed First-Block Cache",
+      category: "Speedup",
+      inputs: {
+        model: { type: "MODEL", linkOnly: true },
+        object_to_patch: { type: "STRING", default: "diffusion_model" },
+        residual_diff_threshold: { type: "FLOAT", default: 0.12, min: 0.01, max: 0.4, step: 0.02 },
+        start: { type: "FLOAT", default: 0.0, min: 0, max: 1, step: 0.05 },
+        end: { type: "FLOAT", default: 1.0, min: 0, max: 1, step: 0.05 },
+        max_consecutive_cache_hits: { type: "INT", default: -1, min: -1, max: 10, step: 1 },
+      },
+      outputs: [{ name: "MODEL", type: "MODEL" }],
+    },
     KSampler: {
       title: "KSampler",
       category: "Sampling",
@@ -954,13 +978,17 @@
         if (Number.isFinite(Number(wanI2v.inputs.width))) patch.animWidth = Number(wanI2v.inputs.width);
         if (Number.isFinite(Number(wanI2v.inputs.height))) patch.animHeight = Number(wanI2v.inputs.height);
       }
-      if (active.some(n => n.class_type === "TeaCache")) {
+      if (active.some(n => n.class_type === "ForecastCache")) {
+        patch.animCacheMode = "forecast";
+      } else if (active.some(n => n.class_type === "ApplyFBCacheOnModel")) {
+        patch.animCacheMode = "wavespeed";
+      } else if (active.some(n => n.class_type === "TeaCache")) {
         patch.animCacheMode = "teacache";
       } else if (active.some(n => n.class_type === "MagCache")) {
         patch.animCacheMode = "magcache";
       } else if (active.some(n => n.class_type === "EasyCache")) {
         patch.animCacheMode = "easycache";
-      } else if (nodes.some(n => ["TeaCache", "MagCache", "EasyCache"].includes(n.class_type))) {
+      } else if (nodes.some(n => ["ForecastCache", "ApplyFBCacheOnModel", "TeaCache", "MagCache", "EasyCache"].includes(n.class_type))) {
         patch.animCacheMode = "none";
       }
       return patch;
@@ -1040,13 +1068,17 @@
       patch.upscaleBlockSwap = Number(svDit.inputs.blocks_to_swap || 0) > 0;
     }
 
-    if (active.some(n => n.class_type === "TeaCache")) {
+    if (active.some(n => n.class_type === "ForecastCache")) {
+      patch.cacheMode = "forecast";
+    } else if (active.some(n => n.class_type === "ApplyFBCacheOnModel")) {
+      patch.cacheMode = "wavespeed";
+    } else if (active.some(n => n.class_type === "TeaCache")) {
       patch.cacheMode = "teacache";
     } else if (active.some(n => n.class_type === "MagCache")) {
       patch.cacheMode = "magcache";
     } else if (active.some(n => n.class_type === "EasyCache")) {
       patch.cacheMode = "easycache";
-    } else if (nodes.some(n => ["TeaCache", "MagCache", "EasyCache"].includes(n.class_type))) {
+    } else if (nodes.some(n => ["ForecastCache", "ApplyFBCacheOnModel", "TeaCache", "MagCache", "EasyCache"].includes(n.class_type))) {
       patch.cacheMode = "none";
     }
 

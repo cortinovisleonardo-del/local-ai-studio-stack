@@ -364,7 +364,7 @@
     const actualSec = Number((totalFrames / Math.max(6, fps)).toFixed(1));
 
     const hasTiled = caps?.hasTiledVae !== false && caps?.installedNodes?.VAEDecodeTiled !== false;
-    const highMemLoad = durationSec > 5 || segmentCount > 1 || tier === "entry" || tier === "low" || (width * height * framesPerSegment > 640 * 384 * 49);
+    const highMemLoad = durationSec > 5 || segmentCount > 1 || tier === "low" || (width * height * framesPerSegment > 640 * 384 * 49);
     const useTiledVae = Boolean(hasTiled && highMemLoad && engine !== "svd");
 
     const beats = splitPromptBeats(params.prompt, segmentCount);
@@ -416,6 +416,34 @@
     const mode = String(params.cacheMode || "none").toLowerCase().trim();
     if (!mode || mode === "none") return modelRef;
     const nodes = params.installedNodes || {};
+    if (mode === "forecast" && nodes.ForecastCache) {
+      const id = nextIdFn();
+      graph[id] = {
+        class_type: "ForecastCache",
+        inputs: {
+          model: modelRef,
+          reuse_threshold: clampNum(params.cacheThresh, 0.05, 0.6, 0.20),
+          start_percent: 0.15,
+          end_percent: 0.95,
+        },
+      };
+      return [id, 0];
+    }
+    if (mode === "wavespeed" && nodes.ApplyFBCacheOnModel) {
+      const id = nextIdFn();
+      graph[id] = {
+        class_type: "ApplyFBCacheOnModel",
+        inputs: {
+          model: modelRef,
+          object_to_patch: "diffusion_model",
+          residual_diff_threshold: clampNum(params.cacheThresh, 0.01, 0.4, 0.12),
+          start: 0.0,
+          end: 1.0,
+          max_consecutive_cache_hits: -1,
+        },
+      };
+      return [id, 0];
+    }
     if (mode === "teacache" && nodes.TeaCache) {
       const id = nextIdFn();
       graph[id] = {

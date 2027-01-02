@@ -73,7 +73,7 @@
       if (p.density) document.documentElement.dataset.density = p.density;
     } catch {}
   </script>
-  <link rel="stylesheet" href="studio-styles.css?v=2027-01-01.5" />
+  <link rel="stylesheet" href="studio-styles.css?v=2027-01-02.1" />
   <style>
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215; }
     @font-face { font-family: "Gabarito"; src: url("fonts/gabarito-ext.woff2") format("woff2"); font-weight: 400 900; font-display: swap; unicode-range: U+0100-0130, U+0132-0151, U+0154-02BA, U+1E00-1E9F, U+1EF2-1EFF; }
@@ -1706,7 +1706,7 @@
                 <label>Images<input id="cm-batch" type="number" min="1" max="16" value="1"></label>
               </div>
               <div class="cm-grid2">
-                <label id="cm-final-row">Final size<select id="cm-final-size"><option value="4k">4K, like 3840×2160</option><option value="auto">Auto: large, like 1536×1536</option><option value="same">Same as width and height</option><option value="1.5">1.5× width and height</option><option value="2">2× width and height</option></select></label>
+                <label id="cm-final-row">Final size<select id="cm-final-size"><option value="same">Same size (fastest)</option><option value="auto">Auto: large (1536×1536)</option><option value="1.5">1.5× width and height</option><option value="2">2× width and height</option><option value="4k">4K (Turbo, like 3840×2160)</option></select></label>
                 <label>Engine<select id="cm-engine"><option value="turbo">Turbo (4K)</option><option value="fast">Fast</option><option value="all">Fast, also on untested models and ControlNet</option><option value="classic">Classic</option></select></label>
               </div>
               <label class="cm-check" id="cm-hands-row" hidden><input id="cm-fix-hands" type="checkbox">Fix hands (redraws each hand, takes longer)</label>
@@ -1739,11 +1739,14 @@
                     </label>
                   </div>
                   <label>VAE<select id="cm-vae"><option value="">Use checkpoint VAE</option></select></label>
+                  <label class="cm-check" style="margin-top:-2px"><input id="cm-fast-vae" type="checkbox">Fast Tiny VAE decode (taesdxl / taef1 / taef2 / taeq)</label>
                   <div id="cm-vae-hint" class="dim" style="font-size:11px;margin-top:-2px" hidden></div>
                   <div class="cm-field-hint" data-field-guide="vae"></div>
                   <label>Step cache speedup
                     <select id="cm-cache-mode">
                       <option value="none">None (default)</option>
+                      <option value="forecast">ForecastCache (ComfyUI v0.50+, low VRAM)</option>
+                      <option value="wavespeed">WaveSpeed First-Block Cache</option>
                       <option value="teacache">TeaCache (up to 2x faster DiT)</option>
                       <option value="magcache">MagCache (adaptive skip)</option>
                       <option value="easycache">EasyCache (step reuse)</option>
@@ -2016,6 +2019,8 @@
                 <label>Speed cache
                   <select id="cm-anim-cache">
                     <option value="none">None (default)</option>
+                    <option value="forecast">ForecastCache (low VRAM)</option>
+                    <option value="wavespeed">WaveSpeed FBCache</option>
                     <option value="teacache">TeaCache</option>
                     <option value="magcache">MagCache</option>
                     <option value="easycache">EasyCache</option>
@@ -2075,6 +2080,19 @@
           </div>
           </div>
           <div class="cm-gen-dock">
+            <div class="cm-attn-bar" id="cm-attn-bar" aria-label="Attention acceleration">
+              <div class="cm-attn-seg" role="group" aria-label="Attention backend">
+                <button type="button" data-attn="auto" aria-pressed="false" title="Automatically pick the fastest installed backend for your GPU">Auto</button>
+                <button type="button" data-attn="default" aria-pressed="true" title="Default PyTorch attention (SDPA)">SDPA</button>
+                <button type="button" data-attn="sage" aria-pressed="false" title="SageAttention (--use-sage-attention, fastest on RTX GPUs; requires Triton)">Sage</button>
+                <button type="button" data-attn="flash" aria-pressed="false" title="FlashAttention (--use-flash-attention, memory-efficient)">Flash</button>
+                <button type="button" data-attn="ck" aria-pressed="false" title="Comfy Kitchen attention (--use-ck-attention, native CUDA/Triton kernels)">CK</button>
+              </div>
+              <button type="button" id="cm-attn-triton" class="cm-attn-toggle" aria-pressed="false" title="Enable Triton kernel compilation (TORCH_COMPILE_DISABLE=0 and --enable-triton-backend when supported)">Triton</button>
+              <button type="button" id="cm-auto-fix" class="cm-attn-toggle" aria-pressed="true" title="Automatically free VRAM and interrupt stuck jobs on tensor/CUDA errors">Auto-fix</button>
+              <button type="button" id="cm-attn-restart" class="quiet cm-attn-restart" hidden title="Restart ComfyUI to apply the new attention backend">Restart</button>
+            </div>
+            <div id="cm-accel-hint" class="cm-accel-hint" hidden></div>
             <div class="cm-dock-checks">
               <label class="cm-check"><input id="cm-unload-llm" type="checkbox">Unload LLM</label>
               <label class="cm-check"><input id="cm-autostart" type="checkbox">Auto-start ComfyUI</label>
@@ -3909,10 +3927,6 @@
         <label>ComfyUI port<input id="cfg-comfy-port" type="number" min="1" max="65535" value="8188"></label>
         <label class="cm-check" style="margin-top:18px"><input id="cfg-autostart" type="checkbox">Auto-start ComfyUI</label>
       </div>
-      <label class="cm-check"><input id="cfg-sage-attn" type="checkbox">Use SageAttention (<code>--use-sage-attention</code> for fast DiT &amp; video inference)</label>
-      <label class="cm-check"><input id="cfg-triton-attn" type="checkbox">Use Triton Attention (<code>--use-triton</code> for optimized GPU kernels)</label>
-      <label class="cm-check"><input id="cfg-flash-attn" type="checkbox">Use Flash Attention (<code>--use-flash-attn</code> for memory-efficient attention)</label>
-      <label class="cm-check"><input id="cfg-auto-fix" type="checkbox" checked>Auto-fix ComfyUI errors (automatically resolve tensor shape mismatches, VRAM overflows &amp; retry)</label>
       <div id="cfg-extra-dirs" style="font-size:11.5px"></div>
       <hr style="border:0;border-top:1px solid var(--line);margin:4px 0">
       <div class="cfg-accts-row">

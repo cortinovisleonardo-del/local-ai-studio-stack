@@ -262,9 +262,10 @@
     negative: "low quality, blurry, watermark, distorted, bad anatomy",
     checkpoint: "",
     vae: "default",
+    fastVae: false,
     textEncoder: "",
     clipSkip: 1,
-    cacheMode: "none", // none | teacache | magcache | easycache
+    cacheMode: "none", // none | forecast | wavespeed | teacache | magcache | easycache
     batchSize: 1,
     loras: [], // [{ name, strengthModel, strengthClip, enabled }]
     width: 1024,
@@ -274,7 +275,7 @@
     sampler: "euler",
     scheduler: "normal",
     engine: "fast", // turbo | fast | all (also untested models) | classic
-    finalSize: "auto", // 4k (turbo only) | auto | same | 1.5 | 2 (not in classic)
+    finalSize: "same", // same (fastest) | auto (1536x1536) | 1.5 | 2 | 4k (turbo only)
     fixHands: false, // turbo only
     finisher: "", // model that redraws images of other model types at 4K; "" picks one
     seed: "",
@@ -399,7 +400,8 @@
     return url;
   }
 
-  let lastDisc = null, lastStatus = null, bootState = null, generatingJob = false, activePromptId = "", timerTick = 0, jobStart = 0;
+  let lastDisc = null, lastStatus = null, lastStatusAt = 0, bootState = null, generatingJob = false, activePromptId = "", timerTick = 0, jobStart = 0;
+  let attnConfig = { backend: "default", triton: false, autoFix: true, dirty: false };
   let unloadTimer = 0, unloadInFlight = false, pendingUnloadLabel = "", loadedComfyPipeline = "";
   const MODEL_UNLOAD_LABELS = {
     checkpoint: "checkpoint",
@@ -549,8 +551,18 @@
         saveSettings();
         if ($("cm-autostart")) $("cm-autostart").checked = settings.autoStartComfy;
       }
+      if (typeof lastDisc.comfySageAttention === "boolean" || typeof lastDisc.comfyFlashAttention === "boolean" || typeof lastDisc.comfyKitchenAttention === "boolean" || typeof lastDisc.comfyAutoAttention === "boolean") {
+        attnConfig.backend = lastDisc.comfyAutoAttention ? "auto"
+          : lastDisc.comfySageAttention ? "sage"
+          : lastDisc.comfyKitchenAttention ? "ck"
+          : lastDisc.comfyFlashAttention ? "flash"
+          : "default";
+        attnConfig.triton = Boolean(lastDisc.comfyTritonAttention);
+        attnConfig.autoFix = lastDisc.comfyAutoFixErrors !== false;
+      }
     } catch { lastDisc = null; }
-    try { lastStatus = await helper("/comfy/status"); } catch { lastStatus = null; }
+    try { lastStatus = await helper("/comfy/status"); lastStatusAt = Date.now(); } catch { lastStatus = null; lastStatusAt = 0; }
+    renderAttentionBar();
     renderStatusBar();
     populateSelectors();
     renderEngineHint();
@@ -1169,6 +1181,72 @@
     });
   }
 
+  function renderAttentionBar() {
+    const bar = $("cm-attn-bar");
+    if (!bar) return;
+    const accel = lastStatus?.accel || null;
+    const inst = accel?.installedBackends || {};
+    const flg = accel?.supportedFlags || {};
+    bar.querySelectorAll("[data-attn]").forEach(btn => {
+      const k = btn.dataset.attn;
+      btn.setAttribute("aria-pressed", String(k === attnConfig.backend));
+      if (accel) {
+        if (k === "sage") {
+          const ok = inst.sageattention && flg.sage;
+          btn.title = ok ? "SageAttention installed & ready" : "SageAttention not detected in ComfyUI Python";
+        } else if (k === "ck") {
+          const ok = inst.comfy_kitchen && flg.ck;
+          btn.title = ok ? "Comfy Kitchen installed & ready (--use-ck-attention)" : "Comfy Kitchen (--use-ck-attention) not detected; will safely fall back";
+        } else if (k === "flash") {
+          const ok = inst.flash_attn && flg.flash;
+          btn.title = ok ? "FlashAttention installed & ready" : "FlashAttention not detected in ComfyUI Python";
+        } else if (k === "auto") {
+          const rec = accel.recommendedBackend || "default";
+          btn.title = `Auto-pick fastest installed backend (current pick: ${rec.toUpperCase()})`;
+        }
+      }
+    });
+    const trBtn = $("cm-attn-triton");
+    if (trBtn) trBtn.setAttribute("aria-pressed", String(Boolean(attnConfig.triton)));
+    const afBtn = $("cm-auto-fix");
+    if (afBtn) afBtn.setAttribute("aria-pressed", String(Boolean(attnConfig.autoFix)));
+    const rsBtn = $("cm-attn-restart");
+    if (rsBtn) rsBtn.hidden = !(attnConfig.dirty && lastStatus?.reachable);
+    const hint = $("cm-accel-hint");
+    if (hint) {
+      if (accel?.warning) {
+        hint.hidden = false;
+        hint.className = "cm-accel-hint warn";
+        hint.textContent = accel.warning;
+      } else if (accel?.nvfp4Ready) {
+        hint.hidden = false;
+        hint.className = "cm-accel-hint ok";
+        hint.textContent = `Blackwell NVFP4 ready (${accel.cudaTag || "cu130"}) · Fastest backend: ${(accel.recommendedBackend || "default").toUpperCase()}`;
+      } else if (accel?.recommendedBackend && accel.recommendedBackend !== "default" && attnConfig.backend === "default") {
+        hint.hidden = false;
+        hint.className = "cm-accel-hint";
+        hint.textContent = `Faster backend available: ${accel.recommendedBackend.toUpperCase()} — click Auto or select it above.`;
+      } else {
+        hint.hidden = true;
+        hint.textContent = "";
+      }
+    }
+  }
+
+  async function saveAttentionConfig(patch, needsRestart = false) {
+    try {
+      const res = await helper("/sources/config", patch);
+      if (lastDisc) Object.assign(lastDisc, res);
+      if (needsRestart && lastStatus?.reachable) attnConfig.dirty = true;
+      renderAttentionBar();
+      toast(needsRestart && lastStatus?.reachable
+        ? "Saved — click Restart to apply to running ComfyUI"
+        : "Speed & attention settings saved");
+    } catch (err) {
+      toast("Could not save setting: " + (err?.message || err));
+    }
+  }
+
   function renderFamilyChips(counts) {
     const bar = $("cm-family-chips");
     const f = Fams();
@@ -1753,13 +1831,28 @@
     const mode = String(settings.cacheMode || "none");
     if (mode === "none") { hint.hidden = true; hint.textContent = ""; return; }
     const nodes = lastStatus?.installedNodes || lastVideoCaps?.installedNodes || {};
-    const nodeCls = mode === "magcache" ? "MagCache" : mode === "easycache" ? "EasyCache" : "TeaCache";
+    const map = {
+      forecast: "ForecastCache",
+      wavespeed: "ApplyFBCacheOnModel",
+      magcache: "MagCache",
+      easycache: "EasyCache",
+      teacache: "TeaCache",
+    };
+    const nodeCls = map[mode] || "TeaCache";
     if (lastStatus?.reachable && nodes && nodes[nodeCls] === false) {
       hint.hidden = false;
-      hint.textContent = `${nodeCls} custom node not detected in ComfyUI — install it or run without cache (will automatically bypass).`;
+      hint.textContent = mode === "forecast"
+        ? "ForecastCache requires ComfyUI v0.50.0+ — update ComfyUI or pick another cache (auto-bypasses until available)."
+        : mode === "wavespeed"
+          ? "WaveSpeed First-Block Cache node not installed (wavespeed-comfyui) — will automatically bypass."
+          : `${nodeCls} custom node not detected in ComfyUI — install it or run without cache (will automatically bypass).`;
     } else {
       hint.hidden = false;
-      hint.textContent = `${nodeCls} accelerates DiT/Flow sampling steps with minimal quality loss.`;
+      hint.textContent = mode === "forecast"
+        ? "ForecastCache (LiteCa-style) cuts cache VRAM by ~90%+ while skipping redundant sampling steps."
+        : mode === "wavespeed"
+          ? "WaveSpeed skips full transformer blocks when block-1 residuals barely change."
+          : `${nodeCls} accelerates DiT/Flow sampling steps with minimal quality loss.`;
     }
   }
 
@@ -1984,6 +2077,41 @@
     }
   }
 
+  // ---------- Tiny VAEs for fast latent decoding ----------
+  function tinyVaeGroupForFamily(fam) {
+    const f = String(fam || "").toLowerCase();
+    if (f === "flux" || f === "zimage" || f === "hidream" || f === "chroma") return "taef1";
+    if (f === "flux2klein" || f === "flux2" || f === "moss" || f === "krea2") return "taef2";
+    if (f === "qwenimage" || f === "anima") return "taeqi2_1";
+    if (["sdxl", "illustrious", "noobai", "pony"].includes(f)) return "taesdxl";
+    return "";
+  }
+
+  function resolveTinyVae(fam, vaes = []) {
+    const group = tinyVaeGroupForFamily(fam);
+    if (!group || !Array.isArray(vaes)) return "";
+    const exact = vaes.find(v => {
+      const low = String(v || "").toLowerCase();
+      return low === group || low === `${group}.safetensors` || low.includes(`${group}_decoder`) || low.includes(`/${group}.safetensors`);
+    });
+    return exact || "";
+  }
+
+  async function ensureTinyVaeForFamily(fam) {
+    const group = tinyVaeGroupForFamily(fam);
+    if (!group || group === "taesdxl") return;
+    const hint = $("cm-vae-hint");
+    try {
+      const res = await helper("/comfy/ensure-vae", { family: group });
+      if (res?.status === "downloading") {
+        if (hint) { hint.hidden = false; hint.textContent = `Downloading fast Tiny VAE (${res.filename || group})…`; }
+        toast(`Downloading fast Tiny VAE (${res.filename || group})`);
+      } else if (res?.status === "present") {
+        if (hint) { hint.hidden = false; hint.textContent = `Fast Tiny VAE ready: ${res.vae || group}`; }
+      }
+    } catch {}
+  }
+
   // ---------- Turbo: its files, and the 4K pass for images of other model types ----------
   const TURBO_FILES = [
     { filename: "dmd2_sdxl_4step_lora_fp16.safetensors", subfolder: "loras", repo: "tianweiy/DMD2" },
@@ -2115,7 +2243,7 @@
     } else if (fast) {
       const init = settings.img2imgEnabled ? inpaintPad?.size() : null;
       const canvas = init || { width: settings.width || 1024, height: settings.height || 1024 };
-      const size = init && inpaintPad.hasMask() ? canvas : window.SLMultitaskerComfyTools.fastFinalSize(canvas.width, canvas.height, settings.finalSize || "auto");
+      const size = init && inpaintPad.hasMask() ? canvas : window.SLMultitaskerComfyTools.fastFinalSize(canvas.width, canvas.height, settings.finalSize || "same");
       const why = window.SLMultitaskerComfyTools.fastEngineBlocker({
         family,
         anyModel: settings.engine === "all",
@@ -2747,7 +2875,7 @@
     setVal("cm-seed", settings.seed ?? "");
     setChk("cm-fix-hands", settings.fixHands);
     setVal("cm-engine", ["turbo", "all", "classic"].includes(settings.engine) ? settings.engine : "fast");
-    setVal("cm-final-size", settings.finalSize || "auto");
+    setVal("cm-final-size", settings.finalSize || "same");
     setChk("cm-i2i-enable", settings.img2imgEnabled);
     setChk("cm-cn-enable", settings.controlNetEnabled);
     setVal("cm-cn-str", settings.controlNetStrength ?? 0.8);
@@ -2764,6 +2892,7 @@
     setChk("cm-ad-enable", settings.adetailerEnabled);
     setVal("cm-ad-order", settings.adetailerOrder || "after_upscale");
     setVal("cm-cache-mode", settings.cacheMode || "none");
+    setChk("cm-fast-vae", Boolean(settings.fastVae));
     setChk("cm-up-blockswap", settings.upscaleBlockSwap !== false);
     setChk("cm-unload-llm", settings.unloadLlmFirst);
     setChk("cm-autostart", settings.autoStartComfy);
@@ -3006,7 +3135,7 @@
       if (!canMakeLarge(im)) settings.finalSize = "4k";
     } else if (settings.engine === "turbo") {
       settings.engine = "fast";
-      if (settings.finalSize === "4k") settings.finalSize = "auto";
+      if (settings.finalSize === "4k") settings.finalSize = "same";
     }
     settings.mode = "simple";
     saveSettings();
@@ -3426,8 +3555,9 @@
 
   // `start` starts ComfyUI even without Auto-start, for a click in another tab that needs it.
   async function ensureComfyReady(onStatus, start = false) {
+    if (lastStatus?.reachable && (Date.now() - lastStatusAt) < 10000) return lastStatus;
     let st = null;
-    try { st = await helper("/comfy/status"); } catch {}
+    try { st = await helper("/comfy/status"); if (st?.reachable) lastStatusAt = Date.now(); } catch {}
     if (st?.reachable) return st;
     if (!lastDisc) await refreshDiscovery(false);
     if (st?.starting) {
@@ -3484,6 +3614,10 @@
       : ((f?.getPipelineProfile?.(ckptFamily)?.requiresExternalClip || isUnet) ? tePick.primary : "");
     const effectiveTe2 = effectiveTe && tePick.primary === effectiveTe ? (tePick.secondary || "") : "";
     let effectiveVae = settings.vae || "default";
+    if (settings.fastVae) {
+      const tiny = resolveTinyVae(ckptFamily, lists.vaes || []);
+      if (tiny) effectiveVae = tiny;
+    }
     if (effectiveVae === "default" && (f?.getPipelineProfile?.(ckptFamily)?.requiresExternalVae || isUnet)) {
       effectiveVae = f?.pickMatchingVae?.(ckptFamily, lists.vaes || [], metaMap) || "default";
     }
@@ -3512,7 +3646,7 @@
       // An X/Y plot over these settings needs an engine that uses them.
       turboLora: settings.engine === "turbo" && turboState().ready && !["steps", "cfg", "sampler", "scheduler"].some(k => ov[k] != null) ? turboState().lora : "",
       handDetector: settings.fixHands && !plain ? handDetector() : "",
-      finalSize: plain ? "same" : wantsTurboPass() ? "draft" : settings.finalSize || "auto",
+      finalSize: plain ? "same" : wantsTurboPass() ? "draft" : settings.finalSize || "same",
       clipSkip: Number(settings.clipSkip) || 1,
       cacheMode: settings.cacheMode || "none",
       installedNodes: lastStatus?.installedNodes || lastVideoCaps?.installedNodes || {},
@@ -3741,7 +3875,7 @@
       const deadline = Date.now() + (opts.workflowOverride ? 90 : 45) * 60 * 1000;
       while (Date.now() < deadline && generatingJob === job) {
         // While ComfyUI reports its progress by itself, asking the helper costs almost nothing.
-        await new Promise(r => setTimeout(r, lastLiveProg?.wsConnected && lastLiveProg.phase !== "queued" ? 150 : 500));
+        await new Promise(r => setTimeout(r, lastLiveProg?.wsConnected && lastLiveProg.phase !== "queued" ? 120 : 250));
         if (generatingJob !== job) break;
         let h = null;
         try {
@@ -5077,6 +5211,27 @@
     bindInput("cm-negative", "negative");
     bindInput("cm-ckpt", "checkpoint");
     bindInput("cm-vae", "vae");
+    $("cm-fast-vae")?.addEventListener("change", async e => {
+      settings.fastVae = Boolean(e.target.checked);
+      saveSettings();
+      if (settings.fastVae) {
+        const fam = activeCkptMeta()?.family || "";
+        const tiny = resolveTinyVae(fam, mergedLists().vaes || []);
+        const hint = $("cm-vae-hint");
+        if (tiny) {
+          if (hint) { hint.hidden = false; hint.textContent = `Using fast Tiny VAE: ${tiny}`; }
+          toast(`Fast Tiny VAE enabled (${tiny})`);
+        } else if (tinyVaeGroupForFamily(fam)) {
+          await ensureTinyVaeForFamily(fam);
+        } else if (hint) {
+          hint.hidden = false;
+          hint.textContent = "Fast Tiny VAE enabled — will use taesdxl/taef1/taef2/taeqi2_1 when installed.";
+        }
+      } else {
+        const hint = $("cm-vae-hint");
+        if (hint && /Tiny VAE/i.test(hint.textContent || "")) { hint.hidden = true; hint.textContent = ""; }
+      }
+    });
     bindInput("cm-text-encoder", "textEncoder");
     $("cm-te-get")?.addEventListener("click", downloadTextEncoderForCheckpoint);
     bindInput("cm-clip-skip", "clipSkip", true);
@@ -5091,7 +5246,7 @@
     bindInput("cm-engine", "engine");
     $("cm-engine")?.addEventListener("change", () => {
       if (settings.engine === "turbo") settings.finalSize = "4k";
-      else if (settings.finalSize === "4k") settings.finalSize = "auto";
+      else if (settings.finalSize === "4k") settings.finalSize = "same";
       saveSettings();
       $("cm-final-size").value = settings.finalSize;
       renderEngineHint();
@@ -5434,6 +5589,54 @@
       settings.autoStartComfy = e.target.checked; saveSettings();
       if (lastDisc) lastDisc.autoStartComfy = settings.autoStartComfy;
       try { await helper("/sources/config", { autoStartComfy: settings.autoStartComfy }); } catch {}
+    });
+    $("cm-attn-bar")?.addEventListener("click", async e => {
+      const attnBtn = e.target.closest("[data-attn]");
+      if (attnBtn) {
+        const next = attnBtn.dataset.attn || "default";
+        if (next === attnConfig.backend) return;
+        attnConfig.backend = next;
+        renderAttentionBar();
+        await saveAttentionConfig({
+          comfyAutoAttention: next === "auto",
+          comfySageAttention: next === "sage",
+          comfyFlashAttention: next === "flash",
+          comfyKitchenAttention: next === "ck",
+        }, true);
+        return;
+      }
+      if (e.target.closest("#cm-attn-triton")) {
+        attnConfig.triton = !attnConfig.triton;
+        renderAttentionBar();
+        await saveAttentionConfig({ comfyTritonAttention: attnConfig.triton }, true);
+        return;
+      }
+      if (e.target.closest("#cm-auto-fix")) {
+        attnConfig.autoFix = !attnConfig.autoFix;
+        renderAttentionBar();
+        await saveAttentionConfig({ comfyAutoFixErrors: attnConfig.autoFix }, false);
+        return;
+      }
+      const rsBtn = e.target.closest("#cm-attn-restart");
+      if (rsBtn) {
+        rsBtn.disabled = true;
+        rsBtn.textContent = "Restarting…";
+        try {
+          await helper("/comfy/stop", {});
+          await new Promise(r => setTimeout(r, 800));
+          attnConfig.dirty = false;
+          const lid = $("cm-launcher-pick")?.value || lastDisc?.launcherId || "";
+          await helper("/comfy/start", { waitSecs: 2, launcherId: lid });
+          toast("Restarting ComfyUI with new attention settings…");
+          await refreshDiscovery(false);
+        } catch (err) {
+          toast("Restart failed: " + (err?.message || err));
+        } finally {
+          rsBtn.disabled = false;
+          rsBtn.textContent = "Restart";
+          renderAttentionBar();
+        }
+      }
     });
     $("cm-seed-rand")?.addEventListener("click", () => { settings.seed = ""; $("cm-seed").value = ""; saveSettings(); });
 

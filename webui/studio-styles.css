@@ -2408,3 +2408,308 @@ button.src-tag:hover { filter: brightness(1.14); border-color: var(--tc, var(--l
   #cm-graph-wrap .ng-exec-bar i { transition: none !important; }
 }
 
+/* ---------- Unified button system & streamlined Images attention bar ---------- */
+:root {
+  --btn-h: 32px;
+  --btn-h-sm: 26px;
+  --btn-pad: 0 12px;
+  --btn-pad-sm: 0 9px;
+  --btn-r: var(--radius-ui, 8px);
+}
+
+/* Consistent geometry, alignment & single-line text across standard buttons */
+button:not(#views button):not(.pickchat):not(.home .cast button):not(.cm-card-fav):not(.lb-nav-btn):not(.icon-btn):not(.cm-inline-btn):not(.ng-pal-item):not(.hud-task-btn):not(.chat-item .x):not(.m-sec-toggle) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--btn-h);
+  padding: var(--btn-pad);
+  border-radius: var(--btn-r);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+
+button.quiet:not(.cm-inline-btn) {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+  min-height: var(--btn-h-sm);
+  padding: var(--btn-pad-sm);
+}
+button.quiet:not(.cm-inline-btn):hover:not(:disabled) {
+  color: var(--text);
+  background: var(--raise);
+  border-color: var(--line);
+}
+
+button.main-btn,
+.cm-save-btn {
+  background: var(--mint);
+  border-color: var(--mint);
+  color: var(--mint-ink);
+  font-weight: 600;
+}
+button.main-btn:hover:not(:disabled),
+.cm-save-btn:hover:not(:disabled) {
+  background: var(--mint-hover);
+  border-color: var(--mint-hover);
+  color: var(--mint-ink);
+}
+
+button.danger {
+  border-color: color-mix(in srgb, var(--bad) 36%, var(--line));
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 8%, transparent);
+}
+button.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bad) 16%, transparent);
+  border-color: color-mix(in srgb, var(--bad) 55%, var(--line));
+}
+
+.filebtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--btn-h);
+  padding: var(--btn-pad);
+  border-radius: var(--btn-r);
+  border: 1px solid var(--line);
+  background: var(--raise);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* Unified segmented control trays */
+.cm-seg,
+#think-mode,
+#src-tabs,
+.cm-attn-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--btn-r);
+}
+.cm-seg button,
+#think-mode button,
+#src-tabs button,
+.cm-attn-seg button {
+  min-height: var(--btn-h-sm);
+  padding: var(--btn-pad-sm);
+  border-radius: calc(var(--btn-r) - 2px);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.cm-seg button:hover:not(:disabled),
+#think-mode button:hover:not(:disabled),
+#src-tabs button:hover:not(:disabled),
+.cm-attn-seg button:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--raise);
+  border-color: transparent;
+}
+.cm-seg button[aria-pressed="true"],
+#think-mode button[aria-pressed="true"],
+#src-tabs button[aria-pressed="true"],
+.cm-attn-seg button[aria-pressed="true"] {
+  background: var(--mint-soft);
+  border-color: var(--mint-ring);
+  color: var(--mint);
+  font-weight: 600;
+}
+
+/* Compact inline chip/toggle buttons share uniform sizing */
+.chip,
+.chipbtn,
+.cm-attn-toggle {
+  min-height: var(--btn-h-sm);
+  padding: 0 9px;
+  border-radius: calc(var(--btn-r) - 1px);
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.chip:hover:not(:disabled),
+.chipbtn:hover:not(:disabled),
+.cm-attn-toggle:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--line-strong);
+  background: var(--raise);
+}
+.chip[aria-pressed="true"],
+.cm-attn-toggle[aria-pressed="true"] {
+  background: var(--mint-soft);
+  border-color: var(--mint-ring);
+  color: var(--mint);
+  font-weight: 600;
+}
+
+/* Streamlined Images tab compact toolbar & preview action rows */
+#cm-prompt-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+#cm-prompt-tools button {
+  min-height: var(--btn-h-sm);
+  padding: var(--btn-pad-sm);
+  font-size: 12px;
+}
+.cm-prev-btns {
+  gap: 5px;
+}
+.cm-prev-btns button {
+  min-height: var(--btn-h-sm);
+  padding: 0 8px;
+  border-radius: calc(var(--btn-r) - 1px);
+  font-size: 11.5px;
+}
+#cm-gal-head {
+  gap: 4px;
+}
+#cm-gal-head button,
+.cm-gal-search-row button {
+  min-height: var(--btn-h-sm);
+  padding: 0 8px;
+  font-size: 12px;
+}
+#hud-actions button,
+#hud-guide,
+#hud-reload,
+#stop-btn,
+#hud-update {
+  min-height: 24px;
+  padding: 0 9px;
+  font-size: 12px;
+  border-radius: calc(var(--btn-r) - 1px);
+}
+#cm-gen.cm-gen-btn {
+  min-height: 42px;
+  font-size: 16px;
+  border-radius: var(--btn-r);
+}
+#cm-stop-job {
+  min-height: 42px;
+  padding: 0 16px;
+  border-radius: var(--btn-r);
+}
+
+/* Attention & Speed bar inside Images dock */
+.cm-attn-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding-bottom: 2px;
+}
+.cm-attn-seg {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.cm-attn-seg button {
+  flex: 1 1 0;
+  padding: 0 5px;
+  font-size: 11px;
+}
+.cm-attn-toggle {
+  flex: 0 0 auto;
+  font-size: 11px;
+  padding: 0 7px;
+}
+.cm-attn-restart {
+  color: var(--warn, #fbbf24) !important;
+  border-color: color-mix(in srgb, var(--warn, #fbbf24) 45%, var(--line)) !important;
+  background: color-mix(in srgb, var(--warn, #fbbf24) 10%, transparent) !important;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.cm-attn-restart:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--warn, #fbbf24) 18%, transparent) !important;
+}
+.cm-accel-hint {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--dim);
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg2, #17131e) 70%, transparent);
+}
+.cm-accel-hint.warn {
+  color: var(--warn, #fbbf24);
+  border-color: color-mix(in srgb, var(--warn, #fbbf24) 38%, var(--line));
+  background: color-mix(in srgb, var(--warn, #fbbf24) 8%, transparent);
+}
+.cm-accel-hint.ok {
+  color: var(--accent, #d9f99d);
+  border-color: color-mix(in srgb, var(--accent, #d9f99d) 32%, var(--line));
+  background: color-mix(in srgb, var(--accent, #d9f99d) 6%, transparent);
+}
+
+/* Compact density keeps the same crisp hierarchy, just tighter */
+:root[data-density="compact"] {
+  --btn-h: 28px;
+  --btn-h-sm: 24px;
+  --btn-pad: 0 10px;
+  --btn-pad-sm: 0 7px;
+}
+
+/* Dropdown summaries match button height */
+.pop > summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--btn-h);
+  padding: var(--btn-pad);
+  border-radius: var(--btn-r);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+}
+.pop > div > button,
+.pop > div > .filebtn {
+  justify-content: flex-start;
+  border-color: transparent;
+  background: transparent;
+  min-height: 30px;
+  padding: 0 10px;
+}
+
+/* Source & modal action rows keep clean horizontal alignment */
+.src-card-acts,
+.src-card-foot,
+#cm-queue-panel .row {
+  gap: 6px;
+}
+.src-card-acts button,
+.src-card-foot button {
+  min-height: var(--btn-h-sm);
+  padding: var(--btn-pad-sm);
+  font-size: 12px;
+}
+#m-hw button,
+.cm-anim-hw-card button {
+  min-height: var(--btn-h-sm);
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+

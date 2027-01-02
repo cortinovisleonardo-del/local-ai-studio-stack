@@ -39,9 +39,20 @@ def write_png(path, image, text=None, level=1):
         z = zlib.compressobj(level, zlib.DEFLATED, -15, 9, zlib.Z_RLE)
         return z.compress(raw) + z.flush(zlib.Z_FINISH if i == strips - 1 else zlib.Z_SYNC_FLUSH), raw
 
-    with ThreadPoolExecutor(strips) as pool:
-        list(pool.map(to_bytes, range(strips)))
-        packed = list(pool.map(pack, range(strips)))
+    if height * width <= 1_500_000:
+        part = image.reshape(height, width * 3) * 255
+        rows[:] = np.rint(np.clip(part, 0, 255, out=part), out=part)
+        raw = np.empty((height, width * 3 + 1), np.uint8)
+        raw[:, 0] = 2
+        raw[1:, 1:] = rows[1:] - rows[:-1]
+        raw[0, 1:] = rows[0]
+        raw_bytes = raw.tobytes()
+        z = zlib.compressobj(level, zlib.DEFLATED, -15, 9, zlib.Z_RLE)
+        packed = [(z.compress(raw_bytes) + z.flush(zlib.Z_FINISH), raw_bytes)]
+    else:
+        with ThreadPoolExecutor(strips) as pool:
+            list(pool.map(to_bytes, range(strips)))
+            packed = list(pool.map(pack, range(strips)))
     check = 1
     for _, raw in packed:
         check = zlib.adler32(raw, check)

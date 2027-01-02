@@ -230,6 +230,26 @@
     const mode = String(params.cacheMode || "none").toLowerCase().trim();
     if (!mode || mode === "none") return modelRef;
     const nodes = params.installedNodes || {};
+    if (mode === "forecast" && nodes.ForecastCache) {
+      const fcId = addNode("ForecastCache", {
+        model: modelRef,
+        reuse_threshold: clampNum(params.cacheThresh, 0.05, 0.6, 0.20),
+        start_percent: 0.15,
+        end_percent: 0.95,
+      }, "ForecastCache Speedup");
+      return [fcId, 0];
+    }
+    if (mode === "wavespeed" && nodes.ApplyFBCacheOnModel) {
+      const wsId = addNode("ApplyFBCacheOnModel", {
+        model: modelRef,
+        object_to_patch: "diffusion_model",
+        residual_diff_threshold: clampNum(params.cacheThresh, 0.01, 0.4, 0.12),
+        start: 0.0,
+        end: 1.0,
+        max_consecutive_cache_hits: -1,
+      }, "WaveSpeed First-Block Cache");
+      return [wsId, 0];
+    }
     if (mode === "teacache" && nodes.TeaCache) {
       const tcId = addNode("TeaCache", {
         model: modelRef,

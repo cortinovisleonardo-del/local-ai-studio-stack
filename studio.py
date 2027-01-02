@@ -1682,6 +1682,9 @@ comfy_state = {
     "ws_connected": False,
     "ws_port": None,
     "jobs": {},
+    "accel_cache": None,
+    "accel_cache_at": 0.0,
+    "accel_cache_key": "",
 }
 meta_cache_lock = threading.Lock()
 _VALID_FAMILIES = ("illustrious", "noobai", "pony", "sdxl", "flux", "krea2", "moss", "anima", "sd3", "sd15", "other")
@@ -3374,6 +3377,12 @@ def discover_comfyui(force=False):
             cached["starting"] = bool(proc is not None and proc.poll() is None and not cached["running"])
             cached["startedBySL"] = bool(comfy_state["started_by_sl"])
             cached["autoStartComfy"] = bool(cfg_live.get("autoStartComfy", False))
+            cached["comfySageAttention"] = bool(cfg_live.get("comfySageAttention", False))
+            cached["comfyTritonAttention"] = bool(cfg_live.get("comfyTritonAttention", False))
+            cached["comfyFlashAttention"] = bool(cfg_live.get("comfyFlashAttention", False))
+            cached["comfyKitchenAttention"] = bool(cfg_live.get("comfyKitchenAttention", False))
+            cached["comfyAutoAttention"] = bool(cfg_live.get("comfyAutoAttention", False))
+            cached["comfyAutoFixErrors"] = bool(cfg_live.get("comfyAutoFixErrors", True))
             cached["extraArgs"] = str(cfg_live.get("comfyExtraArgs") or "")
             return cached
         previous_scan_at = comfy_state["last_scan_at"]
@@ -3462,6 +3471,12 @@ def discover_comfyui(force=False):
         "modelMeta": model_meta,
         "startedBySL": bool(comfy_state["started_by_sl"]),
         "autoStartComfy": bool(cfg.get("autoStartComfy", False)),
+        "comfySageAttention": bool(cfg.get("comfySageAttention", False)),
+        "comfyTritonAttention": bool(cfg.get("comfyTritonAttention", False)),
+        "comfyFlashAttention": bool(cfg.get("comfyFlashAttention", False)),
+        "comfyKitchenAttention": bool(cfg.get("comfyKitchenAttention", False)),
+        "comfyAutoAttention": bool(cfg.get("comfyAutoAttention", False)),
+        "comfyAutoFixErrors": bool(cfg.get("comfyAutoFixErrors", True)),
     }
     with comfy_lock:
         reset_meanwhile = previous_scan_at and not comfy_state["last_scan_at"]
@@ -4943,6 +4958,120 @@ def _install_comfy_nodes(install_dir):
                 f.write(data)
 
 
+def _probe_comfy_accel(sel=None, launcher_id="", system_stats=None, force=False):
+    """Lightweight cached probe of ComfyUI's Python attention packages, CLI flags, and Blackwell/cu130 readiness."""
+    if sel is None:
+        disc = discover_comfyui(force=False)
+        sel = disc.get("selected")
+        launcher_id = launcher_id or disc.get("launcherId") or ""
+    install_dir = (sel or {}).get("installDir") or ""
+    variant = (sel or {}).get("variant") or ""
+    key = f"{os.path.realpath(install_dir).lower() if install_dir else ''}|{launcher_id}"
+    now = time.monotonic()
+    base = None
+    with comfy_lock:
+        if not force and comfy_state.get("accel_cache") and comfy_state.get("accel_cache_key") == key and (now - float(comfy_state.get("accel_cache_at") or 0.0)) < 300.0:
+            base = dict(comfy_state["accel_cache"])
+    if base is None:
+        installed = {
+            "sageattention": False,
+            "flash_attn": False,
+            "comfy_kitchen": False,
+            "triton": False,
+            "nunchaku": False,
+            "xformers": False,
+        }
+        flags = {
+            "sage": False,
+            "flash": False,
+            "ck": False,
+            "triton_backend": False,
+        }
+        if install_dir and os.path.isdir(install_dir):
+            launcher = _detect_comfy_launcher(install_dir, variant, launcher_id)
+            py_exe = ""
+            if launcher:
+                if launcher.get("kind") == "python":
+                    py_exe = launcher.get("exe") or ""
+                elif launcher.get("kind") == "bat":
+                    py_exe = _find_embedded_python(launcher.get("cwd") or install_dir) or ""
+            if py_exe and os.path.isfile(py_exe):
+                probe_code = (
+                    "import importlib.util, json; "
+                    "mods = ['sageattention','flash_attn','comfy_kitchen','triton','nunchaku','xformers']; "
+                    "out = {'mods': {m: importlib.util.find_spec(m) is not None for m in mods}}; "
+                    "print(json.dumps(out))"
+                )
+                try:
+                    rp = subprocess.run([py_exe, "-c", probe_code], capture_output=True, text=True, errors="replace", timeout=8, creationflags=NOWIN)
+                    if rp.returncode == 0 and rp.stdout.strip():
+                        parsed = json.loads(rp.stdout.strip().splitlines()[-1])
+                        for k, v in (parsed.get("mods") or {}).items():
+                            if k in installed:
+                                installed[k] = bool(v)
+                except Exception:
+                    pass
+            try:
+                cli_args_py = os.path.join(os.path.realpath(install_dir), "comfy", "cli_args.py")
+                if os.path.isfile(cli_args_py):
+                    with open(cli_args_py, "r", encoding="utf-8", errors="replace") as f:
+                        txt = f.read()
+                    flags["sage"] = "--use-sage-attention" in txt
+                    flags["flash"] = "--use-flash-attention" in txt
+                    flags["ck"] = "--use-ck-attention" in txt
+                    flags["triton_backend"] = "--enable-triton-backend" in txt
+            except Exception:
+                pass
+        base = {
+            "installedBackends": installed,
+            "supportedFlags": flags,
+        }
+        with comfy_lock:
+            comfy_state["accel_cache"] = dict(base)
+            comfy_state["accel_cache_key"] = key
+            comfy_state["accel_cache_at"] = now
+
+    out = dict(base)
+    out["installedBackends"] = dict(base["installedBackends"])
+    out["supportedFlags"] = dict(base["supportedFlags"])
+    st = system_stats if isinstance(system_stats, dict) else {}
+    sys_info = st.get("system") or {}
+    devs = st.get("devices") or []
+    pt_live = str(sys_info.get("pytorch_version") or "")
+    gpu_name = str(devs[0].get("name") or "") if devs else ""
+    cuda_match = re.search(r"\+cu(\d+)", pt_live, re.I)
+    cuda_tag = f"cu{cuda_match.group(1)}" if cuda_match else ""
+    is_cu130 = bool(cuda_match and int(cuda_match.group(1)) >= 130)
+    is_blackwell = bool(re.search(r"rtx\s*50\d\d|blackwell|gb20\d|b100|b200|rtx\s*pro\s*6000", gpu_name, re.I))
+    nvfp4_ready = bool(is_blackwell and is_cu130)
+    inst = out["installedBackends"]
+    flg = out["supportedFlags"]
+    if inst.get("sageattention") and flg.get("sage"):
+        rec = "sage"
+    elif inst.get("comfy_kitchen") and flg.get("ck"):
+        rec = "ck"
+    elif inst.get("flash_attn") and flg.get("flash"):
+        rec = "flash"
+    else:
+        rec = "default"
+    warnings = []
+    if is_blackwell and cuda_tag and not is_cu130:
+        warnings.append(f"RTX 50-series GPU detected on PyTorch {cuda_tag}. Upgrade ComfyUI to PyTorch cu130 for native NVFP4 (~2x faster than FP8).")
+    if is_blackwell and inst.get("xformers"):
+        warnings.append("xFormers is installed — avoid updating it on RTX 50-series so it doesn't downgrade PyTorch away from cu130.")
+    out.update({
+        "pytorchVersion": pt_live,
+        "cudaTag": cuda_tag,
+        "isCu130": is_cu130,
+        "isBlackwell": is_blackwell,
+        "nvfp4Ready": nvfp4_ready,
+        "gpuName": gpu_name,
+        "recommendedBackend": rec,
+        "warning": " ".join(warnings),
+    })
+    return out
+
+
 def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
     import shlex
     disc = discover_comfyui(force=False)
@@ -4982,9 +5111,33 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
     raw_extra = str(extra_args if extra_args != "" else cfg.get("comfyExtraArgs") or "").strip()
     extra_tokens = shlex.split(raw_extra, posix=(os.name != "nt")) if (raw_extra and len(raw_extra) <= 400 and "\x00" not in raw_extra) else []
     launch_desc = launcher["label"]
+    accel = _probe_comfy_accel(sel, chosen_id)
+    flg = accel.get("supportedFlags") or {}
+    inst = accel.get("installedBackends") or {}
+    use_auto = bool(cfg.get("comfyAutoAttention"))
     use_sage = bool(cfg.get("comfySageAttention"))
+    use_ck = bool(cfg.get("comfyKitchenAttention"))
     use_triton = bool(cfg.get("comfyTritonAttention"))
     use_flash = bool(cfg.get("comfyFlashAttention"))
+    if use_auto:
+        chosen_backend = accel.get("recommendedBackend") or "default"
+    elif use_sage and (flg.get("sage") or not any(flg.values())):
+        chosen_backend = "sage"
+    elif use_ck and flg.get("ck") and (inst.get("comfy_kitchen") or not any(inst.values())):
+        chosen_backend = "ck"
+    elif use_flash and (flg.get("flash") or not any(flg.values())):
+        chosen_backend = "flash"
+    else:
+        chosen_backend = "default"
+    attn_flags = []
+    if chosen_backend == "sage":
+        attn_flags.append("--use-sage-attention")
+    elif chosen_backend == "ck":
+        attn_flags.append("--use-ck-attention")
+    elif chosen_backend == "flash":
+        attn_flags.append("--use-flash-attention")
+    if use_triton and flg.get("triton_backend"):
+        attn_flags.append("--enable-triton-backend")
     if launcher["kind"] == "bat":
         emb_py = _find_embedded_python(launcher["cwd"])
         main_py = os.path.join(os.path.realpath(sel["installDir"]), "main.py")
@@ -4992,12 +5145,10 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
             bat_flags = _extract_bat_launch_args(launcher["exe"])
             cmd = [os.path.realpath(emb_py), "-s", main_py, "--listen", "127.0.0.1", "--port", str(port)]
             cmd.extend(bat_flags)
-            if use_sage and "--use-sage-attention" not in [x.lower() for x in cmd + extra_tokens]:
-                cmd.append("--use-sage-attention")
-            if use_triton and "--use-triton" not in [x.lower() for x in cmd + extra_tokens]:
-                cmd.append("--use-triton")
-            if use_flash and "--use-flash-attn" not in [x.lower() for x in cmd + extra_tokens] and "--use-flash-attention" not in [x.lower() for x in cmd + extra_tokens]:
-                cmd.append("--use-flash-attn")
+            lower_existing = {x.lower() for x in cmd + extra_tokens}
+            for af in attn_flags:
+                if af not in lower_existing:
+                    cmd.append(af)
             cmd.extend(extra_tokens)
             launch_desc = f"{launcher['label']} via embedded Python"
         else:
@@ -5009,12 +5160,10 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
         cmd.extend([launcher["script"], "--listen", "127.0.0.1", "--port", str(port)])
         if launcher.get("embedded") and "--windows-standalone-build" not in [x.lower() for x in extra_tokens]:
             cmd.append("--windows-standalone-build")
-        if use_sage and "--use-sage-attention" not in [x.lower() for x in cmd + extra_tokens]:
-            cmd.append("--use-sage-attention")
-        if use_triton and "--use-triton" not in [x.lower() for x in cmd + extra_tokens]:
-            cmd.append("--use-triton")
-        if use_flash and "--use-flash-attn" not in [x.lower() for x in cmd + extra_tokens] and "--use-flash-attention" not in [x.lower() for x in cmd + extra_tokens]:
-            cmd.append("--use-flash-attn")
+        lower_existing = {x.lower() for x in cmd + extra_tokens}
+        for af in attn_flags:
+            if af not in lower_existing:
+                cmd.append(af)
         cmd.extend(extra_tokens)
     else:
         cmd = [launcher["exe"]]
@@ -5022,6 +5171,8 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
+    if use_triton:
+        env["TORCH_COMPILE_DISABLE"] = "0"
     log_fp = open(COMFY_LOG, "a", encoding="utf-8", errors="replace")
     try:
         log_fp.write(f"\n--- SL Multitasker starting ComfyUI via {launch_desc} on port {port} ({time.strftime('%Y-%m-%d %H:%M:%S')}) ---\n")
@@ -5042,6 +5193,9 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
         comfy_state["started_by_sl"] = True
         comfy_state["last_error"] = ""
         comfy_state["last_scan_at"] = 0.0
+        comfy_state["object_info_cache"] = None
+        comfy_state["quick_preview_cache"] = None
+        comfy_state["accel_cache"] = None
     wait_limit = max(0, min(60, int(wait_secs if wait_secs is not None else 2)))
     deadline = time.monotonic() + max(0.35, float(wait_limit))
     while time.monotonic() < deadline:
@@ -5055,9 +5209,9 @@ def start_comfyui(wait_secs=2, launcher_id="", extra_args=""):
                 comfy_state["last_error"] = msg
             raise RuntimeError(msg)
         if _check_comfy_http(port, timeout=0.8) is not None:
-            return {"ok": True, "started": True, "startedBySL": True, "launcherId": launcher["id"], "url": _comfy_base_url(port), "pid": proc.pid}
+            return {"ok": True, "started": True, "startedBySL": True, "launcherId": launcher["id"], "url": _comfy_base_url(port), "pid": proc.pid, "attentionBackend": chosen_backend}
         time.sleep(0.35)
-    return {"ok": True, "starting": True, "startedBySL": True, "launcherId": launcher["id"], "url": _comfy_base_url(port), "pid": proc.pid}
+    return {"ok": True, "starting": True, "startedBySL": True, "launcherId": launcher["id"], "url": _comfy_base_url(port), "pid": proc.pid, "attentionBackend": chosen_backend}
 
 
 def stop_comfyui():
@@ -5067,6 +5221,9 @@ def stop_comfyui():
         comfy_state["proc"] = None
         comfy_state["started_by_sl"] = False
         comfy_state["last_scan_at"] = 0.0
+        comfy_state["object_info_cache"] = None
+        comfy_state["quick_preview_cache"] = None
+        comfy_state["accel_cache"] = None
     if not owned or proc is None:
         return {"ok": True, "stopped": False, "reason": "ComfyUI was not started by SL Multitasker"}
     try:
@@ -5172,6 +5329,8 @@ def comfy_status():
         "TeaCache": False,
         "MagCache": False,
         "EasyCache": False,
+        "ForecastCache": False,
+        "ApplyFBCacheOnModel": False,
         "SeedVR2VideoUpscaler": False,
         "SeedVR2LoadDiTModel": False,
         "TextEncodeAceStepAudio1.5": False,
@@ -5275,20 +5434,32 @@ def comfy_status():
     )
     probes = (
         "FaceDetailer", "DetailerForEach", "ImageScale", "ImageScaleBy", "LatentUpscaleBy",
-        "TeaCache", "MagCache", "EasyCache",
+        "TeaCache", "MagCache", "EasyCache", "ForecastCache", "ApplyFBCacheOnModel",
         "SeedVR2VideoUpscaler", "SeedVR2LoadDiTModel", "SeedVR2LoadVAEModel",
         "TextEncodeAceStepAudio1.5", "SaveAudioMP3", "SaveAudio", "TextEncodeQwenImageEdit",
     )
 
-    def object_info(node_cls):
-        try:
-            return _comfy_json("GET", f"/object_info/{quote(node_cls, safe='')}", timeout=2.5)
-        except Exception:
-            return {}
+    wanted = [n[0] for n in node_map] + [*probes, "SLRelaySampler", "SLRelayTurbo", "SLQuickPreview", "KSampler"]
+    with comfy_lock:
+        oi_cache = comfy_state.get("object_info_cache")
+        oi_port = comfy_state.get("object_info_port")
+        oi_at = float(comfy_state.get("object_info_at") or 0.0)
+    if isinstance(oi_cache, dict) and oi_port == port and (time.monotonic() - oi_at) < 30.0:
+        info = oi_cache
+    else:
+        def object_info(node_cls):
+            try:
+                return _comfy_json("GET", f"/object_info/{quote(node_cls, safe='')}", timeout=2.5)
+            except Exception:
+                return {}
 
-    wanted = [n[0] for n in node_map] + [*probes, "SLRelaySampler", "SLRelayTurbo", "KSampler"]
-    with ThreadPoolExecutor(8) as pool:
-        info = dict(zip(wanted, pool.map(object_info, wanted)))
+        with ThreadPoolExecutor(8) as pool:
+            info = dict(zip(wanted, pool.map(object_info, wanted)))
+        with comfy_lock:
+            comfy_state["object_info_cache"] = info
+            comfy_state["object_info_port"] = port
+            comfy_state["object_info_at"] = time.monotonic()
+            comfy_state["quick_preview_cache"] = (port, "SLQuickPreview" in info.get("SLQuickPreview", {}), time.monotonic())
     for node_cls, field, key in node_map:
         try:
             oi = info[node_cls]
@@ -5337,6 +5508,10 @@ def comfy_status():
             out["samplers"] = samplers
         if isinstance(schedulers, list):
             out["schedulers"] = schedulers
+    except Exception:
+        pass
+    try:
+        out["accel"] = _probe_comfy_accel(disc.get("selected"), disc.get("launcherId") or "", system_stats=st)
     except Exception:
         pass
     return out
@@ -5426,6 +5601,8 @@ _COMFY_NODE_LABELS = {
     "TeaCache": "Applying TeaCache speedup",
     "MagCache": "Applying MagCache speedup",
     "EasyCache": "Applying EasyCache speedup",
+    "ForecastCache": "Applying ForecastCache speedup",
+    "ApplyFBCacheOnModel": "Applying WaveSpeed first-block cache",
     "SeedVR2LoadDiTModel": "Loading SeedVR2 DiT upscaler",
     "SeedVR2LoadVAEModel": "Loading SeedVR2 VAE",
     "SeedVR2VideoUpscaler": "Upscaling detail with SeedVR2",
@@ -5882,15 +6059,22 @@ def comfy_generate(body):
     workflow = body.get("prompt")
     if not isinstance(workflow, dict) or not workflow:
         raise ValueError("Missing ComfyUI workflow graph")
-    try:
-        # Our own preview node writes large PNGs much faster.
-        quick = "SLQuickPreview" in _comfy_json("GET", "/object_info/SLQuickPreview", timeout=1.5)
-    except Exception:
-        quick = False
+    port = _effective_comfy_port()
+    with comfy_lock:
+        qp = comfy_state.get("quick_preview_cache")
+    if isinstance(qp, tuple) and len(qp) == 3 and qp[0] == port and (time.monotonic() - qp[2]) < 120.0:
+        quick = bool(qp[1])
+    else:
+        try:
+            # Our own preview node writes large PNGs much faster.
+            quick = "SLQuickPreview" in _comfy_json("GET", "/object_info/SLQuickPreview", timeout=1.5)
+        except Exception:
+            quick = False
+        with comfy_lock:
+            comfy_state["quick_preview_cache"] = (port, quick, time.monotonic())
     workflow, holds_files = _make_outputs_temporary(workflow, "SLQuickPreview" if quick else "PreviewImage")
     if holds_files:
         _sweep_held_files()
-    port = _effective_comfy_port()
     client_id = _ensure_comfy_ws(port)
     res = _comfy_json("POST", "/prompt", {"prompt": workflow, "client_id": client_id}, timeout=15)
     pid = str(res.get("prompt_id") or "")
@@ -6036,6 +6220,8 @@ _VIDEO_NODE_PROBE = (
     "TeaCache",
     "MagCache",
     "EasyCache",
+    "ForecastCache",
+    "ApplyFBCacheOnModel",
     "SeedVR2VideoUpscaler",
     "SeedVR2LoadDiTModel",
     "SeedVR2LoadVAEModel",
@@ -6567,7 +6753,7 @@ def comfy_progress(prompt_id):
     if snap and snap["lastNodes"] and all(n in snap["outputs"] for n in snap["lastNodes"]):
         # Every picture is written. ComfyUI lists the job as finished up to a second later.
         hist = {"done": True, "images": _output_images(snap["outputs"]), "error": ""}
-    elif ws_up and snap and snap["lastNodes"] and snap["startedAt"] and not snap["done"] and time.monotonic() - snap["historyAt"] < 3:
+    elif ws_up and snap and snap["lastNodes"] and snap["startedAt"] and not snap["done"] and time.monotonic() - snap["historyAt"] < 1.2:
         hist = {}       # ComfyUI reports the end by itself, so asking it now and then is enough
     else:
         if snap:
@@ -10312,6 +10498,36 @@ AUTO_VAE_CATALOG = {
             "https://huggingface.co/stabilityai/sd-vae-ft-mse-original/resolve/main/vae-ft-mse-840000-ema-pruned.safetensors",
         ],
     },
+    "taef1": {
+        "group": "taef1",
+        "subfolder": "vae_approx",
+        "filename": "taef1.safetensors",
+        "repo": "madebyollin/taef1",
+        "match_re": r"\btaef1\b",
+        "urls": [
+            "https://huggingface.co/madebyollin/taef1/resolve/main/taef1.safetensors",
+        ],
+    },
+    "taef2": {
+        "group": "taef2",
+        "subfolder": "vae_approx",
+        "filename": "taef2.safetensors",
+        "repo": "madebyollin/taef2",
+        "match_re": r"\btaef2\b",
+        "urls": [
+            "https://huggingface.co/madebyollin/taef2/resolve/main/taef2.safetensors",
+        ],
+    },
+    "taeqi2_1": {
+        "group": "taeqi2_1",
+        "subfolder": "vae_approx",
+        "filename": "taeqi2_1.safetensors",
+        "repo": "madebyollin/taeqi2_1",
+        "match_re": r"\btaeqi2_1\b|\btaeq\b",
+        "urls": [
+            "https://huggingface.co/madebyollin/taeqi2_1/resolve/main/taeqi2_1.safetensors",
+        ],
+    },
 }
 
 
@@ -10377,7 +10593,8 @@ def ensure_vae_for_family(body):
     if existing:
         return {"ok": True, "status": "present", "family": fam, "group": group, "vae": existing}
 
-    target_dir, filename, _sf = _resolve_ext_target("vae", spec["filename"])
+    target_sf = spec.get("subfolder") or "vae"
+    target_dir, filename, _sf = _resolve_ext_target(target_sf, spec["filename"])
     final_dest = os.path.join(target_dir, filename)
     if os.path.isfile(final_dest):
         with comfy_lock:
@@ -10391,7 +10608,7 @@ def ensure_vae_for_family(body):
         job = {
             "id": uuid.uuid4().hex,
             "source": "hf",
-            "subfolder": "vae",
+            "subfolder": target_sf,
             "targetDir": target_dir,
             "repo": spec["repo"],
             "names": [filename],
@@ -10404,7 +10621,7 @@ def ensure_vae_for_family(body):
             "model": "",
             "autoVaeFamily": group,
             "createdAt": time.time(),
-            "_retry": {"kind": "ext", "body": {"url": list(spec["urls"])[0], "source": "hf", "subfolder": "vae", "filename": filename, "size": 0, "repo": spec["repo"]}},
+            "_retry": {"kind": "ext", "body": {"url": list(spec["urls"])[0], "source": "hf", "subfolder": target_sf, "filename": filename, "size": 0, "repo": spec["repo"]}},
         }
         jobs[job["id"]] = job
     _save_download_jobs()
@@ -11118,6 +11335,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, discover_comfyui(force=force))
             if route == "/comfy/status":
                 return self.reply(200, comfy_status())
+            if route == "/comfy/accel":
+                force = (qs.get("force", ["0"])[0] or "0") in ("1", "true", "yes")
+                return self.reply(200, _probe_comfy_accel(force=force))
             if route == "/comfy/adetailer/scan":
                 return self.reply(200, scan_comfy_adetailer())
             if route == "/comfy/video-capabilities":
@@ -11153,16 +11373,18 @@ class Handler(BaseHTTPRequestHandler):
                 disc = discover_comfyui(force=False)
                 return self.reply(200, {
                     "comfyInstallDir": cfg.get("comfyInstallDir") or (disc.get("selected") or {}).get("installDir", ""),
-                    "comfyModelsDir": cfg.get("modelsDir") or disc.get("modelsDir", ""),
-                    "comfyPort": cfg.get("port", disc.get("port", 8188)),
-                    "comfyLauncherId": cfg.get("launcherId", ""),
-                    "comfyExtraArgs": cfg.get("extraArgs", ""),
+                    "comfyModelsDir": disc.get("modelsDir", ""),
+                    "comfyPort": disc.get("port", 8188),
+                    "comfyLauncherId": disc.get("launcherId", ""),
+                    "comfyExtraArgs": disc.get("extraArgs", ""),
                     "launchers": disc.get("launchers", []),
                     "autoStartComfy": bool(cfg.get("autoStartComfy", False)),
                     "comfySageAttention": bool(cfg.get("comfySageAttention", False)),
                     "comfyTritonAttention": bool(cfg.get("comfyTritonAttention", False)),
                     "comfyFlashAttention": bool(cfg.get("comfyFlashAttention", False)),
-                    "comfyAutoFixErrors": cfg.get("comfyAutoFixErrors", True),
+                    "comfyKitchenAttention": bool(cfg.get("comfyKitchenAttention", False)),
+                    "comfyAutoAttention": bool(cfg.get("comfyAutoAttention", False)),
+                    "comfyAutoFixErrors": bool(cfg.get("comfyAutoFixErrors", True)),
                     "subfolders": disc.get("subfolders", {}),
                     "extraModelDirs": disc.get("extraModelDirs", {}),
                     "hasCivitaiKey": bool(_get_token("civitaiKey")),
@@ -11537,6 +11759,10 @@ class Handler(BaseHTTPRequestHandler):
                         cfg["comfyTritonAttention"] = bool(body.get("comfyTritonAttention"))
                     if "comfyFlashAttention" in body:
                         cfg["comfyFlashAttention"] = bool(body.get("comfyFlashAttention"))
+                    if "comfyKitchenAttention" in body:
+                        cfg["comfyKitchenAttention"] = bool(body.get("comfyKitchenAttention"))
+                    if "comfyAutoAttention" in body:
+                        cfg["comfyAutoAttention"] = bool(body.get("comfyAutoAttention"))
                     if "comfyAutoFixErrors" in body:
                         cfg["comfyAutoFixErrors"] = bool(body.get("comfyAutoFixErrors"))
                     for tk in ("civitaiKey", "hfToken", "githubToken"):
@@ -11553,16 +11779,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {
                     "ok": True,
                     "comfyInstallDir": cfg.get("comfyInstallDir") or (disc.get("selected") or {}).get("installDir", ""),
-                    "comfyModelsDir": cfg.get("modelsDir") or disc.get("modelsDir", ""),
-                    "comfyPort": cfg.get("port", disc.get("port", 8188)),
-                    "comfyLauncherId": cfg.get("launcherId", ""),
-                    "comfyExtraArgs": cfg.get("extraArgs", ""),
+                    "comfyModelsDir": disc.get("modelsDir", ""),
+                    "comfyPort": disc.get("port", 8188),
+                    "comfyLauncherId": disc.get("launcherId", ""),
+                    "comfyExtraArgs": disc.get("extraArgs", ""),
                     "launchers": disc.get("launchers", []),
                     "autoStartComfy": bool(cfg.get("autoStartComfy", False)),
                     "comfySageAttention": bool(cfg.get("comfySageAttention", False)),
                     "comfyTritonAttention": bool(cfg.get("comfyTritonAttention", False)),
                     "comfyFlashAttention": bool(cfg.get("comfyFlashAttention", False)),
-                    "comfyAutoFixErrors": cfg.get("comfyAutoFixErrors", True),
+                    "comfyKitchenAttention": bool(cfg.get("comfyKitchenAttention", False)),
+                    "comfyAutoAttention": bool(cfg.get("comfyAutoAttention", False)),
+                    "comfyAutoFixErrors": bool(cfg.get("comfyAutoFixErrors", True)),
                     "hasCivitaiKey": bool(_get_token("civitaiKey")),
                     "hasHfToken": bool(_get_token("hfToken")),
                     "hasGithubToken": bool(_get_token("githubToken")),

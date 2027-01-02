@@ -2892,3 +2892,116 @@ button.danger:hover:not(:disabled) {
   word-break: break-word;
 }
 
+/* Prompt tag hover highlight mirror + brief explanation tooltip */
+.cm-tag-wrap {
+  position: relative;
+  width: 100%;
+  border-radius: var(--radius-ui, 8px);
+  background: var(--bg);
+}
+.gal-prompt-box .cm-tag-wrap {
+  background: var(--panel);
+}
+:root[data-style="cassette"] .cm-tag-wrap {
+  background: #100f0d;
+  box-shadow: inset 0 2px 4px #00000066;
+}
+.cm-tag-mirror {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+  color: var(--text);
+  border-color: transparent !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  z-index: 0;
+}
+.cm-tag-mirror.is-empty {
+  color: var(--muted);
+}
+.cm-tag-hl {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border-radius: 3px;
+  transition: background-color 80ms ease, color 80ms ease, box-shadow 80ms ease;
+}
+.cm-tag-hl.is-hot {
+  color: color-mix(in srgb, var(--mint) 42%, var(--text));
+  background: color-mix(in srgb, var(--mint) 16%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--mint) 36%, transparent), 0 0 10px color-mix(in srgb, var(--mint) 22%, transparent);
+}
+:root[data-style] textarea.cm-tag-ta,
+textarea.cm-tag-ta {
+  width: 100%;
+  display: block;
+  position: relative;
+  z-index: 1;
+  background: transparent !important;
+  color: transparent !important;
+  caret-color: var(--text) !important;
+}
+textarea.cm-tag-ta::selection {
+  background: color-mix(in srgb, var(--mint) 24%, transparent);
+  color: transparent;
+}
+textarea.cm-tag-ta::placeholder {
+  color: var(--muted);
+  opacity: .75;
+}
+.cm-tag-explain-pop {
+  position: fixed;
+  z-index: 940;
+  pointer-events: none;
+  max-width: min(330px, calc(100vw - 24px));
+  min-width: 190px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid color-mix(in srgb, var(--mint) 34%, var(--line-strong));
+  border-radius: 9px;
+  padding: 8px 10px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.52);
+  font-size: 12px;
+  line-height: 1.42;
+}
+.cm-tag-exp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+.cm-tag-exp-cat {
+  font: 600 10px/1.2 var(--mono);
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  color: var(--mint);
+}
+.cm-tag-exp-meta {
+  font: 500 10.5px/1.2 var(--mono);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.cm-tag-exp-title {
+  font: 600 13px/1.25 var(--display);
+  color: var(--text);
+  margin-bottom: 3px;
+  word-break: break-word;
+}
+.cm-tag-exp-title code {
+  font: 500 11px var(--mono);
+  color: var(--muted);
+  margin-left: 5px;
+}
+.cm-tag-exp-body {
+  color: var(--text);
+  opacity: .92;
+}
+
+

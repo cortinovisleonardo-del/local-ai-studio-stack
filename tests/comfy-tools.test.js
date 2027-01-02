@@ -771,4 +771,65 @@ assert.throws(() => tools.compileStudioWorkflow({}), /checkpoint/i);
   assert.strictEqual(byType(music.graph, "SaveAudioMP3").length, 1);
 }
 
+// 17. Prompt tag segment parsing + multi-booru tag explanations
+{
+  const promptSample = "official art, (official style:1.25), official wallpaper, <lora:detail_xl:0.7>, BREAK, [blurry], score_9_up, custom moonlit_castle";
+  const segs = tools.parsePromptTagSegments(promptSample);
+  assert.strictEqual(segs.map(s => s.raw).join(""), promptSample, "segments reconstruct original prompt identically");
+  const tags = segs.filter(s => s.type === "tag");
+  assert.strictEqual(tags.length, 8);
+  assert.strictEqual(tags[0].slug, "official_art");
+  assert.strictEqual(tags[1].raw, "official style");
+  assert.strictEqual(tags[1].slug, "official_style");
+  assert.strictEqual(tags[1].weight, 1.25);
+  assert.strictEqual(tags[2].slug, "official_wallpaper");
+  assert.strictEqual(tags[3].kind, "lora");
+  assert.strictEqual(tags[4].kind, "break");
+  assert.strictEqual(tags[5].slug, "blurry");
+  assert.strictEqual(tags[5].weight, 0.9);
+  assert.strictEqual(tags[6].slug, "score_9_up");
+  assert.strictEqual(tags[7].slug, "custom_moonlit_castle");
+
+  const exLoading = tools.explainPromptTagLocal(tags[0], { cat: 5, count: 1480000, loading: true });
+  assert.strictEqual(exLoading.badge, "META");
+  assert.match(exLoading.text, /Looking up on Danbooru, Gelbooru, e621/i);
+  assert.match(exLoading.text, /1,480,000/);
+
+  const exFetched = tools.explainPromptTagLocal(tags[1], {
+    cat: 0,
+    source: "Danbooru",
+    sourcesFound: ["Danbooru", "Gelbooru"],
+    summary: "Art replicating the official style of the work.",
+    triggerModels: ["style_lora"],
+    civitaiConsensus: "quality",
+  });
+  assert.strictEqual(exFetched.weight, 1.25);
+  assert.strictEqual(exFetched.badge, "TRIGGER · GENERAL");
+  assert.strictEqual(exFetched.source, "Danbooru");
+  assert.deepStrictEqual(exFetched.sourcesFound, ["Danbooru", "Gelbooru"]);
+  assert.match(exFetched.text, /Trigger for style_lora/i);
+  assert.match(exFetched.text, /Art replicating the official style/);
+  assert.match(exFetched.text, /top Civitai gallery prompts/i);
+
+  const exNoWiki = tools.explainPromptTagLocal(tags[2], {
+    source: "Gelbooru",
+    sourcesFound: ["Gelbooru"],
+    count: 5400,
+    cat: 5,
+  });
+  assert.strictEqual(exNoWiki.badge, "GELBOORU · META");
+  assert.match(exNoWiki.text, /Indexed on Gelbooru/i);
+
+  const exLora = tools.explainPromptTagLocal(tags[3]);
+  assert.strictEqual(exLora.badge, "LORA");
+  assert.match(exLora.text, /detail_xl/);
+
+  const exBreak = tools.explainPromptTagLocal(tags[4]);
+  assert.strictEqual(exBreak.badge, "SYNTAX");
+
+  const exUnknown = tools.explainPromptTagLocal(tags[7]);
+  assert.match(exUnknown.text, /No entry found on Danbooru, Gelbooru, e621, or Civitai/i);
+}
+
 console.log("comfy-tools.test.js: all checks passed");
+

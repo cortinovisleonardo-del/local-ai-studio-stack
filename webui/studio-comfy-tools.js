@@ -1103,6 +1103,260 @@
     return { text: next, cursor: (before + clean + suffix).length };
   }
 
+  function _stripTagWrapper(rawToken) {
+    let s = String(rawToken || "");
+    let leftPad = s.length - s.trimStart().length;
+    let rightPad = s.length - s.trimEnd().length;
+    let startOff = leftPad;
+    let endOff = s.length - rightPad;
+    let core = s.slice(startOff, endOff);
+    let weight = 1.0;
+
+    // Repeated outer parens/brackets e.g. ((official style:1.2)) or [blurry]
+    while (core.length >= 2) {
+      if (core.startsWith("(") && core.endsWith(")")) {
+        const inner = core.slice(1, -1);
+        const wm = inner.match(/^([\s\S]+):([-+]?\d+(?:\.\d+)?)$/);
+        if (wm) {
+          const parsedW = Number(wm[2]);
+          if (Number.isFinite(parsedW)) {
+            weight = parsedW;
+            const innerTrimLeft = wm[1].length - wm[1].trimStart().length;
+            const innerTrimRight = wm[1].length - wm[1].trimEnd().length;
+            startOff += 1 + innerTrimLeft;
+            endOff = startOff + wm[1].length - innerTrimLeft - innerTrimRight;
+            core = wm[1].trim();
+            break;
+          }
+        }
+        weight = Number((weight * 1.1).toFixed(2));
+        startOff += 1;
+        endOff -= 1;
+        core = inner;
+        continue;
+      }
+      if (core.startsWith("[") && core.endsWith("]")) {
+        weight = Number((weight * 0.9).toFixed(2));
+        startOff += 1;
+        endOff -= 1;
+        core = core.slice(1, -1);
+        continue;
+      }
+      break;
+    }
+    const trimL = core.length - core.trimStart().length;
+    const trimR = core.length - core.trimEnd().length;
+    startOff += trimL;
+    endOff -= trimR;
+    core = core.trim();
+    const unescaped = core.replace(/\\([()[\]])/g, "$1");
+    return { core: unescaped, startOff, endOff, weight };
+  }
+
+  function parsePromptTagSegments(text = "") {
+    const s = String(text ?? "");
+    const segs = [];
+    let start = 0;
+    let depth = 0;
+
+    const pushChunk = (cStart, cEnd) => {
+      if (cEnd <= cStart) return;
+      const chunk = s.slice(cStart, cEnd);
+      if (!chunk.trim()) {
+        segs.push({ type: "sep", start: cStart, end: cEnd, raw: chunk });
+        return;
+      }
+      const { core, startOff, endOff, weight } = _stripTagWrapper(chunk);
+      if (!core) {
+        segs.push({ type: "sep", start: cStart, end: cEnd, raw: chunk });
+        return;
+      }
+      const hlStart = cStart + startOff;
+      const hlEnd = Math.max(hlStart + 1, cStart + endOff);
+      let kind = "tag";
+      if (/^<lora:[^:>]+(?::[^>]+)?>$/i.test(core)) kind = "lora";
+      else if (/^(?:embedding|ti):/i.test(core)) kind = "embedding";
+      else if (/^BREAK$/i.test(core)) kind = "break";
+      const slug = kind === "tag" ? normalizeTagName(core) : core.toLowerCase();
+
+      if (hlStart > cStart) segs.push({ type: "sep", start: cStart, end: hlStart, raw: s.slice(cStart, hlStart) });
+      segs.push({
+        type: "tag",
+        kind,
+        start: hlStart,
+        end: hlEnd,
+        chunkStart: cStart,
+        chunkEnd: cEnd,
+        raw: s.slice(hlStart, hlEnd),
+        display: core,
+        slug: slug || core.toLowerCase(),
+        weight: Math.round(weight * 100) / 100,
+      });
+      if (hlEnd < cEnd) segs.push({ type: "sep", start: hlEnd, end: cEnd, raw: s.slice(hlEnd, cEnd) });
+    };
+
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch === "\\" && i + 1 < s.length) { i++; continue; }
+      if (ch === "(" || ch === "[" || ch === "<") depth++;
+      else if ((ch === ")" || ch === "]" || ch === ">") && depth > 0) depth--;
+      if ((ch === "," || ch === "\n") && depth === 0) {
+        pushChunk(start, i);
+        segs.push({ type: "sep", start: i, end: i + 1, raw: ch });
+        start = i + 1;
+      }
+    }
+    pushChunk(start, s.length);
+    return segs;
+  }
+
+  function explainPromptTagLocal(rawOrSeg, extra = {}) {
+    const seg = typeof rawOrSeg === "object" && rawOrSeg
+      ? rawOrSeg
+      : (parsePromptTagSegments(String(rawOrSeg || "")).find(x => x.type === "tag") || {
+          kind: "tag",
+          display: String(rawOrSeg || "").trim(),
+          slug: normalizeTagName(rawOrSeg || ""),
+          weight: 1.0,
+        });
+    const display = String(seg.display || extra.display || "").trim();
+    const slug = String(seg.slug || normalizeTagName(display)).trim();
+    const weight = Number(extra.weight ?? seg.weight ?? 1.0);
+    const catId = extra.cat != null ? normalizeTagCategory(extra.cat) : null;
+    const count = Number(extra.count || 0) || 0;
+    const dataset = String(extra.dataset || "").trim();
+    const source = String(extra.source || "").trim();
+    const sourcesFound = Array.isArray(extra.sourcesFound) ? extra.sourcesFound.filter(Boolean) : [];
+    const nice = (display || slug.replace(/_/g, " ")).trim();
+
+    if (seg.kind === "break") {
+      return {
+        tag: "BREAK",
+        display: "BREAK",
+        badge: "SYNTAX",
+        source: "Syntax",
+        cat: 5,
+        count: 0,
+        weight: 1,
+        text: "CLIP 75-token chunk separator — starts a fresh conditioning block so later tags don't compete with earlier ones.",
+      };
+    }
+    if (seg.kind === "lora") {
+      const m = display.match(/^<lora:([^:>]+)(?::([^>]+))?>$/i);
+      const lname = m ? m[1].trim() : display;
+      const lw = m && m[2] ? m[2].trim() : "1.0";
+      return {
+        tag: display,
+        display: lname,
+        badge: "LORA",
+        source: "LoRA",
+        cat: 5,
+        count: 0,
+        weight: Number(lw) || 1,
+        text: `Injects LoRA '${lname}' at strength ${lw}×.`,
+      };
+    }
+    if (seg.kind === "embedding") {
+      const ename = display.replace(/^(?:embedding|ti):/i, "").trim();
+      return {
+        tag: display,
+        display: ename || display,
+        badge: "EMBEDDING",
+        source: "Embedding",
+        cat: 5,
+        count: 0,
+        weight,
+        text: `Textual Inversion embedding token '${ename}'.`,
+      };
+    }
+
+    const triggerModels = Array.isArray(extra.triggerModels) ? extra.triggerModels.filter(Boolean) : [];
+    const consensus = extra.civitaiConsensus === "quality" || extra.civitaiConsensus === "negative" ? extra.civitaiConsensus : "";
+    const catLabel = catId != null ? tagCategoryLabel(catId, false) : "";
+    const badgeParts = [];
+    if (triggerModels.length) badgeParts.push("TRIGGER");
+    else if (source) badgeParts.push(source.toUpperCase());
+    if (catLabel) badgeParts.push(catLabel.toUpperCase());
+    else if (!badgeParts.length) badgeParts.push(consensus ? "CIVITAI" : "TAG");
+    const badge = badgeParts.join(" · ");
+
+    const consensusNote = consensus === "quality"
+      ? " Common in top Civitai gallery prompts for this model."
+      : consensus === "negative"
+        ? " Common in Civitai negative prompts for this model."
+        : "";
+
+    if (extra.summary) {
+      const trigPrefix = triggerModels.length
+        ? `Trigger for ${triggerModels.slice(0, 2).join(", ")}. `
+        : "";
+      return {
+        tag: slug,
+        display: nice,
+        badge,
+        source,
+        sourcesFound,
+        cat: catId ?? 0,
+        count,
+        dataset,
+        weight,
+        text: `${trigPrefix}${extra.summary}${consensusNote}`.trim(),
+      };
+    }
+
+    if (extra.loading) {
+      const localHint = count > 0
+        ? ` (${catLabel || "Tag"} · ${count.toLocaleString()} posts${dataset ? ` in ${dataset}` : ""})`
+        : "";
+      return {
+        tag: slug,
+        display: nice,
+        badge: catLabel ? catLabel.toUpperCase() : "TAG",
+        source: "",
+        cat: catId ?? 0,
+        count,
+        dataset,
+        weight,
+        text: `Looking up on Danbooru, Gelbooru, e621…${localHint}`,
+      };
+    }
+
+    const prefix = triggerModels.length
+      ? `Trigger word for ${triggerModels.slice(0, 2).join(", ")}${triggerModels.length > 2 ? ` +${triggerModels.length - 2}` : ""}. `
+      : "";
+
+    let text = "";
+    if (sourcesFound.length) {
+      const srcStr = sourcesFound.join(", ");
+      const details = [catLabel, count > 0 ? `${count.toLocaleString()} posts` : ""].filter(Boolean).join(" · ");
+      text = `${prefix}Indexed on ${srcStr}${details ? ` (${details})` : ""} — no wiki description available.${consensusNote}`;
+    } else if (count > 0 || dataset) {
+      const details = [catLabel, count > 0 ? `${count.toLocaleString()} posts` : "", dataset].filter(Boolean).join(" · ");
+      text = `${prefix}Indexed locally (${details || nice}) — no entry found on Danbooru, Gelbooru, or e621.${consensusNote}`;
+    } else if (consensus === "quality") {
+      text = `${prefix}Top Civitai gallery prompt tag for this model (no booru wiki entry found).`;
+    } else if (consensus === "negative") {
+      text = `${prefix}Common Civitai gallery negative tag for this model (no booru wiki entry found).`;
+    } else if (prefix) {
+      text = `${prefix}No wiki entry found on Danbooru, Gelbooru, or e621.`;
+    } else {
+      text = "No entry found on Danbooru, Gelbooru, e621, or Civitai.";
+    }
+
+    return {
+      tag: slug,
+      display: nice,
+      badge,
+      source,
+      sourcesFound,
+      cat: catId ?? 0,
+      count,
+      dataset,
+      weight,
+      text: text.trim(),
+    };
+  }
+
   // ---------- Tag dataset parsing, filtering, editing & export helpers ----------
   const TAG_CATEGORIES = [
     { id: 0, label: "General", short: "gen" },
@@ -1650,6 +1904,8 @@
       parseA1111Parameters,
       getPromptTokenAtCursor,
       replacePromptToken,
+      parsePromptTagSegments,
+      explainPromptTagLocal,
       TAG_CATEGORIES,
       normalizeTagCategory,
       tagCategoryLabel,
@@ -1705,6 +1961,8 @@
     parseA1111Parameters,
     getPromptTokenAtCursor,
     replacePromptToken,
+    parsePromptTagSegments,
+    explainPromptTagLocal,
     TAG_CATEGORIES,
     normalizeTagCategory,
     tagCategoryLabel,

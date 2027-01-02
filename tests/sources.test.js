@@ -18,6 +18,9 @@ const {
 assert.equal(classifyModelFormat("flux.safetensors").safe, true);
 assert.equal(classifyModelFormat("flux.safetensors").pickle, false);
 assert.equal(classifyModelFormat("qwen.gguf").label, "GGUF");
+assert.equal(classifyModelFormat("Eyeful_v2-Paired.zip").archive, true);
+assert.equal(classifyModelFormat("Eyeful_v2-Paired.zip").safe, true);
+assert.equal(classifyModelFormat("Eyeful_v2-Paired.zip").label, "ZIP");
 assert.equal(classifyModelFormat("model.ckpt").pickle, true);
 assert.equal(classifyModelFormat("weights.pt").pickle, true);
 assert.equal(classifyModelFormat("upscaler.pth").pickle, true);
@@ -177,16 +180,24 @@ assert.equal(nestedGal.model, "IllustriousXL");
 assert.equal(nestedGal.width, 768);
 assert.equal(nestedGal.height, 1024);
 
-// filterSourceFiles keeps only model weights
+// filterSourceFiles keeps only model weights by default, or includes .zip archives when enabled
 const files = filterSourceFiles([
   { name: "README.md" },
   { name: "model.safetensors" },
   { name: "legacy.ckpt" },
   { name: "script.py" },
   { name: "llm.gguf" },
+  { name: "Eyeful_v2-Paired.zip" },
 ]);
 assert.equal(files.length, 3);
 assert.equal(filterSourceFiles(files, ".safetensors").length, 1);
+const filesWithZip = filterSourceFiles([
+  { name: "README.md" },
+  { name: "model.safetensors" },
+  { name: "Eyeful_v2-Paired.zip" },
+], "", true);
+assert.equal(filesWithZip.length, 2);
+assert.equal(filterSourceFiles(filesWithZip, ".zip", true).length, 1);
 
 // filterUpdatesAgainstInstalled suppresses already-installed sibling versions
 const oldCkpt = {
@@ -296,7 +307,7 @@ src = open("studio.py", encoding="utf-8").read()
 tree = ast.parse(src, filename="studio.py")
 wanted = {
     "_serialize_job_disk", "_save_download_jobs", "_load_download_jobs",
-    "public", "_oauth_status_payload", "_get_provider_tokens",
+    "public", "_normalize_api_token", "_oauth_status_payload", "_get_provider_tokens",
     "_retry_download_job", "_retry_failed_downloads", "_remove_download_job",
     "_oauth_refresh_if_needed", "_load_config", "_save_config",
 }

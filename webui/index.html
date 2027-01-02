@@ -1666,7 +1666,7 @@
       <div class="cm-layout">
         <div class="cm-controls">
           <div class="cm-ctrl-scroll">
-            <label>Prompt<textarea id="cm-prompt" rows="3" placeholder="Describe the image… (type tags for autocomplete, Ctrl+Enter to generate)"></textarea></label>
+            <label>Prompt<textarea id="cm-prompt" rows="3" spellcheck="false" autocomplete="off" placeholder="Describe the image… (type tags for autocomplete, Ctrl+Enter to generate)"></textarea></label>
             <div id="cm-prompt-tools">
               <button type="button" id="cm-enhance-btn" title="Use the loaded local LLM to refine this prompt for the selected base model">Enhance prompt</button>
               <button type="button" id="cm-enhance-undo" class="quiet" hidden title="Restore your previous prompt text">Undo</button>
@@ -1688,7 +1688,7 @@
             </div>
             <div id="cm-trig-bar" class="cm-trig-bar" hidden role="group" aria-label="Active model trigger words"></div>
             <div id="cm-prompt-lint" hidden></div>
-            <label><span>Negative prompt<span id="cm-negative-note" class="dim" style="font-size:inherit" hidden> (not used by Turbo)</span></span><textarea id="cm-negative" rows="2" placeholder="Things to avoid…"></textarea></label>
+            <label><span>Negative prompt<span id="cm-negative-note" class="dim" style="font-size:inherit" hidden> (not used by Turbo)</span></span><textarea id="cm-negative" rows="2" spellcheck="false" autocomplete="off" placeholder="Things to avoid…"></textarea></label>
             <div id="cm-simple-fields" style="display:flex;flex-direction:column;gap:7px">
               <div id="cm-family-chips" hidden role="group" aria-label="Filter models by base family"></div>
               <label>Checkpoint<select id="cm-ckpt"><option value="">Scanning local models…</option></select></label>
@@ -2681,6 +2681,7 @@
             </optgroup>
           </select>
           <select id="src-civ-sort" aria-label="Sort by">
+            <option value="Balanced" data-all-only="1" hidden>Balanced (all sites)</option>
             <option>Most Downloaded</option>
             <option>Highest Rated</option>
             <option>Most Liked</option>
@@ -3991,17 +3992,17 @@
     <div class="auth-head">
       <div class="grow">
         <h3 id="auth-title">Sign in to Model Sources</h3>
-        <p class="auth-sub">Connect your accounts in the browser instead of pasting API keys. Tokens stay on the server/PC and are never shown back in the browser.</p>
+        <p class="auth-sub">Connect your accounts to download login-gated checkpoints, LoRAs &amp; higher limits. Credentials stay on your server/PC and are never shown back in the browser.</p>
       </div>
       <button type="button" id="auth-close-x" class="quiet" aria-label="Close sign-in dialog" style="font-size:18px;line-height:1">×</button>
     </div>
     <div id="auth-list" class="auth-list"></div>
     <details id="auth-adv-details" class="auth-adv">
-      <summary>Quick option: use a personal API key instead (easiest for Civitai)</summary>
+      <summary>Manual API key fallback (HF / GitHub / Civitai)</summary>
       <div class="auth-adv-body">
-        <div class="dim" style="font-size:11.5px">Paste your personal token below (saved locally on this PC; works immediately without creating an OAuth App):</div>
+        <div class="dim" style="font-size:11.5px">Paste a personal key or token below (saved locally and verified on connect):</div>
         <div class="row">
-          <label class="grow"><span class="auth-key-head"><span>Civitai API Key</span><a class="src-ext-link" href="https://civitai.com/user/account" data-auth-open="https://civitai.com/user/account" target="_blank" rel="noopener noreferrer">Get Civitai key ↗</a></span><input id="auth-key-civitai" type="password" placeholder="Paste Civitai API key…"></label>
+          <label class="grow"><span class="auth-key-head"><span>Civitai API Key</span><span><a class="src-ext-link" href="https://civitai.red/user/account#api-keys" data-auth-open="https://civitai.red/user/account#api-keys" target="_blank" rel="noopener noreferrer">civitai.red ↗</a> · <a class="src-ext-link" href="https://civitai.com/user/account#api-keys" data-auth-open="https://civitai.com/user/account#api-keys" target="_blank" rel="noopener noreferrer">civitai.com ↗</a></span></span><input id="auth-key-civitai" type="password" placeholder="Paste Civitai API key…"></label>
           <button type="button" class="quiet" data-auth-save-key="civitai">Save</button>
         </div>
         <div class="row">
@@ -4382,6 +4383,7 @@
     </div>
   </dialog>
   <div id="cm-tag-pop" hidden role="listbox" aria-label="Tag suggestions"></div>
+  <div id="cm-tag-explain-pop" class="cm-tag-explain-pop" role="tooltip" aria-live="polite" hidden></div>
   <script>
     (() => {
       const NAMES = { chat: "Chat", images: "Images", "3d": "3D", coding: "Coding", models: "Models" };

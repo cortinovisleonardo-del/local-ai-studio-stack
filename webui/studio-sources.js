@@ -3,6 +3,7 @@
   // ---------- pure testable helpers ----------
   const PICKLE_EXTS = new Set([".ckpt", ".pt", ".pth", ".bin"]);
   const MODEL_EXTS = new Set([".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".onnx", ".sft"]);
+  const ARCHIVE_EXTS = new Set([".zip"]);
   const COMFY_SUBFOLDERS = [
     "checkpoints", "loras", "vae", "controlnet",
     "upscale_models", "text_encoders", "clip",
@@ -17,11 +18,12 @@
     const fn = String(filename || "").toLowerCase();
     const dot = fn.lastIndexOf(".");
     const ext = dot >= 0 ? fn.slice(dot) : "";
-    if (ext === ".safetensors" || ext === ".sft") return { ext, safe: true, pickle: false, label: "SAFETENSORS" };
-    if (ext === ".gguf") return { ext, safe: true, pickle: false, label: "GGUF" };
-    if (ext === ".onnx") return { ext, safe: true, pickle: false, label: "ONNX" };
-    if (PICKLE_EXTS.has(ext)) return { ext, safe: false, pickle: true, label: "PICKLE" };
-    return { ext, safe: false, pickle: false, label: ext.replace(".", "").toUpperCase() || "FILE" };
+    if (ext === ".safetensors" || ext === ".sft") return { ext, safe: true, pickle: false, archive: false, label: "SAFETENSORS" };
+    if (ext === ".gguf") return { ext, safe: true, pickle: false, archive: false, label: "GGUF" };
+    if (ext === ".onnx") return { ext, safe: true, pickle: false, archive: false, label: "ONNX" };
+    if (ARCHIVE_EXTS.has(ext)) return { ext, safe: true, pickle: false, archive: true, label: "ZIP" };
+    if (PICKLE_EXTS.has(ext)) return { ext, safe: false, pickle: true, archive: false, label: "PICKLE" };
+    return { ext, safe: false, pickle: false, archive: false, label: ext.replace(".", "").toUpperCase() || "FILE" };
   }
 
   const EXTRA_COMFY_SUBFOLDERS = ["latent_upscale_models", "background_removal", "vae_approx"];
@@ -367,14 +369,15 @@
     };
   }
 
-  function filterSourceFiles(files, extFilter = "") {
+  function filterSourceFiles(files, extFilter = "", includeArchives = false) {
     const list = Array.isArray(files) ? files : [];
+    const wantExt = extFilter.toLowerCase();
     return list.filter(f => {
       const name = String(f?.name || "").toLowerCase();
       const dot = name.lastIndexOf(".");
       const ext = dot >= 0 ? name.slice(dot) : "";
-      if (!MODEL_EXTS.has(ext)) return false;
-      if (extFilter && ext !== extFilter.toLowerCase()) return false;
+      if (!MODEL_EXTS.has(ext) && !(includeArchives && ARCHIVE_EXTS.has(ext))) return false;
+      if (wantExt && ext !== wantExt) return false;
       return true;
     });
   }
@@ -643,8 +646,11 @@
     </div>`;
   }
 
+  let lastSyncedSource = "";
   function syncSourcePanels() {
     const isLegacyHf = activeSource === "hf-gguf";
+    const isAll = activeSource === "all";
+    const isCiv = activeSource === "civitai";
     const legacyEls = [$("m-form"), $("m-range"), $("m-filters"), $("m-safety-filters"), $("m-msg"), $("m-list"), $("m-more")];
     legacyEls.forEach(el => { if (el) el.hidden = !isLegacyHf; });
     const extBox = $("src-panel");
@@ -656,19 +662,31 @@
       siteSel.classList.toggle("is-active", EXTRA_SOURCE_IDS.has(activeSource));
     }
     const civOpts = $("src-civitai-opts");
-    if (civOpts) civOpts.hidden = activeSource !== "civitai";
+    if (civOpts) civOpts.hidden = !(isCiv || isAll);
     const civAdv = $("src-civitai-adv");
-    if (civAdv) civAdv.hidden = activeSource !== "civitai";
+    if (civAdv) civAdv.hidden = !(isCiv || isAll);
+    const civSort = $("src-civ-sort");
+    if (civSort) {
+      civSort.querySelectorAll("[data-all-only]").forEach(opt => { opt.hidden = !isAll; });
+      if (isAll && lastSyncedSource !== "all" && civSort.value === "Most Downloaded") {
+        civSort.value = "Balanced";
+      } else if (!isAll && civSort.value === "Balanced") {
+        civSort.value = "Most Downloaded";
+      }
+    }
     const hfOpts = $("src-hf-opts");
-    if (hfOpts) hfOpts.hidden = activeSource !== "hf-image";
+    if (hfOpts) hfOpts.hidden = !(activeSource === "hf-image" || isAll);
+    const hfSort = $("src-hf-sort");
+    if (hfSort) hfSort.hidden = isAll;
     const ghOpts = $("src-gh-opts");
     if (ghOpts) ghOpts.hidden = activeSource !== "github";
+    lastSyncedSource = activeSource;
     const q = $("src-q");
     if (q) {
       const meta = SOURCE_META[activeSource];
-      q.placeholder = activeSource === "all"
+      q.placeholder = isAll
         ? "Search all 11 model sites at once (e.g. wan 2.2, flux, lora, upscaler)…"
-        : activeSource === "civitai"
+        : isCiv
           ? "Search civitai.red (keyword, or paste model URL / id:12345)"
           : activeSource === "github"
             ? "Search GitHub or paste owner/repo"
@@ -683,17 +701,22 @@
   function hasActiveSearchFilters() {
     if (searchAnimOnly || searchQuickTag) return true;
     if (($("src-q")?.value || "").trim()) return true;
-    if (activeSource === "civitai") {
+    if (activeSource === "civitai" || activeSource === "all") {
       return Boolean(
         ($("src-civ-type")?.value && $("src-civ-type").value !== "All") ||
         ($("src-civ-base")?.value && $("src-civ-base").value !== "All") ||
-        ($("src-civ-sort")?.value && $("src-civ-sort").value !== "Most Downloaded") ||
+        ($("src-civ-sort")?.value && !["Most Downloaded", "Balanced"].includes($("src-civ-sort").value)) ||
         ($("src-civ-period")?.value && $("src-civ-period").value !== "AllTime") ||
         ($("src-civ-tag")?.value || "").trim() ||
         ($("src-civ-user")?.value || "").trim() ||
         ($("src-civ-comm")?.value || "") ||
-        $("src-civ-primary")?.checked
+        $("src-civ-primary")?.checked ||
+        ($("src-civ-nsfw") && !$("src-civ-nsfw").checked) ||
+        (activeSource === "all" && $("src-hf-filter")?.value && $("src-hf-filter").value !== "safetensors")
       );
+    }
+    if (activeSource === "hf-image") {
+      return Boolean($("src-hf-filter")?.value && $("src-hf-filter").value !== "safetensors");
     }
     return false;
   }
@@ -858,6 +881,7 @@
         connected: false,
         mode: "none",
         user: "",
+        keyVerified: false,
         clientConfigured: false,
         callbackUrl: "",
         setupUrl: "",
@@ -868,24 +892,40 @@
       const isFocus = authState.focusProvider === pid;
       const isBusy = authState.busy === pid;
       const errMsg = authState.errors[pid] || (p.device && p.device.status === "error" ? p.device.error : "") || (p.device && p.device.status === "expired" ? p.device.error : "");
-      const showSetup = authState.setupOpen.has(pid) && !p.connected;
+      const useInlineKey = pid === "civitai" && !p.connected && !p.clientConfigured && authState.runtime === "local";
+      const showSetup = authState.setupOpen.has(pid) && !p.connected && !useInlineKey;
+      const showAdvOauth = authState.setupOpen.has(pid) && !p.connected && useInlineKey;
 
       let badgeHtml = `<span class="auth-badge">Not signed in</span>`;
       if (dev) badgeHtml = `<span class="auth-badge is-wait">Waiting for approval…</span>`;
       else if (p.connected && p.mode === "oauth") badgeHtml = `<span class="auth-badge is-on">${esc(p.user ? `Signed in · ${p.user}` : "Signed in")}</span>`;
+      else if (p.connected && p.user) badgeHtml = `<span class="auth-badge is-on">${esc(`Connected · ${p.user}`)}</span>`;
+      else if (p.connected && p.keyVerified) badgeHtml = `<span class="auth-badge is-on">Connected · Verified key</span>`;
       else if (p.connected) badgeHtml = `<span class="auth-badge is-on">Connected · API key</span>`;
 
       const acts = [];
       if (p.connected) {
         acts.push(`<button type="button" class="quiet" data-auth-logout="${esc(pid)}" ${isBusy ? "disabled" : ""}>Sign out</button>`);
       } else if (!dev) {
-        acts.push(`<button type="button" class="main-btn" data-auth-login="${esc(pid)}" ${isBusy ? "disabled" : ""}>${isBusy ? "Opening…" : `Sign in with ${esc(p.label)}`}</button>`);
-        if (authState.runtime === "local") {
-          acts.push(`<button type="button" class="quiet" data-auth-toggle-setup="${esc(pid)}">${showSetup ? "Hide setup" : (p.clientConfigured ? "OAuth app" : "Setup")}</button>`);
-        } else if (!p.clientConfigured) {
-          acts.push(`<button type="button" class="quiet" data-auth-toggle-setup="${esc(pid)}">${showSetup ? "Hide setup" : "Setup"}</button>`);
+        if (useInlineKey) {
+          acts.push(`<button type="button" class="quiet" data-auth-toggle-setup="${esc(pid)}">${showAdvOauth ? "Hide OAuth" : "OAuth app"}</button>`);
+        } else {
+          acts.push(`<button type="button" class="main-btn" data-auth-login="${esc(pid)}" ${isBusy ? "disabled" : ""}>${isBusy ? "Opening…" : `Sign in with ${esc(p.label)}`}</button>`);
+          if (authState.runtime === "local") {
+            acts.push(`<button type="button" class="quiet" data-auth-toggle-setup="${esc(pid)}">${showSetup ? "Hide setup" : (p.clientConfigured ? "OAuth app" : "Setup")}</button>`);
+          } else if (!p.clientConfigured) {
+            acts.push(`<button type="button" class="quiet" data-auth-toggle-setup="${esc(pid)}">${showSetup ? "Hide setup" : "Setup"}</button>`);
+          }
         }
       }
+
+      const inlineKeyHtml = useInlineKey ? `<div class="auth-setup">
+        <p class="auth-setup-note">Sign in on Civitai using your personal API key (Civitai restricts OAuth apps to partners). Open <a class="src-ext-link" href="https://civitai.red/user/account#api-keys" data-auth-open="https://civitai.red/user/account#api-keys" target="_blank" rel="noopener noreferrer">civitai.red/user/account ↗</a> or <a class="src-ext-link" href="https://civitai.com/user/account#api-keys" data-auth-open="https://civitai.com/user/account#api-keys" target="_blank" rel="noopener noreferrer">civitai.com/user/account ↗</a>, scroll to <b>API Keys → + Add API key</b>, and paste it below.</p>
+        <div class="row" style="gap:8px;align-items:center">
+          <input type="password" class="grow" data-auth-inline-key="civitai" placeholder="Paste your Civitai API key…" autocomplete="off">
+          <button type="button" class="main-btn" data-auth-connect-key="civitai" ${isBusy ? "disabled" : ""}>${isBusy ? "Verifying…" : "Verify & Connect"}</button>
+        </div>
+      </div>` : "";
 
       const devHtml = dev ? `<div class="auth-device">
         <div>Open <a class="src-ext-link" href="${esc(safeHttpUrl(dev.verificationUri))}" data-auth-open="${esc(safeHttpUrl(dev.verificationUri))}" target="_blank" rel="noopener noreferrer">${esc(dev.verificationUri)}</a> and enter this code:</div>
@@ -899,7 +939,7 @@
       </div>` : "";
 
       let setupHtml = "";
-      if (showSetup) {
+      if (showSetup || showAdvOauth) {
         const cbUrl = p.callbackUrl || `${location.origin}/auth/callback`;
         const setupLink = safeHttpUrl(p.setupUrl);
         if (authState.runtime === "cloud") {
@@ -936,6 +976,7 @@
           </div>
           <div class="auth-acts">${acts.join("")}</div>
         </div>
+        ${inlineKeyHtml}
         ${devHtml}
         ${errMsg ? `<p class="auth-err" role="alert">${esc(errMsg)}</p>` : ""}
         ${setupHtml}
@@ -1070,18 +1111,20 @@
     if (!dlg) return;
     await loadAuthStatus(true);
     const pObj = pid ? authState.providers[pid] : null;
-    if (pid && pObj && !pObj.connected && !pObj.clientConfigured) {
+    if (pid && pid !== "civitai" && pObj && !pObj.connected && !pObj.clientConfigured) {
       authState.setupOpen.add(pid);
     }
     renderAuthDialog();
     renderAuthRetryBanner();
     const adv = $("auth-adv-details");
-    const shouldExpandAdv = Boolean(opts?.openAdvanced || (authState.runtime !== "cloud" && pid && pObj && !pObj.connected && !pObj.clientConfigured));
+    const shouldExpandAdv = Boolean(opts?.openAdvanced || (authState.runtime !== "cloud" && pid && pid !== "civitai" && pObj && !pObj.connected && !pObj.clientConfigured));
     if (adv && !adv.hidden) adv.open = shouldExpandAdv;
     if (!dlg.open) dlg.showModal();
     if (pid) {
       setTimeout(() => {
-        if ((opts?.openAdvanced || (pid === "civitai" && !pObj?.clientConfigured)) && adv && !adv.hidden) {
+        const inlineInp = dlg.querySelector(`[data-auth-inline-key="${pid}"]`);
+        if (inlineInp) { inlineInp.scrollIntoView({ block: "nearest", behavior: "smooth" }); inlineInp.focus(); return; }
+        if (opts?.openAdvanced && adv && !adv.hidden) {
           const inp = $(`auth-key-${pid}`);
           if (inp) { inp.scrollIntoView({ block: "nearest", behavior: "smooth" }); inp.focus(); return; }
         }
@@ -2309,12 +2352,12 @@
     if (q) params.set("q", q);
     if (searchAnimOnly) params.set("animation", "true");
     const customTag = ($("src-civ-tag")?.value || "").trim();
-    const effectiveTag = (src === "civitai" && customTag) ? customTag : searchQuickTag;
+    const effectiveTag = ((src === "civitai" || src === "all") && customTag) ? customTag : searchQuickTag;
     if (effectiveTag) params.set("tag", effectiveTag);
-    if (src === "civitai") {
+    if (src === "civitai" || src === "all") {
       params.set("type", $("src-civ-type")?.value || "All");
       params.set("baseModel", $("src-civ-base")?.value || "All");
-      params.set("sort", $("src-civ-sort")?.value || "Most Downloaded");
+      params.set("sort", $("src-civ-sort")?.value || (src === "all" ? "Balanced" : "Most Downloaded"));
       params.set("period", $("src-civ-period")?.value || "AllTime");
       params.set("nsfw", $("src-civ-nsfw")?.checked ? "true" : "false");
       const user = ($("src-civ-user")?.value || "").trim();
@@ -2322,7 +2365,12 @@
       const comm = $("src-civ-comm")?.value || "";
       if (comm) params.set("allowCommercialUse", comm);
       if ($("src-civ-primary")?.checked) params.set("primaryFileOnly", "true");
-      if (more && nextCursor) params.set("cursor", nextCursor);
+      if (src === "all") {
+        const hfFlt = $("src-hf-filter")?.value || "safetensors";
+        params.set("filter", searchAnimOnly && hfFlt === "safetensors" ? "image-to-video" : hfFlt);
+      } else if (more && nextCursor) {
+        params.set("cursor", nextCursor);
+      }
     } else if (src === "hf") {
       const hfFlt = $("src-hf-filter")?.value || "safetensors";
       params.set("filter", searchAnimOnly && hfFlt === "safetensors" ? "image-to-video" : hfFlt);
@@ -2536,7 +2584,7 @@
         if (!det) {
           filesHtml = `<div class="src-files-drawer"><div class="dim">Loading files for this version…</div></div>`;
         } else if (!det.files?.length) {
-          const noteTxt = det.note || "No downloadable model files (.safetensors / .gguf / .ckpt) found in this entry.";
+          const noteTxt = det.note || "No downloadable model or .zip files found in this entry.";
           const pageLink = safeHttpUrl(det.pageUrl || m.url);
           filesHtml = `<div class="src-files-drawer"><div class="dim">${esc(noteTxt)}${pageLink ? ` <a href="${esc(pageLink)}" target="_blank" rel="noopener" style="color:var(--mint)">Open on ${esc(SOURCE_META[m.source]?.label || m.source)} ↗</a>` : ""}</div></div>`;
         } else {
@@ -2573,11 +2621,12 @@
                 folderChoices.push(pickedFolder);
               }
               const destOptions = folderChoices.map(sf => `<option value="${sf}" ${pickedFolder === sf ? "selected" : ""}>${sf === "strata" ? "SL Multitasker models/" : sf + "/"}</option>`).join("");
+              const typeBadge = f.fileType && !["Model", "Pruned Model"].includes(f.fileType) ? `<span class="dim">(${esc(f.fileType)})</span>` : "";
               return `<div class="row file src-file">
-                <span class="grow">${esc(f.name)} ${!activeVer && f.version ? `<span class="dim">(${esc(f.version)})</span>` : ""} <span class="dim">${size(f.size)}</span></span>
-                <button type="button" class="tag plain gl-badge-btn" data-gl-term="${esc(fmt.pickle ? "pickle" : fmt.label.toLowerCase())}" style="--c:${fmt.pickle ? "#fbbf24" : "#2ee59d"}" title="Click for info about ${esc(fmt.label)}">${esc(fmt.label)}</button>
+                <span class="grow">${esc(f.name)} ${!activeVer && f.version ? `<span class="dim">(${esc(f.version)})</span>` : ""} ${typeBadge} <span class="dim">${size(f.size)}</span></span>
+                <button type="button" class="tag plain gl-badge-btn" data-gl-term="${esc(fmt.pickle ? "pickle" : (fmt.archive ? "zip" : fmt.label.toLowerCase()))}" style="--c:${fmt.pickle ? "#fbbf24" : (fmt.archive ? "#38bdf8" : "#2ee59d")}" title="${esc(fmt.archive ? "Zip archive — will automatically extract model files into the destination folder" : `Click for info about ${fmt.label}`)}">${esc(fmt.label)}</button>
                 <select class="src-dest" data-dest="${esc(key)}:${origIdx}" aria-label="Destination folder" title="${esc(pickedReason || "Auto-selected destination folder")}">${destOptions}</select>
-                <button type="button" data-dl-key="${esc(key)}" data-dl-idx="${origIdx}">Download</button>
+                <button type="button" data-dl-key="${esc(key)}" data-dl-idx="${origIdx}">${fmt.archive ? "Download & Extract" : "Download"}</button>
               </div>`;
             }).join("");
             filesHtml = `<div class="src-files-drawer">${rows}</div>`;
@@ -3555,12 +3604,14 @@
       if ($("src-q")) $("src-q").value = "";
       if ($("src-civ-type")) $("src-civ-type").value = "All";
       if ($("src-civ-base")) $("src-civ-base").value = "All";
-      if ($("src-civ-sort")) $("src-civ-sort").value = "Most Downloaded";
+      if ($("src-civ-sort")) $("src-civ-sort").value = activeSource === "all" ? "Balanced" : "Most Downloaded";
       if ($("src-civ-period")) $("src-civ-period").value = "AllTime";
       if ($("src-civ-tag")) $("src-civ-tag").value = "";
       if ($("src-civ-user")) $("src-civ-user").value = "";
       if ($("src-civ-comm")) $("src-civ-comm").value = "";
       if ($("src-civ-primary")) $("src-civ-primary").checked = false;
+      if ($("src-civ-nsfw")) $("src-civ-nsfw").checked = true;
+      if ($("src-hf-filter")) $("src-hf-filter").value = "safetensors";
       updateSrcResetVisibility();
       searchExt(false);
     });
@@ -3730,11 +3781,11 @@
           };
           const job = await helper("/download/ext", extPayload);
           window.SLMultitaskerModels?.recordDownloadIntent?.(job, "ext", extPayload);
-          toast(`Downloading ${f.name} → ${subfolder}/`);
+          toast(`${fmt.archive ? "Downloading & extracting" : "Downloading"} ${f.name} → ${subfolder}/`);
           window.SLMultitaskerModels?.pollDownloads?.();
         } catch (err) {
           toast("Download failed: " + err.message);
-          b.disabled = false; b.textContent = "Download";
+          b.disabled = false; b.textContent = fmt.archive ? "Download & Extract" : "Download";
         }
       }
     });
@@ -4136,6 +4187,64 @@
         }
       }
     });
+    async function submitProviderApiKey(pid, rawVal, inputEl) {
+      const val = String(rawVal || "").trim();
+      if (!val) {
+        authState.errors[pid] = "Paste your API key first.";
+        renderAuthDialog();
+        toast("Paste a key first");
+        return;
+      }
+      authState.errors[pid] = "";
+      authState.busy = pid;
+      renderAuthDialog();
+      try {
+        let res;
+        try {
+          res = await helper("/api/auth/verify-key", { provider: pid, key: val, save: true });
+        } catch (vErr) {
+          if (/404|not found|unknown route/i.test(String(vErr?.message || ""))) {
+            const field = pid === "hf" ? "hfToken" : pid === "github" ? "githubToken" : "civitaiKey";
+            res = await helper("/sources/config", { [field]: val });
+          } else {
+            throw vErr;
+          }
+        }
+        if (inputEl) inputEl.value = "";
+        authState.busy = "";
+        authState.errors[pid] = "";
+        authState.setupOpen.delete(pid);
+        await loadAuthStatus(true);
+        await loadConfig();
+        renderAuthRetryBanner();
+        const jobsList = window.SLMultitaskerModels?.getJobs?.() || [];
+        const failedCnt = jobsList.filter(j => (j.state === "error" || j.state === "cancelled") && window.SLMultitaskerModels?.hasRetryCapability?.(j)).length;
+        const label = authState.providers[pid]?.label || pid;
+        if (res?.warning) {
+          toast(res.warning);
+        } else {
+          toast(failedCnt ? `${label} connected — click Retry (${failedCnt}) to resume failed downloads` : `${label} connected${res?.user ? ` as ${res.user}` : ""}`);
+        }
+      } catch (err) {
+        authState.busy = "";
+        authState.errors[pid] = err?.message || "Could not verify API key";
+        renderAuthDialog();
+        toast(err?.message || "Could not verify API key");
+      }
+    }
+    $("auth-box")?.addEventListener("keydown", e => {
+      if (e.key !== "Enter") return;
+      const t = e.target;
+      if (!(t instanceof HTMLInputElement)) return;
+      const inlinePid = t.getAttribute("data-auth-inline-key");
+      if (inlinePid) {
+        e.preventDefault();
+        submitProviderApiKey(inlinePid, t.value, t);
+      } else if (/^auth-key-(civitai|hf|github)$/.test(t.id)) {
+        e.preventDefault();
+        submitProviderApiKey(t.id.replace("auth-key-", ""), t.value, t);
+      }
+    });
     $("auth-box")?.addEventListener("click", async e => {
       const retryBtn = e.target instanceof Element ? e.target.closest("[data-auth-retry-failed]") : null;
       if (retryBtn) {
@@ -4144,25 +4253,18 @@
         await window.SLMultitaskerModels?.retryFailedDownloads?.().catch(() => {});
         return;
       }
+      const inlineBtn = e.target instanceof Element ? e.target.closest("[data-auth-connect-key]") : null;
+      if (inlineBtn) {
+        const pid = inlineBtn.getAttribute("data-auth-connect-key");
+        const inp = $("auth-list")?.querySelector(`[data-auth-inline-key="${pid}"]`);
+        await submitProviderApiKey(pid, inp?.value || "", inp);
+        return;
+      }
       const btn = e.target instanceof Element ? e.target.closest("[data-auth-save-key]") : null;
       if (!btn) return;
       const pid = btn.getAttribute("data-auth-save-key");
       const inputId = pid === "hf" ? "auth-key-hf" : pid === "github" ? "auth-key-github" : "auth-key-civitai";
-      const field = pid === "hf" ? "hfToken" : pid === "github" ? "githubToken" : "civitaiKey";
-      const val = $(inputId)?.value?.trim() || "";
-      if (!val) { toast("Paste a key first"); return; }
-      try {
-        await helper("/sources/config", { [field]: val });
-        if ($(inputId)) $(inputId).value = "";
-        await loadAuthStatus(true);
-        await loadConfig();
-        renderAuthRetryBanner();
-        const jobsList = window.SLMultitaskerModels?.getJobs?.() || [];
-        const failedCnt = jobsList.filter(j => (j.state === "error" || j.state === "cancelled") && window.SLMultitaskerModels?.hasRetryCapability?.(j)).length;
-        toast(failedCnt ? `API key saved — click Retry (${failedCnt}) to resume failed downloads` : "API key saved locally");
-      } catch (err) {
-        toast(err.message || "Could not save API key");
-      }
+      await submitProviderApiKey(pid, $(inputId)?.value || "", $(inputId));
     });
     window.addEventListener("message", async e => {
       if (e.origin !== window.location.origin) return;

@@ -1251,6 +1251,195 @@ app.get("/comfy/tags", (req, res) => {
   return res.json({ tagFile, activeDatasets: activeCount, total: tags.length, items });
 });
 
+const tagExplainCache = new Map();
+
+function cleanBooruDtext(body, maxLen = 280) {
+  const raw = String(body || "").replace(/\r\n/g, "\n").trim();
+  if (!raw) return "";
+  const lines = [];
+  for (const ln of raw.split("\n")) {
+    const s = ln.trim();
+    if (!s) {
+      if (lines.length) break;
+      continue;
+    }
+    if (/^(?:h[1-6]\.|!\[)/i.test(s)) {
+      if (lines.length && /see also|external link|related/i.test(s)) break;
+      continue;
+    }
+    if (/^(?:see also|external link)/i.test(s)) break;
+    lines.push(s);
+    if (lines.join(" ").length >= maxLen + 120) break;
+  }
+  let text = lines.length ? lines.join(" ") : raw;
+  text = text
+    .replace(/\[\[tag_group:[^\]]+\]\]/gi, "")
+    .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
+    .replace(/\[\[([^\]]+)\]\]/g, "$1")
+    .replace(/"([^"]+)"\s*:\s*\[[^\]]+\]/g, "$1")
+    .replace(/"([^"]+)"\s*:\s*\/wiki_pages\/\S+/g, "$1")
+    .replace(/\[(?:b|i|u|s|tn|nodtext|spoiler|quote)\b[^\]]*\]/gi, "")
+    .replace(/\[\/(?:b|i|u|s|tn|nodtext|spoiler|quote|expand)\]/gi, "")
+    .replace(/\[expand[^\]]*\]/gi, "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (text.length > maxLen) {
+    const cut = text.slice(0, maxLen);
+    const dot = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
+    if (dot >= 80) text = cut.slice(0, dot + 1);
+    else {
+      const sp = cut.lastIndexOf(" ");
+      text = (sp >= 60 ? cut.slice(0, sp) : cut).replace(/[,;:\-\s]+$/, "") + "…";
+    }
+  }
+  return text;
+}
+
+async function fetchTagJson(url, timeoutMs = 2200) {
+  const res = await fetch(url, {
+    headers: { "User-Agent": "SL-Multitasker/1.0 (tag-explain)", Accept: "application/json" },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) return null;
+  return await res.json();
+}
+
+app.get("/comfy/tags/explain", async (req, res) => {
+  setNoStore(res);
+  const raw = String(req.query?.tag || "").trim();
+  const cleaned = raw
+    .replace(/^[([{]+/, "")
+    .replace(/:[-+]?\d+(?:\.\d+)?[)\]}]*$/, "")
+    .replace(/[)\]}]+$/, "")
+    .replace(/\\([()])/g, "$1")
+    .trim();
+  const norm = normTagName(cleaned);
+  if (!norm) return res.json({ ok: false, tag: "", found: false });
+
+  const tags = ensureTagIndexLoaded();
+  let hit = null;
+  for (const e of tags) {
+    if (e.tag === norm) { hit = e; break; }
+  }
+  let cat = hit ? hit.cat : null;
+  let count = hit ? hit.count : 0;
+  const dataset = hit ? (hit.dataset || "") : "";
+
+  let remote = tagExplainCache.get(norm) || null;
+  const skipRemote = norm.startsWith("<lora:") || norm.startsWith("<lyco:") || norm.startsWith("embedding:") || norm.startsWith("ti:") || norm === "break" || norm.length < 2;
+  if (!remote && !skipRemote) {
+    const enc = encodeURIComponent(norm);
+    const [danWiki, danTag, gelTag, e6Wiki, e6Tag] = await Promise.all([
+      fetchTagJson(`https://danbooru.donmai.us/wiki_pages.json?search[title]=${enc}`).catch(() => null),
+      fetchTagJson(`https://danbooru.donmai.us/tags.json?search[name]=${enc}`).catch(() => null),
+      fetchTagJson(`https://gelbooru.com/index.php?page=dapi&s=tag&q=index&json=1&name=${enc}`).catch(() => null),
+      fetchTagJson(`https://e621.net/wiki_pages.json?search[title]=${enc}`).catch(() => null),
+      fetchTagJson(`https://e621.net/tags.json?search[name]=${enc}`).catch(() => null),
+    ]);
+
+    const rDan = { source: "Danbooru", found: false, cat: null, count: 0, summary: "", wikiUrl: "" };
+    if (Array.isArray(danWiki) && danWiki[0] && !danWiki[0].is_deleted) {
+      const b = cleanBooruDtext(danWiki[0].body || "");
+      if (b) { rDan.summary = b; rDan.found = true; rDan.wikiUrl = `https://danbooru.donmai.us/wiki_pages/${enc}`; }
+    }
+    if (Array.isArray(danTag)) {
+      const t = danTag.find((x) => String(x?.name || "").toLowerCase() === norm);
+      if (t) { rDan.found = true; rDan.cat = normTagCat(t.category); rDan.count = Math.max(0, Number(t.post_count) || 0); }
+    }
+
+    const rGel = { source: "Gelbooru", found: false, cat: null, count: 0, summary: "", wikiUrl: "" };
+    const gelRows = Array.isArray(gelTag?.tag) ? gelTag.tag : (Array.isArray(gelTag) ? gelTag : []);
+    const gMatch = gelRows.find((x) => String(x?.name || "").toLowerCase() === norm);
+    if (gMatch) {
+      rGel.found = true;
+      rGel.cat = normTagCat(gMatch.type);
+      rGel.count = Math.max(0, Number(gMatch.count) || 0);
+      rGel.wikiUrl = `https://gelbooru.com/index.php?page=post&s=list&tags=${enc}`;
+    }
+
+    const rE6 = { source: "e621", found: false, cat: null, count: 0, summary: "", wikiUrl: "" };
+    if (Array.isArray(e6Wiki) && e6Wiki[0] && !e6Wiki[0].is_deleted) {
+      const b = cleanBooruDtext(e6Wiki[0].body || "");
+      if (b) { rE6.summary = b; rE6.found = true; rE6.wikiUrl = `https://e621.net/wiki_pages/${enc}`; }
+    }
+    if (Array.isArray(e6Tag)) {
+      const t = e6Tag.find((x) => String(x?.name || "").toLowerCase() === norm);
+      if (t) {
+        const rc = Number(t.category) || 0;
+        rE6.found = true;
+        rE6.cat = rc === 5 ? 0 : (rc >= 6 && rc <= 8 ? 5 : normTagCat(rc));
+        rE6.count = Math.max(0, Number(t.post_count) || 0);
+      }
+    }
+
+    const rOther = { source: "", found: false, cat: null, count: 0, summary: "", wikiUrl: "" };
+    if (!rDan.summary && !rE6.summary) {
+      const [kona, safeTag] = await Promise.all([
+        fetchTagJson(`https://konachan.com/wiki.json?query=${enc}`).catch(() => null),
+        fetchTagJson(`https://safebooru.org/index.php?page=dapi&s=tag&q=index&json=1&name=${enc}`).catch(() => null),
+      ]);
+      if (Array.isArray(kona)) {
+        const kMatch = kona.find((p) => String(p?.title || "").toLowerCase() === norm);
+        if (kMatch) {
+          const b = cleanBooruDtext(kMatch.body || "");
+          if (b) { rOther.source = "Konachan"; rOther.summary = b; rOther.found = true; rOther.wikiUrl = `https://konachan.com/wiki/show?title=${enc}`; }
+        }
+      }
+      if (!rOther.found) {
+        const sRows = Array.isArray(safeTag) ? safeTag : (Array.isArray(safeTag?.tag) ? safeTag.tag : []);
+        const sMatch = sRows.find((x) => String(x?.name || "").toLowerCase() === norm);
+        if (sMatch) {
+          rOther.source = "Safebooru";
+          rOther.found = true;
+          rOther.cat = normTagCat(sMatch.type);
+          rOther.count = Math.max(0, Number(sMatch.count) || 0);
+        }
+      }
+    }
+
+    const sourcesFound = [rDan, rGel, rE6, rOther].filter((r) => r.found && r.source).map((r) => r.source);
+    const wikiWinner = [rDan, rE6, rOther].find((r) => r.summary);
+    const metaWinner = [rDan, rGel, rE6, rOther].find((r) => r.found) || {};
+    remote = {
+      summary: wikiWinner ? wikiWinner.summary : "",
+      source: wikiWinner ? wikiWinner.source : (sourcesFound[0] || ""),
+      sourcesFound,
+      wikiUrl: (wikiWinner && wikiWinner.wikiUrl) || metaWinner.wikiUrl || "",
+      wikiFound: Boolean(wikiWinner),
+      cat: metaWinner.cat,
+      count: Number(metaWinner.count || 0),
+    };
+    if (tagExplainCache.size >= 600) tagExplainCache.clear();
+    tagExplainCache.set(norm, remote);
+  }
+
+  if (remote) {
+    if (cat === null && remote.cat !== null && remote.cat !== undefined) cat = Number(remote.cat);
+    if (count <= 0 && remote.count) count = Number(remote.count);
+  }
+  const sourcesFound = [...((remote && remote.sourcesFound) || [])];
+  if (hit && !sourcesFound.length) sourcesFound.push("Local Dataset");
+  const source = (remote && remote.source) || sourcesFound[0] || "";
+  const summary = (remote && remote.summary) || "";
+
+  return res.json({
+    ok: true,
+    tag: norm,
+    display: norm.replace(/_/g, " "),
+    found: Boolean(hit || summary || sourcesFound.length),
+    cat: cat === null ? 0 : cat,
+    knownCat: cat !== null,
+    count,
+    dataset,
+    summary,
+    wikiFound: Boolean(summary),
+    wikiUrl: (remote && remote.wikiUrl) || "",
+    source,
+    sourcesFound,
+  });
+});
+
 app.get("/comfy/tags/datasets", (_req, res) => {
   setNoStore(res);
   const tags = ensureTagIndexLoaded();

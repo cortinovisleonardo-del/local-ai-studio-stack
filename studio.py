@@ -1086,6 +1086,8 @@ EXTRA_ASSET_EXTS = {
     "poses": (".png", ".jpg", ".jpeg", ".webp", ".json", ".zip"),
 }
 MODEL_EXTS = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".onnx", ".sft")
+ARCHIVE_EXTS = (".zip",)
+DOWNLOADABLE_EXTS = MODEL_EXTS + ARCHIVE_EXTS
 PICKLE_EXTS = (".ckpt", ".pt", ".pth", ".bin")
 
 
@@ -1325,27 +1327,144 @@ def _oauth_refresh_if_needed(provider):
         return access if (access and (not expires_at or expires_at > time.time())) else ""
 
 
+def _normalize_api_token(raw):
+    s = str(raw or "").strip()
+    if len(s) >= 2 and ((s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'")):
+        s = s[1:-1].strip()
+    if len(s) > 7 and s[:7].lower() == "bearer ":
+        s = s[7:].strip()
+    if any(ch in s for ch in ("\r", "\n", "\x00")):
+        return ""
+    return s[:400]
+
+
+def _verify_and_save_provider_key(provider, raw_key, save=True):
+    pid = str(provider or "").strip().lower()
+    if pid == "huggingface":
+        pid = "hf"
+    spec = OAUTH_PROVIDERS.get(pid)
+    if not spec:
+        raise ValueError("Unsupported provider")
+    tok = _normalize_api_token(raw_key)
+    if not tok or len(tok) < 8:
+        raise ValueError(f"Paste a valid {spec['label']} API key or token first.")
+
+    verified = False
+    user = ""
+    domain_used = ""
+    warning = ""
+
+    if pid == "civitai":
+        last_status = 0
+        last_net_err = None
+        for dom in ("civitai.com", "civitai.red"):
+            for mode in ("bearer", "query"):
+                try:
+                    url = f"https://{dom}/api/v1/models?favorites=true&limit=1"
+                    hdrs = {"User-Agent": "SL-Multitasker/1.0", "Accept": "application/json"}
+                    if mode == "bearer":
+                        hdrs["Authorization"] = f"Bearer {tok}"
+                    else:
+                        url = _append_query_token(url, tok)
+                    with _EXT_OPENER.open(Request(url, headers=hdrs), timeout=10) as resp:
+                        raw = resp.read(32768).decode("utf-8", errors="replace")
+                        json.loads(raw or "{}")
+                    verified = True
+                    domain_used = dom
+                    break
+                except HTTPError as he:
+                    last_status = int(he.code or 0)
+                    continue
+                except (URLError, ValueError, OSError) as ex:
+                    last_net_err = ex
+                    continue
+            if verified:
+                break
+        if not verified:
+            if last_status in (401, 403):
+                raise ValueError(
+                    f"Civitai rejected that API key (HTTP {last_status}). Make sure you copied a personal API key from Civitai Account Settings → API Keys."
+                )
+            warning = f"Saved locally (could not verify online right now{f': {last_net_err}' if last_net_err else ''})."
+    elif pid == "hf":
+        try:
+            hdrs = {"User-Agent": "SL-Multitasker/1.0", "Accept": "application/json", "Authorization": f"Bearer {tok}"}
+            with _EXT_OPENER.open(Request("https://huggingface.co/api/whoami-v2", headers=hdrs), timeout=10) as resp:
+                info = json.loads(resp.read(65536).decode("utf-8", errors="replace") or "{}")
+            verified = True
+            user = str(info.get("name") or info.get("fullname") or info.get("email") or "").strip()[:80]
+        except HTTPError as he:
+            if he.code in (401, 403):
+                raise ValueError(f"Hugging Face rejected that token (HTTP {he.code}). Check that you copied a valid Read token.")
+            warning = f"Saved locally (Hugging Face returned HTTP {he.code})."
+        except (URLError, ValueError, OSError):
+            warning = "Saved locally (could not reach Hugging Face to verify online right now)."
+    elif pid == "github":
+        try:
+            hdrs = {"User-Agent": "SL-Multitasker/1.0", "Accept": "application/json", "Authorization": f"Bearer {tok}"}
+            with _EXT_OPENER.open(Request("https://api.github.com/user", headers=hdrs), timeout=10) as resp:
+                info = json.loads(resp.read(65536).decode("utf-8", errors="replace") or "{}")
+            verified = True
+            user = str(info.get("login") or info.get("name") or "").strip()[:80]
+        except HTTPError as he:
+            if he.code in (401, 403):
+                raise ValueError(f"GitHub rejected that token (HTTP {he.code}).")
+            warning = f"Saved locally (GitHub returned HTTP {he.code})."
+        except (URLError, ValueError, OSError):
+            warning = "Saved locally (could not reach GitHub to verify online right now)."
+
+    if save:
+        with config_lock:
+            cfg = _load_config()
+            cfg[spec["tokenKey"]] = tok
+            meta_map = cfg.get("apiKeyMeta") if isinstance(cfg.get("apiKeyMeta"), dict) else {}
+            meta_map[pid] = {
+                "verified": verified,
+                "user": user,
+                "domain": domain_used,
+                "checkedAt": int(time.time()),
+            }
+            cfg["apiKeyMeta"] = meta_map
+            _save_config(cfg)
+
+    status = _oauth_status_payload()
+    return {
+        "ok": True,
+        "provider": pid,
+        "verified": verified,
+        "user": user,
+        "domain": domain_used,
+        "warning": warning,
+        "providers": status.get("providers", {}),
+    }
+
+
 def _oauth_status_payload():
     cfg = _load_config()
     oa = cfg.get("oauth") if isinstance(cfg.get("oauth"), dict) else {}
+    km = cfg.get("apiKeyMeta") if isinstance(cfg.get("apiKeyMeta"), dict) else {}
     out = {}
     with oauth_lock:
         dev_snap = {k: dict(v) for k, v in _oauth_device.items()}
     for pid, spec in OAUTH_PROVIDERS.items():
         cid, csec = _oauth_client_creds(pid, cfg)
         entry = oa.get(pid) if isinstance(oa.get(pid), dict) else {}
-        manual_key = str(cfg.get(spec["tokenKey"]) or "").strip()
-        env_key = str(os.environ.get({
+        key_meta = km.get(pid) if isinstance(km.get(pid), dict) else {}
+        manual_key = _normalize_api_token(cfg.get(spec["tokenKey"]))
+        env_key = _normalize_api_token(os.environ.get({
             "civitaiKey": "CIVITAI_API_KEY",
             "hfToken": "HF_TOKEN",
             "githubToken": "GITHUB_TOKEN",
-        }.get(spec["tokenKey"], ""), "") or "").strip()
+        }.get(spec["tokenKey"], ""), ""))
         access_tok = str(entry.get("accessToken") or "").strip()
         refresh_tok = str(entry.get("refreshToken") or "").strip()
         expires_at = float(entry.get("expiresAt") or 0)
         oauth_expired = bool(access_tok and expires_at > 0 and expires_at <= time.time() and not refresh_tok)
         has_oauth = bool(access_tok) and not oauth_expired
-        mode = "oauth" if has_oauth else ("key" if (manual_key or env_key) else "none")
+        has_key = bool(manual_key or env_key)
+        # Prefer explicit personal API key on Civitai since keys work on all gated downloads
+        mode = ("key" if (pid == "civitai" and has_key) else ("oauth" if has_oauth else ("key" if has_key else "none")))
+        user_label = str(entry.get("user") or "") if mode == "oauth" else str(key_meta.get("user") or "")
         dev = dev_snap.get(pid) or {}
         if dev.get("expiresAt") and dev["expiresAt"] <= time.time() and dev.get("status") == "pending":
             dev["status"] = "expired"
@@ -1358,8 +1477,9 @@ def _oauth_status_payload():
             "connected": mode != "none",
             "mode": mode,
             "expired": oauth_expired,
-            "user": str(entry.get("user") or "") if has_oauth else "",
-            "hasApiKey": bool(manual_key or env_key),
+            "user": user_label,
+            "keyVerified": bool(key_meta.get("verified")) if mode == "key" else False,
+            "hasApiKey": has_key,
             "clientConfigured": bool(cid),
             "hasClientSecret": bool(csec),
             "callbackUrl": _oauth_callback_url(pid),
@@ -1385,13 +1505,18 @@ def _oauth_start(provider, open_browser=False):
         raise ValueError("Unsupported provider")
     cid, csec = _oauth_client_creds(pid)
     if not cid:
+        err_msg = (
+            "Civitai OAuth requires an app Client ID. Paste your personal Civitai API key above (quickest), or add an OAuth Client ID below."
+            if pid == "civitai"
+            else f"Add your {spec['label']} OAuth Client ID first (one-time setup)."
+        )
         return {
             "ok": False,
             "configured": False,
             "provider": pid,
             "callbackUrl": _oauth_callback_url(pid),
             "setupUrl": spec["setupUrl"],
-            "error": f"Add your {spec['label']} OAuth Client ID first (one-time setup).",
+            "error": err_msg,
         }
     if spec["flow"] == "device":
         code, data = _oauth_http_post_form(spec["deviceUrl"], {"client_id": cid, "scope": spec["scope"]}, timeout=15)
@@ -1585,6 +1710,10 @@ def _oauth_logout(provider):
         entry = oa.pop(pid, None)
         cfg["oauth"] = oa
         cfg.pop(spec["tokenKey"], None)
+        km = cfg.get("apiKeyMeta") if isinstance(cfg.get("apiKeyMeta"), dict) else {}
+        if pid in km:
+            km.pop(pid, None)
+            cfg["apiKeyMeta"] = km
         _save_config(cfg)
     if spec.get("revokeUrl") and isinstance(entry, dict) and entry.get("accessToken"):
         try:
@@ -1616,7 +1745,7 @@ def _get_provider_tokens(name):
     seen = set()
 
     def _push(v):
-        s = str(v or "").strip()
+        s = _normalize_api_token(v)
         if s and s not in seen:
             seen.add(s)
             out.append(s)
@@ -2018,12 +2147,19 @@ TAG_ALLOWED_HOSTS = (
     "github.com",
     "danbooru.donmai.us",
     "cdn.donmai.us",
+    "gelbooru.com",
+    "e621.net",
+    "safebooru.org",
+    "konachan.com",
+    "yande.re",
 )
 TAG_CDN_SUFFIXES = (
     ".hf.co",
     ".huggingface.co",
     ".githubusercontent.com",
     ".donmai.us",
+    ".gelbooru.com",
+    ".e621.net",
 )
 
 TAG_REMOTE_PRESETS = [
@@ -2662,6 +2798,326 @@ def search_danbooru_tags(query, limit=20, cat=None):
             qcache.clear()
         qcache[cache_key] = items
     return {"tagFile": tag_file, "activeDatasets": len(active), "total": len(tags), "items": items}
+
+
+def _clean_booru_dtext(body, max_len=280):
+    """Strip Danbooru / e621 / Moebooru DText wiki markup into a concise plain-English summary."""
+    raw = str(body or "").replace("\r\n", "\n").strip()
+    if not raw:
+        return ""
+    lines = []
+    for ln in raw.split("\n"):
+        s = ln.strip()
+        if not s:
+            if lines:
+                break
+            continue
+        if re.match(r"^(?:h[1-6]\.|!\[)", s, re.I):
+            low_h = s.lower()
+            if lines and ("see also" in low_h or "external link" in low_h or "related" in low_h):
+                break
+            continue
+        low = s.lower()
+        if low.startswith(("see also", "external link")):
+            break
+        lines.append(s)
+        if sum(len(x) for x in lines) >= max_len + 120:
+            break
+    text = " ".join(lines) if lines else raw
+    text = re.sub(r"\[\[tag_group:[^\]]+\]\]", "", text, flags=re.I)
+    text = re.sub(r"\[\[([^\]|]+)\|([^\]]+)\]\]", r"\2", text)
+    text = re.sub(r"\[\[([^\]]+)\]\]", r"\1", text)
+    text = re.sub(r'"([^"]+)"\s*:\s*\[[^\]]+\]', r"\1", text)
+    text = re.sub(r'"([^"]+)"\s*:\s*/wiki_pages/[^\s]+', r"\1", text)
+    text = re.sub(r"\[(?:b|i|u|s|tn|nodtext|spoiler|quote)\b[^\]]*\]", "", text, flags=re.I)
+    text = re.sub(r"\[/(?:b|i|u|s|tn|nodtext|spoiler|quote|expand)\]", "", text, flags=re.I)
+    text = re.sub(r"\[expand[^\]]*\]", "", text, flags=re.I)
+    text = html_mod.unescape(text)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > max_len:
+        cut = text[:max_len]
+        dot = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+        if dot >= 80:
+            text = cut[:dot + 1]
+        else:
+            sp = cut.rfind(" ")
+            text = (cut[:sp] if sp >= 60 else cut).rstrip(" ,;:-") + "…"
+    return text
+
+
+def _tag_http_json(url, timeout=2.2):
+    req = Request(url, headers={"User-Agent": "SL-Multitasker/1.0 (tag-explain)", "Accept": "application/json"})
+    with urlopen(req, timeout=timeout) as resp:
+        raw = resp.read(262144).decode("utf-8", errors="replace")
+        return json.loads(raw or "null")
+
+
+def _lookup_danbooru_tag(norm, timeout=2.2):
+    out = {"source": "Danbooru", "found": False, "cat": None, "count": 0, "summary": "", "wikiUrl": ""}
+    enc = quote(norm, safe="_()")
+    try:
+        wdata = _tag_http_json(f"https://danbooru.donmai.us/wiki_pages.json?search[title]={enc}", timeout=timeout)
+        if isinstance(wdata, list) and wdata:
+            page = wdata[0] if isinstance(wdata[0], dict) else {}
+            if not page.get("is_deleted"):
+                body = _clean_booru_dtext(page.get("body") or "")
+                if body:
+                    out["summary"] = body
+                    out["found"] = True
+                    out["wikiUrl"] = f"https://danbooru.donmai.us/wiki_pages/{enc}"
+    except Exception:
+        pass
+    try:
+        tdata = _tag_http_json(f"https://danbooru.donmai.us/tags.json?search[name]={enc}", timeout=timeout)
+        if isinstance(tdata, list):
+            for it in tdata:
+                if isinstance(it, dict) and str(it.get("name") or "").lower() == norm:
+                    out["found"] = True
+                    out["cat"] = _normalize_tag_cat(it.get("category"))
+                    out["count"] = max(0, int(it.get("post_count") or 0))
+                    break
+    except Exception:
+        pass
+    return out
+
+
+def _lookup_gelbooru_tag(norm, timeout=2.2):
+    out = {"source": "Gelbooru", "found": False, "cat": None, "count": 0, "summary": "", "wikiUrl": ""}
+    try:
+        qs = urlencode({"page": "dapi", "s": "tag", "q": "index", "json": "1", "name": norm})
+        gdata = _tag_http_json(f"https://gelbooru.com/index.php?{qs}", timeout=timeout)
+        rows = gdata.get("tag") if isinstance(gdata, dict) else (gdata if isinstance(gdata, list) else [])
+        if isinstance(rows, list):
+            for it in rows:
+                if not isinstance(it, dict):
+                    continue
+                if str(it.get("name") or "").lower() == norm:
+                    out["found"] = True
+                    out["cat"] = _normalize_tag_cat(it.get("type"))
+                    out["count"] = max(0, int(it.get("count") or 0))
+                    out["wikiUrl"] = f"https://gelbooru.com/index.php?page=post&s=list&tags={quote(norm)}"
+                    break
+    except Exception:
+        pass
+    return out
+
+
+def _lookup_e621_tag(norm, timeout=2.2):
+    out = {"source": "e621", "found": False, "cat": None, "count": 0, "summary": "", "wikiUrl": ""}
+    enc = quote(norm, safe="_()")
+    try:
+        wdata = _tag_http_json(f"https://e621.net/wiki_pages.json?search[title]={enc}", timeout=timeout)
+        if isinstance(wdata, list) and wdata:
+            page = wdata[0] if isinstance(wdata[0], dict) else {}
+            if not page.get("is_deleted"):
+                body = _clean_booru_dtext(page.get("body") or "")
+                if body:
+                    out["summary"] = body
+                    out["found"] = True
+                    out["wikiUrl"] = f"https://e621.net/wiki_pages/{enc}"
+    except Exception:
+        pass
+    try:
+        tdata = _tag_http_json(f"https://e621.net/tags.json?search[name]={enc}", timeout=timeout)
+        if isinstance(tdata, list):
+            for it in tdata:
+                if isinstance(it, dict) and str(it.get("name") or "").lower() == norm:
+                    out["found"] = True
+                    raw_c = int(it.get("category") or 0)
+                    out["cat"] = 0 if raw_c == 5 else (5 if raw_c in (6, 7, 8) else _normalize_tag_cat(raw_c))
+                    out["count"] = max(0, int(it.get("post_count") or 0))
+                    break
+    except Exception:
+        pass
+    return out
+
+
+def _lookup_other_booru_tag(norm, timeout=2.2):
+    """Fallback checks across Konachan, Safebooru, and Civitai tags."""
+    out = {"source": "", "found": False, "cat": None, "count": 0, "summary": "", "wikiUrl": "", "civitaiFound": False, "civitaiName": ""}
+    try:
+        qs = urlencode({"query": norm})
+        kwiki = _tag_http_json(f"https://konachan.com/wiki.json?{qs}", timeout=timeout)
+        if isinstance(kwiki, list):
+            for pg in kwiki:
+                if isinstance(pg, dict) and str(pg.get("title") or "").lower() == norm:
+                    body = _clean_booru_dtext(pg.get("body") or "")
+                    if body:
+                        out["source"] = "Konachan"
+                        out["summary"] = body
+                        out["found"] = True
+                        out["wikiUrl"] = f"https://konachan.com/wiki/show?title={quote(norm)}"
+                        break
+    except Exception:
+        pass
+    if not out["found"]:
+        try:
+            qs = urlencode({"page": "dapi", "s": "tag", "q": "index", "json": "1", "name": norm})
+            sdata = _tag_http_json(f"https://safebooru.org/index.php?{qs}", timeout=timeout)
+            rows = sdata if isinstance(sdata, list) else (sdata.get("tag") if isinstance(sdata, dict) else [])
+            if isinstance(rows, list):
+                for it in rows:
+                    if isinstance(it, dict) and str(it.get("name") or "").lower() == norm:
+                        out["source"] = out["source"] or "Safebooru"
+                        out["found"] = True
+                        out["cat"] = _normalize_tag_cat(it.get("type"))
+                        out["count"] = max(0, int(it.get("count") or 0))
+                        break
+        except Exception:
+            pass
+    try:
+        q_space = norm.replace("_", " ")
+        data, _domain = _civitai_fetch(f"/api/v1/tags?{urlencode({'limit': 8, 'query': q_space})}", timeout=timeout)
+        items = data.get("items") if isinstance(data, dict) else None
+        if isinstance(items, list):
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                cand = str(it.get("name") or "").strip()
+                if cand and (_normalize_tag_name(cand) == norm or cand.lower() == q_space):
+                    out["civitaiFound"] = True
+                    out["civitaiName"] = cand
+                    if not out["found"]:
+                        out["source"] = "Civitai"
+                        out["found"] = True
+                    break
+    except Exception:
+        pass
+    return out
+
+
+def explain_prompt_tag(raw_tag, allow_remote=True):
+    """Look up a tag across Danbooru, Gelbooru, e621, Konachan/Safebooru, Civitai, and active local datasets."""
+    raw = str(raw_tag or "").strip()
+    cleaned = re.sub(r"^[\(\[\{]+", "", raw)
+    cleaned = re.sub(r":[-+]?\d+(?:\.\d+)?[\)\]\}]*$", "", cleaned)
+    cleaned = re.sub(r"[\)\]\}]+$", "", cleaned)
+    cleaned = cleaned.replace("\\(", "(").replace("\\)", ")").strip()
+    norm = _normalize_tag_name(cleaned)
+    if not norm:
+        return {"ok": False, "tag": "", "found": False}
+
+    # 1. Active local datasets (instant in-memory)
+    entry_hit = None
+    try:
+        tags, prefix2, _ = _load_combined_tag_index()
+        if prefix2 and len(norm) >= 2:
+            for item in prefix2.get(norm[:2], ()):
+                if item[0] == norm:
+                    entry_hit = item
+                    break
+        if entry_hit is None and tags:
+            for item in tags:
+                if item[0] == norm:
+                    entry_hit = item
+                    break
+    except Exception:
+        entry_hit = None
+
+    cat = int(entry_hit[3]) if entry_hit else None
+    count = int(entry_hit[2]) if entry_hit else 0
+    dataset = str(entry_hit[5]) if entry_hit else ""
+
+    skip_remote = (
+        not allow_remote
+        or norm.startswith(("<lora:", "<lyco:", "embedding:", "ti:"))
+        or norm in ("break",)
+        or len(norm) < 2
+    )
+    remote = None
+    if not skip_remote:
+        with comfy_lock:
+            wcache = comfy_state.setdefault("tag_explain_cache", {})
+            remote = wcache.get(norm)
+        if remote is None:
+            # Query Danbooru, Gelbooru, and e621 concurrently first
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                f_dan = pool.submit(_lookup_danbooru_tag, norm, 2.2)
+                f_gel = pool.submit(_lookup_gelbooru_tag, norm, 2.2)
+                f_e6 = pool.submit(_lookup_e621_tag, norm, 2.2)
+                r_dan, r_gel, r_e6 = f_dan.result(), f_gel.result(), f_e6.result()
+
+            r_other = {}
+            if not (r_dan.get("summary") or r_e6.get("summary")):
+                r_other = _lookup_other_booru_tag(norm, 2.2)
+
+            sources_found = []
+            for r in (r_dan, r_gel, r_e6):
+                if r.get("found"):
+                    sources_found.append(r["source"])
+            if r_other.get("source") and r_other.get("found") and r_other["source"] not in sources_found:
+                sources_found.append(r_other["source"])
+            if r_other.get("civitaiFound") and "Civitai" not in sources_found:
+                sources_found.append("Civitai")
+
+            # Choose best wiki summary by authoritative order: Danbooru > e621 > Konachan
+            summary = ""
+            summary_src = ""
+            wiki_url = ""
+            for cand in (r_dan, r_e6, r_other):
+                if cand.get("summary"):
+                    summary = cand["summary"]
+                    summary_src = cand["source"]
+                    wiki_url = cand.get("wikiUrl") or ""
+                    break
+
+            best_meta = next((r for r in (r_dan, r_gel, r_e6, r_other) if r.get("found")), {})
+            if not wiki_url:
+                wiki_url = best_meta.get("wikiUrl") or ""
+
+            remote = {
+                "summary": summary,
+                "source": summary_src or (sources_found[0] if sources_found else ""),
+                "sourcesFound": sources_found,
+                "wikiUrl": wiki_url,
+                "wikiFound": bool(summary),
+                "cat": best_meta.get("cat"),
+                "count": int(best_meta.get("count") or 0),
+                "civitaiFound": bool(r_other.get("civitaiFound")),
+                "civitaiName": str(r_other.get("civitaiName") or ""),
+            }
+            with comfy_lock:
+                wcache = comfy_state.setdefault("tag_explain_cache", {})
+                if len(wcache) >= 600:
+                    wcache.clear()
+                wcache[norm] = remote
+
+    if remote:
+        if cat is None and remote.get("cat") is not None:
+            cat = int(remote["cat"])
+        if count <= 0 and remote.get("count"):
+            count = int(remote["count"])
+
+    sources_found = list((remote or {}).get("sourcesFound") or [])
+    if entry_hit and not sources_found:
+        sources_found.append("Local Dataset")
+    primary_source = str((remote or {}).get("source") or (sources_found[0] if sources_found else ("Local Dataset" if entry_hit else "")))
+    summary = str((remote or {}).get("summary") or "")
+    civitai_found = bool((remote or {}).get("civitaiFound"))
+    civitai_name = str((remote or {}).get("civitaiName") or "")
+
+    return {
+        "ok": True,
+        "tag": norm,
+        "display": civitai_name or norm.replace("_", " "),
+        "found": bool(entry_hit or summary or sources_found),
+        "cat": 0 if cat is None else cat,
+        "knownCat": cat is not None,
+        "count": count,
+        "dataset": dataset,
+        "summary": summary,
+        "wikiFound": bool(summary),
+        "wikiUrl": str((remote or {}).get("wikiUrl") or ""),
+        "source": primary_source,
+        "sourcesFound": sources_found,
+        "civitaiFound": civitai_found,
+        "civitaiName": civitai_name,
+    }
+
+
+def explain_danbooru_tag(raw_tag, allow_wiki=True):
+    return explain_prompt_tag(raw_tag, allow_remote=allow_wiki)
 
 
 def _category_counts(tags):
@@ -8662,11 +9118,14 @@ class _SafeRedirectHandler(HTTPRedirectHandler):
 _EXT_OPENER = build_opener(_SafeRedirectHandler())
 
 
-def _ext_get_json(url, timeout=12):
+def _ext_get_json(url, timeout=12, send_auth=True, auth_headers=None):
     if not _is_allowed_ext_url(url, allow_cdn=False):
         raise ValueError("Blocked external URL host")
     headers = {"User-Agent": "SL-Multitasker/1.0", "Accept": "application/json"}
-    headers.update(_auth_header_for_url(url))
+    if auth_headers is not None:
+        headers.update(auth_headers)
+    elif send_auth:
+        headers.update(_auth_header_for_url(url))
     with _EXT_OPENER.open(Request(url, headers=headers), timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8", errors="replace") or "{}"), dict(resp.headers)
 
@@ -8699,17 +9158,31 @@ _desc_cache_lock = threading.Lock()
 
 
 def _civitai_fetch(path_and_qs, timeout=12):
-    """Try civitai.red first, fall back to civitai.com API if .red returns 404/network error."""
+    """Try civitai.red and civitai.com across auth/token/public modes so stale keys never break browsing."""
     last_err = None
-    for domain in ("civitai.red", "civitai.com"):
-        url = f"https://{domain}{path_and_qs}"
+    tokens = _get_provider_tokens("civitaiKey")
+    domains = ("civitai.red", "civitai.com")
+    attempts = []
+    for tok in tokens:
+        for dom in domains:
+            attempts.append((dom, f"https://{dom}{path_and_qs}", {"Authorization": f"Bearer {tok}"}))
+        for dom in ("civitai.com", "civitai.red"):
+            attempts.append((dom, _append_query_token(f"https://{dom}{path_and_qs}", tok), {}))
+    # Always allow unauthenticated fallback for public model metadata if stored key was revoked/expired
+    for dom in domains:
+        attempts.append((dom, f"https://{dom}{path_and_qs}", {}))
+
+    seen_attempts = set()
+    for dom, url, hdrs in attempts:
+        key = (dom, url, hdrs.get("Authorization", ""))
+        if key in seen_attempts:
+            continue
+        seen_attempts.add(key)
         try:
-            data, _hdrs = _ext_get_json(url, timeout=timeout)
-            return data, domain
+            data, _hdrs = _ext_get_json(url, timeout=timeout, send_auth=False, auth_headers=hdrs)
+            return data, dom
         except (HTTPError, URLError, ValueError, OSError) as e:
             last_err = e
-            if isinstance(e, HTTPError) and e.code in (401, 403):
-                raise
             continue
     raise last_err or RuntimeError("Could not reach civitai.red or civitai.com")
 
@@ -8939,6 +9412,12 @@ def _normalize_civitai_version(v, model_type="", include_files=False, domain="ci
         v_trigs.append(s)
         if len(v_trigs) >= 20:
             break
+    ver_files = v.get("files") or []
+    sizes_list = [int(float(f.get("sizeKB") or 0) * 1024) for f in ver_files
+                  if f.get("sizeKB") and f.get("type") in ("Model", "Pruned Model", "Archive") and os.path.splitext(str(f.get("name") or ""))[1].lower() in DOWNLOADABLE_EXTS]
+    if not sizes_list:
+        sizes_list = [int(float(f.get("sizeKB") or 0) * 1024) for f in ver_files
+                      if f.get("sizeKB") and os.path.splitext(str(f.get("name") or ""))[1].lower() in DOWNLOADABLE_EXTS]
     rec = {
         "id": vid,
         "name": str(v.get("name") or "").strip() or (f"Version {vid}" if vid else "Default"),
@@ -8947,19 +9426,19 @@ def _normalize_civitai_version(v, model_type="", include_files=False, domain="ci
         "description": _clean_model_description(v.get("description") or "", 1000),
         "triggerWords": v_trigs,
         "thumbnail": _pick_civitai_version_thumb(v),
-        "sizes": [int(float(f.get("sizeKB") or 0) * 1024) for f in v.get("files") or []
-                  if f.get("sizeKB") and f.get("type") in ("Model", "Pruned Model") and os.path.splitext(str(f.get("name") or ""))[1].lower() in MODEL_EXTS],
+        "sizes": sizes_list,
     }
     if include_files:
         files = []
-        for f in v.get("files") or []:
+        for f in ver_files:
             fname = os.path.basename(str(f.get("name") or ""))
             ext = os.path.splitext(fname)[1].lower()
-            if ext not in MODEL_EXTS:
+            if ext not in DOWNLOADABLE_EXTS:
                 continue
             dl_url = str(f.get("downloadUrl") or f"https://{domain}/api/download/models/{vid}")
             hashes = f.get("hashes") or {}
             sha = str(hashes.get("SHA256") or "").lower()
+            ftype = str(f.get("type") or "").strip()
             sf, sf_reason = _classify_comfy_subfolder(
                 model_type,
                 fname,
@@ -8979,12 +9458,15 @@ def _normalize_civitai_version(v, model_type="", include_files=False, domain="ci
                 "url": dl_url,
                 "sha": sha if re.fullmatch(r"[0-9a-f]{64}", sha) else "",
                 "ext": ext,
+                "fileType": ftype,
+                "archive": ext in ARCHIVE_EXTS,
                 "pickle": ext in PICKLE_EXTS,
                 "triggerWords": list(rec["triggerWords"]),
                 "description": rec["description"][:500],
                 "subfolder": sf,
                 "subfolderReason": sf_reason,
             })
+        files.sort(key=lambda item: (1 if item.get("fileType") == "Training Data" else 0, 1 if item.get("archive") else 0))
         rec["files"] = files
     return rec
 
@@ -9251,8 +9733,9 @@ def _omdb_file_list(timeout=8):
     return files
 
 
-def _search_modelscope(q, limit=12, animation=False, timeout=8):
-    body = {"PageSize": max(1, min(30, limit)), "PageNumber": 1, "SortBy": "Default"}
+def _search_modelscope(q, limit=12, animation=False, timeout=8, sort_by="Default"):
+    ms_sort = "Downloads" if sort_by == "Most Downloaded" else ("Stars" if sort_by in ("Most Liked", "Highest Rated") else ("GmtModified" if sort_by == "Newest" else "Default"))
+    body = {"PageSize": max(1, min(30, limit)), "PageNumber": 1, "SortBy": ms_sort}
     kw = (q or ("video" if animation else "")).strip()
     if kw:
         body["Name"] = kw
@@ -9300,9 +9783,13 @@ def _search_modelscope(q, limit=12, animation=False, timeout=8):
     return items
 
 
-def _search_opencsg(q, limit=12, animation=False, timeout=8):
+def _search_opencsg(q, limit=12, animation=False, timeout=8, sort_by=""):
     kw = (q or ("video" if animation else "wan")).strip()
-    qs = urlencode({"search": kw, "per": str(max(1, min(30, limit)))})
+    csg_sort = "downloads" if sort_by == "Most Downloaded" else ("likes" if sort_by in ("Most Liked", "Highest Rated") else ("updated_at" if sort_by == "Newest" else ""))
+    qs_dict = {"search": kw, "per": str(max(1, min(30, limit)))}
+    if csg_sort:
+        qs_dict["sort"] = csg_sort
+    qs = urlencode(qs_dict)
     data, _ = _ext_get_json(f"https://hub.opencsg.com/api/v1/models?{qs}", timeout=timeout)
     items = []
     for m in (data.get("data") or [])[:limit]:
@@ -9489,13 +9976,14 @@ def _search_openmodeldb(q, limit=12, animation=False, timeout=8):
         return [x for x in pool.map(_fetch_one, selected) if x]
 
 
-def _search_gitlab(q, limit=12, animation=False, timeout=8):
+def _search_gitlab(q, limit=12, animation=False, timeout=8, sort_by=""):
     kw = (q or ("video model" if animation else "safetensors")).strip()
+    gl_order = "last_activity_at" if sort_by == "Newest" else "star_count"
     qs = urlencode({
         "search": kw,
         "visibility": "public",
         "per_page": str(max(1, min(20, limit))),
-        "order_by": "star_count",
+        "order_by": gl_order,
         "sort": "desc",
     })
     data, _ = _ext_get_json(f"https://gitlab.com/api/v4/projects?{qs}", timeout=timeout)
@@ -9526,9 +10014,10 @@ def _search_gitlab(q, limit=12, animation=False, timeout=8):
     return items
 
 
-def _search_archive(q, limit=12, animation=False, timeout=8):
+def _search_archive(q, limit=12, animation=False, timeout=8, sort_by=""):
     kw = (q or "").strip()
-    ia_q = f"(safetensors OR gguf) AND ({kw})" if kw else "(safetensors OR gguf)"
+    ia_q = f"(safetensors OR gguf OR zip) AND ({kw})" if kw else "(safetensors OR gguf)"
+    ia_sort = "publicdate desc" if sort_by == "Newest" else "downloads desc"
     qs = urlencode([
         ("q", ia_q),
         ("fl[]", "identifier"),
@@ -9538,7 +10027,7 @@ def _search_archive(q, limit=12, animation=False, timeout=8):
         ("fl[]", "date"),
         ("fl[]", "creator"),
         ("rows", str(max(1, min(20, limit)))),
-        ("sort[]", "downloads desc"),
+        ("sort[]", ia_sort),
         ("output", "json"),
     ])
     data, _ = _ext_get_json(f"https://archive.org/advancedsearch.php?{qs}", timeout=timeout)
@@ -9571,6 +10060,252 @@ def _search_archive(q, limit=12, animation=False, timeout=8):
     return items
 
 
+_BASE_MODEL_QUERY_MAP = {
+    "Flux.1 D": ("flux", r"flux[._ -]?1?[._ -]?(?:d|dev)?\b|flux\b"),
+    "Flux.1 S": ("flux schnell", r"flux.*schnell"),
+    "Flux.1 Kontext": ("flux kontext", r"kontext"),
+    "Flux.1 Krea": ("flux krea", r"krea"),
+    "Flux.2 D": ("flux.2", r"flux[._ -]?2"),
+    "Chroma": ("chroma", r"\bchroma\b"),
+    "SDXL 1.0": ("sdxl", r"\bsdxl\b|stable[-_ ]?diffusion[-_ ]?xl"),
+    "SDXL Lightning": ("sdxl lightning", r"sdxl.*lightning|lightning.*sdxl"),
+    "SDXL Turbo": ("sdxl turbo", r"sdxl.*turbo|turbo.*sdxl"),
+    "SDXL Hyper": ("sdxl hyper", r"sdxl.*hyper|hyper[-_ ]?sdxl"),
+    "SD 1.5": ("sd1.5", r"\bsd[-_ ]?1[._]?5\b|stable[-_ ]?diffusion[-_ ]?v?1[._-]?5"),
+    "SD 1.5 LCM": ("sd1.5 lcm", r"\blcm\b"),
+    "SD 2.1": ("sd2.1", r"\bsd[-_ ]?2[._]?1\b"),
+    "SD 3": ("sd3", r"\bsd[-_ ]?3(?:\.0)?\b"),
+    "SD 3.5": ("sd3.5", r"\bsd[-_ ]?3[._]?5\b"),
+    "SD 3.5 Large": ("sd3.5 large", r"\bsd[-_ ]?3[._]?5.*large"),
+    "SD 3.5 Medium": ("sd3.5 medium", r"\bsd[-_ ]?3[._]?5.*medium"),
+    "Stable Cascade": ("stable cascade", r"cascade"),
+    "Pony": ("pony", r"\bpony\b|pony[-_ ]?diffusion"),
+    "Pony V7": ("pony v7", r"pony.*v?7"),
+    "Illustrious": ("illustrious", r"illustrious"),
+    "NoobAI": ("noobai", r"noob[-_ ]?ai"),
+    "Anima": ("anima", r"\banima\b"),
+    "PixArt a": ("pixart", r"pixart"),
+    "PixArt E": ("pixart sigma", r"pixart"),
+    "ZImageTurbo": ("z-image turbo", r"z[-_ ]?image"),
+    "ZImageBase": ("z-image", r"z[-_ ]?image"),
+    "Qwen": ("qwen image", r"qwen[-_ ]?image|\bqwen\b"),
+    "HiDream": ("hidream", r"hidream"),
+    "Hunyuan 1": ("hunyuan", r"hunyuan"),
+    "Hunyuan Video": ("hunyuan video", r"hunyuan[-_ ]?video"),
+    "Kolors": ("kolors", r"\bkolors\b"),
+    "Lumina": ("lumina", r"\blumina\b"),
+    "AuraFlow": ("auraflow", r"aura[-_ ]?flow"),
+    "OmniGen": ("omnigen", r"omnigen"),
+    "CogVideoX": ("cogvideox", r"cogvideo"),
+    "Mochi": ("mochi", r"\bmochi\b"),
+    "SVD": ("svd", r"\bsvd\b|stable[-_ ]?video[-_ ]?diffusion"),
+    "MiniMax H3": ("minimax", r"minimax|hailuo"),
+}
+
+_TYPE_QUERY_HINTS = {
+    "Checkpoint": "checkpoint",
+    "LORA": "lora",
+    "DoRA": "dora",
+    "LoCon": "locon",
+    "TextualInversion": "embedding",
+    "Hypernetwork": "hypernetwork",
+    "MotionModule": "animatediff",
+    "Controlnet": "controlnet",
+    "VAE": "vae",
+    "Upscaler": "upscaler",
+    "Poses": "pose",
+    "AestheticGradient": "aesthetic",
+    "Workflows": "comfyui workflow",
+    "Wildcards": "wildcards",
+}
+
+
+def _base_model_hint(base_m):
+    bm = str(base_m or "").strip()
+    if not bm or bm == "All":
+        return "", ""
+    if bm in _BASE_MODEL_QUERY_MAP:
+        return _BASE_MODEL_QUERY_MAP[bm]
+    low = bm.lower()
+    if low.startswith("wan video"):
+        return "wan video", r"\bwan(?:2[._-]?\d)?\b|wan[-_ ]?video"
+    if low.startswith("ltxv"):
+        return "ltx", r"\bltx(?:v|[-_ ]?[12])?\b"
+    tok = re.sub(r"[^\w.\s-]+", " ", low).strip()
+    return tok, re.escape(tok) if tok else ""
+
+
+def _build_cross_site_query(base_q, mtype="", base_m="", custom_tag="", hf_filter=""):
+    parts = [str(base_q or "").strip()] if str(base_q or "").strip() else []
+    low_joined = " ".join(parts).lower()
+    bm_kw, _ = _base_model_hint(base_m)
+    if bm_kw and bm_kw.lower() not in low_joined:
+        parts.append(bm_kw)
+        low_joined = " ".join(parts).lower()
+    mt = str(mtype or "").strip()
+    mt_kw = _TYPE_QUERY_HINTS.get(mt, "")
+    if mt_kw and mt_kw.lower() not in low_joined:
+        parts.append(mt_kw)
+        low_joined = " ".join(parts).lower()
+    ct = str(custom_tag or "").strip()
+    if ct and ct.lower() not in low_joined:
+        parts.append(ct)
+        low_joined = " ".join(parts).lower()
+    hf_flt = str(hf_filter or "").strip().lower()
+    if hf_flt and hf_flt not in ("safetensors", "diffusers") and hf_flt.replace("-", " ") not in low_joined:
+        if hf_flt in ("text-to-video", "image-to-video"):
+            if "video" not in low_joined:
+                parts.append("video")
+        elif hf_flt == "depth-estimation":
+            parts.append("depth")
+        elif hf_flt == "image-segmentation":
+            parts.append("segmentation")
+    return " ".join(p for p in parts if p).strip()
+
+
+def _matches_global_filters(item, flt):
+    """Apply unified deep filters across heterogeneous site records."""
+    src = str(item.get("source") or "").lower()
+    nsfw_ok = flt.get("nsfw", True)
+    if not nsfw_ok and item.get("nsfw"):
+        return False
+
+    username = str(flt.get("username") or "").strip().lower()
+    if username:
+        author = str(item.get("author") or "").lower()
+        mid = str(item.get("id") or "").lower()
+        if username not in author and not mid.startswith(username + "/"):
+            return False
+
+    period = str(flt.get("period") or "AllTime")
+    period_days = {"Day": 1, "Week": 7, "Month": 30, "Year": 365}.get(period, 0)
+    if period_days and src != "civitai":
+        upd = str(item.get("updated") or "").strip()[:10]
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", upd):
+            try:
+                upd_t = time.mktime(time.strptime(upd, "%Y-%m-%d"))
+                if (time.time() - upd_t) > period_days * 86400:
+                    return False
+            except Exception:
+                pass
+
+    hay = " ".join([
+        str(item.get("id") or ""),
+        str(item.get("title") or ""),
+        str(item.get("type") or ""),
+        str(item.get("baseModel") or ""),
+        str(item.get("subfolder") or ""),
+        str(item.get("description") or ""),
+        " ".join(str(t) for t in (item.get("tags") or [])),
+    ]).lower()
+
+    mtype = str(flt.get("type") or "All").strip()
+    if mtype and mtype != "All" and src != "civitai":
+        sf = str(item.get("subfolder") or "").lower()
+        if mtype in ("LORA", "LoCon", "DoRA"):
+            if sf != "loras" and not re.search(r"\b(lora|locon|dora|lycoris)\b", hay):
+                return False
+        elif mtype == "Checkpoint":
+            if sf not in ("checkpoints", "diffusion_models", "unet") and not re.search(r"\b(checkpoint|diffusers|text-to-image|safetensors)\b", hay):
+                return False
+        elif mtype == "Upscaler":
+            if src != "openmodeldb" and sf != "upscale_models" and not re.search(r"upscal|esrgan|remacri|ultrasharp|animesharp", hay):
+                return False
+        elif mtype == "Controlnet":
+            if sf != "controlnet" and not re.search(r"controlnet|t2i[-_ ]?adapter", hay):
+                return False
+        elif mtype == "VAE":
+            if sf != "vae" and not re.search(r"\bvae\b", hay):
+                return False
+        elif mtype == "TextualInversion":
+            if sf != "embeddings" and not re.search(r"embed|textual[-_ ]?inversion", hay):
+                return False
+        elif mtype == "Hypernetwork":
+            if sf != "hypernetworks" and "hypernetwork" not in hay:
+                return False
+        elif mtype == "MotionModule":
+            if sf not in ("animatediff_models", "animatediff_motion_lora") and not re.search(r"animatediff|motion[-_ ]?module", hay):
+                return False
+        elif mtype == "Poses":
+            if sf != "poses" and not re.search(r"\bposes?\b", hay):
+                return False
+        elif mtype == "Workflows":
+            if sf != "workflows" and not re.search(r"workflow", hay):
+                return False
+        elif mtype == "Wildcards":
+            if sf != "wildcards" and not re.search(r"wildcard", hay):
+                return False
+        elif mtype == "AestheticGradient":
+            if sf != "style_models" and "aesthetic" not in hay:
+                return False
+
+    base_m = str(flt.get("baseModel") or "All").strip()
+    if base_m and base_m != "All" and src != "civitai":
+        _, bm_re = _base_model_hint(base_m)
+        if bm_re and not re.search(bm_re, hay, re.I):
+            return False
+
+    custom_tag = str(flt.get("tag") or "").strip().lower()
+    if custom_tag and src != "civitai":
+        toks = [t for t in re.split(r"[\s,]+", custom_tag) if len(t) >= 2]
+        if toks and not all(tok in hay for tok in toks):
+            return False
+
+    hf_flt = str(flt.get("hfFilter") or "safetensors").strip().lower()
+    if hf_flt and hf_flt != "safetensors":
+        if hf_flt in ("text-to-video", "image-to-video"):
+            if not re.search(r"video|i2v|t2v|wan|ltx|cogvideo|mochi|hunyuan[-_ ]?video|animatediff|motion", hay):
+                return False
+        elif hf_flt == "image-to-image":
+            if not re.search(r"image-to-image|img2img|inpaint|edit|kontext|controlnet", hay):
+                return False
+        elif hf_flt == "depth-estimation":
+            if not re.search(r"depth|midas|zoe", hay):
+                return False
+        elif hf_flt == "image-segmentation":
+            if not re.search(r"segment|sam2?|mask|birefnet|rmbg|yolo|adetailer", hay):
+                return False
+        elif hf_flt == "diffusers":
+            if src == "hf" and "diffusers" not in hay and item.get("type") == "safetensors":
+                return False
+
+    allow_comm = str(flt.get("allowCommercialUse") or "").strip()
+    if allow_comm and src != "civitai":
+        if re.search(r"\b(?:nc|non-?commercial|cc-by-nc)\b", hay):
+            return False
+
+    return True
+
+
+def _sort_global_results(buckets, site_order, sort_mode):
+    if not sort_mode or sort_mode == "Balanced":
+        merged = []
+        max_len = max((len(v) for v in buckets.values()), default=0)
+        for i in range(max_len):
+            for sid in site_order:
+                if i < len(buckets[sid]):
+                    merged.append(buckets[sid][i])
+        return merged
+
+    all_items = []
+    for sid in site_order:
+        all_items.extend(buckets.get(sid) or [])
+
+    if sort_mode == "Most Liked":
+        all_items.sort(key=lambda it: (int(it.get("likes") or 0), int(it.get("downloads") or 0)), reverse=True)
+    elif sort_mode == "Highest Rated":
+        all_items.sort(key=lambda it: (float(it.get("rating") or 0), int(it.get("likes") or 0), int(it.get("downloads") or 0)), reverse=True)
+    elif sort_mode == "Newest":
+        all_items.sort(key=lambda it: (str(it.get("updated") or ""), int(it.get("downloads") or 0), int(it.get("likes") or 0)), reverse=True)
+    elif sort_mode == "Most Discussed":
+        all_items.sort(key=lambda it: (int(it.get("comments") or 0), int(it.get("likes") or 0), int(it.get("downloads") or 0)), reverse=True)
+    elif sort_mode == "Most Collected":
+        all_items.sort(key=lambda it: (int(it.get("favorites") or 0), int(it.get("likes") or 0), int(it.get("downloads") or 0)), reverse=True)
+    else:
+        all_items.sort(key=lambda it: (int(it.get("downloads") or 0), int(it.get("likes") or 0)), reverse=True)
+    return all_items
+
+
 def _sources_search(qs):
     source = (qs.get("source", ["hf"])[0] or "hf").lower()
     q = (qs.get("q", [""])[0] or "").strip()[:160]
@@ -9578,35 +10313,72 @@ def _sources_search(qs):
     limit = max(1, min(40, int(qs.get("limit", ["20"])[0] or 20)))
     animation = (qs.get("animation", ["false"])[0] or "false").lower() in ("true", "1", "yes")
     custom_tag = re.sub(r"[^\w\s.-]+", "", (qs.get("tag", [""])[0] or "")).strip()[:40]
+    mtype = (qs.get("type", ["All"])[0] or "All").strip()
+    base_m = (qs.get("baseModel", ["All"])[0] or "All").strip()
+    period = (qs.get("period", ["AllTime"])[0] or "AllTime").strip()
+    username = re.sub(r"[^\w.-]+", "", (qs.get("username", [""])[0] or "")).strip()[:60]
+    allow_comm = (qs.get("allowCommercialUse", [""])[0] or "").strip()
+    primary_only = (qs.get("primaryFileOnly", ["false"])[0] or "false").lower() in ("true", "1", "yes")
+    nsfw = (qs.get("nsfw", ["true"])[0] or "true").lower() in ("true", "1", "yes")
+    hf_filter = (qs.get("filter", ["safetensors"])[0] or "safetensors").strip()
+
+    filters = {
+        "q": q,
+        "type": mtype,
+        "baseModel": base_m,
+        "period": period,
+        "username": username,
+        "tag": custom_tag,
+        "allowCommercialUse": allow_comm,
+        "primaryFileOnly": primary_only,
+        "nsfw": nsfw,
+        "hfFilter": hf_filter,
+        "animation": animation,
+    }
+    ext_q = _build_cross_site_query(q, mtype=mtype, base_m=base_m, custom_tag=custom_tag, hf_filter=hf_filter)
 
     # Global parallel search across all 11 repositories
     if source == "all":
-        per_site = max(4, min(10, limit // 4 if limit >= 16 else 6))
+        per_site = max(6, min(14, limit // 3 if limit >= 18 else 8))
         single_qs_base = {k: list(v) for k, v in qs.items()}
         single_qs_base["limit"] = [str(per_site)]
 
         def _run_site(sid):
             try:
                 if sid == "modelscope":
-                    return sid, _search_modelscope(q, per_site, animation=animation), None
-                if sid == "opencsg":
-                    return sid, _search_opencsg(q, per_site, animation=animation), None
-                if sid == "seaart":
-                    return sid, _search_seaart(q, per_site, animation=animation), None
-                if sid == "civarchive":
-                    return sid, _search_civarchive(q, per_site, animation=animation), None
-                if sid == "kaggle":
-                    return sid, _search_kaggle(q, per_site, animation=animation), None
-                if sid == "openmodeldb":
-                    return sid, _search_openmodeldb(q, per_site, animation=animation), None
-                if sid == "gitlab":
-                    return sid, _search_gitlab(q, per_site, animation=animation), None
-                if sid == "archive":
-                    return sid, _search_archive(q, per_site, animation=animation), None
-                sub_qs = dict(single_qs_base)
-                sub_qs["source"] = [sid]
-                res = _sources_search(sub_qs)
-                return sid, list(res.get("items") or []), None
+                    raw = _search_modelscope(ext_q, per_site, animation=animation, sort_by=sort)
+                elif sid == "opencsg":
+                    raw = _search_opencsg(ext_q, per_site, animation=animation, sort_by=sort)
+                elif sid == "seaart":
+                    raw = _search_seaart(ext_q, per_site, animation=animation)
+                elif sid == "civarchive":
+                    raw = _search_civarchive(ext_q, per_site, animation=animation)
+                elif sid == "kaggle":
+                    raw = _search_kaggle(ext_q, per_site, animation=animation)
+                elif sid == "openmodeldb":
+                    if mtype not in ("All", "", "Upscaler"):
+                        return sid, [], None
+                    raw = _search_openmodeldb(ext_q, per_site, animation=animation)
+                elif sid == "gitlab":
+                    raw = _search_gitlab(ext_q, per_site, animation=animation, sort_by=sort)
+                elif sid == "archive":
+                    raw = _search_archive(ext_q, per_site, animation=animation, sort_by=sort)
+                else:
+                    sub_qs = dict(single_qs_base)
+                    sub_qs["source"] = [sid]
+                    if sid == "civitai" and (not sort or sort == "Balanced"):
+                        sub_qs["sort"] = ["Most Downloaded"]
+                    elif sid == "hf":
+                        hf_s = "likes" if sort in ("Most Liked", "Highest Rated") else ("lastModified" if sort == "Newest" else "downloads")
+                        sub_qs["sort"] = [hf_s]
+                        if hf_filter == "safetensors" and mtype in ("MotionModule",):
+                            sub_qs["filter"] = ["text-to-video"]
+                    elif sid == "github":
+                        sub_qs["sort"] = ["updated" if sort == "Newest" else "stars"]
+                    res = _sources_search(sub_qs)
+                    raw = list(res.get("items") or [])
+                filtered = [it for it in raw if _matches_global_filters(it, filters)]
+                return sid, filtered, None
             except Exception as ex:
                 return sid, [], str(ex)[:120]
 
@@ -9618,14 +10390,8 @@ def _sources_search(qs):
                 buckets[sid] = sitems
                 stats[sid] = {"count": len(sitems), "ok": err is None, "error": err or ""}
 
-        # Interleave round-robin so every region/site appears together near the top
-        merged = []
-        max_len = max((len(v) for v in buckets.values()), default=0)
-        for i in range(max_len):
-            for sid in site_order:
-                if i < len(buckets[sid]):
-                    merged.append(buckets[sid][i])
-        return {"source": "all", "items": merged, "sources": stats, "next": ""}
+        merged = _sort_global_results(buckets, site_order, sort)
+        return {"source": "all", "items": merged, "sources": stats, "sort": sort or "Balanced", "next": ""}
 
     if source == "modelscope":
         return {"source": "modelscope", "items": _search_modelscope(q, limit, animation=animation), "next": ""}
@@ -9811,17 +10577,22 @@ def _sources_search(qs):
             }]
             return {"source": "github", "items": items, "next": ""}
         anim_clause = " (animation OR animatediff OR video OR i2v OR t2v)" if animation else ""
-        tag_clause = f" {custom_tag}" if custom_tag else ""
-        gh_q = (q + " " if q else "") + "(safetensors OR gguf OR lora OR comfyui OR checkpoint)" + anim_clause + tag_clause
+        user_clause = f" user:{username}" if username else ""
+        gh_kw = _build_cross_site_query(q, mtype=mtype, base_m=base_m, custom_tag=custom_tag, hf_filter=hf_filter)
+        gh_q = (gh_kw + " " if gh_kw else "") + "(safetensors OR gguf OR lora OR comfyui OR checkpoint OR adetailer)" + anim_clause + user_clause
         gh_sort = sort if sort in ("stars", "updated") else "stars"
         params = {"q": gh_q.strip(), "sort": gh_sort, "order": "desc", "per_page": str(limit)}
         data, _hdrs = _ext_get_json("https://api.github.com/search/repositories?" + urlencode(params))
         items = []
         for r in data.get("items") or []:
+            rname = r.get("name") or ""
+            rfull = r.get("full_name") or ""
+            rdesc = str(r.get("description") or "")[:240]
+            rtopics = [str(t) for t in (r.get("topics") or [])[:10] if str(t).strip()]
             items.append({
-                "id": r.get("full_name") or "",
+                "id": rfull,
                 "source": "github",
-                "title": r.get("name") or "",
+                "title": rname,
                 "author": (r.get("owner") or {}).get("login") or "",
                 "type": "GitHub Repo",
                 "baseModel": (r.get("license") or {}).get("spdx_id") or "",
@@ -9830,23 +10601,32 @@ def _sources_search(qs):
                 "updated": str(r.get("pushed_at") or "")[:10],
                 "thumbnail": "",
                 "nsfw": False,
+                "tags": rtopics,
                 "url": r.get("html_url") or "",
-                "description": str(r.get("description") or "")[:240],
-                "subfolder": "checkpoints",
+                "description": rdesc,
+                "subfolder": _suggest_comfy_subfolder("", rfull or rname, title=rname, tags=rtopics, description=rdesc, source="github"),
             })
         return {"source": "github", "items": items, "next": ""}
 
     # Default: Hugging Face (supports image/diffusers/safetensors models & animation/video pipeline tags)
-    hf_filter = (qs.get("filter", ["safetensors"])[0] or "safetensors").strip()
     hf_sort = sort if sort in ("downloads", "likes", "lastModified", "trendingScore") else "downloads"
     hf_queries = [("image-to-video", limit), ("text-to-video", limit)] if animation else [(hf_filter, limit)]
     raw_hf = []
     seen_hf = set()
-    hf_search_q = " ".join(x for x in (q, custom_tag) if x).strip()
+    bm_kw, _ = _base_model_hint(base_m)
+    mt_kw = _TYPE_QUERY_HINTS.get(mtype, "") if mtype and mtype != "All" else ""
+    hf_parts = []
+    for part in (q, bm_kw, mt_kw, custom_tag):
+        p = str(part or "").strip()
+        if p and p.lower() not in " ".join(hf_parts).lower():
+            hf_parts.append(p)
+    hf_search_q = " ".join(hf_parts).strip()
     for flt, lim in hf_queries:
         params = [("limit", str(lim)), ("sort", hf_sort), ("filter", flt)]
         if hf_search_q:
             params.append(("search", hf_search_q))
+        if username:
+            params.append(("author", username))
         for ex in ("downloads", "likes", "lastModified", "pipeline_tag", "gated", "tags"):
             params.append(("expand[]", ex))
         try:
@@ -9867,26 +10647,29 @@ def _sources_search(qs):
     for m in raw_hf:
         mid = m.get("id") or ""
         parts = mid.split("/", 1)
+        mtags = [str(t) for t in m.get("tags") or [] if str(t).strip()]
+        bm_tag = next((t.split(":", 1)[1].split("/")[-1] for t in mtags if t.startswith("base_model:") and ":" in t and not t.startswith("base_model:finetune:") and not t.startswith("base_model:adapter:")), "")
         items.append({
             "id": mid,
             "source": "hf",
             "title": parts[1] if len(parts) > 1 else mid,
             "author": parts[0] if len(parts) > 1 else "",
             "type": m.get("pipeline_tag") or ("video" if animation else hf_filter),
-            "baseModel": "",
+            "baseModel": bm_tag[:60],
             "downloads": int(m.get("downloads") or 0),
             "likes": int(m.get("likes") or 0),
             "updated": str(m.get("lastModified") or "")[:10],
             "thumbnail": "",
             "nsfw": False,
             "gated": bool(m.get("gated")),
-            "tags": [str(t) for t in m.get("tags") or [] if str(t).lower() == "lora" or str(t).startswith("base_model:")][:12],
+            "tags": [t for t in mtags if t.lower() in ("lora", "controlnet", "diffusers") or t.startswith("base_model:") or t.startswith("license:")][:14],
             "url": f"{HF}/{mid}",
             "subfolder": _suggest_comfy_subfolder(
                 m.get("pipeline_tag"),
                 mid,
                 title=parts[1] if len(parts) > 1 else mid,
-                tags=m.get("tags") or [],
+                base_model=bm_tag,
+                tags=mtags,
                 source="hf",
             ),
         })
@@ -9940,7 +10723,7 @@ def _sources_detail(qs):
             for a in rel.get("assets") or []:
                 fname = os.path.basename(str(a.get("name") or ""))
                 ext = os.path.splitext(fname)[1].lower()
-                if ext not in MODEL_EXTS:
+                if ext not in DOWNLOADABLE_EXTS:
                     continue
                 sf, sf_reason = _classify_comfy_subfolder(
                     "",
@@ -9958,6 +10741,7 @@ def _sources_detail(qs):
                     "url": str(a.get("browser_download_url") or ""),
                     "sha": "",
                     "ext": ext,
+                    "archive": ext in ARCHIVE_EXTS,
                     "pickle": ext in PICKLE_EXTS,
                     "triggerWords": [],
                     "description": rdesc,
@@ -9979,7 +10763,7 @@ def _sources_detail(qs):
                 continue
             fname = os.path.basename(fp)
             ext = os.path.splitext(fname)[1].lower()
-            if ext not in MODEL_EXTS:
+            if ext not in DOWNLOADABLE_EXTS:
                 continue
             sha = str(f.get("Sha256") or "").lower()
             sf, sf_reason = _classify_comfy_subfolder("", fname, title=item_id, source="modelscope", path=fp)
@@ -9992,6 +10776,7 @@ def _sources_detail(qs):
                 "url": f"https://www.modelscope.cn/models/{quote(item_id, safe='/')}/resolve/master/{quote(fp, safe='/')}",
                 "sha": sha if re.fullmatch(r"[0-9a-f]{64}", sha) else "",
                 "ext": ext,
+                "archive": ext in ARCHIVE_EXTS,
                 "pickle": ext in PICKLE_EXTS,
                 "triggerWords": [],
                 "subfolder": sf,
@@ -10012,7 +10797,7 @@ def _sources_detail(qs):
                 continue
             fname = os.path.basename(fp)
             ext = os.path.splitext(fname)[1].lower()
-            if ext not in MODEL_EXTS:
+            if ext not in DOWNLOADABLE_EXTS:
                 continue
             sha = str(f.get("lfs_sha256") or "").lower()
             sf, sf_reason = _classify_comfy_subfolder("", fname, title=item_id, source="opencsg", path=fp)
@@ -10025,6 +10810,7 @@ def _sources_detail(qs):
                 "url": f"https://hub.opencsg.com/api/v1/models/{quote(item_id, safe='/')}/resolve/{quote(fp, safe='/')}",
                 "sha": sha if re.fullmatch(r"[0-9a-f]{64}", sha) else "",
                 "ext": ext,
+                "archive": ext in ARCHIVE_EXTS,
                 "pickle": ext in PICKLE_EXTS,
                 "triggerWords": [],
                 "subfolder": sf,
@@ -10042,7 +10828,7 @@ def _sources_detail(qs):
             if not fname or ".." in fname.split("/"):
                 continue
             ext = os.path.splitext(fname)[1].lower()
-            if ext not in MODEL_EXTS:
+            if ext not in DOWNLOADABLE_EXTS:
                 continue
             sha = str(f.get("sha256") or "").lower()
             sf, sf_reason = _classify_comfy_subfolder("", os.path.basename(fname), title=item_id, source="archive", path=fname)
@@ -10055,6 +10841,7 @@ def _sources_detail(qs):
                 "url": f"https://archive.org/download/{quote(item_id)}/{quote(fname, safe='/')}",
                 "sha": sha if re.fullmatch(r"[0-9a-f]{64}", sha) else "",
                 "ext": ext,
+                "archive": ext in ARCHIVE_EXTS,
                 "pickle": ext in PICKLE_EXTS,
                 "triggerWords": [],
                 "subfolder": sf,
@@ -10073,7 +10860,7 @@ def _sources_detail(qs):
                 u = str(link.get("direct_asset_url") or link.get("url") or "")
                 fname = os.path.basename(urlparse(u).path) or str(link.get("name") or "")
                 ext = os.path.splitext(fname)[1].lower()
-                if ext not in MODEL_EXTS or not _is_allowed_ext_url(u, allow_cdn=True):
+                if ext not in DOWNLOADABLE_EXTS or not _is_allowed_ext_url(u, allow_cdn=True):
                     continue
                 sf, sf_reason = _classify_comfy_subfolder("", fname, version_name=tag, source="gitlab")
                 files.append({
@@ -10084,6 +10871,7 @@ def _sources_detail(qs):
                     "url": u,
                     "sha": "",
                     "ext": ext,
+                    "archive": ext in ARCHIVE_EXTS,
                     "pickle": ext in PICKLE_EXTS,
                     "triggerWords": [],
                     "subfolder": sf,
@@ -10161,7 +10949,7 @@ def _sources_detail(qs):
             continue
         fname = os.path.basename(fp)
         ext = os.path.splitext(fname)[1].lower()
-        if ext not in MODEL_EXTS:
+        if ext not in DOWNLOADABLE_EXTS:
             continue
         sha = str((f.get("lfs") or {}).get("oid") or "").lower()
         sf, sf_reason = _classify_comfy_subfolder(
@@ -10182,6 +10970,7 @@ def _sources_detail(qs):
             "url": f"{HF}/{quote(item_id, safe='/')}/resolve/main/{quote(fp, safe='/')}",
             "sha": sha if re.fullmatch(r"[0-9a-f]{64}", sha) else "",
             "ext": ext,
+            "archive": ext in ARCHIVE_EXTS,
             "pickle": ext in PICKLE_EXTS,
             "triggerWords": [],
             "subfolder": sf,
@@ -11741,7 +12530,7 @@ def _sources_insights(qs):
             for f in (v.get("files") or []):
                 fname = str(f.get("name") or "")
                 ext = os.path.splitext(fname)[1].lower()
-                if ext not in MODEL_EXTS:
+                if ext not in DOWNLOADABLE_EXTS:
                     continue
                 v_exts.add(ext.lstrip(".").upper())
                 if ext in PICKLE_EXTS:
@@ -11965,7 +12754,7 @@ def _resolve_ext_target(subfolder, filename):
         raise ValueError("Invalid destination filename")
     ext = os.path.splitext(clean_name)[1].lower()
     sf = str(subfolder or "").strip()
-    allowed_exts = set(MODEL_EXTS) | set(EXTRA_ASSET_EXTS.get(sf, ()))
+    allowed_exts = (set(DOWNLOADABLE_EXTS) | set(EXTRA_ASSET_EXTS.get(sf, ()))) if sf != "strata" else {".gguf", ".zip"}
     if ext not in allowed_exts:
         raise ValueError(f"Unsupported file type for {sf or 'models'}: {ext or 'unknown'}")
     if sf == "strata" or (not sf and ext == ".gguf"):
@@ -12266,6 +13055,114 @@ def ensure_vae_for_family(body):
     return {"ok": True, "status": "downloading", "family": fam, "group": group, "filename": filename, "job": public(job)}
 
 
+_ZIP_MAX_FILES = 512
+_ZIP_MAX_UNCOMPRESSED_BYTES = 16 * 1024 * 1024 * 1024
+_ZIP_ASSET_EXTS = (".yaml", ".yml", ".json", ".txt", ".png", ".jpg", ".jpeg", ".webp", ".csv")
+_ZIP_BLOCKED_EXTS = (".exe", ".dll", ".bat", ".cmd", ".ps1", ".sh", ".vbs", ".js", ".msi", ".scr", ".com", ".pif", ".jar", ".py")
+
+
+def _extract_safe_model_zip(zip_path, target_dir, sf=""):
+    """Safely extract model weights and asset files from a downloaded .zip archive."""
+    if not zipfile.is_zipfile(zip_path):
+        raise RuntimeError("Downloaded .zip file is invalid or corrupted (provider may have returned an HTML login page).")
+    real_target = os.path.realpath(target_dir)
+    os.makedirs(real_target, exist_ok=True)
+    sf_low = str(sf or "").lower()
+    total_declared = 0
+    candidates = []
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        infos = zf.infolist()
+        if len(infos) > _ZIP_MAX_FILES:
+            raise RuntimeError(f"Zip archive contains too many entries ({len(infos)} > {_ZIP_MAX_FILES}).")
+        for info in infos:
+            if info.is_dir():
+                continue
+            # Reject symlinks inside archive
+            if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                continue
+            raw_name = str(info.filename or "").replace("\\", "/").lstrip("/")
+            if not raw_name or "\x00" in raw_name or ":" in raw_name.split("/")[0]:
+                continue
+            parts = [p for p in raw_name.split("/") if p and p != "."]
+            if not parts or any(p == ".." for p in parts):
+                continue
+            if any(p == "__MACOSX" or p.startswith(".") for p in parts):
+                continue
+            fname = parts[-1]
+            ext = os.path.splitext(fname)[1].lower()
+            if ext in _ZIP_BLOCKED_EXTS:
+                continue
+            is_weight = ext in MODEL_EXTS
+            is_asset = ext in _ZIP_ASSET_EXTS
+            if sf_low == "strata":
+                if ext != ".gguf":
+                    continue
+            elif sf_low in ("workflows", "wildcards", "poses"):
+                if not (is_weight or is_asset):
+                    continue
+            else:
+                if not (is_weight or ext in (".yaml", ".yml", ".json", ".txt")):
+                    continue
+            total_declared += max(0, int(info.file_size or 0))
+            if total_declared > _ZIP_MAX_UNCOMPRESSED_BYTES:
+                raise RuntimeError("Zip archive exceeds maximum allowed extracted size.")
+            candidates.append((info, parts, is_weight))
+
+        # Only extract sidecar config/docs when weights exist, or when extracting non-weight asset packs
+        has_weights = any(w for _, _, w in candidates)
+        if sf_low in ("workflows", "wildcards", "poses"):
+            candidates_final = [(info, parts) for info, parts, _ in candidates]
+        elif has_weights:
+            filtered = []
+            for info, parts, is_weight in candidates:
+                ext = os.path.splitext(parts[-1])[1].lower()
+                if is_weight or ext in (".yaml", ".yml", ".json"):
+                    filtered.append((info, parts))
+            candidates_final = filtered
+        else:
+            candidates_final = []
+
+        if not candidates_final:
+            return []
+
+        # Strip redundant single wrapper directory (e.g. ArchiveName/Eyeful.pt -> Eyeful.pt)
+        if len({parts[0] for _, parts in candidates_final if len(parts) > 1}) == 1 and all(len(parts) > 1 for _, parts in candidates_final):
+            candidates_final = [(info, parts[1:]) for info, parts in candidates_final]
+
+        extracted = []
+        written_bytes = 0
+        for info, rel_parts in candidates_final:
+            safe_parts = [re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", p) for p in rel_parts if p]
+            if not safe_parts:
+                continue
+            dest = os.path.normpath(os.path.join(real_target, *safe_parts))
+            dest_real = os.path.realpath(dest)
+            if not dest_real.startswith(real_target + os.sep):
+                raise RuntimeError("Zip entry escapes destination directory.")
+            os.makedirs(os.path.dirname(dest_real), exist_ok=True)
+            tmp_out = dest_real + ".part"
+            try:
+                with zf.open(info, "r") as src, open(tmp_out, "wb") as dst:
+                    while True:
+                        buf = src.read(256 * 1024)
+                        if not buf:
+                            break
+                        written_bytes += len(buf)
+                        if written_bytes > _ZIP_MAX_UNCOMPRESSED_BYTES:
+                            raise RuntimeError("Zip archive exceeds maximum allowed extracted size.")
+                        dst.write(buf)
+                os.replace(tmp_out, dest_real)
+                extracted.append(dest_real)
+            except Exception:
+                if os.path.exists(tmp_out):
+                    try:
+                        os.remove(tmp_out)
+                    except OSError:
+                        pass
+                raise
+        return extracted
+
+
 def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, source, sf, replace_real="", old_meta_key="", civitai_model_id="", civitai_ver_id=""):
     part_path = os.path.join(target_dir, filename + ".part")
     final_path = os.path.join(target_dir, filename)
@@ -12366,10 +13263,28 @@ def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, so
         os.replace(part_path, final_path)
         job["done"] = os.path.getsize(final_path)
         job["size"] = max(job["size"], job["done"])
+        meta_target_path = final_path
+        meta_target_name = filename
+        if final_path.lower().endswith(".zip"):
+            job["speed"] = "extracting"
+            extracted_files = _extract_safe_model_zip(final_path, target_dir, sf=sf)
+            try:
+                os.remove(final_path)
+            except OSError:
+                pass
+            if not extracted_files:
+                raise RuntimeError("Zip archive did not contain any supported model weights or assets.")
+            job["extractedFiles"] = [os.path.relpath(p, target_dir).replace("\\", "/") for p in extracted_files]
+            job["names"] = [os.path.basename(p) for p in extracted_files]
+            job["done"] = sum(os.path.getsize(p) for p in extracted_files if os.path.isfile(p))
+            job["size"] = max(job["size"], job["done"])
+            weight_pick = next((p for p in extracted_files if os.path.splitext(p)[1].lower() in MODEL_EXTS), extracted_files[0])
+            meta_target_path = weight_pick
+            meta_target_name = os.path.basename(weight_pick)
         # Remove the replaced older file only after the new file is safely downloaded, verified, and moved into place
         if replace_real:
             try:
-                if os.path.isfile(replace_real) and os.path.realpath(final_path) != replace_real:
+                if os.path.isfile(replace_real) and os.path.realpath(meta_target_path) != replace_real:
                     os.remove(replace_real)
                 job["replaced"] = True
                 job["replaceName"] = os.path.basename(replace_real)
@@ -12385,7 +13300,7 @@ def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, so
                 if comfy_state.get("last_scan") and isinstance(comfy_state["last_scan"].get("modelMeta"), dict):
                     comfy_state["last_scan"]["modelMeta"].pop(old_meta_key, None)
         # Immediately save exact Civitai metadata for newly installed / updated models
-        if source == "civitai" and sf in ("checkpoints", "loras", "diffusion_models", "embeddings"):
+        if source == "civitai" and sf in ("checkpoints", "loras", "diffusion_models", "embeddings", "ultralytics", "adetailer") and os.path.isfile(meta_target_path):
             try:
                 vid_clean = str(civitai_ver_id or "").strip()
                 if not re.fullmatch(r"\d{1,12}", vid_clean):
@@ -12420,8 +13335,8 @@ def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, so
                     meta_entry = _build_civitai_cache_entry(
                         ver_data, domain, sha=sha_up, match_type="hash", model_data=model_data
                     )
-                    st_new = os.stat(final_path)
-                    new_key = f"{sf}:{filename}"
+                    st_new = os.stat(meta_target_path)
+                    new_key = f"{sf}:{meta_target_name}"
                     with meta_cache_lock:
                         cache = _load_model_meta_cache()
                         cache[new_key] = dict(meta_entry, sig=[int(st_new.st_size), int(st_new.st_mtime)])
@@ -12433,11 +13348,12 @@ def _download_ext_worker(job, url, target_dir, filename, fsize, expected_sha, so
                     job["metaKey"] = new_key
             except Exception:
                 pass
-        if sf == "strata" and filename.lower().endswith(".gguf"):
-            job["model"] = register(final_path)
+        if sf == "strata" and meta_target_name.lower().endswith(".gguf") and os.path.isfile(meta_target_path):
+            job["model"] = register(meta_target_path)
         with comfy_lock:
             comfy_state["last_scan_at"] = 0.0
         job["state"] = "done"
+        job["speed"] = ""
         _save_download_jobs()
     except HTTPError as he:
         token_name = {"hf": "hfToken", "github": "githubToken", "civitai": "civitaiKey"}.get(source, "")
@@ -12530,7 +13446,7 @@ def _start_ext_download(body, existing_job=None):
     if not _is_allowed_ext_url(url, allow_cdn=False):
         raise ValueError("Download URL host is not in the allow-list")
     source = str(body.get("source") or "hf").lower()
-    if source not in ("hf", "civitai", "github"):
+    if source not in ("hf", "civitai", "github", "modelscope", "opencsg", "gitlab", "archive", "openmodeldb"):
         raise ValueError("Invalid download source")
     fsize = max(0, int(body.get("size") or 0))
     sha = str(body.get("sha") or "").strip().lower()
@@ -12997,6 +13913,10 @@ class Handler(BaseHTTPRequestHandler):
                 lim = int((qs.get("limit", ["20"])[0] or "20"))
                 cat = qs.get("cat", [""])[0]
                 return self.reply(200, search_danbooru_tags(q, lim, cat=cat if cat != "" else None))
+            if route == "/comfy/tags/explain":
+                tag = qs.get("tag", [""])[0] or ""
+                online = (qs.get("online", ["1"])[0] or "1") != "0"
+                return self.reply(200, explain_danbooru_tag(tag, allow_wiki=online))
             if route == "/comfy/tags/datasets":
                 return self.reply(200, get_tag_datasets())
             if route == "/comfy/tags/summary":
@@ -13335,6 +14255,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, _oauth_status_payload())
             if route == "/api/auth/logout":
                 return self.reply(200, _oauth_logout(body.get("provider")))
+            if route == "/api/auth/verify-key":
+                return self.reply(200, _verify_and_save_provider_key(body.get("provider"), body.get("key"), save=bool(body.get("save", True))))
             if route == "/api/auth/open-url":
                 raw_url = str(body.get("url") or "").strip()
                 parsed = urlsplit(raw_url)
@@ -13411,11 +14333,18 @@ class Handler(BaseHTTPRequestHandler):
                         cfg["comfyFastMode"] = bool(body.get("comfyFastMode"))
                     if "comfyAutoFixErrors" in body:
                         cfg["comfyAutoFixErrors"] = bool(body.get("comfyAutoFixErrors"))
+                    key_pid = {"civitaiKey": "civitai", "hfToken": "hf", "githubToken": "github"}
                     for tk in ("civitaiKey", "hfToken", "githubToken"):
                         if tk in body:
-                            val = str(body.get(tk) or "").strip()
+                            val = _normalize_api_token(body.get(tk))
+                            km = cfg.get("apiKeyMeta") if isinstance(cfg.get("apiKeyMeta"), dict) else {}
+                            km.pop(key_pid[tk], None)
+                            if km:
+                                cfg["apiKeyMeta"] = km
+                            else:
+                                cfg.pop("apiKeyMeta", None)
                             if val:
-                                cfg[tk] = val[:400]
+                                cfg[tk] = val
                             else:
                                 cfg.pop(tk, None)
                     _save_config(cfg)

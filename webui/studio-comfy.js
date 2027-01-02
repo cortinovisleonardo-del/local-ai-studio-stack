@@ -3038,6 +3038,7 @@
     };
     setVal("cm-prompt", settings.prompt || "");
     setVal("cm-negative", settings.negative || "");
+    refreshTagMirrors();
     setVal("cm-width", settings.width || 1024);
     setVal("cm-height", settings.height || 1024);
     setVal("cm-steps", settings.steps || 24);
@@ -4610,6 +4611,172 @@
     }
   }
 
+  const tagMirrorUpdaters = [];
+  const tagExplainCache = new Map();
+  const tagExplainInflight = new Map();
+  let tagExplainTimer = 0;
+  let activeExplainKey = "";
+  let activeExplainTarget = null;
+
+  function refreshTagMirrors() {
+    tagMirrorUpdaters.forEach(fn => { try { fn(); } catch {} });
+  }
+
+  function hideTagExplainPop() {
+    clearTimeout(tagExplainTimer);
+    tagExplainTimer = 0;
+    activeExplainKey = "";
+    activeExplainTarget = null;
+    const pop = $("cm-tag-explain-pop");
+    if (pop) pop.hidden = true;
+  }
+
+  function formatTagExplainMeta(info) {
+    const bits = [];
+    if (info?.count > 0) {
+      const n = Number(info.count);
+      bits.push(n >= 1000000 ? `${(n / 1000000).toFixed(2).replace(/\.00$/, "")}M posts` : n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k posts` : `${n} posts`);
+    }
+    if (info?.weight != null && Math.abs(Number(info.weight) - 1) >= 0.01) {
+      const w = Number(info.weight);
+      bits.push(`${Math.abs(w - Math.round(w)) < 0.01 ? Math.round(w) : w.toFixed(2).replace(/0$/, "")}×`);
+    }
+    if (info?.dataset) bits.push(info.dataset);
+    return bits.join(" · ");
+  }
+
+  function positionTagExplainPop(pop, anchorRect, opts = {}) {
+    if (!pop || !anchorRect) return;
+    const vw = window.innerWidth || 1024;
+    const vh = window.innerHeight || 768;
+    const pw = Math.min(330, Math.max(200, vw - 24));
+    pop.style.width = `${pw}px`;
+    const ph = pop.offsetHeight || 86;
+    let left = anchorRect.left;
+    let top = anchorRect.top - ph - 8;
+    if (opts.preferSide === "right") {
+      if (anchorRect.right + 10 + pw <= vw - 10) {
+        left = anchorRect.right + 10;
+        top = Math.max(10, Math.min(vh - ph - 10, anchorRect.top - 4));
+      } else if (anchorRect.left - 10 - pw >= 10) {
+        left = anchorRect.left - pw - 10;
+        top = Math.max(10, Math.min(vh - ph - 10, anchorRect.top - 4));
+      } else {
+        left = Math.max(10, Math.min(vw - pw - 10, anchorRect.left));
+        top = anchorRect.bottom + 8 + ph <= vh - 10 ? anchorRect.bottom + 8 : Math.max(10, anchorRect.top - ph - 8);
+      }
+    } else {
+      if (left + pw > vw - 10) left = vw - pw - 10;
+      if (left < 10) left = 10;
+      if (top < 10) {
+        top = anchorRect.bottom + 8;
+        if (top + ph > vh - 10) top = Math.max(10, vh - ph - 10);
+      }
+    }
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+  }
+
+  function renderTagExplainContent(pop, info) {
+    const tools = window.SLMultitaskerComfyTools;
+    const slug = String(info?.tag || "").trim();
+    const disp = String(info?.display || slug.replace(/_/g, " ")).trim();
+    const showSlug = slug && slug !== disp.toLowerCase().replace(/\s+/g, "_") && !/^<lora:/i.test(slug) && slug !== "BREAK";
+    const slugHint = slug && slug.includes("_") && slug !== disp ? `<code>${esc(slug)}</code>` : (showSlug ? `<code>${esc(slug)}</code>` : "");
+    const metaText = formatTagExplainMeta(info);
+    pop.innerHTML =
+      `<div class="cm-tag-exp-head">` +
+        `<span class="cm-tag-exp-cat">${esc(info?.badge || (tools?.tagCategoryLabel?.(info?.cat, false) || "TAG").toUpperCase())}</span>` +
+        (metaText ? `<span class="cm-tag-exp-meta">${esc(metaText)}</span>` : "") +
+      `</div>` +
+      `<div class="cm-tag-exp-title">${esc(disp)}${slugHint}</div>` +
+      `<div class="cm-tag-exp-body">${esc(info?.text || "")}</div>`;
+  }
+
+  function resolveAndUpdateTagExplain(rawOrSeg, knownMeta, pop, anchorRect, opts, key) {
+    const tools = window.SLMultitaskerComfyTools;
+    if (!tools?.explainPromptTagLocal || !pop) return;
+    const segObj = typeof rawOrSeg === "object" && rawOrSeg ? rawOrSeg : { kind: "tag", display: String(rawOrSeg || "").replace(/_/g, " "), slug: tools.normalizeTagName(rawOrSeg || ""), weight: 1 };
+    const slug = String(segObj.slug || "").trim();
+    const cachedBackend = slug ? tagExplainCache.get(slug) : null;
+    const canFetchBackend = Boolean(
+      slug
+      && segObj.kind === "tag"
+      && !cachedBackend
+      && typeof helper === "function"
+    );
+    const mergedMeta = {
+      ...(knownMeta || {}),
+      ...(cachedBackend || {}),
+      loading: canFetchBackend && !cachedBackend,
+    };
+    const localInfo = tools.explainPromptTagLocal(segObj, mergedMeta);
+    renderTagExplainContent(pop, localInfo);
+    pop.hidden = false;
+    positionTagExplainPop(pop, anchorRect, opts);
+
+    if (canFetchBackend && !tagExplainInflight.has(slug)) {
+      const req = helper(`/comfy/tags/explain?tag=${encodeURIComponent(slug)}`)
+        .then(res => {
+          if (tagExplainCache.size >= 500) tagExplainCache.clear();
+          const data = res && res.ok ? {
+            cat: res.knownCat ? res.cat : (knownMeta?.cat ?? null),
+            count: Number(res.count || 0) || (knownMeta?.count || 0),
+            dataset: res.dataset || knownMeta?.dataset || "",
+            summary: res.summary || "",
+            source: res.source || "",
+            sourcesFound: Array.isArray(res.sourcesFound) ? res.sourcesFound : [],
+            wikiUrl: res.wikiUrl || "",
+            civitaiFound: Boolean(res.civitaiFound),
+            loading: false,
+          } : {
+            cat: knownMeta?.cat ?? null,
+            count: knownMeta?.count || 0,
+            dataset: knownMeta?.dataset || "",
+            summary: "",
+            source: "",
+            sourcesFound: [],
+            loading: false,
+          };
+          tagExplainCache.set(slug, data);
+          if (activeExplainKey === key && !pop.hidden) {
+            const refreshed = tools.explainPromptTagLocal(segObj, { ...(knownMeta || {}), ...data });
+            renderTagExplainContent(pop, refreshed);
+            positionTagExplainPop(pop, anchorRect, opts);
+          }
+        })
+        .catch(() => {
+          if (tagExplainCache.size < 500) tagExplainCache.set(slug, { summary: "", sourcesFound: [], loading: false });
+          if (activeExplainKey === key && !pop.hidden) {
+            const refreshed = tools.explainPromptTagLocal(segObj, { ...(knownMeta || {}), summary: "", sourcesFound: [], loading: false });
+            renderTagExplainContent(pop, refreshed);
+            positionTagExplainPop(pop, anchorRect, opts);
+          }
+        })
+        .finally(() => { tagExplainInflight.delete(slug); });
+      tagExplainInflight.set(slug, req);
+    }
+  }
+
+  function scheduleTagExplain(rawOrSeg, anchorRect, opts = {}) {
+    const pop = $("cm-tag-explain-pop");
+    const tools = window.SLMultitaskerComfyTools;
+    if (!pop || !tools?.explainPromptTagLocal) return;
+    const slug = typeof rawOrSeg === "object" && rawOrSeg ? (rawOrSeg.slug || rawOrSeg.display || "") : String(rawOrSeg || "");
+    const w = typeof rawOrSeg === "object" && rawOrSeg ? (rawOrSeg.weight ?? 1) : 1;
+    const key = `${opts.targetKey || "ta"}:${slug}:${w}`;
+    const alreadyVisible = !pop.hidden;
+    activeExplainKey = key;
+    activeExplainTarget = opts.targetEl || null;
+    clearTimeout(tagExplainTimer);
+    const showNow = () => {
+      if (activeExplainKey !== key) return;
+      resolveAndUpdateTagExplain(rawOrSeg, opts.knownMeta || null, pop, anchorRect, opts, key);
+    };
+    if (alreadyVisible) showNow();
+    else tagExplainTimer = setTimeout(showNow, 110);
+  }
+
   function ensureTagPopupWired(popup) {
     if (!popup || popup.dataset.wired) return;
     popup.dataset.wired = "1";
@@ -4619,6 +4786,154 @@
       e.preventDefault();
       activeTagAc.apply(Number(b.dataset.tidx));
     });
+    popup.addEventListener("mousemove", e => {
+      const b = e.target.closest("[data-tidx]");
+      if (!b || !activeTagAc?.getItem) { hideTagExplainPop(); return; }
+      const it = activeTagAc.getItem(Number(b.dataset.tidx));
+      if (!it) { hideTagExplainPop(); return; }
+      scheduleTagExplain(
+        { kind: "tag", display: it.tag.replace(/_/g, " "), slug: it.tag, weight: 1.0 },
+        b.getBoundingClientRect(),
+        {
+          preferSide: "right",
+          targetKey: `ac-${b.dataset.tidx}`,
+          targetEl: b,
+          knownMeta: { cat: it.cat, count: it.count, dataset: it.dataset || "" },
+        },
+      );
+    });
+    popup.addEventListener("mouseleave", hideTagExplainPop);
+  }
+
+  function attachTagHoverHelper(textarea) {
+    const tools = window.SLMultitaskerComfyTools;
+    if (!textarea || !tools?.parsePromptTagSegments || textarea.dataset.tagHoverWired) return;
+    textarea.dataset.tagHoverWired = "1";
+    textarea.spellcheck = false;
+
+    const wrap = document.createElement("div");
+    wrap.className = "cm-tag-wrap";
+    textarea.parentNode.insertBefore(wrap, textarea);
+    const mirror = document.createElement("div");
+    mirror.className = "cm-tag-mirror";
+    mirror.setAttribute("aria-hidden", "true");
+    wrap.appendChild(mirror);
+    wrap.appendChild(textarea);
+    textarea.classList.add("cm-tag-ta");
+
+    let renderedText = null;
+    let tagEntries = [];
+    let hotIdx = -1;
+
+    const syncMetrics = () => {
+      const cs = getComputedStyle(textarea);
+      for (const prop of [
+        "fontFamily", "fontSize", "fontWeight", "fontStyle", "lineHeight",
+        "letterSpacing", "wordSpacing", "textIndent",
+        "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
+        "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth",
+        "borderStyle", "boxSizing",
+      ]) {
+        mirror.style[prop] = cs[prop];
+      }
+      const bw = parseFloat(cs.borderLeftWidth || 0) + parseFloat(cs.borderRightWidth || 0);
+      const bh = parseFloat(cs.borderTopWidth || 0) + parseFloat(cs.borderBottomWidth || 0);
+      mirror.style.width = `${textarea.clientWidth + bw}px`;
+      mirror.style.height = `${textarea.clientHeight + bh}px`;
+    };
+
+    const clearHot = () => {
+      if (hotIdx >= 0 && tagEntries[hotIdx]?.el) {
+        tagEntries[hotIdx].el.classList.remove("is-hot");
+      }
+      hotIdx = -1;
+      if (activeExplainTarget === textarea) hideTagExplainPop();
+    };
+
+    const renderMirror = () => {
+      syncMetrics();
+      const val = String(textarea.value || "");
+      renderedText = val;
+      hotIdx = -1;
+      tagEntries = [];
+      const segs = tools.parsePromptTagSegments(val);
+      const frag = document.createDocumentFragment();
+      for (const seg of segs) {
+        if (seg.type === "tag") {
+          const span = document.createElement("span");
+          span.className = "cm-tag-hl";
+          span.textContent = seg.raw;
+          tagEntries.push({ el: span, seg });
+          frag.appendChild(span);
+        } else if (seg.raw) {
+          frag.appendChild(document.createTextNode(seg.raw));
+        }
+      }
+      if (val.endsWith("\n")) frag.appendChild(document.createTextNode(" "));
+      mirror.replaceChildren(frag);
+      mirror.scrollTop = textarea.scrollTop;
+      mirror.scrollLeft = textarea.scrollLeft;
+    };
+
+    const hitTestEntry = (x, y) => {
+      const mRect = mirror.getBoundingClientRect();
+      if (x < mRect.left || x > mRect.right || y < mRect.top || y > mRect.bottom) return null;
+      for (let i = 0; i < tagEntries.length; i++) {
+        const { el, seg } = tagEntries[i];
+        const b = el.getBoundingClientRect();
+        if (y < b.top - 2 || y > b.bottom + 2) continue;
+        const rects = el.getClientRects();
+        for (let rIdx = 0; rIdx < rects.length; rIdx++) {
+          const r = rects[rIdx];
+          if (x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 1 && y <= r.bottom + 1) {
+            return { idx: i, seg, rect: r };
+          }
+        }
+      }
+      return null;
+    };
+
+    textarea.addEventListener("input", () => {
+      clearHot();
+      renderMirror();
+    });
+    textarea.addEventListener("scroll", () => {
+      mirror.scrollTop = textarea.scrollTop;
+      mirror.scrollLeft = textarea.scrollLeft;
+      if (activeExplainTarget === textarea) hideTagExplainPop();
+    });
+    textarea.addEventListener("mousemove", e => {
+      const acPop = $("cm-tag-pop");
+      if (acPop && !acPop.hidden && activeTagAc?.textarea === textarea) {
+        clearHot();
+        return;
+      }
+      if (textarea.value !== renderedText) renderMirror();
+      const hit = hitTestEntry(e.clientX, e.clientY);
+      if (!hit) {
+        clearHot();
+        return;
+      }
+      if (hotIdx !== hit.idx) {
+        if (hotIdx >= 0 && tagEntries[hotIdx]?.el) tagEntries[hotIdx].el.classList.remove("is-hot");
+        hotIdx = hit.idx;
+        tagEntries[hotIdx].el.classList.add("is-hot");
+      }
+      scheduleTagExplain(hit.seg, hit.rect, {
+        targetKey: `ta-${textarea.id || "p"}-${hit.idx}`,
+        targetEl: textarea,
+      });
+    });
+    textarea.addEventListener("mouseleave", clearHot);
+    textarea.addEventListener("keydown", clearHot);
+    textarea.addEventListener("blur", clearHot);
+    if (typeof ResizeObserver === "function") {
+      new ResizeObserver(() => {
+        if (textarea.offsetParent !== null) renderMirror();
+      }).observe(textarea);
+    }
+    tagMirrorUpdaters.push(renderMirror);
+    requestAnimationFrame(renderMirror);
   }
 
   function attachTagAutocomplete(textarea) {
@@ -4632,6 +4947,7 @@
       if (activeTagAc?.textarea === textarea) activeTagAc = null;
       popup.hidden = true;
       items = [];
+      hideTagExplainPop();
     };
     const apply = idx => {
       const it = items[idx];
@@ -4669,7 +4985,7 @@
       tokRange = tok;
       items = list || [];
       activeIdx = 0;
-      activeTagAc = { textarea, apply, close };
+      activeTagAc = { textarea, apply, close, getItem: idx => items[idx] || null };
       render();
     };
 
@@ -5324,6 +5640,7 @@
         renderTriggerChips();
         updatePromptTokenCounter();
         renderPromptLint();
+        refreshTagMirrors();
         toast("Cleaned & deduplicated prompt tags");
       } else {
         toast("Prompt is already clean");
@@ -5360,6 +5677,7 @@
       settings[lastPromptId === "cm-negative" ? "negative" : "prompt"] = ta.value;
       saveSettings();
       if (lastPromptId === "cm-prompt") updatePromptTokenCounter();
+      refreshTagMirrors();
       syncWeightReadout();
     };
     ["cm-prompt", "cm-negative"].forEach(id => {
@@ -5512,7 +5830,7 @@
       if (!fam.qualityPreset) return;
       settings.prompt = f.insertPresetTags(settings.prompt, fam.qualityPreset);
       $("cm-prompt").value = settings.prompt;
-      saveSettings(); renderPromptLint();
+      saveSettings(); renderPromptLint(); refreshTagMirrors();
       toast(`Added ${fam.label} quality tags`);
     };
     const applyNegativePreset = () => {
@@ -5521,7 +5839,7 @@
       if (!fam.supportsNegative || !fam.negativePreset) return;
       settings.negative = f.insertPresetTags(settings.negative, fam.negativePreset);
       $("cm-negative").value = settings.negative;
-      saveSettings(); renderPromptLint();
+      saveSettings(); renderPromptLint(); refreshTagMirrors();
       toast(`Added ${fam.label} negative preset`);
     };
     $("cm-family-chips")?.addEventListener("click", e => {
@@ -5610,7 +5928,7 @@
           if (tags) {
             settings.prompt = f.insertPresetTags(settings.prompt, tags);
             $("cm-prompt").value = settings.prompt;
-            saveSettings(); renderPromptLint();
+            saveSettings(); renderPromptLint(); refreshTagMirrors();
             toast("Added common gallery quality tags");
           }
         } else if (kind === "negative") {
@@ -5618,7 +5936,7 @@
           if (tags) {
             settings.negative = f.insertPresetTags(settings.negative, tags);
             $("cm-negative").value = settings.negative;
-            saveSettings(); renderPromptLint();
+            saveSettings(); renderPromptLint(); refreshTagMirrors();
             toast("Added common gallery negative terms");
           }
         } else if (kind === "triggers") {
@@ -5626,7 +5944,7 @@
           if (trigs.length) {
             settings.prompt = mergeTriggersIntoPrompt(settings.prompt, trigs);
             $("cm-prompt").value = settings.prompt;
-            saveSettings(); renderPromptLint(); renderTriggerChips();
+            saveSettings(); renderPromptLint(); renderTriggerChips(); refreshTagMirrors();
             toast("Added trigger words to prompt");
           }
         }
@@ -5654,12 +5972,12 @@
       else if (fix === "strip-score") {
         settings.prompt = f.stripPonyScoreTags(settings.prompt);
         $("cm-prompt").value = settings.prompt;
-        saveSettings(); renderPromptLint();
+        saveSettings(); renderPromptLint(); refreshTagMirrors();
         toast("Removed Pony score tags");
       } else if (fix === "clear-neg") {
         settings.negative = "";
         $("cm-negative").value = "";
-        saveSettings(); renderPromptLint();
+        saveSettings(); renderPromptLint(); refreshTagMirrors();
         toast("Cleared negative prompt");
       }
     });
@@ -6234,9 +6552,11 @@
       saveSettings();
     });
 
-    // Danbooru tag autocomplete + dataset manager
+    // Danbooru tag autocomplete + hover highlights/explanations + dataset manager
     attachTagAutocomplete($("cm-prompt"));
     attachTagAutocomplete($("cm-negative"));
+    attachTagHoverHelper($("cm-prompt"));
+    attachTagHoverHelper($("cm-negative"));
     initTagDatasetManager();
 
     // Interactive Node Graph & ComfyUI Mirror editor
